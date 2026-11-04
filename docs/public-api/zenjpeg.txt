@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjpeg.txt 1833 lines (supported surface) | zenjpeg.features.txt 677 added (features: boundary-rd,controlled-decode,extended-jpeg,extended-metadata,inventory,layout,metadata,metadata-rewrite,moxcms,parallel,recompress,recompress-expert,ultrahdr,web-sys,zencodec) | zenjpeg.internal.txt 3662 lines (1033 hidden + 7165 excluded-feature)
+# files: zenjpeg.txt 1834 lines (supported surface) | zenjpeg.features.txt 677 added (features: boundary-rd,controlled-decode,extended-jpeg,extended-metadata,inventory,layout,metadata,metadata-rewrite,moxcms,parallel,recompress,recompress-expert,ultrahdr,web-sys,zencodec) | zenjpeg.internal.txt 3663 lines (1033 hidden + 7166 excluded-feature)
 
 ## summary
 #
@@ -17,7 +17,7 @@
 #   free functions                             68
 #   inherent methods                          522
 #   struct fields                             423
-#   enum variants                             440
+#   enum variants                             441
 #   re-exports                                  2
 #   trait roster entries (type × trait)       558
 #   auto-trait-complete types                 116
@@ -28,7 +28,7 @@
 #   blur                              1
 #   container                       295
 #   deblock                          16
-#   decoder                         577
+#   decoder                         578
 #   detect                          145
 #   encoder                         547
 #   heuristics                       24
@@ -36,7 +36,7 @@
 #   profile                           7
 #   target_quality                   18
 
-## items (1685 lines)
+## items (1686 lines)
 
 pub mod zenjpeg
 pub mod blur
@@ -475,6 +475,7 @@ pub decoder::IccPreserve::None
 #[non_exhaustive] pub enum decoder::IdctMethod
 pub decoder::IdctMethod::Jpegli
 pub decoder::IdctMethod::Libjpeg
+pub decoder::IdctMethod::LibjpegFast
 #[non_exhaustive] pub enum decoder::JpegMode
 pub decoder::JpegMode::ArithmeticProgressive
 pub decoder::JpegMode::ArithmeticSequential
