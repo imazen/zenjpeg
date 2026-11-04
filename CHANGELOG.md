@@ -124,6 +124,7 @@ All notable changes to zenjpeg are documented here. Earlier history
   `OptimizationPreset::ZenBaseline` / `OptimizationPreset::ZenProgressive`
   (including `"zen_baseline"` / `"zen_progressive"` in
   `JpegEncoderConfig::from_preset`).
+- `IdctMethod::LibjpegFast`: libjpeg-turbo's fast-integer IDCT (`JDCT_IFAST`) as its x86-64 SSE2 kernel computes it, with the turbo upsampling biases and colour tables; byte-exact with mozjpeg-sys `JDCT_IFAST` on every u8 decode path (`tests/libjpeg_fast_idct_parity.rs`, `__ffi-tests`), the decode TensorFlow's `decode_jpeg(dct_method="INTEGER_FAST")` produces.
 - Encoder parameter record (#189): every encode writes an APP15 `ZENJ` segment
   carrying the quality dial on its native scale, quant-table family, AQ /
   trellis / deringing / scan flags, pre-blur and a CRC-32 of the DQT tables, as
