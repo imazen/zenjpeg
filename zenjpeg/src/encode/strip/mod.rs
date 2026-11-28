@@ -618,15 +618,16 @@ pub struct StripProcessor {
     /// Cr channel raw DC coefficients (scaled by 64 for trellis compatibility).
     cr_dc_raw: Vec<i32>,
 
-    // === Retained raw f32 DCT blocks (empirical / perceptual two-pass trellis RDO) ===
-    /// Retain raw f32 DCT blocks across all strips for post-strip two-pass RDO.
+    // === Retained raw i16 DCT blocks (empirical / perceptual two-pass trellis RDO) ===
+    /// Retain raw DCT blocks across all strips (at 1x trellis scale `round(coeff * 64.0)`)
+    /// for post-strip two-pass RDO.
     retain_raw_dct: bool,
     /// Skip initial quantization inside `quantize_prev_pending_imcu` (when Pass-1
     /// trellis runs over retained raw DCT blocks in `progressive_rdo`).
     skip_initial_quant: bool,
-    y_raw_dct: Vec<Block8x8f>,
-    cb_raw_dct: Vec<Block8x8f>,
-    cr_raw_dct: Vec<Block8x8f>,
+    y_raw_dct: Vec<[i16; 64]>,
+    cb_raw_dct: Vec<[i16; 64]>,
+    cr_raw_dct: Vec<[i16; 64]>,
 
     // === Pending iMCU DCT blocks (wide-native, double-buffered) ===
     pending: PendingBuffers,
@@ -2018,15 +2019,21 @@ impl StripProcessor {
         let aq_start = self.all_aq_strengths.len();
 
         if self.retain_raw_dct {
-            self.y_raw_dct
-                .extend_from_slice(&self.pending.y[buffer_idx]);
+            crate::foundation::simd_types::append_raw_dct_i16(
+                &self.pending.y[buffer_idx],
+                &mut self.y_raw_dct,
+            );
             if !self.pending.cb[buffer_idx].is_empty() {
-                self.cb_raw_dct
-                    .extend_from_slice(&self.pending.cb[buffer_idx]);
+                crate::foundation::simd_types::append_raw_dct_i16(
+                    &self.pending.cb[buffer_idx],
+                    &mut self.cb_raw_dct,
+                );
             }
             if !self.pending.cr[buffer_idx].is_empty() {
-                self.cr_raw_dct
-                    .extend_from_slice(&self.pending.cr[buffer_idx]);
+                crate::foundation::simd_types::append_raw_dct_i16(
+                    &self.pending.cr[buffer_idx],
+                    &mut self.cr_raw_dct,
+                );
             }
             if self.skip_initial_quant {
                 let n_y = self.pending.y[buffer_idx].len();
@@ -2835,10 +2842,11 @@ pub struct StripProcessorOutput {
     pub cb_dc_raw: Vec<i32>,
     /// Cr channel raw DC coefficients.
     pub cr_dc_raw: Vec<i32>,
-    /// Retained raw f32 DCT blocks (non-empty only for post-strip trellis RDO).
-    pub(crate) y_raw_dct: Vec<Block8x8f>,
-    pub(crate) cb_raw_dct: Vec<Block8x8f>,
-    pub(crate) cr_raw_dct: Vec<Block8x8f>,
+    /// Retained raw DCT blocks (at 1x trellis scale `round(coeff * 64.0)`); non-empty
+    /// only for post-strip trellis RDO.
+    pub(crate) y_raw_dct: Vec<[i16; 64]>,
+    pub(crate) cb_raw_dct: Vec<[i16; 64]>,
+    pub(crate) cr_raw_dct: Vec<[i16; 64]>,
 }
 
 impl StripProcessorOutput {

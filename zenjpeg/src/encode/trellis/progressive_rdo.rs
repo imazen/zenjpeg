@@ -36,11 +36,10 @@ use crate::encode::layout::LayoutParams;
 use crate::encode::strip::StripProcessorOutput;
 use crate::encode::trellis::ac::jpeg_nbits;
 use crate::encode::trellis::compat::{TrellisConfig, TrellisSpeedMode};
-use crate::encode::trellis::hybrid::{StandardRateTables, dct_f32_to_i32};
+use crate::encode::trellis::hybrid::StandardRateTables;
 use crate::encode::trellis::rate::RateTable;
 use crate::error::{Error, Result};
 use crate::foundation::consts::{DCT_BLOCK_SIZE, JPEG_NATURAL_ORDER, JPEG_ZIGZAG_ORDER};
-use crate::foundation::simd_types::Block8x8f;
 use crate::huffman::optimize::{ContextConfig, FrequencyCounter, ProgressiveTokenBuffer};
 use crate::quant::QuantTable;
 use crate::types::{JpegMode, Subsampling};
@@ -146,15 +145,13 @@ impl IdctToken {
     }
 }
 
-/// Reconstruct 8×8 level-shifted spatial pixels `[-128, 127]` from raw f32 DCT.
+/// Reconstruct 8×8 level-shifted spatial pixels `[-128, 127]` from retained raw
+/// `[i16; 64]` DCT coefficients (`1×` trellis scale = `round(1/64-scale * 64.0)`).
 #[inline]
-fn idct_raw_block(tok: IdctToken, dct: &Block8x8f) -> [f32; DCT_BLOCK_SIZE] {
+fn idct_raw_block(tok: IdctToken, dct: &[i16; DCT_BLOCK_SIZE]) -> [f32; DCT_BLOCK_SIZE] {
     let mut natural = [0.0f32; DCT_BLOCK_SIZE];
-    for r in 0..8 {
-        let base = r * 8;
-        for c in 0..8 {
-            natural[base + c] = dct.rows[r][c] * 8.0;
-        }
+    for k in 0..DCT_BLOCK_SIZE {
+        natural[k] = dct[k] as f32 * 0.125;
     }
     let mut out = [0.0f32; DCT_BLOCK_SIZE];
     #[cfg(target_arch = "x86_64")]
@@ -574,40 +571,65 @@ pub(crate) fn run_trellis_rdo(
             LambdaBaseMode::MozjpegNorm => trellis_cfg.lambda_log_scale1,
             LambdaBaseMode::DampedNorm { shift_s1, .. } => trellis_cfg.lambda_log_scale1 + shift_s1,
         };
-        run_dc_trellis_plane(
-            &strip.y_raw_dct,
-            &mut strip.y_blocks,
-            y_bw,
-            y_quant.values[0],
-            &dc_tables[0],
-            dc_lambda1,
-            trellis_cfg.lambda_log_scale2,
-            delta_dc_weight,
-            max_dc_val,
-        )?;
+        let mut r_y = || {
+            run_dc_trellis_plane(
+                &strip.y_raw_dct,
+                &mut strip.y_blocks,
+                y_bw,
+                y_quant.values[0],
+                &dc_tables[0],
+                dc_lambda1,
+                trellis_cfg.lambda_log_scale2,
+                delta_dc_weight,
+                max_dc_val,
+            )
+        };
         if is_color {
-            run_dc_trellis_plane(
-                &strip.cb_raw_dct,
-                &mut strip.cb_blocks,
-                cb_bw,
-                cb_quant.values[0],
-                &dc_tables[1],
-                dc_lambda1,
-                trellis_cfg.lambda_log_scale2,
-                delta_dc_weight,
-                max_dc_val,
-            )?;
-            run_dc_trellis_plane(
-                &strip.cr_raw_dct,
-                &mut strip.cr_blocks,
-                cr_bw,
-                cr_quant.values[0],
-                &dc_tables[2],
-                dc_lambda1,
-                trellis_cfg.lambda_log_scale2,
-                delta_dc_weight,
-                max_dc_val,
-            )?;
+            let mut r_cb = || {
+                run_dc_trellis_plane(
+                    &strip.cb_raw_dct,
+                    &mut strip.cb_blocks,
+                    cb_bw,
+                    cb_quant.values[0],
+                    &dc_tables[1],
+                    dc_lambda1,
+                    trellis_cfg.lambda_log_scale2,
+                    delta_dc_weight,
+                    max_dc_val,
+                )
+            };
+            let mut r_cr = || {
+                run_dc_trellis_plane(
+                    &strip.cr_raw_dct,
+                    &mut strip.cr_blocks,
+                    cr_bw,
+                    cr_quant.values[0],
+                    &dc_tables[2],
+                    dc_lambda1,
+                    trellis_cfg.lambda_log_scale2,
+                    delta_dc_weight,
+                    max_dc_val,
+                )
+            };
+            #[cfg(feature = "parallel")]
+            if use_parallel {
+                let (res_y, (res_cb, res_cr)) = rayon::join(r_y, || rayon::join(r_cb, r_cr));
+                res_y?;
+                res_cb?;
+                res_cr?;
+            } else {
+                r_y()?;
+                r_cb()?;
+                r_cr()?;
+            }
+            #[cfg(not(feature = "parallel"))]
+            {
+                r_y()?;
+                r_cb()?;
+                r_cr()?;
+            }
+        } else {
+            r_y()?;
         }
     }
 
@@ -722,9 +744,9 @@ fn build_t2_imij_lambda_map_streaming(
     cb_bh: usize,
     cr_bw: usize,
     cr_bh: usize,
-    y_raw: &[Block8x8f],
-    cb_raw: &[Block8x8f],
-    cr_raw: &[Block8x8f],
+    y_raw: &[[i16; DCT_BLOCK_SIZE]],
+    cb_raw: &[[i16; DCT_BLOCK_SIZE]],
+    cr_raw: &[[i16; DCT_BLOCK_SIZE]],
     y_quant: &QuantTable,
     cb_quant: &QuantTable,
     cr_quant: &QuantTable,
@@ -1055,7 +1077,7 @@ enum VisMode<'a> {
         luma_s1: f32,
     },
     ExternalLuma {
-        luma_raw: &'a [Block8x8f],
+        luma_raw: &'a [[i16; DCT_BLOCK_SIZE]],
         luma_s1: f32,
     },
 }
@@ -1079,7 +1101,7 @@ struct T1StripeEdges {
 /// equivalence to full-plane reconstruction.
 #[allow(clippy::too_many_arguments)]
 fn plane_closed_loop_errors_streaming(
-    raw_dct: &[Block8x8f],
+    raw_dct: &[[i16; DCT_BLOCK_SIZE]],
     quant_blocks: &[[i16; DCT_BLOCK_SIZE]],
     qvals_natural: &[u16; DCT_BLOCK_SIZE],
     vis_mode: VisMode<'_>,
@@ -1331,9 +1353,9 @@ fn update_t1_closed_loop_streaming(
     cb_bh: usize,
     cr_bw: usize,
     cr_bh: usize,
-    y_raw: &[Block8x8f],
-    cb_raw: &[Block8x8f],
-    cr_raw: &[Block8x8f],
+    y_raw: &[[i16; DCT_BLOCK_SIZE]],
+    cb_raw: &[[i16; DCT_BLOCK_SIZE]],
+    cr_raw: &[[i16; DCT_BLOCK_SIZE]],
     y_blocks: &[[i16; DCT_BLOCK_SIZE]],
     cb_blocks: &[[i16; DCT_BLOCK_SIZE]],
     cr_blocks: &[[i16; DCT_BLOCK_SIZE]],
@@ -1616,66 +1638,21 @@ fn tokenize_and_price_scans(
         num_components,
         scans.iter().map(|s| (s.ss, s.se, s.components.len())),
     );
-    let mut token_buffer = ProgressiveTokenBuffer::new(num_components, context_config.num_contexts);
+    #[cfg(feature = "parallel")]
+    let use_parallel = config.parallel;
+    #[cfg(not(feature = "parallel"))]
+    let use_parallel = false;
 
-    for (scan_idx, scan) in scans.iter().enumerate() {
-        let context = if scan.ss == 0 && scan.se == 0 {
-            context_config.dc_context(scan.components[0] as usize) as u8
-        } else {
-            context_config.ac_context(scan_idx, 0) as u8
-        };
-        if scan.ss == 0 && scan.se == 0 {
-            let blocks: Vec<&[[i16; DCT_BLOCK_SIZE]]> = scan
-                .components
-                .iter()
-                .map(|&c| match c {
-                    0 => y_blocks,
-                    1 => cb_blocks,
-                    2 => cr_blocks,
-                    _ => &[][..],
-                })
-                .collect();
-            let comp_idx: Vec<usize> = scan.components.iter().map(|&c| c as usize).collect();
-            token_buffer.tokenize_dc_scan(
-                &blocks,
-                &comp_idx,
-                scan.al,
-                scan.ah,
-                config.restart_interval,
-            );
-        } else if scan.ah == 0 {
-            let blocks = match scan.components[0] {
-                0 => y_blocks,
-                1 => cb_blocks,
-                2 => cr_blocks,
-                _ => &[][..],
-            };
-            token_buffer.tokenize_ac_first_scan(
-                blocks,
-                context,
-                scan.ss,
-                scan.se,
-                scan.al,
-                config.restart_interval,
-            );
-        } else {
-            let blocks = match scan.components[0] {
-                0 => y_blocks,
-                1 => cb_blocks,
-                2 => cr_blocks,
-                _ => &[][..],
-            };
-            token_buffer.tokenize_ac_refinement_scan(
-                blocks,
-                context,
-                scan.ss,
-                scan.se,
-                scan.ah,
-                scan.al,
-                config.restart_interval,
-            )?;
-        }
-    }
+    let token_buffer = crate::encode::progressive::tokenize_progressive_scans(
+        scans,
+        y_blocks,
+        cb_blocks,
+        cr_blocks,
+        num_components,
+        &context_config,
+        config.restart_interval,
+        use_parallel,
+    )?;
 
     let (context_map, num_dc_tables, tables, _ac_slot_ids) =
         token_buffer.generate_optimized_tables(4, 12, context_config.ac_offset, false)?;
@@ -1950,44 +1927,73 @@ fn estimate_eob_costs(
 // ============================================================================
 
 #[inline]
-fn compute_block_lambda(
-    src: &[i32; DCT_BLOCK_SIZE],
-    config: &TrellisConfig,
-    base_mode: LambdaBaseMode,
-    mult: f32,
-) -> f32 {
-    let mut norm = 0.0f32;
-    for &c in &src[1..] {
-        let cf = c as f32;
-        norm += cf * cf;
+fn raw_i16_to_i32(raw: &[i16; DCT_BLOCK_SIZE]) -> [i32; DCT_BLOCK_SIZE] {
+    let mut src = [0i32; DCT_BLOCK_SIZE];
+    for k in 0..DCT_BLOCK_SIZE {
+        src[k] = raw[k] as i32;
     }
-    norm /= 63.0;
+    src
+}
 
-    let base = match base_mode {
-        LambdaBaseMode::MozjpegNorm => {
-            if config.lambda_log_scale2 > 0.0 {
-                let s1 = 2.0_f32.powf(config.lambda_log_scale1);
-                let s2 = 2.0_f32.powf(config.lambda_log_scale2);
-                s1 / (s2 + norm)
-            } else {
-                2.0_f32.powf(config.lambda_log_scale1 - 12.0)
+#[derive(Clone, Copy)]
+struct BlockLambdaParams {
+    s1: f32,
+    s2: f32,
+    norm_scale: f32,
+    use_norm: bool,
+}
+
+impl BlockLambdaParams {
+    #[inline]
+    fn new(config: &TrellisConfig, base_mode: LambdaBaseMode) -> Self {
+        match base_mode {
+            LambdaBaseMode::MozjpegNorm => {
+                if config.lambda_log_scale2 > 0.0 {
+                    Self {
+                        s1: 2.0_f32.powf(config.lambda_log_scale1),
+                        s2: 2.0_f32.powf(config.lambda_log_scale2),
+                        norm_scale: 1.0,
+                        use_norm: true,
+                    }
+                } else {
+                    Self {
+                        s1: 2.0_f32.powf(config.lambda_log_scale1 - 12.0),
+                        s2: 0.0,
+                        norm_scale: 0.0,
+                        use_norm: false,
+                    }
+                }
             }
+            LambdaBaseMode::DampedNorm {
+                norm_scale,
+                shift_s1,
+            } => Self {
+                s1: 2.0_f32.powf(config.lambda_log_scale1 + shift_s1),
+                s2: 2.0_f32.powf(config.lambda_log_scale2),
+                norm_scale,
+                use_norm: true,
+            },
         }
-        LambdaBaseMode::DampedNorm {
-            norm_scale,
-            shift_s1,
-        } => {
-            let s1 = 2.0_f32.powf(config.lambda_log_scale1 + shift_s1);
-            let s2 = 2.0_f32.powf(config.lambda_log_scale2);
-            s1 / (s2 + norm_scale * norm)
+    }
+
+    #[inline]
+    fn compute(&self, src: &[i32; DCT_BLOCK_SIZE], mult: f32) -> f32 {
+        if !self.use_norm {
+            return self.s1 * mult;
         }
-    };
-    base * mult
+        let mut norm = 0.0f32;
+        for &c in &src[1..] {
+            let cf = c as f32;
+            norm += cf * cf;
+        }
+        norm *= 1.0 / 63.0;
+        (self.s1 / (self.s2 + self.norm_scale * norm)) * mult
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn quantize_plane_sequential_trellis(
-    raw_dct: &[Block8x8f],
+    raw_dct: &[[i16; DCT_BLOCK_SIZE]],
     out_zigzag: &mut [[i16; DCT_BLOCK_SIZE]],
     qvals_natural: &[u16; DCT_BLOCK_SIZE],
     lambda_tbl: &[f32; DCT_BLOCK_SIZE],
@@ -1999,36 +2005,38 @@ fn quantize_plane_sequential_trellis(
     use_parallel: bool,
 ) {
     let eob_len = ac_table.get_code_length(0x00).max(1) as f32;
+    let lambda_params = BlockLambdaParams::new(config, base_mode);
 
-    let quant_one = |(idx, (raw, dst)): (usize, (&Block8x8f, &mut [i16; DCT_BLOCK_SIZE]))| {
-        let mult = lambda_map.and_then(|m| m.get(idx).copied()).unwrap_or(1.0);
-        let src = dct_f32_to_i32(&raw.to_array());
-        let lambda = compute_block_lambda(&src, config, base_mode, mult);
-        let mut natural = [0i16; DCT_BLOCK_SIZE];
-        {
-            let x = src[0].abs();
-            let sign = if src[0] < 0 { -1i16 } else { 1i16 };
-            let q = 8 * qvals_natural[0] as i32;
-            let qval = ((x + q / 2) / q).min(max_dc_val);
-            natural[0] = (qval as i16) * sign;
-        }
-        trellis_band_al0(
-            &src,
-            &mut natural,
-            qvals_natural,
-            lambda_tbl,
-            lambda,
-            ac_table,
-            config.speed_mode,
-            1,
-            63,
-            eob_len,
-            eob_len,
-        );
-        for j in 0..DCT_BLOCK_SIZE {
-            dst[JPEG_ZIGZAG_ORDER[j] as usize] = natural[j];
-        }
-    };
+    let quant_one =
+        |(idx, (raw, dst)): (usize, (&[i16; DCT_BLOCK_SIZE], &mut [i16; DCT_BLOCK_SIZE]))| {
+            let mult = lambda_map.and_then(|m| m.get(idx).copied()).unwrap_or(1.0);
+            let src = raw_i16_to_i32(raw);
+            let lambda = lambda_params.compute(&src, mult);
+            let mut natural = [0i16; DCT_BLOCK_SIZE];
+            {
+                let x = src[0].abs();
+                let sign = if src[0] < 0 { -1i16 } else { 1i16 };
+                let q = 8 * qvals_natural[0] as i32;
+                let qval = ((x + q / 2) / q).min(max_dc_val);
+                natural[0] = (qval as i16) * sign;
+            }
+            trellis_band_al0(
+                &src,
+                &mut natural,
+                qvals_natural,
+                lambda_tbl,
+                lambda,
+                ac_table,
+                config.speed_mode,
+                1,
+                63,
+                eob_len,
+                eob_len,
+            );
+            for j in 0..DCT_BLOCK_SIZE {
+                dst[JPEG_ZIGZAG_ORDER[j] as usize] = natural[j];
+            }
+        };
 
     #[cfg(feature = "parallel")]
     if use_parallel && raw_dct.len() >= 64 {
@@ -2063,32 +2071,47 @@ fn trellis_band_al0(
 ) {
     let mut accumulated_zero_dist = [0.0f32; DCT_BLOCK_SIZE];
     let mut accumulated_cost = [f32::MAX; DCT_BLOCK_SIZE];
+    let mut eff_prev = [0.0f32; DCT_BLOCK_SIZE];
     let mut run_start = [0usize; DCT_BLOCK_SIZE];
+    let mut active_prev = [0usize; DCT_BLOCK_SIZE];
 
     let mut nonzero_count = 0i32;
+    let mut last_nz = 0usize;
     for i in ss..=se {
         let z = JPEG_NATURAL_ORDER[i] as usize;
         let x = src[z].abs();
         let q = 8 * qtable[z] as i32;
         if (x + q / 2) / q > 0 {
             nonzero_count += 1;
+            last_nz = i;
         }
+    }
+    if nonzero_count == 0 {
+        for i in ss..=se {
+            quantized[JPEG_NATURAL_ORDER[i] as usize] = 0;
+        }
+        return;
     }
     let (max_lookback, max_candidates) = speed_mode.get_limits(nonzero_count);
     let anchor = ss - 1;
     accumulated_zero_dist[anchor] = 0.0;
     accumulated_cost[anchor] = 0.0;
+    eff_prev[anchor] = 0.0;
+    active_prev[0] = anchor;
+    let mut n_active = 1usize;
 
     let zrl_size = ac_table.get_code_length(0xF0);
 
-    for i in ss..=se {
+    for i in ss..=last_nz {
         let z = JPEG_NATURAL_ORDER[i] as usize;
         let x = src[z].abs();
         let sign = if src[z] < 0 { -1i16 } else { 1i16 };
         let q = 8 * qtable[z] as i32;
+        let w = lambda * lambda_tbl[z];
 
-        let zero_dist = (x as f32).powi(2) * lambda * lambda_tbl[z];
-        accumulated_zero_dist[i] = zero_dist + accumulated_zero_dist[i - 1];
+        let zero_dist = (x as f32).powi(2) * w;
+        let prev_zero_dist = accumulated_zero_dist[i - 1];
+        accumulated_zero_dist[i] = zero_dist + prev_zero_dist;
 
         let qval = ((x + q / 2) / q).min(1023);
         if qval == 0 {
@@ -2107,18 +2130,17 @@ fn trellis_band_al0(
                 qval
             };
             let delta = candidate_val * q - x;
-            let dist = (delta as f32).powi(2) * lambda * lambda_tbl[z];
+            let dist = (delta as f32).powi(2) * w;
             candidates[k] = (candidate_val, (k + 1) as u8, dist);
         }
 
-        accumulated_cost[i] = f32::MAX;
+        let mut best_cost = f32::MAX;
+        let mut best_q = 0i16;
+        let mut best_j = anchor;
         let j_start = i.saturating_sub(max_lookback).max(anchor);
-        for j in j_start..i {
-            if j != anchor {
-                let zz = JPEG_NATURAL_ORDER[j] as usize;
-                if quantized[zz] == 0 {
-                    continue;
-                }
+        for &j in active_prev[..n_active].iter().rev() {
+            if j < j_start {
+                break;
             }
             let zero_run = i - 1 - j;
             let zrl_cost = if zero_run >= 16 {
@@ -2130,12 +2152,7 @@ fn trellis_band_al0(
                 0
             };
             let run_mod_16 = zero_run & 15;
-            let zero_run_dist = accumulated_zero_dist[i - 1] - accumulated_zero_dist[j];
-            let prev_cost = if j == anchor {
-                0.0
-            } else {
-                accumulated_cost[j]
-            };
+            let base_j = prev_zero_dist + eff_prev[j];
 
             for k in 0..num_candidates {
                 let (candidate_val, candidate_bits, candidate_dist) = candidates[k];
@@ -2145,34 +2162,42 @@ fn trellis_band_al0(
                     continue;
                 }
                 let rate = code_size as usize + candidate_bits as usize + zrl_cost;
-                let cost = rate as f32 + candidate_dist + zero_run_dist + prev_cost;
-                if cost < accumulated_cost[i] {
-                    quantized[z] = (candidate_val as i16) * sign;
-                    accumulated_cost[i] = cost;
-                    run_start[i] = j;
+                let cost = rate as f32 + candidate_dist + base_j;
+                if cost < best_cost {
+                    best_cost = cost;
+                    best_q = (candidate_val as i16) * sign;
+                    best_j = j;
                 }
             }
         }
-    }
-
-    let mut best_cost = accumulated_zero_dist[se] + eob_allzero;
-    let mut last_idx = anchor;
-    for i in ss..=se {
-        let z = JPEG_NATURAL_ORDER[i] as usize;
-        if quantized[z] != 0 {
-            let tail_zero_dist = accumulated_zero_dist[se] - accumulated_zero_dist[i];
-            let mut cost = accumulated_cost[i] + tail_zero_dist;
-            if i < se {
-                cost += eob_trailing;
-            }
-            if cost < best_cost {
-                best_cost = cost;
-                last_idx = i;
-            }
+        quantized[z] = best_q;
+        accumulated_cost[i] = best_cost;
+        run_start[i] = best_j;
+        if best_q != 0 {
+            eff_prev[i] = best_cost - accumulated_zero_dist[i];
+            active_prev[n_active] = i;
+            n_active += 1;
         }
     }
 
-    let mut i = se;
+    let mut best_cost = accumulated_zero_dist[last_nz] + eob_allzero;
+    let mut last_idx = anchor;
+    for &i in &active_prev[1..n_active] {
+        let tail_zero_dist = accumulated_zero_dist[last_nz] - accumulated_zero_dist[i];
+        let mut cost = accumulated_cost[i] + tail_zero_dist;
+        if i < se {
+            cost += eob_trailing;
+        }
+        if cost < best_cost {
+            best_cost = cost;
+            last_idx = i;
+        }
+    }
+
+    for i in (last_nz + 1)..=se {
+        quantized[JPEG_NATURAL_ORDER[i] as usize] = 0;
+    }
+    let mut i = last_nz;
     while i >= ss {
         while i > last_idx {
             let z = JPEG_NATURAL_ORDER[i] as usize;
@@ -2200,12 +2225,36 @@ struct SaBlockPrep {
 impl SaBlockPrep {
     #[inline]
     fn best_below(&self, i: usize, al_bound: u8) -> f32 {
-        let mut best = self.d0[i];
-        for a in 0..al_bound {
+        let d0 = self.d0[i];
+        let qv = self.qvals[i];
+        // Algebraically: when qvals[i] == 0, x_abs < qs/2 so (cand*qs - x_abs)^2 > x_abs^2
+        // for every cand >= 1, and ref_est >= 0 => est > d0 strictly.
+        if al_bound == 0 || qv == 0 {
+            return d0;
+        }
+        let x = self.x_abs[i];
+        let q = self.qs[i];
+        let w = self.ws[i];
+        // a = 0: lo = 1, hi = 1 => cand = 1
+        let d_a0 = ((q - x) as f32).powi(2) * w + self.ref_est[0];
+        let mut best = if d_a0 < d0 { d_a0 } else { d0 };
+        if al_bound == 1 {
+            return best;
+        }
+        // a = 1: lo = 2, hi = 3
+        let cand1 = qv.clamp(2, 3);
+        let d_a1 = ((cand1 * q - x) as f32).powi(2) * w + self.ref_est[1];
+        if d_a1 < best {
+            best = d_a1;
+        }
+        if al_bound == 2 {
+            return best;
+        }
+        for a in 2..al_bound {
             let lo = 1i32 << a;
             let hi = (2i32 << a) - 1;
-            let cand = self.qvals[i].clamp(lo, hi);
-            let dist = ((cand * self.qs[i] - self.x_abs[i]) as f32).powi(2) * self.ws[i];
+            let cand = qv.clamp(lo, hi);
+            let dist = ((cand * q - x) as f32).powi(2) * w;
             let est = dist + self.ref_est[a as usize];
             if est < best {
                 best = est;
@@ -2218,7 +2267,7 @@ impl SaBlockPrep {
 /// Exact progressive first-pass + refinement Viterbi DP across a full plane.
 #[allow(clippy::too_many_arguments)]
 fn quantize_plane_progressive_trellis(
-    raw_dct: &[Block8x8f],
+    raw_dct: &[[i16; DCT_BLOCK_SIZE]],
     out_zigzag: &mut [[i16; DCT_BLOCK_SIZE]],
     qvals_natural: &[u16; DCT_BLOCK_SIZE],
     lambda_tbl: &[f32; DCT_BLOCK_SIZE],
@@ -2237,84 +2286,93 @@ fn quantize_plane_progressive_trellis(
         }
     }
     let has_sa = model.first_scans.iter().any(|s| s.al > 0) || !model.refine_scans.is_empty();
+    let lambda_params = BlockLambdaParams::new(config, base_mode);
 
-    let quant_one = |(idx, (raw, dst)): (usize, (&Block8x8f, &mut [i16; DCT_BLOCK_SIZE]))| {
-        let mult = lambda_map.and_then(|m| m.get(idx).copied()).unwrap_or(1.0);
-        let src = dct_f32_to_i32(&raw.to_array());
-        let lambda = compute_block_lambda(&src, config, base_mode, mult);
-        let mut natural = [0i16; DCT_BLOCK_SIZE];
+    let quant_one =
+        |(idx, (raw, dst)): (usize, (&[i16; DCT_BLOCK_SIZE], &mut [i16; DCT_BLOCK_SIZE]))| {
+            let mult = lambda_map.and_then(|m| m.get(idx).copied()).unwrap_or(1.0);
+            let src = raw_i16_to_i32(raw);
+            let lambda = lambda_params.compute(&src, mult);
+            let mut natural = [0i16; DCT_BLOCK_SIZE];
 
-        // DC rounding
-        {
-            let x = src[0].abs();
-            let sign = if src[0] < 0 { -1i16 } else { 1i16 };
-            let q = 8 * qvals_natural[0] as i32;
-            let qval = ((x + q / 2) / q).min(max_dc_val);
-            natural[0] = (qval as i16) * sign;
-        }
+            // DC rounding
+            {
+                let x = src[0].abs();
+                let sign = if src[0] < 0 { -1i16 } else { 1i16 };
+                let q = 8 * qvals_natural[0] as i32;
+                let qval = ((x + q / 2) / q).min(max_dc_val);
+                natural[0] = (qval as i16) * sign;
+            }
 
-        // Precompute per-position arrays once when any SA scan is present
-        let prep = if has_sa {
-            let mut p = SaBlockPrep {
-                x_abs: [0; DCT_BLOCK_SIZE],
-                signs: [1; DCT_BLOCK_SIZE],
-                qs: [1; DCT_BLOCK_SIZE],
-                qvals: [0; DCT_BLOCK_SIZE],
-                ws: [0.0; DCT_BLOCK_SIZE],
-                d0: [0.0; DCT_BLOCK_SIZE],
-                ref_est,
+            // Precompute per-position arrays once when any SA scan is present.
+            // Positions with qv == 0 never query qs/ws/x_abs/signs in best_below or SA DP.
+            let prep = if has_sa {
+                let mut p = SaBlockPrep {
+                    x_abs: [0; DCT_BLOCK_SIZE],
+                    signs: [1; DCT_BLOCK_SIZE],
+                    qs: [1; DCT_BLOCK_SIZE],
+                    qvals: [0; DCT_BLOCK_SIZE],
+                    ws: [0.0; DCT_BLOCK_SIZE],
+                    d0: [0.0; DCT_BLOCK_SIZE],
+                    ref_est,
+                };
+                for i in 1..DCT_BLOCK_SIZE {
+                    let z = JPEG_NATURAL_ORDER[i] as usize;
+                    let s = src[z];
+                    if s == 0 {
+                        continue;
+                    }
+                    let x = s.abs();
+                    let w = lambda * lambda_tbl[z];
+                    p.d0[i] = (x as f32).powi(2) * w;
+                    let q = 8 * qvals_natural[z] as i32;
+                    let qv = ((x + q / 2) / q).min(1023);
+                    if qv > 0 {
+                        p.x_abs[i] = x;
+                        p.signs[i] = if s < 0 { -1 } else { 1 };
+                        p.qs[i] = q;
+                        p.qvals[i] = qv;
+                        p.ws[i] = w;
+                    }
+                }
+                Some(p)
+            } else {
+                None
             };
-            for i in 1..DCT_BLOCK_SIZE {
-                let z = JPEG_NATURAL_ORDER[i] as usize;
-                let x = src[z].abs();
-                let q = 8 * qvals_natural[z] as i32;
-                let w = lambda * lambda_tbl[z];
-                let qv = ((x + q / 2) / q).min(1023);
-                p.x_abs[i] = x;
-                p.signs[i] = if src[z] < 0 { -1 } else { 1 };
-                p.qs[i] = q;
-                p.qvals[i] = qv;
-                p.ws[i] = w;
-                p.d0[i] = (x as f32).powi(2) * w;
+
+            // Stage 1: All first-pass scans (disjoint bands covering 1..=63)
+            for first in &model.first_scans {
+                if first.al == 0 {
+                    trellis_band_al0(
+                        &src,
+                        &mut natural,
+                        qvals_natural,
+                        lambda_tbl,
+                        lambda,
+                        &first.table,
+                        config.speed_mode,
+                        first.ss as usize,
+                        first.se as usize,
+                        first.eob_allzero,
+                        first.eob_trailing,
+                    );
+                } else if let Some(ref p) = prep {
+                    trellis_band_sa_first(p, &mut natural, first, config.speed_mode);
+                }
             }
-            Some(p)
-        } else {
-            None
+
+            // Stage 2: All refinement scans (descending al, operating directly on each
+            // refinement scan's exact [ss..=se] range)
+            if let Some(ref p) = prep {
+                for ref_scan in &model.refine_scans {
+                    trellis_band_sa_refine(p, &mut natural, ref_scan);
+                }
+            }
+
+            for j in 0..DCT_BLOCK_SIZE {
+                dst[JPEG_ZIGZAG_ORDER[j] as usize] = natural[j];
+            }
         };
-
-        // Stage 1: All first-pass scans (disjoint bands covering 1..=63)
-        for first in &model.first_scans {
-            if first.al == 0 {
-                trellis_band_al0(
-                    &src,
-                    &mut natural,
-                    qvals_natural,
-                    lambda_tbl,
-                    lambda,
-                    &first.table,
-                    config.speed_mode,
-                    first.ss as usize,
-                    first.se as usize,
-                    first.eob_allzero,
-                    first.eob_trailing,
-                );
-            } else if let Some(ref p) = prep {
-                trellis_band_sa_first(p, &mut natural, first, config.speed_mode);
-            }
-        }
-
-        // Stage 2: All refinement scans (descending al, operating directly on each
-        // refinement scan's exact [ss..=se] range)
-        if let Some(ref p) = prep {
-            for ref_scan in &model.refine_scans {
-                trellis_band_sa_refine(p, &mut natural, ref_scan);
-            }
-        }
-
-        for j in 0..DCT_BLOCK_SIZE {
-            dst[JPEG_ZIGZAG_ORDER[j] as usize] = natural[j];
-        }
-    };
 
     #[cfg(feature = "parallel")]
     if use_parallel && raw_dct.len() >= 64 {
@@ -2347,24 +2405,38 @@ fn trellis_band_sa_first(
     let refbits_init = al_init as f32;
 
     let mut nz_init = 0i32;
+    let mut last_nz = 0usize;
     for i in ss..=se {
         if (p.qvals[i] >> shift_init) > 0 {
             nz_init += 1;
+            last_nz = i;
         }
+    }
+    if nz_init == 0 {
+        for i in ss..=se {
+            quantized[JPEG_NATURAL_ORDER[i] as usize] = 0;
+        }
+        return;
     }
 
     let (max_lookback, max_candidates) = speed_mode.get_limits(nz_init);
     let anchor = ss - 1;
     let mut acc_skip = [0.0f32; DCT_BLOCK_SIZE];
     let mut acc_cost = [f32::MAX; DCT_BLOCK_SIZE];
+    let mut eff_prev = [0.0f32; DCT_BLOCK_SIZE];
     let mut run_start = [anchor; DCT_BLOCK_SIZE];
     let mut chosen_full = [0i16; DCT_BLOCK_SIZE];
+    let mut active_prev = [0usize; DCT_BLOCK_SIZE];
     acc_skip[anchor] = 0.0;
     acc_cost[anchor] = 0.0;
+    eff_prev[anchor] = 0.0;
+    active_prev[0] = anchor;
+    let mut n_active = 1usize;
     let zrl_len = hi_first.table.get_code_length(0xF0);
 
-    for i in ss..=se {
-        acc_skip[i] = acc_skip[i - 1] + p.best_below(i, al_init);
+    for i in ss..=last_nz {
+        let prev_skip = acc_skip[i - 1];
+        acc_skip[i] = prev_skip + p.best_below(i, al_init);
 
         let q_hi_max = p.qvals[i] >> shift_init;
         if q_hi_max == 0 {
@@ -2390,11 +2462,13 @@ fn trellis_band_sa_first(
             cands[k] = (full_val, (k + 1) as u8, dist);
         }
 
-        acc_cost[i] = f32::MAX;
+        let mut best_cost = f32::MAX;
+        let mut best_q = 0i16;
+        let mut best_j = anchor;
         let j_start = i.saturating_sub(max_lookback).max(anchor);
-        for j in j_start..i {
-            if j != anchor && chosen_full[j] == 0 {
-                continue;
+        for &j in active_prev[..n_active].iter().rev() {
+            if j < j_start {
+                break;
             }
             let zero_run = i - 1 - j;
             let zrl_cost = if zero_run >= 16 {
@@ -2406,8 +2480,7 @@ fn trellis_band_sa_first(
                 0
             };
             let run_mod_16 = zero_run & 15;
-            let skip_run_cost = acc_skip[i - 1] - acc_skip[j];
-            let prev_cost = if j == anchor { 0.0 } else { acc_cost[j] };
+            let base_j = prev_skip + eff_prev[j];
 
             for k in 0..num_c {
                 let (full_val, cbits, cdist) = cands[k];
@@ -2417,33 +2490,42 @@ fn trellis_band_sa_first(
                     continue;
                 }
                 let rate = (clen as usize + cbits as usize + zrl_cost) as f32 + refbits_init;
-                let cost = rate + cdist + skip_run_cost + prev_cost;
-                if cost < acc_cost[i] {
-                    chosen_full[i] = (full_val as i16) * p.signs[i];
-                    acc_cost[i] = cost;
-                    run_start[i] = j;
+                let cost = rate + cdist + base_j;
+                if cost < best_cost {
+                    best_cost = cost;
+                    best_q = (full_val as i16) * p.signs[i];
+                    best_j = j;
                 }
             }
         }
-    }
-
-    let mut best_cost = acc_skip[se] + hi_first.eob_allzero;
-    let mut last_idx = anchor;
-    for i in ss..=se {
-        if chosen_full[i] != 0 {
-            let tail_skip = acc_skip[se] - acc_skip[i];
-            let mut cost = acc_cost[i] + tail_skip;
-            if i < se {
-                cost += hi_first.eob_trailing;
-            }
-            if cost < best_cost {
-                best_cost = cost;
-                last_idx = i;
-            }
+        chosen_full[i] = best_q;
+        acc_cost[i] = best_cost;
+        run_start[i] = best_j;
+        if best_q != 0 {
+            eff_prev[i] = best_cost - acc_skip[i];
+            active_prev[n_active] = i;
+            n_active += 1;
         }
     }
 
-    let mut i = se;
+    let mut best_cost = acc_skip[last_nz] + hi_first.eob_allzero;
+    let mut last_idx = anchor;
+    for &i in &active_prev[1..n_active] {
+        let tail_skip = acc_skip[last_nz] - acc_skip[i];
+        let mut cost = acc_cost[i] + tail_skip;
+        if i < se {
+            cost += hi_first.eob_trailing;
+        }
+        if cost < best_cost {
+            best_cost = cost;
+            last_idx = i;
+        }
+    }
+
+    for i in (last_nz + 1)..=se {
+        quantized[JPEG_NATURAL_ORDER[i] as usize] = 0;
+    }
+    let mut i = last_nz;
     while i >= ss {
         while i > last_idx {
             let z = JPEG_NATURAL_ORDER[i] as usize;
@@ -2475,77 +2557,113 @@ fn trellis_band_sa_refine(
 
     let mut rem = [0usize; DCT_BLOCK_SIZE];
     let mut n_rem = 0usize;
+    let mut last_nz_idx = 0usize;
     for i in ss..=se {
         let z = JPEG_NATURAL_ORDER[i] as usize;
         if quantized[z] == 0 {
             rem[n_rem] = i;
             n_rem += 1;
+            if p.qvals[i] >= lo_val {
+                last_nz_idx = n_rem;
+            }
         }
     }
-    if n_rem == 0 {
+    if last_nz_idx == 0 {
         return;
     }
 
     let mut acc_skip = [0.0f32; DCT_BLOCK_SIZE + 1];
     let mut acc_cost = [f32::MAX; DCT_BLOCK_SIZE + 1];
+    let mut eff_prev = [0.0f32; DCT_BLOCK_SIZE + 1];
     let mut prev_p = [0usize; DCT_BLOCK_SIZE + 1];
     let mut chosen = [0i16; DCT_BLOCK_SIZE + 1];
+    let mut active_prev = [0usize; DCT_BLOCK_SIZE + 1];
     acc_skip[0] = 0.0;
     acc_cost[0] = 0.0;
-    let zrl_len = ref_scan.table.get_code_length(0xF0);
+    eff_prev[0] = 0.0;
+    active_prev[0] = 0;
+    let mut n_active = 1usize;
 
-    for idx in 1..=n_rem {
+    let zrl_len = ref_scan.table.get_code_length(0xF0);
+    let zrl_f = zrl_len as f32;
+    let mut sym_rate = [f32::INFINITY; 16];
+    for r in 0..16u8 {
+        let clen = ref_scan.table.get_code_length((r << 4) | 1);
+        if clen > 0 {
+            sym_rate[r as usize] = (clen as usize + extra_bits) as f32;
+        }
+    }
+
+    for idx in 1..=last_nz_idx {
         let i = rem[idx - 1];
-        acc_skip[idx] = acc_skip[idx - 1] + p.best_below(i, al);
+        let prev_skip = acc_skip[idx - 1];
+        let skip_i = if al == 0 {
+            p.d0[i]
+        } else {
+            p.best_below(i, al)
+        };
+        acc_skip[idx] = prev_skip + skip_i;
         if p.qvals[i] < lo_val {
             chosen[idx] = 0;
             continue;
         }
-        let cand_abs = p.qvals[i].clamp(lo_val, hi_val);
+        let cand_abs = if al == 0 {
+            1
+        } else {
+            p.qvals[i].clamp(lo_val, hi_val)
+        };
         let cdist = ((cand_abs * p.qs[i] - p.x_abs[i]) as f32).powi(2) * p.ws[i];
         let val = (cand_abs as i16) * p.signs[i];
+        let base_idx = cdist + prev_skip;
 
-        for q_prev in 0..idx {
-            if q_prev != 0 && chosen[q_prev] == 0 {
-                continue;
-            }
+        let mut best_cost = f32::MAX;
+        let mut best_prev = 0usize;
+        for &q_prev in &active_prev[..n_active] {
             let zero_run = idx - 1 - q_prev;
-            let zrl_cost = if zero_run >= 16 {
+            let rate = if zero_run < 16 {
+                let sr = sym_rate[zero_run];
+                if sr == f32::INFINITY {
+                    continue;
+                }
+                sr
+            } else {
                 if zrl_len == 0 {
                     continue;
                 }
-                (zero_run / 16) * zrl_len as usize
-            } else {
-                0
+                let sr = sym_rate[zero_run & 15];
+                if sr == f32::INFINITY {
+                    continue;
+                }
+                sr + ((zero_run / 16) as f32) * zrl_f
             };
-            let sym = (((zero_run & 15) as u8) << 4) | 1;
-            let clen = ref_scan.table.get_code_length(sym);
-            if clen == 0 {
-                continue;
+            let cost = rate + eff_prev[q_prev];
+            if cost < best_cost {
+                best_cost = cost;
+                best_prev = q_prev;
             }
-            let rate = (clen as usize + extra_bits + zrl_cost) as f32;
-            let cost = rate + cdist + (acc_skip[idx - 1] - acc_skip[q_prev]) + acc_cost[q_prev];
-            if cost < acc_cost[idx] {
-                acc_cost[idx] = cost;
-                prev_p[idx] = q_prev;
-                chosen[idx] = val;
-            }
+        }
+        if best_cost < f32::MAX {
+            let total = best_cost + base_idx;
+            acc_cost[idx] = total;
+            prev_p[idx] = best_prev;
+            chosen[idx] = val;
+            eff_prev[idx] = total - acc_skip[idx];
+            active_prev[n_active] = idx;
+            n_active += 1;
         }
     }
 
-    let mut best_cost = acc_skip[n_rem] + ref_scan.eob_allzero;
+    let mut best_cost = acc_skip[last_nz_idx] + ref_scan.eob_allzero;
     let mut last_p = 0usize;
-    for idx in 1..=n_rem {
-        if chosen[idx] != 0 {
-            let tail_skip = acc_skip[n_rem] - acc_skip[idx];
-            let mut cost = acc_cost[idx] + tail_skip;
-            if idx < n_rem {
-                cost += ref_scan.eob_trailing;
-            }
-            if cost < best_cost {
-                best_cost = cost;
-                last_p = idx;
-            }
+    for &idx in &active_prev[1..n_active] {
+        let tail_skip = acc_skip[last_nz_idx] - acc_skip[idx];
+        let mut cost = acc_cost[idx] + tail_skip;
+        if idx < n_rem {
+            cost += ref_scan.eob_trailing;
+        }
+        if cost < best_cost {
+            best_cost = cost;
+            last_p = idx;
         }
     }
 
@@ -2564,7 +2682,7 @@ fn trellis_band_sa_refine(
 
 #[allow(clippy::too_many_arguments)]
 fn run_dc_trellis_plane(
-    raw_dct: &[Block8x8f],
+    raw_dct: &[[i16; DCT_BLOCK_SIZE]],
     blocks_zigzag: &mut [[i16; DCT_BLOCK_SIZE]],
     blocks_w: usize,
     dc_quantval: u16,
@@ -2599,7 +2717,7 @@ fn run_dc_trellis_plane(
         let row_len = row_end - row_start;
 
         for bi in 0..row_len {
-            cur_raw[bi] = (raw_dct[row_start + bi].rows[0][0] * 64.0).round() as i32;
+            cur_raw[bi] = raw_dct[row_start + bi][0] as i32;
         }
 
         let above_data = if delta_dc_weight > 0.0 && row > 0 {
@@ -2810,24 +2928,19 @@ mod tests {
     fn three_band_sa_refinement_prices_full_1_to_63_range() {
         // Verify that a 3-band R8 script ({1,2},{3,9},{10,63} at al=2 + 1..63 refines)
         // produces nonzero low-magnitude coefficients in all 3 bands during refinement.
-        let mut raw = [0.0f32; DCT_BLOCK_SIZE];
-        raw[0] = 50.0;
+        let mut raw = [0i16; DCT_BLOCK_SIZE];
+        raw[0] = 3200;
         // Put coefficients whose rounded quantized magnitude is 1 (survives only al=0 refine)
         // across all three bands: zz=2 (band 1), zz=5 (band 2), zz=15 (band 3).
         let qvals = [8u16; DCT_BLOCK_SIZE];
         for zz in [2usize, 5, 15] {
             let nat = JPEG_NATURAL_ORDER[zz] as usize;
-            // dct_f32_to_i32 multiplies by 64, and q = 8*8 = 64 -> raw=1.0 -> qval=1
-            raw[nat] = 1.0;
+            // raw_dct stores 64 * raw -> q = 8*8 = 64 -> raw=64 -> qval=1
+            raw[nat] = 64;
         }
         // Plus one large coeff in band 2 (zz=4 -> qval=6, survives al=2 first pass)
-        raw[JPEG_NATURAL_ORDER[4] as usize] = 6.0;
-
-        let mut rows = [[0.0f32; 8]; 8];
-        for r in 0..8 {
-            rows[r].copy_from_slice(&raw[r * 8..(r + 1) * 8]);
-        }
-        let block = Block8x8f { rows };
+        raw[JPEG_NATURAL_ORDER[4] as usize] = 384;
+        let block = raw;
 
         let ac_tbl = RateTable::standard_luma_ac();
         let model = ComponentProgModel {
@@ -2910,9 +3023,9 @@ mod tests {
         cb_bh: usize,
         cr_bw: usize,
         cr_bh: usize,
-        y_raw: &[Block8x8f],
-        cb_raw: &[Block8x8f],
-        cr_raw: &[Block8x8f],
+        y_raw: &[[i16; DCT_BLOCK_SIZE]],
+        cb_raw: &[[i16; DCT_BLOCK_SIZE]],
+        cr_raw: &[[i16; DCT_BLOCK_SIZE]],
         y_quant: &QuantTable,
         cb_quant: &QuantTable,
         cr_quant: &QuantTable,
@@ -3073,10 +3186,10 @@ mod tests {
 
     /// Reference full-plane T1 seam+interior error map for bit-exact equivalence verification.
     fn reference_full_plane_t1_errors(
-        raw_dct: &[Block8x8f],
+        raw_dct: &[[i16; DCT_BLOCK_SIZE]],
         quant_blocks: &[[i16; DCT_BLOCK_SIZE]],
         qvals: &[u16; DCT_BLOCK_SIZE],
-        vis_luma: Option<(&[Block8x8f], f32)>,
+        vis_luma: Option<(&[[i16; DCT_BLOCK_SIZE]], f32)>,
         bw: usize,
         bh: usize,
         s1: f32,
@@ -3159,11 +3272,11 @@ mod tests {
     fn streaming_t1_and_t2_match_full_plane_bit_exact() {
         // Cross multiple T1_STRIPE_ROWS (16) boundaries with odd width/height
         // across 4:2:0, 4:4:4, 4:2:2, and XYB BQuarter geometries!
-        let make_blocks = |n: usize, seed: u32| -> (Vec<Block8x8f>, Vec<[i16; 64]>) {
+        let make_blocks = |n: usize, seed: u32| -> (Vec<[i16; 64]>, Vec<[i16; 64]>) {
             let mut raw = Vec::with_capacity(n);
             let mut quant = Vec::with_capacity(n);
             for i in 0..n {
-                let mut rows = [[0.0f32; 8]; 8];
+                let mut rblock = [0i16; 64];
                 let mut q = [0i16; 64];
                 for r in 0..8 {
                     for c in 0..8 {
@@ -3172,12 +3285,12 @@ mod tests {
                             ^ seed)
                             >> 20;
                         let val = ((h as i32) - 2048) as f32 / (12.0 + (r + c) as f32 * 8.0);
-                        rows[r][c] = val;
+                        rblock[r * 8 + c] = (val * 64.0).round() as i16;
                         let zz = JPEG_ZIGZAG_ORDER[r * 8 + c] as usize;
                         q[zz] = (val * 8.0 / 14.0).round() as i16;
                     }
                 }
-                raw.push(Block8x8f { rows });
+                raw.push(rblock);
                 quant.push(q);
             }
             (raw, quant)

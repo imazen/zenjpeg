@@ -45,13 +45,14 @@ use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout};
 // SEQUENTIAL (BASELINE) MODE
 // =============================================================================
 
+/// Updated 2026-11-28: Re-locked for compact [i16; 64] raw_dct + trellis DP/DC
 #[cfg(target_arch = "x86_64")]
 const FRYMIRE_S444_SEQ: &[(u8, usize)] = &[
-    (50, 323680),
-    (70, 436554),
-    (85, 612932),
-    (90, 735484),
-    (95, 959835),
+    (50, 323609),
+    (70, 436608),
+    (85, 612866),
+    (90, 735467),
+    (95, 959830),
 ];
 
 #[cfg(not(target_arch = "x86_64"))]
@@ -65,11 +66,11 @@ const FRYMIRE_S444_SEQ: &[(u8, usize)] = &[
 
 #[cfg(target_arch = "x86_64")]
 const FRYMIRE_S422_SEQ: &[(u8, usize)] = &[
-    (50, 287872),
-    (70, 385546),
-    (85, 529451),
-    (90, 622205),
-    (95, 797570),
+    (50, 287826),
+    (70, 385517),
+    (85, 529453),
+    (90, 622133),
+    (95, 797515),
 ];
 
 #[cfg(not(target_arch = "x86_64"))]
@@ -81,8 +82,17 @@ const FRYMIRE_S422_SEQ: &[(u8, usize)] = &[
     (95, 782224),
 ];
 
-/// S420: identical between SIMD and non-SIMD
-/// Updated 2026-11-26: Re-locked for optimal Zen defaults
+/// Updated 2026-11-28: Re-locked for compact [i16; 64] raw_dct + trellis DP/DC
+#[cfg(target_arch = "x86_64")]
+const FRYMIRE_S420_SEQ: &[(u8, usize)] = &[
+    (50, 261209),
+    (70, 359517),
+    (85, 501362),
+    (90, 593640),
+    (95, 753126),
+];
+
+#[cfg(not(target_arch = "x86_64"))]
 const FRYMIRE_S420_SEQ: &[(u8, usize)] = &[
     (50, 261106),
     (70, 359579),
@@ -93,11 +103,11 @@ const FRYMIRE_S420_SEQ: &[(u8, usize)] = &[
 
 #[cfg(target_arch = "x86_64")]
 const FRYMIRE_S440_SEQ: &[(u8, usize)] = &[
-    (50, 287827),
-    (70, 385635),
-    (85, 530538),
-    (90, 622081),
-    (95, 796917),
+    (50, 287867),
+    (70, 385601),
+    (85, 530536),
+    (90, 622093),
+    (95, 796835),
 ];
 
 #[cfg(not(target_arch = "x86_64"))]
@@ -115,11 +125,11 @@ const FRYMIRE_S440_SEQ: &[(u8, usize)] = &[
 
 #[cfg(target_arch = "x86_64")]
 const FRYMIRE_S444_PROG: &[(u8, usize)] = &[
-    (50, 312183),
-    (70, 420496),
-    (85, 589851),
-    (90, 711753),
-    (95, 926330),
+    (50, 312143),
+    (70, 420513),
+    (85, 589910),
+    (90, 711731),
+    (95, 926432),
 ];
 
 #[cfg(not(target_arch = "x86_64"))]
@@ -133,11 +143,11 @@ const FRYMIRE_S444_PROG: &[(u8, usize)] = &[
 
 #[cfg(target_arch = "x86_64")]
 const FRYMIRE_S422_PROG: &[(u8, usize)] = &[
-    (50, 277265),
-    (70, 370299),
-    (85, 508862),
-    (90, 603211),
-    (95, 770136),
+    (50, 277242),
+    (70, 370319),
+    (85, 508760),
+    (90, 603149),
+    (95, 770076),
 ];
 
 #[cfg(not(target_arch = "x86_64"))]
@@ -149,14 +159,14 @@ const FRYMIRE_S422_PROG: &[(u8, usize)] = &[
     (95, 756381),
 ];
 
-/// Updated 2026-11-26: Re-locked for optimal Zen defaults
+/// Updated 2026-11-28: Re-locked for compact [i16; 64] raw_dct + trellis DP/DC
 #[cfg(target_arch = "x86_64")]
 const FRYMIRE_S420_PROG: &[(u8, usize)] = &[
-    (50, 253010),
-    (70, 344190),
-    (85, 479088),
-    (90, 567997),
-    (95, 721971),
+    (50, 253028),
+    (70, 344150),
+    (85, 479068),
+    (90, 568129),
+    (95, 721935),
 ];
 
 /// Updated 2026-04-14: zenyuv integer math — should now match x86_64
@@ -171,11 +181,11 @@ const FRYMIRE_S420_PROG: &[(u8, usize)] = &[
 
 #[cfg(target_arch = "x86_64")]
 const FRYMIRE_S440_PROG: &[(u8, usize)] = &[
-    (50, 275148),
-    (70, 367852),
-    (85, 506569),
-    (90, 600738),
-    (95, 766927),
+    (50, 275118),
+    (70, 367892),
+    (85, 506476),
+    (90, 600690),
+    (95, 766908),
 ];
 
 #[cfg(not(target_arch = "x86_64"))]
@@ -193,15 +203,15 @@ const FRYMIRE_S440_PROG: &[(u8, usize)] = &[
 
 #[cfg(target_arch = "x86_64")]
 mod hashes {
-    pub const FRYMIRE_S444_SEQ_Q85_HASH: u64 = 0xc522d15f3b126d17;
-    pub const FRYMIRE_S444_PROG_Q85_HASH: u64 = 0xfbfa477e63e898fc;
-    pub const FRYMIRE_S422_SEQ_Q85_HASH: u64 = 0x8d2cd2bb11adef47;
-    pub const FRYMIRE_S422_PROG_Q85_HASH: u64 = 0x16e28f748a110fac;
-    // Updated 2026-11-26: Re-locked for optimal Zen defaults
-    pub const FRYMIRE_S420_SEQ_Q85_HASH: u64 = 0xd850dc46f80524ab;
-    pub const FRYMIRE_S420_PROG_Q85_HASH: u64 = 0x3b326ca9e32a5f52;
-    pub const FRYMIRE_S440_SEQ_Q85_HASH: u64 = 0x4ad946c57eb9c13f;
-    pub const FRYMIRE_S440_PROG_Q85_HASH: u64 = 0xce288a368bd28cf3;
+    pub const FRYMIRE_S444_SEQ_Q85_HASH: u64 = 0x4642f4d203414c3c;
+    pub const FRYMIRE_S444_PROG_Q85_HASH: u64 = 0x491242ae68ca0499;
+    pub const FRYMIRE_S422_SEQ_Q85_HASH: u64 = 0xe73a3358b3a62081;
+    pub const FRYMIRE_S422_PROG_Q85_HASH: u64 = 0xc3141d84ed47e692;
+    // Updated 2026-11-28: Re-locked for compact [i16; 64] raw_dct + trellis DP/DC
+    pub const FRYMIRE_S420_SEQ_Q85_HASH: u64 = 0xe42b518546390f8b;
+    pub const FRYMIRE_S420_PROG_Q85_HASH: u64 = 0xca6d7d1182808e1d;
+    pub const FRYMIRE_S440_SEQ_Q85_HASH: u64 = 0xc701227bbf0c8d80;
+    pub const FRYMIRE_S440_PROG_Q85_HASH: u64 = 0xe76e1047bcba5524;
 }
 
 #[cfg(not(target_arch = "x86_64"))]

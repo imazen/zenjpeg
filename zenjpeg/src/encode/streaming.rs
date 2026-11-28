@@ -370,8 +370,7 @@ impl StreamingEncoder {
                 } else {
                     0
                 };
-            let raw_bytes = raw_blocks
-                .saturating_mul(core::mem::size_of::<crate::foundation::simd_types::Block8x8f>());
+            let raw_bytes = raw_blocks.saturating_mul(core::mem::size_of::<[i16; 64]>());
             if raw_bytes <= super::trellis::MAX_RDO_RAW_DCT_BYTES {
                 builder.trellis_rdo
             } else {

@@ -42,8 +42,10 @@ use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout, XybSubsamp
 /// to actually hash the committed CSV.
 /// Re-locked 2026-11-26: optimal Zen defaults (HybridProgressive + QuantTableConfig::Zen + AqMode::Zen).
 /// Previous values archived to tests/locked_values/history/2026-11-26_archmage_pre_zen_defaults.csv.
+/// Re-locked 2026-11-28: compact [i16; 64] raw_dct + trellis DP/DC optimizations.
+/// Previous values archived to tests/locked_values/history/2026-11-28_archmage_pre_perf_mem.csv.
 #[cfg(target_arch = "x86_64")]
-const VALUES_FILE_HASH: &str = "25b9d89c38873f545c261e3c8da347f3993844b443cbced012fe875168b1624f";
+const VALUES_FILE_HASH: &str = "60fcf87b1850762f0395f5ed5d8376b47c95e668b45b718b5048fa2d468d5c5e";
 
 /// SHA-256 hash of normalized values_wide.csv (LF line endings, no trailing whitespace).
 #[cfg(not(target_arch = "x86_64"))]

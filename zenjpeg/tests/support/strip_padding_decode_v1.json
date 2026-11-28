@@ -45,22 +45,22 @@
     "color/xyb-bquarter/q40/progressivefalse": {
       "cases": 96,
       "independent_turbo": false,
-      "rgb_sha256": "570ebd811c6e21c5e2ed2c344e335eef41cb47b2cda0167b6456ad661903144b"
+      "rgb_sha256": "fe1c1d5563e32ea6858de7403001439dc7508c6eba84051a8c192736acb2e6f7"
     },
     "color/xyb-bquarter/q40/progressivetrue": {
       "cases": 96,
       "independent_turbo": false,
-      "rgb_sha256": "594a02fd9569e35ecccfe43d5c4affb879ab74f9e795d89455e30951c05a9988"
+      "rgb_sha256": "9f6f460cd75fa4c39e29d97706ba13243ed6a377eed044bb23ae5f9b651c2947"
     },
     "color/xyb-full/q40/progressivefalse": {
       "cases": 96,
       "independent_turbo": false,
-      "rgb_sha256": "97365727e334250d02f105cdde5a21140f7af4287d92a5ebaa78d418ac94d78e"
+      "rgb_sha256": "ff7ce1c38844fc61985fbe0e1d9b0f5848af9963d3c69393264333d01351970c"
     },
     "color/xyb-full/q40/progressivetrue": {
       "cases": 96,
       "independent_turbo": false,
-      "rgb_sha256": "b2757d2c0d46a23d9a58ff0f1e6f8e9bc18482bb8db2e09e98640b50d25bece0"
+      "rgb_sha256": "7cb13bee5712834d03c70f2ee8d70956ab1d144dcd44babb5f7f7466c7c873b8"
     },
     "format/Bgr8Srgb/420/Box/q40": {
       "cases": 96,
@@ -350,22 +350,22 @@
     "xyb-deep/BQuarter/Rgb16Linear/q40": {
       "cases": 96,
       "independent_turbo": false,
-      "rgb_sha256": "4f4c8cf39b3848255cae26147066a2fd456ae79a40c2066228202a14a11e178c"
+      "rgb_sha256": "4da79e264f5523f7736c49d8d21847ac803aec902078c0e2ed910ea547b28212"
     },
     "xyb-deep/BQuarter/RgbF32Linear/q40": {
       "cases": 96,
       "independent_turbo": false,
-      "rgb_sha256": "3aa8521b2b197993a4276aba15e62f9ecf8b3b5081686f831beb0379793bb035"
+      "rgb_sha256": "e0d8550d95b76f1cdac6755316682773059d6f0e9ac80b1281c80a3c4c6e2301"
     },
     "xyb-deep/Full/Rgb16Linear/q40": {
       "cases": 96,
       "independent_turbo": false,
-      "rgb_sha256": "9f088d71263f3e773a468a6f298630caed074ea4a89dbdc2acced2f2bf390f2a"
+      "rgb_sha256": "1c19e17be6ef46d2178bacf7a8be4b35da4dbe0098a7e36fb5d909c2f8ae3511"
     },
     "xyb-deep/Full/RgbF32Linear/q40": {
       "cases": 96,
       "independent_turbo": false,
-      "rgb_sha256": "46239eb91431e9f6c12b86ce49e57546abd090493ac0f4ae8c674ccb22751179"
+      "rgb_sha256": "88c036e27bdfec874a7229243b0b72d3c9d94e68378c1899829d58463e47562f"
     },
     "ycbcr/HalfHorizontal/Box/q100/progressivefalse": {
       "cases": 96,

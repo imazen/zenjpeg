@@ -566,7 +566,7 @@ impl StreamingEncoderBuilder {
                 } else {
                     0
                 };
-            let bytes = raw_blocks.saturating_mul(256);
+            let bytes = raw_blocks.saturating_mul(128);
             if bytes <= super::trellis::MAX_RDO_RAW_DCT_BYTES {
                 bytes
             } else {
@@ -656,7 +656,7 @@ impl StreamingEncoderBuilder {
         {
             let is_color = !self.pixel_format.is_grayscale() && !self.gray_output;
             let raw_blocks = y_block_count + if is_color { c_block_count * 2 } else { 0 };
-            let bytes = raw_blocks.saturating_mul(256);
+            let bytes = raw_blocks.saturating_mul(128);
             if bytes <= super::trellis::MAX_RDO_RAW_DCT_BYTES {
                 bytes
             } else {

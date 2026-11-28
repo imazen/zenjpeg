@@ -15,6 +15,141 @@ use crate::huffman::optimize::{ContextConfig, OptimizedTable, ProgressiveTokenBu
 use crate::quant::QuantTable;
 use crate::types::Subsampling;
 
+/// Tokenizes a single progressive scan into `token_buffer`.
+#[allow(clippy::too_many_arguments)]
+fn tokenize_single_scan(
+    token_buffer: &mut ProgressiveTokenBuffer,
+    scan_idx: usize,
+    scan: &ProgressiveScan,
+    y_blocks: &[[i16; DCT_BLOCK_SIZE]],
+    cb_blocks: &[[i16; DCT_BLOCK_SIZE]],
+    cr_blocks: &[[i16; DCT_BLOCK_SIZE]],
+    context_config: &ContextConfig,
+    restart_interval: u16,
+) -> Result<()> {
+    let context = if scan.ss == 0 && scan.se == 0 {
+        context_config.dc_context(scan.components[0] as usize) as u8
+    } else {
+        context_config.ac_context(scan_idx, 0) as u8
+    };
+
+    if scan.ss == 0 && scan.se == 0 {
+        let mut blocks: [&[[i16; DCT_BLOCK_SIZE]]; 3] = [&[][..]; 3];
+        let mut component_indices: [usize; 3] = [0; 3];
+        let n = scan.components.len().min(3);
+        for (i, &c) in scan.components.iter().take(n).enumerate() {
+            blocks[i] = match c {
+                0 => y_blocks,
+                1 => cb_blocks,
+                2 => cr_blocks,
+                _ => &[][..],
+            };
+            component_indices[i] = c as usize;
+        }
+        token_buffer.tokenize_dc_scan(
+            &blocks[..n],
+            &component_indices[..n],
+            scan.al,
+            scan.ah,
+            restart_interval,
+        );
+    } else if scan.ah == 0 {
+        let blocks: &[[i16; DCT_BLOCK_SIZE]] = match scan.components[0] {
+            0 => y_blocks,
+            1 => cb_blocks,
+            2 => cr_blocks,
+            _ => return Err(Error::internal("Invalid component")),
+        };
+        token_buffer.tokenize_ac_first_scan(
+            blocks,
+            context,
+            scan.ss,
+            scan.se,
+            scan.al,
+            restart_interval,
+        );
+    } else {
+        let blocks: &[[i16; DCT_BLOCK_SIZE]] = match scan.components[0] {
+            0 => y_blocks,
+            1 => cb_blocks,
+            2 => cr_blocks,
+            _ => return Err(Error::internal("Invalid component")),
+        };
+        token_buffer.tokenize_ac_refinement_scan(
+            blocks,
+            context,
+            scan.ss,
+            scan.se,
+            scan.ah,
+            scan.al,
+            restart_interval,
+        )?;
+    }
+
+    Ok(())
+}
+
+/// Tokenizes all progressive scans, running per-scan tokenization in parallel
+/// when `parallel` is enabled and merging results deterministically in scan order.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tokenize_progressive_scans(
+    scans: &[ProgressiveScan],
+    y_blocks: &[[i16; DCT_BLOCK_SIZE]],
+    cb_blocks: &[[i16; DCT_BLOCK_SIZE]],
+    cr_blocks: &[[i16; DCT_BLOCK_SIZE]],
+    num_components: usize,
+    context_config: &ContextConfig,
+    restart_interval: u16,
+    parallel: bool,
+) -> Result<ProgressiveTokenBuffer> {
+    let mut token_buffer = ProgressiveTokenBuffer::new(num_components, context_config.num_contexts);
+
+    #[cfg(feature = "parallel")]
+    if parallel && scans.len() > 1 {
+        use rayon::prelude::*;
+        let per_scan = scans
+            .par_iter()
+            .enumerate()
+            .map(|(scan_idx, scan)| {
+                let mut local =
+                    ProgressiveTokenBuffer::new(num_components, context_config.num_contexts);
+                tokenize_single_scan(
+                    &mut local,
+                    scan_idx,
+                    scan,
+                    y_blocks,
+                    cb_blocks,
+                    cr_blocks,
+                    context_config,
+                    restart_interval,
+                )?;
+                Ok(local)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let total_tokens: usize = per_scan.iter().map(|b| b.tokens.len()).sum();
+        token_buffer.tokens.reserve(total_tokens);
+        for local in per_scan {
+            token_buffer.merge_scan(local);
+        }
+        return Ok(token_buffer);
+    }
+
+    let _ = parallel;
+    for (scan_idx, scan) in scans.iter().enumerate() {
+        tokenize_single_scan(
+            &mut token_buffer,
+            scan_idx,
+            scan,
+            y_blocks,
+            cb_blocks,
+            cr_blocks,
+            context_config,
+            restart_interval,
+        )?;
+    }
+    Ok(token_buffer)
+}
+
 /// Resolve the AC Huffman table cluster index and JPEG slot ID for a scan.
 ///
 /// The cluster_idx indexes into AC tables (offset from `num_dc_tables`),
@@ -523,72 +658,21 @@ impl ComputedConfig {
         );
 
         // ========== PASS 1: TOKENIZATION ==========
-        let mut token_buffer =
-            ProgressiveTokenBuffer::new(num_components, context_config.num_contexts);
+        #[cfg(feature = "parallel")]
+        let use_parallel = self.parallel;
+        #[cfg(not(feature = "parallel"))]
+        let use_parallel = false;
 
-        for (scan_idx, scan) in scans.iter().enumerate() {
-            let context = if scan.ss == 0 && scan.se == 0 {
-                context_config.dc_context(scan.components[0] as usize) as u8
-            } else {
-                context_config.ac_context(scan_idx, 0) as u8
-            };
-
-            if scan.ss == 0 && scan.se == 0 {
-                // DC scan
-                let blocks: Vec<&[[i16; DCT_BLOCK_SIZE]]> = scan
-                    .components
-                    .iter()
-                    .map(|&c| match c {
-                        0 => y_blocks,
-                        1 => cb_blocks,
-                        2 => cr_blocks,
-                        _ => &[][..],
-                    })
-                    .collect();
-                let component_indices: Vec<usize> =
-                    scan.components.iter().map(|&c| c as usize).collect();
-                token_buffer.tokenize_dc_scan(
-                    &blocks,
-                    &component_indices,
-                    scan.al,
-                    scan.ah,
-                    self.restart_interval,
-                );
-            } else if scan.ah == 0 {
-                // AC first scan
-                let blocks: &[[i16; DCT_BLOCK_SIZE]] = match scan.components[0] {
-                    0 => y_blocks,
-                    1 => cb_blocks,
-                    2 => cr_blocks,
-                    _ => return Err(Error::internal("Invalid component")),
-                };
-                token_buffer.tokenize_ac_first_scan(
-                    blocks,
-                    context,
-                    scan.ss,
-                    scan.se,
-                    scan.al,
-                    self.restart_interval,
-                );
-            } else {
-                // AC refinement scan
-                let blocks: &[[i16; DCT_BLOCK_SIZE]] = match scan.components[0] {
-                    0 => y_blocks,
-                    1 => cb_blocks,
-                    2 => cr_blocks,
-                    _ => return Err(Error::internal("Invalid component")),
-                };
-                token_buffer.tokenize_ac_refinement_scan(
-                    blocks,
-                    context,
-                    scan.ss,
-                    scan.se,
-                    scan.ah,
-                    scan.al,
-                    self.restart_interval,
-                )?;
-            }
-        }
+        let token_buffer = tokenize_progressive_scans(
+            scans,
+            y_blocks,
+            cb_blocks,
+            cr_blocks,
+            num_components,
+            &context_config,
+            self.restart_interval,
+            use_parallel,
+        )?;
 
         // ========== GENERATE OPTIMIZED TABLES ==========
         let (context_map, num_dc_tables, tables, ac_slot_ids) = token_buffer
@@ -641,6 +725,34 @@ impl ComputedConfig {
         let mut slot_cluster: [Option<usize>; 4] = [None; 4];
 
         // ========== PASS 2: REPLAY TOKENS ==========
+        #[cfg(feature = "parallel")]
+        let pre_replayed: Option<Vec<Vec<u8>>> = if use_parallel && scans.len() > 1 {
+            use rayon::prelude::*;
+            Some(
+                scans
+                    .par_iter()
+                    .enumerate()
+                    .map(|(scan_idx, scan)| {
+                        self.replay_progressive_scan(
+                            &token_buffer,
+                            scan_idx,
+                            scan,
+                            is_color,
+                            &context_config,
+                            &tables,
+                            num_dc_tables,
+                            &context_map,
+                            &ac_slot_ids,
+                        )
+                    })
+                    .collect::<Result<Vec<Vec<u8>>>>()?,
+            )
+        } else {
+            None
+        };
+        #[cfg(not(feature = "parallel"))]
+        let pre_replayed: Option<Vec<Vec<u8>>> = None;
+
         for (scan_idx, scan) in scans.iter().enumerate() {
             // Emit AC table on-demand before each AC scan
             if scan.ss > 0 {
@@ -673,18 +785,22 @@ impl ComputedConfig {
             )?;
 
             // Replay tokens for this scan
-            let scan_data = self.replay_progressive_scan(
-                &token_buffer,
-                scan_idx,
-                scan,
-                is_color,
-                &context_config,
-                &tables,
-                num_dc_tables,
-                &context_map,
-                &ac_slot_ids,
-            )?;
-            output.extend_from_slice(&scan_data);
+            if let Some(ref replayed) = pre_replayed {
+                output.extend_from_slice(&replayed[scan_idx]);
+            } else {
+                let scan_data = self.replay_progressive_scan(
+                    &token_buffer,
+                    scan_idx,
+                    scan,
+                    is_color,
+                    &context_config,
+                    &tables,
+                    num_dc_tables,
+                    &context_map,
+                    &ac_slot_ids,
+                )?;
+                output.extend_from_slice(&scan_data);
+            }
         }
 
         // Write EOI

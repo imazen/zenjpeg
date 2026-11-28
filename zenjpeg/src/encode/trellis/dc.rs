@@ -318,11 +318,27 @@ pub(crate) fn dc_trellis_optimize_row_direct(
     let half_candidates = (num_candidates / 2) as i32;
     let min_dc_val = -max_dc_val;
 
+    // Precompute DC bit-category -> total bit cost (Huffman length + category value bits).
+    let mut rate_by_bits = [0.0f32; 16];
+    for bits in 0..16u8 {
+        let (_, code_size) = dc_table.get_code(bits);
+        let rate = if code_size > 0 {
+            bits as usize + code_size as usize
+        } else {
+            bits as usize * 2 + 1
+        };
+        rate_by_bits[bits as usize] = rate as f32;
+    }
+
+    // Store candidate/acc_cost in [bi * num_candidates + k] order so the inner `l`
+    // loop reads contiguous prev_cand / prev_cost entries for `bi - 1`.
     for bi in 0..num_blocks {
         let raw_dc = dc_raw_row[bi];
         let x = raw_dc.abs();
         let sign = if raw_dc < 0 { -1i16 } else { 1i16 };
         let qval = (x + q / 2) / q;
+        let row_base = bi * num_candidates;
+        let prev_base = row_base.wrapping_sub(num_candidates);
 
         for k in 0..num_candidates {
             let candidate_offset = k as i32 - half_candidates;
@@ -331,7 +347,7 @@ pub(crate) fn dc_trellis_optimize_row_direct(
             let mut candidate_dist = (delta as f32).powi(2) * lambda_dc;
 
             let cand_signed = (candidate_val as i16) * sign;
-            let idx = k * num_blocks + bi;
+            let idx = row_base + k;
             candidate[idx] = cand_signed;
 
             if delta_dc_weight > 0.0
@@ -347,62 +363,49 @@ pub(crate) fn dc_trellis_optimize_row_direct(
 
             if bi == 0 {
                 let dc_delta = cand_signed.wrapping_sub(last_dc);
-                let bits = jpeg_nbits(dc_delta);
-                let (_, code_size) = dc_table.get_code(bits);
-                let rate = if code_size > 0 {
-                    bits as usize + code_size as usize
-                } else {
-                    bits as usize * 2 + 1
-                };
-                acc_cost[idx] = rate as f32 + candidate_dist;
+                let bits = jpeg_nbits(dc_delta) as usize;
+                acc_cost[idx] = rate_by_bits[bits] + candidate_dist;
                 backtrack[idx] = 0;
             } else {
                 let mut best_cost = f32::MAX;
                 let mut best_prev = 0;
+                let prev_cands = &candidate[prev_base..prev_base + num_candidates];
+                let prev_costs = &acc_cost[prev_base..prev_base + num_candidates];
 
                 for l in 0..num_candidates {
-                    let prev_idx = l * num_blocks + (bi - 1);
-                    let dc_delta = cand_signed.wrapping_sub(candidate[prev_idx]);
-                    let bits = jpeg_nbits(dc_delta);
-                    let (_, code_size) = dc_table.get_code(bits);
-                    let rate = if code_size > 0 {
-                        bits as usize + code_size as usize
-                    } else {
-                        bits as usize * 2 + 1
-                    };
-                    let cost = rate as f32 + candidate_dist + acc_cost[prev_idx];
-
+                    let dc_delta = cand_signed.wrapping_sub(prev_cands[l]);
+                    let bits = jpeg_nbits(dc_delta) as usize;
+                    let cost = rate_by_bits[bits] + prev_costs[l];
                     if cost < best_cost {
                         best_cost = cost;
                         best_prev = l;
                     }
                 }
 
-                acc_cost[idx] = best_cost;
+                acc_cost[idx] = best_cost + candidate_dist;
                 backtrack[idx] = best_prev;
             }
         }
     }
 
+    let last_base = (num_blocks - 1) * num_candidates;
     let mut best_final = 0;
     for k in 1..num_candidates {
-        if acc_cost[k * num_blocks + (num_blocks - 1)]
-            < acc_cost[best_final * num_blocks + (num_blocks - 1)]
-        {
+        if acc_cost[last_base + k] < acc_cost[last_base + best_final] {
             best_final = k;
         }
     }
 
     let mut k = best_final;
     for bi in (0..num_blocks).rev() {
-        let idx = k * num_blocks + bi;
+        let idx = bi * num_candidates + k;
         blocks_row[bi][0] = candidate[idx];
         if bi > 0 {
             k = backtrack[idx];
         }
     }
 
-    Ok(candidate[best_final * num_blocks + (num_blocks - 1)])
+    Ok(candidate[last_base + best_final])
 }
 
 /// Quantize a block with simple rounding (no trellis optimization).

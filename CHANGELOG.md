@@ -5,6 +5,18 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 ## [Unreleased]
 
+### Performance
+
+- Compact retained raw DCT buffers for adaptive/trellis RDO from `Block8x8f`
+  (256 B/block) to `[i16; 64]` (128 B/block) with SIMD packing, cutting 8.06 MPx
+  4:4:4 `Default` peak heap by 27.0% (`179.86M -> 131.34M` via `heaptrack`).
+- Speed up progressive/hybrid AC & DC trellis DP (`best_below` fast paths,
+  `last_nz` truncation, `active_prev` nonzero tracking, hoisted
+  `BlockLambdaParams`, contiguous `[bi * num_candidates + k]` DC trellis layout
+  with `rate_by_bits`, and parallel Y/Cb/Cr DC trellis), single-pass
+  `tokenize_ac_first_scan`, and parallel per-scan progressive tokenization and
+  replay (~2.0–2.6× faster `Default` encoding at 1T/8T on 8.06 MPx).
+
 ### Fixed
 
 - Suppress automatic restart-marker injection in progressive mode when

@@ -471,6 +471,48 @@ fn quantize_block_zigzag(
     ))
 }
 
+/// Magetypes-generic scale-by-64 + round + i16 pack for retained raw DCT blocks.
+///
+/// Stores `round(coeff * 64.0).clamp(i16::MIN, i16::MAX)` in `[i16; 64]`
+/// (128 bytes/block instead of 256 bytes/block for `Block8x8f`).
+#[magetypes(v3, neon, wasm128, scalar)]
+#[inline(always)]
+fn mage_scale_blocks_to_i16(token: Token, blocks: &[Block8x8f], out: &mut Vec<[i16; 64]>) {
+    #[allow(non_camel_case_types)]
+    type f32x8 = GenericF32x8<Token>;
+
+    let scale = f32x8::splat_t(token, 64.0);
+    let min_v = f32x8::splat_t(token, i16::MIN as f32);
+    let max_v = f32x8::splat_t(token, i16::MAX as f32);
+
+    out.reserve(blocks.len());
+    for block in blocks {
+        let mut dst = [0i16; 64];
+        for row in 0..8 {
+            let v = f32x8::from_array_t(token, block.rows[row]) * scale;
+            let clamped = v.max(min_v).min(max_v);
+            let arr = clamped.to_i32_round().to_array();
+            let k = row * 8;
+            dst[k] = arr[0] as i16;
+            dst[k + 1] = arr[1] as i16;
+            dst[k + 2] = arr[2] as i16;
+            dst[k + 3] = arr[3] as i16;
+            dst[k + 4] = arr[4] as i16;
+            dst[k + 5] = arr[5] as i16;
+            dst[k + 6] = arr[6] as i16;
+            dst[k + 7] = arr[7] as i16;
+        }
+        out.push(dst);
+    }
+}
+
+/// Convert a strip of `Block8x8f` DCT blocks (at `1/64` scale) into compact
+/// `[i16; 64]` blocks (at `1×` trellis scale, i.e. `round(coeff * 64.0)`).
+#[inline]
+pub(crate) fn append_raw_dct_i16(blocks: &[Block8x8f], out: &mut Vec<[i16; 64]>) {
+    incant!(mage_scale_blocks_to_i16(blocks, out));
+}
+
 /// Dispatching quantize natural order — magetypes multi-platform dispatch.
 #[inline]
 fn quantize_block(

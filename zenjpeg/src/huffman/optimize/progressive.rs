@@ -143,6 +143,19 @@ impl ProgressiveTokenBuffer {
         self.dc_pred.fill(0);
     }
 
+    /// Merges a single-scan `ProgressiveTokenBuffer` into `self` in scan order.
+    pub(crate) fn merge_scan(&mut self, mut other: ProgressiveTokenBuffer) {
+        let base_offset = self.tokens.len();
+        self.tokens.append(&mut other.tokens);
+        for mut info in other.scan_info {
+            info.token_offset += base_offset;
+            self.scan_info.push(info);
+        }
+        for (dst, src) in self.counters.iter_mut().zip(other.counters.iter()) {
+            dst.add(src);
+        }
+    }
+
     /// Gets the current DC predictor for a component.
     pub fn dc_pred(&self, component: usize) -> i16 {
         self.dc_pred.get(component).copied().unwrap_or(0)
@@ -660,7 +673,6 @@ impl ProgressiveTokenBuffer {
         // Convert ss/se to usize once, with bounds the compiler can prove
         let ss_idx = ss as usize;
         let se_idx = se as usize;
-        let coef_count = se_idx - ss_idx + 1;
 
         for (block_idx, block) in blocks.iter().enumerate() {
             // Restart boundary: flush pending EOB run, mark position.
@@ -678,69 +690,34 @@ impl ProgressiveTokenBuffer {
             // The compiler can now eliminate bounds checks in the inner loops.
             let coeffs = &block[ss_idx..=se_idx];
 
-            // Find last nonzero coefficient in spectral range (relative to slice start)
-            // We search from end to start and track both last_nonzero_rel and found_nonzero in one pass
-            let mut last_nonzero_rel = 0usize;
-            let mut found_nonzero = false;
-            for (i, &coef) in coeffs.iter().enumerate().rev() {
-                if (coef.unsigned_abs() >> al) != 0 {
-                    last_nonzero_rel = i;
-                    found_nonzero = true;
-                    break;
-                }
-            }
-
-            // If no nonzero found, the block is all zeros in this range
-            if !found_nonzero {
-                eob_run += 1;
-                // Emit EOB run when it reaches max (0x7FFF) or at end
-                if eob_run == 0x7FFF {
-                    self.emit_eob_run(context, eob_run);
-                    eob_run = 0;
-                }
-                continue;
-            }
-
-            // Emit pending EOB run
-            if eob_run > 0 {
-                self.emit_eob_run(context, eob_run);
-                eob_run = 0;
-            }
-
-            // Encode coefficients (using relative index within slice)
+            // Single forward pass: flush any pending EOB run only when we hit the
+            // first nonzero coefficient; trailing zeros (or an all-zero block) leave
+            // `run > 0` at the end, folding directly into `eob_run`.
             let mut run = 0u8;
-            for (i, &coef) in coeffs.iter().enumerate() {
+            for &coef in coeffs {
                 let abs_shifted = coef.unsigned_abs() >> al;
                 if abs_shifted == 0 {
                     run += 1;
                 } else {
-                    // Emit ZRL for runs >= 16
+                    if eob_run > 0 {
+                        self.emit_eob_run(context, eob_run);
+                        eob_run = 0;
+                    }
                     while run >= 16 {
-                        let zrl = Token::new(context, 0xF0, 0, 0);
-                        self.push(zrl);
+                        self.push(Token::new(context, 0xF0, 0, 0));
                         run -= 16;
                     }
-
-                    // Emit coefficient token with the shifted value
-                    // Preserve sign from original coefficient
                     let shifted_value = if coef < 0 {
                         -(abs_shifted as i16)
                     } else {
                         abs_shifted as i16
                     };
-                    let token = Token::ac(context, run, shifted_value);
-                    self.push(token);
+                    self.push(Token::ac(context, run, shifted_value));
                     run = 0;
-                }
-
-                if i == last_nonzero_rel {
-                    break;
                 }
             }
 
-            // If we didn't reach the end, emit EOB
-            // (last_nonzero_rel is relative, so compare against coef_count - 1)
-            if last_nonzero_rel < coef_count - 1 {
+            if run > 0 {
                 eob_run += 1;
                 if eob_run == 0x7FFF {
                     self.emit_eob_run(context, eob_run);
