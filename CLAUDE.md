@@ -639,6 +639,13 @@ migrated to `docs/TUNING_HISTORY.md` (2026-07-13):
 
 ## Investigation Notes
 
+**XYB RGB8 transfer (2026-11-28):** IMI's `u8_dsqrt_d4` is the canonical
+decoder transfer for RGB8. Use non-fused binary32 arithmetic and nearest-even
+packing for full blocks and tails. Keep vector operations in named inline
+helpers to avoid compiler-generated calls without the caller's ISA features.
+The f32 decoder keeps its rational transfer.
+See [RGB8 measurements](benchmarks/xyb_rgb8_transfer_2026-11-28.md).
+
 **XYB decode throughput (2026-11-24):** `385eb776` vectorizes the existing
 linear-srgb f64 rational OETF without changing its f32 sqrt, fused Horner
 operations, toe or narrowing. `0eb37bef` skips unused XYB bias statistics and

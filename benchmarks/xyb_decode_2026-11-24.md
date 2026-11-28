@@ -1,5 +1,8 @@
 # XYB decode: exact transfer and fewer copies (2026-11-24)
 
+The [November 28 follow-up](xyb_rgb8_transfer_2026-11-28.md) adopts IMI's
+quartic for RGB8 and measures it against the rational transfer recorded here.
+
 Missing: direct C++ jpegli parity (reference build absent), NEON execution and
 AVX-512/Zen 5 measurements. No new AVX-512 tier was introduced. The existing
 inverse matrix retains its backend-dependent fused arithmetic; the exactness

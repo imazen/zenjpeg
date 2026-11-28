@@ -76,6 +76,9 @@ All notable changes to zenjpeg are documented here. Earlier history
   visibility feedback) maintaining `1T == MT` byte-exact determinism and
   bounded ~0.20 GiB peak RSS on 8 MPx 4:4:4 (`a0967cfd`).
 
+- Use IMI's binary32 quartic and nearest-even rounding for XYB RGB8 decode.
+  [Performance and pixel comparison](benchmarks/xyb_rgb8_transfer_2026-11-28.md).
+
 - Vectorize XYB decoding's existing f64 sRGB transfer and exact u8 packing,
   skip unused bias statistics, and reuse full-resolution component planes
   (`385eb776`, `0eb37bef`, `bc3a3046`). Preserve u8/f32 output; see
