@@ -2831,7 +2831,7 @@ impl DecodeConfig {
                 format,
                 self.chroma_upsampling,
                 self.output_target,
-                &Unstoppable,
+                &stop,
                 dst,
             );
         }
@@ -2877,7 +2877,7 @@ impl DecodeConfig {
             self.strictness,
             self.alloc_pref,
         )?;
-        parser.read_header()?;
+        parser.read_header_with_stop(stop)?;
         parser.chroma_upsampling = self.chroma_upsampling;
         parser.apply_idct_method(self.effective_idct_method());
         parser.num_threads = self.num_threads;
@@ -2891,7 +2891,7 @@ impl DecodeConfig {
             format,
             self.chroma_upsampling,
             self.output_target,
-            &Unstoppable,
+            &stop,
             dst,
         )
     }
@@ -3327,7 +3327,7 @@ impl DecodeConfig {
         }
 
         // Get the YCbCr planes directly
-        let (y, cb, cr) = parser.to_ycbcr_planes_f32(self.chroma_upsampling)?;
+        let (y, cb, cr) = parser.to_ycbcr_planes_f32(self.chroma_upsampling, stop)?;
 
         // Pass through ICC profile if present
         let icc_profile = parser.icc_profile.clone();

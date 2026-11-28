@@ -32,6 +32,7 @@ use crate::error::{Error, Result};
 use crate::foundation::alloc::{checked_size_2d, try_alloc_maybeuninit_pref};
 use crate::foundation::consts::DCT_BLOCK_SIZE;
 use crate::types::PixelFormat;
+use enough::Stop;
 
 type IdctFn = fn(&mut [i32; 64], &mut [i16], usize, u8);
 type UpsampleFn = fn(&[i16], usize, usize, &mut [i16], usize, usize);
@@ -169,7 +170,9 @@ impl<'a> JpegParser<'a> {
         &self,
         plan: &FastIntegerPlan<'_>,
         out: &mut [u8],
+        stop: &dyn Stop,
     ) -> Result<()> {
+        stop.check()?;
         let out = out
             .get_mut(..plan.output_len()?)
             .ok_or_else(|| Error::internal("output too small for the fast integer path"))?;
@@ -189,10 +192,16 @@ impl<'a> JpegParser<'a> {
                 .enumerate()
                 .try_for_each(|(i, chunk)| {
                     let start = i * batch;
-                    self.fast_integer_rows(plan, start, (start + batch).min(plan.mcu_rows), chunk)
+                    self.fast_integer_rows(
+                        plan,
+                        start,
+                        (start + batch).min(plan.mcu_rows),
+                        chunk,
+                        stop,
+                    )
                 });
         }
-        self.fast_integer_rows(plan, 0, plan.mcu_rows, out)
+        self.fast_integer_rows(plan, 0, plan.mcu_rows, out, stop)
     }
 
     /// Render MCU rows `start..end` into `out`, whose first byte is pixel row
@@ -203,11 +212,12 @@ impl<'a> JpegParser<'a> {
         start: usize,
         end: usize,
         out: &mut [u8],
+        stop: &dyn Stop,
     ) -> Result<()> {
         if plan.chroma == ChromaLayout::S444 {
-            self.fast_444_rows(plan, start, end, out)
+            self.fast_444_rows(plan, start, end, out, stop)
         } else {
-            self.fast_subsampled_rows(plan, start, end, out)
+            self.fast_subsampled_rows(plan, start, end, out, stop)
         }
     }
 
@@ -217,6 +227,7 @@ impl<'a> JpegParser<'a> {
         start: usize,
         end: usize,
         out: &mut [u8],
+        stop: &dyn Stop,
     ) -> Result<()> {
         let strip_width = p.comp_infos[0].comp_width;
         let strip_size = strip_width * p.mcu_height;
@@ -232,6 +243,7 @@ impl<'a> JpegParser<'a> {
         let cols = p.width.min(strip_width);
 
         for imcu_row in start..end {
+            stop.check()?;
             for (c, strip) in strips.iter_mut().enumerate() {
                 idct_comp_mcu_row(
                     &self.coeffs[c],
@@ -276,6 +288,7 @@ impl<'a> JpegParser<'a> {
         start: usize,
         end: usize,
         out: &mut [u8],
+        stop: &dyn Stop,
     ) -> Result<()> {
         let (h_ratio, v_ratio) = self.shape.chroma_ratios();
         let [info_y, info_cb, info_cr] = [&p.comp_infos[0], &p.comp_infos[1], &p.comp_infos[2]];
@@ -342,6 +355,7 @@ impl<'a> JpegParser<'a> {
         let below = (c_strip_height + 1) * c_strip_width;
         let row1 = c_strip_width..2 * c_strip_width;
 
+        stop.check()?;
         idct_chroma(&mut cb_a, &mut cr_a, start);
         if start == 0 {
             // Top of the image: replicate the first chroma row upward.
@@ -358,6 +372,7 @@ impl<'a> JpegParser<'a> {
         }
 
         for imcu_row in start..end {
+            stop.check()?;
             // Below context: the first chroma row of the next MCU row, or (at
             // the bottom) the last real chroma row. `idct_chroma_into_ext`
             // already replicated that row over the padding rows, so the last

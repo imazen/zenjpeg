@@ -338,6 +338,7 @@ impl<'a> JpegParser<'a> {
         max_h_samp: u8,
         max_v_samp: u8,
         chroma_upsampling: super::super::ChromaUpsampling,
+        stop: &dyn Stop,
     ) -> Result<Vec<Vec<f32>>> {
         let width = self.width as usize;
         let height = self.height as usize;
@@ -345,6 +346,7 @@ impl<'a> JpegParser<'a> {
         let mut planes_f32 = Vec::with_capacity(comp_infos.len());
 
         for (comp_idx, info) in comp_infos.iter().enumerate() {
+            stop.check()?;
             let plane = if info.h_samp < max_h_samp as usize || info.v_samp < max_v_samp as usize {
                 let scale_x = max_h_samp as usize / info.h_samp;
                 let scale_y = max_v_samp as usize / info.v_samp;
@@ -480,8 +482,9 @@ impl<'a> JpegParser<'a> {
         format: PixelFormat,
         chroma_upsampling: super::super::ChromaUpsampling,
         output_target: super::super::OutputTarget,
-        _stop: &impl Stop,
+        stop: &impl Stop,
     ) -> Result<Vec<u8>> {
+        stop.check()?;
         let dequant_bias = output_target.uses_dequant_bias();
         let width = self.width as usize;
         let height = self.height as usize;
@@ -494,6 +497,7 @@ impl<'a> JpegParser<'a> {
                 .single_pass_target(format)
                 .ok_or_else(|| Error::unsupported_feature("unsupported color conversion"))?;
             if let Some((buf, source)) = self.take_single_pass(dequant_bias) {
+                stop.check()?;
                 return self.relayout_owned(buf, source, target, checked_size_2d(width, height)?);
             }
         }
@@ -526,7 +530,7 @@ impl<'a> JpegParser<'a> {
                 plan.output_len()?,
                 "pixel output buffer",
             )?;
-            self.fast_integer_into(&plan, &mut out)?;
+            self.fast_integer_into(&plan, &mut out, stop)?;
             return Ok(out);
         }
 
@@ -551,6 +555,7 @@ impl<'a> JpegParser<'a> {
             mcu_rows,
             is_xyb,
             dequant_bias,
+            stop,
         )?;
 
         // Upsample and convert to output format
@@ -560,8 +565,10 @@ impl<'a> JpegParser<'a> {
             max_h_samp,
             max_v_samp,
             chroma_upsampling,
+            stop,
         )?;
 
+        stop.check()?;
         self.dispatch_planes_to_output_u8(format, &planes_f32, width, height)
     }
 
@@ -582,8 +589,10 @@ impl<'a> JpegParser<'a> {
         mcu_rows: usize,
         is_xyb: bool,
         dequant_bias: bool,
+        stop: &dyn Stop,
     ) -> Result<()> {
         for imcu_row in 0..mcu_rows {
+            stop.check()?;
             for comp_idx in 0..num_components {
                 let info = &comp_infos[comp_idx];
                 let quant = self.quant_tables[info.quant_idx]
@@ -953,6 +962,7 @@ impl<'a> JpegParser<'a> {
         stop: &impl Stop,
         dst: &mut [u8],
     ) -> Result<usize> {
+        stop.check()?;
         let dequant_bias = output_target.uses_dequant_bias();
         let width = self.width as usize;
         let height = self.height as usize;
@@ -981,12 +991,13 @@ impl<'a> JpegParser<'a> {
             let out = dst
                 .get_mut(..need)
                 .ok_or_else(|| Error::internal("dst too small"))?;
+            stop.check()?;
             relayout_u8(src, source, out, target);
             return Ok(need);
         }
 
         if !dequant_bias && let Some(plan) = self.fast_integer_plan(format, chroma_upsampling)? {
-            self.fast_integer_into(&plan, dst)?;
+            self.fast_integer_into(&plan, dst, stop)?;
             return plan.output_len();
         }
 
@@ -1004,6 +1015,7 @@ impl<'a> JpegParser<'a> {
             .filter(|t| *t != Layout8::Gray || base.1 == Layout8::Gray);
         let Some(target) = target else {
             let pixels = self.to_pixels(format, chroma_upsampling, output_target, stop)?;
+            stop.check()?;
             return copy(&pixels, dst);
         };
         let pixels = self.to_pixels(base.0, chroma_upsampling, output_target, stop)?;
@@ -1016,6 +1028,7 @@ impl<'a> JpegParser<'a> {
         let out = dst
             .get_mut(..need)
             .ok_or_else(|| Error::internal("dst too small"))?;
+        stop.check()?;
         relayout_u8(src, base.1, out, target);
         Ok(need)
     }
@@ -1025,13 +1038,13 @@ impl<'a> JpegParser<'a> {
         &self,
         format: PixelFormat,
         chroma_upsampling: super::super::ChromaUpsampling,
-        _stop: &impl Stop,
+        stop: &impl Stop,
     ) -> Result<Vec<f32>> {
         self.to_pixels_f32_inner(
             format,
             chroma_upsampling,
             super::super::DeblockMode::Off,
-            _stop,
+            stop,
         )
     }
 
@@ -1044,9 +1057,9 @@ impl<'a> JpegParser<'a> {
         format: PixelFormat,
         chroma_upsampling: super::super::ChromaUpsampling,
         deblock_mode: super::super::DeblockMode,
-        _stop: &impl Stop,
+        stop: &impl Stop,
     ) -> Result<Vec<f32>> {
-        self.to_pixels_f32_inner(format, chroma_upsampling, deblock_mode, _stop)
+        self.to_pixels_f32_inner(format, chroma_upsampling, deblock_mode, stop)
     }
 
     fn to_pixels_f32_inner(
@@ -1054,8 +1067,9 @@ impl<'a> JpegParser<'a> {
         format: PixelFormat,
         chroma_upsampling: super::super::ChromaUpsampling,
         deblock_mode: super::super::DeblockMode,
-        _stop: &impl Stop,
+        stop: &impl Stop,
     ) -> Result<Vec<f32>> {
+        stop.check()?;
         if self.coeffs.is_empty() {
             return Err(Error::internal("no decoded data"));
         }
@@ -1074,6 +1088,7 @@ impl<'a> JpegParser<'a> {
 
         // Process MCU row by MCU row
         for imcu_row in 0..mcu_rows {
+            stop.check()?;
             for comp_idx in 0..num_components {
                 let info = &comp_infos[comp_idx];
                 let quant = self.quant_tables[info.quant_idx]
@@ -1133,6 +1148,7 @@ impl<'a> JpegParser<'a> {
         // Apply deblocking to component planes (between IDCT and upsampling).
         // Deblocking operates in [0, 255] pixel domain, so we level-shift
         // the centered IDCT output (+128), filter, then shift back (-128).
+        stop.check()?;
         self.apply_deblock_to_planes(&mut comp_planes_f32, &comp_infos, deblock_mode)?;
 
         // Upsample and convert to output format
@@ -1142,7 +1158,9 @@ impl<'a> JpegParser<'a> {
             max_h_samp,
             max_v_samp,
             chroma_upsampling,
+            stop,
         )?;
+        stop.check()?;
 
         let width = self.width as usize;
         let height = self.height as usize;
@@ -1243,7 +1261,9 @@ impl<'a> JpegParser<'a> {
     pub(in crate::decode) fn to_ycbcr_planes_f32(
         &self,
         chroma_upsampling: super::super::ChromaUpsampling,
+        stop: &dyn Stop,
     ) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>)> {
+        stop.check()?;
         if self.coeffs.is_empty() {
             return Err(Error::internal("no decoded data"));
         }
@@ -1267,6 +1287,7 @@ impl<'a> JpegParser<'a> {
 
         // Process MCU row by MCU row
         for imcu_row in 0..mcu_rows {
+            stop.check()?;
             for comp_idx in 0..num_components {
                 let info = &comp_infos[comp_idx];
                 let quant = self.quant_tables[info.quant_idx]
@@ -1331,7 +1352,9 @@ impl<'a> JpegParser<'a> {
             max_h_samp,
             max_v_samp,
             chroma_upsampling,
+            stop,
         )?;
+        stop.check()?;
 
         let (mut y, mut cb, mut cr) = (
             core::mem::take(&mut planes_f32[0]),

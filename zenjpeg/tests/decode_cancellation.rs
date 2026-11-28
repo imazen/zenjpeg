@@ -154,3 +154,82 @@ fn cancellation_reaches_every_entry_point() {
         );
     }
 }
+
+#[test]
+fn decode_into_direct_cancels_in_progressive_entropy_and_pixel_reconstruction() {
+    for subsampling in [ChromaSubsampling::Quarter, ChromaSubsampling::None] {
+        let (w, h) = (256u32, 192u32);
+        let mut rgb = vec![0u8; (w * h * 3) as usize];
+        let mut seed = 0x55AA_1234u32;
+        for px in rgb.as_chunks_mut::<3>().0 {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            px[0] = (seed >> 24) as u8;
+            px[1] = (seed >> 16) as u8;
+            px[2] = (seed >> 8) as u8;
+        }
+        let cfg = EncoderConfig::ycbcr(85.0, subsampling).progressive(true);
+        let mut enc = cfg
+            .encode_from_bytes(w, h, PixelLayout::Rgb8Srgb)
+            .expect("encoder");
+        enc.push_packed(&rgb, Unstoppable).expect("push");
+        let jpeg = enc.finish().expect("finish");
+
+        // Measure header + entropy poll boundary via decode_coefficients (same parser.read_header +
+        // parser.decode(&stop), zero pixel reconstruction), then total polls via decode_into.
+        let coeff_stop = CountingStop::never();
+        Decoder::new()
+            .auto_orient(false)
+            .preserve_no_metadata()
+            .num_threads(1)
+            .decode_coefficients(&jpeg, &coeff_stop)
+            .expect("decode_coefficients");
+        let after_entropy_checks = coeff_stop.checks();
+
+        let total_stop = CountingStop::never();
+        let mut dst = vec![0u8; (w * h * 3) as usize];
+        Decoder::new()
+            .auto_orient(false)
+            .preserve_no_metadata()
+            .num_threads(1)
+            .decode_into(&jpeg, PixelFormat::Rgb, &mut dst, &total_stop)
+            .expect("decode_into");
+        let total_checks = total_stop.checks();
+
+        assert!(
+            total_checks >= after_entropy_checks + 12,
+            "expected per-MCU-row pixel reconstruction checks (after_entropy={after_entropy_checks}, total={total_checks}, subsampling={subsampling:?})"
+        );
+
+        // Cancel strictly inside progressive entropy decoding (after header markers, before reconstruction).
+        let mid_entropy = after_entropy_checks / 2;
+        assert!(mid_entropy > 1, "expected multiple entropy checks");
+        let entropy_stop = CountingStop::firing_at(mid_entropy);
+        let r_entropy = Decoder::new()
+            .auto_orient(false)
+            .preserve_no_metadata()
+            .num_threads(1)
+            .decode_into(&jpeg, PixelFormat::Rgb, &mut dst, &entropy_stop);
+        assert!(
+            is_cancelled(&r_entropy),
+            "expected cancellation during progressive entropy decode: {r_entropy:?}"
+        );
+        assert_eq!(entropy_stop.checks(), mid_entropy);
+
+        // Cancel strictly inside pixel reconstruction (after parser.decode completed!).
+        let mid_recon = after_entropy_checks + 4;
+        assert!(mid_recon < total_checks);
+        let recon_stop = CountingStop::firing_at(mid_recon);
+        let r_recon = Decoder::new()
+            .auto_orient(false)
+            .preserve_no_metadata()
+            .num_threads(1)
+            .decode_into(&jpeg, PixelFormat::Rgb, &mut dst, &recon_stop);
+        assert!(
+            is_cancelled(&r_recon),
+            "expected cancellation during pixel reconstruction (subsampling={subsampling:?}): {r_recon:?}"
+        );
+        assert_eq!(recon_stop.checks(), mid_recon);
+    }
+}
