@@ -5,7 +5,9 @@
 //!   valgrind --tool=callgrind --collect-systime=yes \
 //!     target/release/examples/profile_xyb xyb-full progressive 1024 200
 //!
-//! Args: <mode> <scan> <size> <iters>
+//! Args: <mode> <scan> <size> <iters> [output.jpg]
+//! Set XYB_PROFILE_RGB8 to a packed sRGB8 input instead of the noise fixture.
+//! Set XYB_PROFILE_FAST to use the no-trellis Zen preset.
 //!   mode: ycbcr | xyb-bquarter | xyb-full
 //!   scan: progressive | baseline
 //!   size: image edge in pixels (square)
@@ -13,7 +15,9 @@
 
 use enough::Unstoppable;
 use zenjpeg::encode::EncoderConfig;
-use zenjpeg::encode::encoder_types::{ChromaSubsampling, PixelLayout, XybSubsampling};
+use zenjpeg::encode::encoder_types::{
+    ChromaSubsampling, OptimizationPreset, PixelLayout, XybSubsampling,
+};
 
 fn noise_patches(w: usize, h: usize) -> Vec<u8> {
     let mut rgb = vec![0u8; w * h * 3];
@@ -38,7 +42,11 @@ fn main() {
     let size: u32 = args.get(2).map(|s| s.parse().unwrap()).unwrap_or(1024);
     let iters: usize = args.get(3).map(|s| s.parse().unwrap()).unwrap_or(50);
 
-    let rgb = noise_patches(size as usize, size as usize);
+    let rgb = match std::env::var_os("XYB_PROFILE_RGB8") {
+        Some(path) => std::fs::read(path).expect("read packed RGB8 input"),
+        None => noise_patches(size as usize, size as usize),
+    };
+    assert_eq!(rgb.len(), size as usize * size as usize * 3);
     let progressive = scan == "progressive";
 
     let mut total = 0usize;
@@ -53,12 +61,25 @@ fn main() {
             "xyb-full" => EncoderConfig::xyb(85.0, XybSubsampling::Full).progressive(progressive),
             other => panic!("unknown mode: {other}"),
         };
+        let cfg = if std::env::var_os("XYB_PROFILE_FAST").is_some() {
+            cfg.optimization(if progressive {
+                OptimizationPreset::ZenProgressive
+            } else {
+                OptimizationPreset::ZenBaseline
+            })
+        } else {
+            cfg
+        };
         let mut e = cfg
             .encode_from_bytes(size, size, PixelLayout::Rgb8Srgb)
             .unwrap();
         e.push_packed(&rgb, Unstoppable).unwrap();
         let bytes = e.finish().unwrap();
-        total += bytes.len();
+        total += std::hint::black_box(&bytes).len();
+        if let Some(output) = args.get(4) {
+            assert_eq!(iters, 1, "write mode expects one encode");
+            std::fs::write(output, bytes).expect("write JPEG output");
+        }
     }
     eprintln!("mode={mode} scan={scan} size={size} iters={iters} total_bytes={total}");
 }

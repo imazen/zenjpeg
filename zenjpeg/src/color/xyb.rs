@@ -443,10 +443,9 @@ fn generic_linear_rgb_to_scaled_xyb<T: magetypes::simd::backends::F32x8Convert>(
     r_arr: [f32; 8],
     g_arr: [f32; 8],
     b_arr: [f32; 8],
-    x_out: &mut [f32],
-    y_out: &mut [f32],
-    b_out: &mut [f32],
-    base: usize,
+    x_out: &mut [f32; 8],
+    y_out: &mut [f32; 8],
+    b_out: &mut [f32; 8],
 ) {
     #[allow(non_camel_case_types)]
     type f32x8<T> = GenericF32x8<T>;
@@ -506,9 +505,9 @@ fn generic_linear_rgb_to_scaled_xyb<T: magetypes::simd::backends::F32x8Convert>(
     let sb = (b_xyb - y_xyb + offset_b) * scale_b;
 
     // Store to planes
-    x_out[base..base + 8].copy_from_slice(&sx.to_array());
-    y_out[base..base + 8].copy_from_slice(&sy.to_array());
-    b_out[base..base + 8].copy_from_slice(&sb.to_array());
+    sx.store(x_out);
+    sy.store(y_out);
+    sb.store(b_out);
 }
 
 /// Generic SIMD core: linear RGB → XYB (no JPEG scaling), in-place on `[[f32; 3]]`.
@@ -594,108 +593,108 @@ fn generic_linear_rgb_to_xyb_inplace<T: magetypes::simd::backends::F32x8Convert>
 
 /// Gather 8 RGB pixels from packed RGB u8 data into arrays (for archmage path).
 #[inline(always)]
-fn gather_rgb_8_arr(rgb_data: &[u8], base: usize) -> ([f32; 8], [f32; 8], [f32; 8]) {
+fn gather_rgb_8_arr(rgb_data: &[u8; 24]) -> ([f32; 8], [f32; 8], [f32; 8]) {
     let r = [
-        SRGB_TO_LINEAR_LUT[rgb_data[base] as usize],
-        SRGB_TO_LINEAR_LUT[rgb_data[base + 3] as usize],
-        SRGB_TO_LINEAR_LUT[rgb_data[base + 6] as usize],
-        SRGB_TO_LINEAR_LUT[rgb_data[base + 9] as usize],
-        SRGB_TO_LINEAR_LUT[rgb_data[base + 12] as usize],
-        SRGB_TO_LINEAR_LUT[rgb_data[base + 15] as usize],
-        SRGB_TO_LINEAR_LUT[rgb_data[base + 18] as usize],
-        SRGB_TO_LINEAR_LUT[rgb_data[base + 21] as usize],
+        SRGB_TO_LINEAR_LUT[rgb_data[0] as usize],
+        SRGB_TO_LINEAR_LUT[rgb_data[3] as usize],
+        SRGB_TO_LINEAR_LUT[rgb_data[6] as usize],
+        SRGB_TO_LINEAR_LUT[rgb_data[9] as usize],
+        SRGB_TO_LINEAR_LUT[rgb_data[12] as usize],
+        SRGB_TO_LINEAR_LUT[rgb_data[15] as usize],
+        SRGB_TO_LINEAR_LUT[rgb_data[18] as usize],
+        SRGB_TO_LINEAR_LUT[rgb_data[21] as usize],
     ];
     let g = [
-        SRGB_TO_LINEAR_LUT[rgb_data[base + 1] as usize],
-        SRGB_TO_LINEAR_LUT[rgb_data[base + 4] as usize],
-        SRGB_TO_LINEAR_LUT[rgb_data[base + 7] as usize],
-        SRGB_TO_LINEAR_LUT[rgb_data[base + 10] as usize],
-        SRGB_TO_LINEAR_LUT[rgb_data[base + 13] as usize],
-        SRGB_TO_LINEAR_LUT[rgb_data[base + 16] as usize],
-        SRGB_TO_LINEAR_LUT[rgb_data[base + 19] as usize],
-        SRGB_TO_LINEAR_LUT[rgb_data[base + 22] as usize],
+        SRGB_TO_LINEAR_LUT[rgb_data[1] as usize],
+        SRGB_TO_LINEAR_LUT[rgb_data[4] as usize],
+        SRGB_TO_LINEAR_LUT[rgb_data[7] as usize],
+        SRGB_TO_LINEAR_LUT[rgb_data[10] as usize],
+        SRGB_TO_LINEAR_LUT[rgb_data[13] as usize],
+        SRGB_TO_LINEAR_LUT[rgb_data[16] as usize],
+        SRGB_TO_LINEAR_LUT[rgb_data[19] as usize],
+        SRGB_TO_LINEAR_LUT[rgb_data[22] as usize],
     ];
     let b = [
-        SRGB_TO_LINEAR_LUT[rgb_data[base + 2] as usize],
-        SRGB_TO_LINEAR_LUT[rgb_data[base + 5] as usize],
-        SRGB_TO_LINEAR_LUT[rgb_data[base + 8] as usize],
-        SRGB_TO_LINEAR_LUT[rgb_data[base + 11] as usize],
-        SRGB_TO_LINEAR_LUT[rgb_data[base + 14] as usize],
-        SRGB_TO_LINEAR_LUT[rgb_data[base + 17] as usize],
-        SRGB_TO_LINEAR_LUT[rgb_data[base + 20] as usize],
-        SRGB_TO_LINEAR_LUT[rgb_data[base + 23] as usize],
+        SRGB_TO_LINEAR_LUT[rgb_data[2] as usize],
+        SRGB_TO_LINEAR_LUT[rgb_data[5] as usize],
+        SRGB_TO_LINEAR_LUT[rgb_data[8] as usize],
+        SRGB_TO_LINEAR_LUT[rgb_data[11] as usize],
+        SRGB_TO_LINEAR_LUT[rgb_data[14] as usize],
+        SRGB_TO_LINEAR_LUT[rgb_data[17] as usize],
+        SRGB_TO_LINEAR_LUT[rgb_data[20] as usize],
+        SRGB_TO_LINEAR_LUT[rgb_data[23] as usize],
     ];
     (r, g, b)
 }
 
 /// Gather 8 RGBA pixels from packed RGBA u8 data into arrays (for archmage path, alpha ignored).
 #[inline(always)]
-fn gather_rgba_8_arr(rgba_data: &[u8], base: usize) -> ([f32; 8], [f32; 8], [f32; 8]) {
+fn gather_rgba_8_arr(rgba_data: &[u8; 32]) -> ([f32; 8], [f32; 8], [f32; 8]) {
     let r = [
-        SRGB_TO_LINEAR_LUT[rgba_data[base] as usize],
-        SRGB_TO_LINEAR_LUT[rgba_data[base + 4] as usize],
-        SRGB_TO_LINEAR_LUT[rgba_data[base + 8] as usize],
-        SRGB_TO_LINEAR_LUT[rgba_data[base + 12] as usize],
-        SRGB_TO_LINEAR_LUT[rgba_data[base + 16] as usize],
-        SRGB_TO_LINEAR_LUT[rgba_data[base + 20] as usize],
-        SRGB_TO_LINEAR_LUT[rgba_data[base + 24] as usize],
-        SRGB_TO_LINEAR_LUT[rgba_data[base + 28] as usize],
+        SRGB_TO_LINEAR_LUT[rgba_data[0] as usize],
+        SRGB_TO_LINEAR_LUT[rgba_data[4] as usize],
+        SRGB_TO_LINEAR_LUT[rgba_data[8] as usize],
+        SRGB_TO_LINEAR_LUT[rgba_data[12] as usize],
+        SRGB_TO_LINEAR_LUT[rgba_data[16] as usize],
+        SRGB_TO_LINEAR_LUT[rgba_data[20] as usize],
+        SRGB_TO_LINEAR_LUT[rgba_data[24] as usize],
+        SRGB_TO_LINEAR_LUT[rgba_data[28] as usize],
     ];
     let g = [
-        SRGB_TO_LINEAR_LUT[rgba_data[base + 1] as usize],
-        SRGB_TO_LINEAR_LUT[rgba_data[base + 5] as usize],
-        SRGB_TO_LINEAR_LUT[rgba_data[base + 9] as usize],
-        SRGB_TO_LINEAR_LUT[rgba_data[base + 13] as usize],
-        SRGB_TO_LINEAR_LUT[rgba_data[base + 17] as usize],
-        SRGB_TO_LINEAR_LUT[rgba_data[base + 21] as usize],
-        SRGB_TO_LINEAR_LUT[rgba_data[base + 25] as usize],
-        SRGB_TO_LINEAR_LUT[rgba_data[base + 29] as usize],
+        SRGB_TO_LINEAR_LUT[rgba_data[1] as usize],
+        SRGB_TO_LINEAR_LUT[rgba_data[5] as usize],
+        SRGB_TO_LINEAR_LUT[rgba_data[9] as usize],
+        SRGB_TO_LINEAR_LUT[rgba_data[13] as usize],
+        SRGB_TO_LINEAR_LUT[rgba_data[17] as usize],
+        SRGB_TO_LINEAR_LUT[rgba_data[21] as usize],
+        SRGB_TO_LINEAR_LUT[rgba_data[25] as usize],
+        SRGB_TO_LINEAR_LUT[rgba_data[29] as usize],
     ];
     let b = [
-        SRGB_TO_LINEAR_LUT[rgba_data[base + 2] as usize],
-        SRGB_TO_LINEAR_LUT[rgba_data[base + 6] as usize],
-        SRGB_TO_LINEAR_LUT[rgba_data[base + 10] as usize],
-        SRGB_TO_LINEAR_LUT[rgba_data[base + 14] as usize],
-        SRGB_TO_LINEAR_LUT[rgba_data[base + 18] as usize],
-        SRGB_TO_LINEAR_LUT[rgba_data[base + 22] as usize],
-        SRGB_TO_LINEAR_LUT[rgba_data[base + 26] as usize],
-        SRGB_TO_LINEAR_LUT[rgba_data[base + 30] as usize],
+        SRGB_TO_LINEAR_LUT[rgba_data[2] as usize],
+        SRGB_TO_LINEAR_LUT[rgba_data[6] as usize],
+        SRGB_TO_LINEAR_LUT[rgba_data[10] as usize],
+        SRGB_TO_LINEAR_LUT[rgba_data[14] as usize],
+        SRGB_TO_LINEAR_LUT[rgba_data[18] as usize],
+        SRGB_TO_LINEAR_LUT[rgba_data[22] as usize],
+        SRGB_TO_LINEAR_LUT[rgba_data[26] as usize],
+        SRGB_TO_LINEAR_LUT[rgba_data[30] as usize],
     ];
     (r, g, b)
 }
 
 /// Gather 8 BGRA pixels from packed BGRA u8 data into arrays (for archmage path, alpha ignored).
 #[inline(always)]
-fn gather_bgra_8_arr(bgra_data: &[u8], base: usize) -> ([f32; 8], [f32; 8], [f32; 8]) {
+fn gather_bgra_8_arr(bgra_data: &[u8; 32]) -> ([f32; 8], [f32; 8], [f32; 8]) {
     let r = [
-        SRGB_TO_LINEAR_LUT[bgra_data[base + 2] as usize],
-        SRGB_TO_LINEAR_LUT[bgra_data[base + 6] as usize],
-        SRGB_TO_LINEAR_LUT[bgra_data[base + 10] as usize],
-        SRGB_TO_LINEAR_LUT[bgra_data[base + 14] as usize],
-        SRGB_TO_LINEAR_LUT[bgra_data[base + 18] as usize],
-        SRGB_TO_LINEAR_LUT[bgra_data[base + 22] as usize],
-        SRGB_TO_LINEAR_LUT[bgra_data[base + 26] as usize],
-        SRGB_TO_LINEAR_LUT[bgra_data[base + 30] as usize],
+        SRGB_TO_LINEAR_LUT[bgra_data[2] as usize],
+        SRGB_TO_LINEAR_LUT[bgra_data[6] as usize],
+        SRGB_TO_LINEAR_LUT[bgra_data[10] as usize],
+        SRGB_TO_LINEAR_LUT[bgra_data[14] as usize],
+        SRGB_TO_LINEAR_LUT[bgra_data[18] as usize],
+        SRGB_TO_LINEAR_LUT[bgra_data[22] as usize],
+        SRGB_TO_LINEAR_LUT[bgra_data[26] as usize],
+        SRGB_TO_LINEAR_LUT[bgra_data[30] as usize],
     ];
     let g = [
-        SRGB_TO_LINEAR_LUT[bgra_data[base + 1] as usize],
-        SRGB_TO_LINEAR_LUT[bgra_data[base + 5] as usize],
-        SRGB_TO_LINEAR_LUT[bgra_data[base + 9] as usize],
-        SRGB_TO_LINEAR_LUT[bgra_data[base + 13] as usize],
-        SRGB_TO_LINEAR_LUT[bgra_data[base + 17] as usize],
-        SRGB_TO_LINEAR_LUT[bgra_data[base + 21] as usize],
-        SRGB_TO_LINEAR_LUT[bgra_data[base + 25] as usize],
-        SRGB_TO_LINEAR_LUT[bgra_data[base + 29] as usize],
+        SRGB_TO_LINEAR_LUT[bgra_data[1] as usize],
+        SRGB_TO_LINEAR_LUT[bgra_data[5] as usize],
+        SRGB_TO_LINEAR_LUT[bgra_data[9] as usize],
+        SRGB_TO_LINEAR_LUT[bgra_data[13] as usize],
+        SRGB_TO_LINEAR_LUT[bgra_data[17] as usize],
+        SRGB_TO_LINEAR_LUT[bgra_data[21] as usize],
+        SRGB_TO_LINEAR_LUT[bgra_data[25] as usize],
+        SRGB_TO_LINEAR_LUT[bgra_data[29] as usize],
     ];
     let b = [
-        SRGB_TO_LINEAR_LUT[bgra_data[base] as usize],
-        SRGB_TO_LINEAR_LUT[bgra_data[base + 4] as usize],
-        SRGB_TO_LINEAR_LUT[bgra_data[base + 8] as usize],
-        SRGB_TO_LINEAR_LUT[bgra_data[base + 12] as usize],
-        SRGB_TO_LINEAR_LUT[bgra_data[base + 16] as usize],
-        SRGB_TO_LINEAR_LUT[bgra_data[base + 20] as usize],
-        SRGB_TO_LINEAR_LUT[bgra_data[base + 24] as usize],
-        SRGB_TO_LINEAR_LUT[bgra_data[base + 28] as usize],
+        SRGB_TO_LINEAR_LUT[bgra_data[0] as usize],
+        SRGB_TO_LINEAR_LUT[bgra_data[4] as usize],
+        SRGB_TO_LINEAR_LUT[bgra_data[8] as usize],
+        SRGB_TO_LINEAR_LUT[bgra_data[12] as usize],
+        SRGB_TO_LINEAR_LUT[bgra_data[16] as usize],
+        SRGB_TO_LINEAR_LUT[bgra_data[20] as usize],
+        SRGB_TO_LINEAR_LUT[bgra_data[24] as usize],
+        SRGB_TO_LINEAR_LUT[bgra_data[28] as usize],
     ];
     (r, g, b)
 }
@@ -757,18 +756,23 @@ fn srgb_to_scaled_xyb_planes_rgb_impl(
     b_plane: &mut [f32],
     num_pixels: usize,
 ) {
-    let chunks = num_pixels / 8;
-
-    for chunk in 0..chunks {
-        let pixel_idx = chunk * 8;
-        let rgb_idx = pixel_idx * 3;
-        let (r_arr, g_arr, b_arr) = gather_rgb_8_arr(rgb_data, rgb_idx);
-        generic_linear_rgb_to_scaled_xyb(
-            token, r_arr, g_arr, b_arr, x_plane, y_plane, b_plane, pixel_idx,
-        );
+    let input = &rgb_data[..num_pixels * 3];
+    let (x_blocks, _) = x_plane[..num_pixels].as_chunks_mut::<8>();
+    let (y_blocks, _) = y_plane[..num_pixels].as_chunks_mut::<8>();
+    let (b_blocks, _) = b_plane[..num_pixels].as_chunks_mut::<8>();
+    for (((input, x), y), b) in input
+        .as_chunks::<24>()
+        .0
+        .iter()
+        .zip(x_blocks)
+        .zip(y_blocks)
+        .zip(b_blocks)
+    {
+        let (r_arr, g_arr, b_arr) = gather_rgb_8_arr(input);
+        generic_linear_rgb_to_scaled_xyb(token, r_arr, g_arr, b_arr, x, y, b);
     }
 
-    for i in (chunks * 8)..num_pixels {
+    for i in (num_pixels / 8 * 8)..num_pixels {
         let (x, y, b) =
             srgb_to_scaled_xyb(rgb_data[i * 3], rgb_data[i * 3 + 1], rgb_data[i * 3 + 2]);
         x_plane[i] = x;
@@ -830,18 +834,23 @@ fn srgb_to_scaled_xyb_planes_rgba_impl(
     b_plane: &mut [f32],
     num_pixels: usize,
 ) {
-    let chunks = num_pixels / 8;
-
-    for chunk in 0..chunks {
-        let pixel_idx = chunk * 8;
-        let rgba_idx = pixel_idx * 4;
-        let (r_arr, g_arr, b_arr) = gather_rgba_8_arr(rgba_data, rgba_idx);
-        generic_linear_rgb_to_scaled_xyb(
-            token, r_arr, g_arr, b_arr, x_plane, y_plane, b_plane, pixel_idx,
-        );
+    let input = &rgba_data[..num_pixels * 4];
+    let (x_blocks, _) = x_plane[..num_pixels].as_chunks_mut::<8>();
+    let (y_blocks, _) = y_plane[..num_pixels].as_chunks_mut::<8>();
+    let (b_blocks, _) = b_plane[..num_pixels].as_chunks_mut::<8>();
+    for (((input, x), y), b) in input
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .zip(x_blocks)
+        .zip(y_blocks)
+        .zip(b_blocks)
+    {
+        let (r_arr, g_arr, b_arr) = gather_rgba_8_arr(input);
+        generic_linear_rgb_to_scaled_xyb(token, r_arr, g_arr, b_arr, x, y, b);
     }
 
-    for i in (chunks * 8)..num_pixels {
+    for i in (num_pixels / 8 * 8)..num_pixels {
         let (x, y, b) =
             srgb_to_scaled_xyb(rgba_data[i * 4], rgba_data[i * 4 + 1], rgba_data[i * 4 + 2]);
         x_plane[i] = x;
@@ -903,18 +912,23 @@ fn srgb_to_scaled_xyb_planes_bgra_impl(
     b_plane: &mut [f32],
     num_pixels: usize,
 ) {
-    let chunks = num_pixels / 8;
-
-    for chunk in 0..chunks {
-        let pixel_idx = chunk * 8;
-        let bgra_idx = pixel_idx * 4;
-        let (r_arr, g_arr, b_arr) = gather_bgra_8_arr(bgra_data, bgra_idx);
-        generic_linear_rgb_to_scaled_xyb(
-            token, r_arr, g_arr, b_arr, x_plane, y_plane, b_plane, pixel_idx,
-        );
+    let input = &bgra_data[..num_pixels * 4];
+    let (x_blocks, _) = x_plane[..num_pixels].as_chunks_mut::<8>();
+    let (y_blocks, _) = y_plane[..num_pixels].as_chunks_mut::<8>();
+    let (b_blocks, _) = b_plane[..num_pixels].as_chunks_mut::<8>();
+    for (((input, x), y), b) in input
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .zip(x_blocks)
+        .zip(y_blocks)
+        .zip(b_blocks)
+    {
+        let (r_arr, g_arr, b_arr) = gather_bgra_8_arr(input);
+        generic_linear_rgb_to_scaled_xyb(token, r_arr, g_arr, b_arr, x, y, b);
     }
 
-    for i in (chunks * 8)..num_pixels {
+    for i in (num_pixels / 8 * 8)..num_pixels {
         let (x, y, b) =
             srgb_to_scaled_xyb(bgra_data[i * 4 + 2], bgra_data[i * 4 + 1], bgra_data[i * 4]);
         x_plane[i] = x;
