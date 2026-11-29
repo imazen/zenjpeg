@@ -2848,7 +2848,7 @@ dependencies = [
 [[package]]
 name = "zencodec"
 version = "0.3.0"
-source = "git+https://github.com/imazen/zencodec?rev=9500a8154bbb21a2d71e87019b002bc43a6094f2#9500a8154bbb21a2d71e87019b002bc43a6094f2"
+source = "git+https://github.com/imazen/zencodec?rev=c52b17d196474bdb44821079d0487468e8b5979b#c52b17d196474bdb44821079d0487468e8b5979b"
 dependencies = [
  "almost-enough",
  "bytemuck",
@@ -2863,7 +2863,7 @@ dependencies = [
 [[package]]
 name = "zencodec-coroutine"
 version = "0.2.0"
-source = "git+https://github.com/imazen/zencodec?rev=9500a8154bbb21a2d71e87019b002bc43a6094f2#9500a8154bbb21a2d71e87019b002bc43a6094f2"
+source = "git+https://github.com/imazen/zencodec?rev=c52b17d196474bdb44821079d0487468e8b5979b#c52b17d196474bdb44821079d0487468e8b5979b"
 dependencies = [
  "enough",
  "spin",
@@ -2874,7 +2874,7 @@ dependencies = [
 [[package]]
 name = "zencodec-io"
 version = "0.2.0"
-source = "git+https://github.com/imazen/zencodec?rev=9500a8154bbb21a2d71e87019b002bc43a6094f2#9500a8154bbb21a2d71e87019b002bc43a6094f2"
+source = "git+https://github.com/imazen/zencodec?rev=c52b17d196474bdb44821079d0487468e8b5979b#c52b17d196474bdb44821079d0487468e8b5979b"
 dependencies = [
  "enough",
  "how-far",
@@ -2885,7 +2885,7 @@ dependencies = [
 [[package]]
 name = "zencodec-testkit"
 version = "0.3.0"
-source = "git+https://github.com/imazen/zencodec?rev=9500a8154bbb21a2d71e87019b002bc43a6094f2#9500a8154bbb21a2d71e87019b002bc43a6094f2"
+source = "git+https://github.com/imazen/zencodec?rev=c52b17d196474bdb44821079d0487468e8b5979b#c52b17d196474bdb44821079d0487468e8b5979b"
 dependencies = [
  "enough",
  "how-far-along",
@@ -2972,7 +2972,7 @@ dependencies = [
  "zenpixels 0.5.0",
  "zenpixels-convert",
  "zenpng",
- "zenresize 0.3.1 (git+https://github.com/imazen/zenresize?rev=e6c077561dcb426b23d8e7c3da1ca0e12cc13c5f)",
+ "zenresize 0.3.1 (git+https://github.com/imazen/zenresize?rev=f6e5cdee90a0b468b2a97d21205f67f82ddca232)",
  "zensim",
  "zensim-regress",
  "zentone",
@@ -3004,7 +3004,7 @@ dependencies = [
 [[package]]
 name = "zenmeta"
 version = "0.2.0"
-source = "git+https://github.com/imazen/zencodec?rev=9500a8154bbb21a2d71e87019b002bc43a6094f2#9500a8154bbb21a2d71e87019b002bc43a6094f2"
+source = "git+https://github.com/imazen/zencodec?rev=c52b17d196474bdb44821079d0487468e8b5979b#c52b17d196474bdb44821079d0487468e8b5979b"
 dependencies = [
  "roxmltree",
  "zencodec",
@@ -3024,7 +3024,7 @@ dependencies = [
 [[package]]
 name = "zenpixels"
 version = "0.5.0"
-source = "git+https://github.com/imazen/zenpixels?rev=83217972759fab02ff530fe50203a0c7fc3282f8#83217972759fab02ff530fe50203a0c7fc3282f8"
+source = "git+https://github.com/imazen/zenpixels?rev=07a9efb91a3e2d1a693db1b0d057377efcd35966#07a9efb91a3e2d1a693db1b0d057377efcd35966"
 dependencies = [
  "bytemuck",
  "imgref",
@@ -3035,7 +3035,7 @@ dependencies = [
 [[package]]
 name = "zenpixels-convert"
 version = "0.5.0"
-source = "git+https://github.com/imazen/zenpixels?rev=83217972759fab02ff530fe50203a0c7fc3282f8#83217972759fab02ff530fe50203a0c7fc3282f8"
+source = "git+https://github.com/imazen/zenpixels?rev=07a9efb91a3e2d1a693db1b0d057377efcd35966#07a9efb91a3e2d1a693db1b0d057377efcd35966"
 dependencies = [
  "archmage 0.9.33",
  "bytemuck",
@@ -3057,7 +3057,7 @@ dependencies = [
 [[package]]
 name = "zenpng"
 version = "0.2.0"
-source = "git+https://github.com/imazen/zenpng?rev=af5d24b89d91efb3db91a632047a0e0c835fe007#af5d24b89d91efb3db91a632047a0e0c835fe007"
+source = "git+https://github.com/imazen/zenpng?rev=a25ffa82da11610e86c869529fed3c12cc9ec613#a25ffa82da11610e86c869529fed3c12cc9ec613"
 dependencies = [
  "almost-enough",
  "archmage 0.9.33",
@@ -3110,7 +3110,7 @@ dependencies = [
 [[package]]
 name = "zenresize"
 version = "0.3.1"
-source = "git+https://github.com/imazen/zenresize?rev=e6c077561dcb426b23d8e7c3da1ca0e12cc13c5f#e6c077561dcb426b23d8e7c3da1ca0e12cc13c5f"
+source = "git+https://github.com/imazen/zenresize?rev=f6e5cdee90a0b468b2a97d21205f67f82ddca232#f6e5cdee90a0b468b2a97d21205f67f82ddca232"
 dependencies = [
  "archmage 0.9.33",
  "imgref",
@@ -3229,7 +3229,7 @@ dependencies = [
  "rayon",
  "rgb",
  "zenjpeg",
- "zenresize 0.3.1 (git+https://github.com/imazen/zenresize?rev=e6c077561dcb426b23d8e7c3da1ca0e12cc13c5f)",
+ "zenresize 0.3.1 (git+https://github.com/imazen/zenresize?rev=f6e5cdee90a0b468b2a97d21205f67f82ddca232)",
 ]
 
 [[package]]

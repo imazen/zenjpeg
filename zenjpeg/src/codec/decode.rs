@@ -2080,8 +2080,8 @@ fn reconstructed_max_rgb(
     let buffer_error = || crate::color::icc::pixel_buffer_error(0, "JPEG HDR light level");
     for y in 0..view.height() {
         if view.format().layout.sample == SampleType::F16 {
-            let row = view.row_as::<u16>(y).map_err(buffer_error())?;
-            let to_f32 = |bits| half::f16::from_bits(bits).to_f32();
+            let row = view.row_as::<zenpixels::F16Sample>(y).map_err(buffer_error())?;
+            let to_f32 = |s: zenpixels::F16Sample| half::f16::from_bits(s.to_bits()).to_f32();
             for &[r, g, b, _] in row.as_chunks::<4>().0 {
                 measure(to_f32(r), to_f32(g), to_f32(b));
             }
