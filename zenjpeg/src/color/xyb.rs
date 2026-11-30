@@ -1084,8 +1084,7 @@ where
     ];
     let zero = GenericF32x8::splat_t(token, 0.0);
     let one = GenericF32x8::splat_t(token, 1.0);
-    let a = linear.max(zero).min(one);
-    let a = GenericF32x8::blend(linear.simd_eq(zero), linear, a);
+    let a = GenericF32x8::blend(linear.simd_le(zero), zero, linear.min(one));
     let roots = a.sqrt().to_array();
     let mut power = [0.0f32; 8];
     for (src, dst) in roots

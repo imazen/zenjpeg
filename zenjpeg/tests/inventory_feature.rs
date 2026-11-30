@@ -34,7 +34,8 @@ fn capability_matches_compiled_inventory_and_both_dispatch_paths() {
 #[test]
 fn configured_limits_and_cancellation_survive_dispatch() {
     use zencodec::decode::DynDecoderConfig;
-    use zencodec::{CategorizedError, CodecErrorExt, ErrorCategory, LimitExceeded, ResourceLimits};
+    use zencodec::errors::{CategorizedError, LimitExceeded};
+    use zencodec::{CodecErrorExt, ErrorCategory, ResourceLimits};
     let data = [0xff, 0xd8, 0xff, 0xd9];
     let config = JpegDecoderConfig::new();
     let limits = ResourceLimits::none().with_max_input_bytes(1);

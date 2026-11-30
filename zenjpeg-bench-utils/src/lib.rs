@@ -988,26 +988,41 @@ pub fn load_png(path: &std::path::Path) -> Result<RgbImage, PngLoadError> {
 ///
 /// Decodes via `zenpng`; any source depth/channel layout (gray, gray+alpha,
 /// RGB, RGBA, 16-bit) is normalized to RGB8 via
-/// [`zenpixels_convert::PixelBufferConvertTypedExt::to_rgb8`].
+/// [`zenpixels_convert::convert_to_buf`] without applying PNG color-space
+/// (`gAMA`/`cHRM`/ICC) re-encoding so test fixtures retain their exact stored
+/// pixel values.
 pub fn load_png_bytes(data: &[u8]) -> Result<RgbImage, PngLoadError> {
-    use zenpixels_convert::PixelBufferConvertTypedExt;
-
-    let output = zenpng::decode(
-        data,
-        &zenpng::PngDecodeConfig::default(),
-        &enough::Unstoppable,
-    )
-    .map_err(|e| PngLoadError::Decode(e.to_string()))?;
-    let width = output.info.width as usize;
-    let height = output.info.height as usize;
-    let rgb8 = output.pixels.to_rgb8();
-    let bytes = rgb8.as_slice().contiguous_bytes();
-    let pixels: Vec<RGB8> = bytes
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .map(|c| RGB8::new(c[0], c[1], c[2]))
-        .collect();
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(data));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder
+        .read_info()
+        .map_err(|e| PngLoadError::Decode(e.to_string()))?;
+    let buf_size = reader
+        .output_buffer_size()
+        .ok_or_else(|| PngLoadError::Decode("PNG output buffer size overflow".into()))?;
+    let mut buf = vec![0u8; buf_size];
+    let info = reader
+        .next_frame(&mut buf)
+        .map_err(|e| PngLoadError::Decode(e.to_string()))?;
+    let raw = &buf[..info.buffer_size()];
+    let width = info.width as usize;
+    let height = info.height as usize;
+    let pixels: Vec<RGB8> = match info.color_type {
+        png::ColorType::Rgb => raw
+            .chunks_exact(3)
+            .map(|c| RGB8::new(c[0], c[1], c[2]))
+            .collect(),
+        png::ColorType::Rgba => raw
+            .chunks_exact(4)
+            .map(|c| RGB8::new(c[0], c[1], c[2]))
+            .collect(),
+        png::ColorType::Grayscale => raw.iter().map(|&g| RGB8::new(g, g, g)).collect(),
+        png::ColorType::GrayscaleAlpha => raw
+            .chunks_exact(2)
+            .map(|c| RGB8::new(c[0], c[0], c[0]))
+            .collect(),
+        other => return Err(PngLoadError::UnsupportedColorType(format!("{other:?}"))),
+    };
     Ok(ImgVec::new(pixels, width, height))
 }
 

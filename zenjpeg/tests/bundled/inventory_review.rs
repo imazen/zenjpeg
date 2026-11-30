@@ -79,7 +79,7 @@ fn decode(job: JpegDecodeJob, data: &[u8]) -> Result<DecodeOutput, String> {
 
 fn pixels(out: &DecodeOutput) -> Vec<u8> {
     let ps = out.pixels();
-    (0..ps.rows()).flat_map(|y| ps.row(y).to_vec()).collect()
+    (0..ps.height()).flat_map(|y| ps.row(y).to_vec()).collect()
 }
 
 /// The innermost part covering `off`.
@@ -383,7 +383,7 @@ fn orientation_uses_the_same_exif_for_pixels_and_info() {
         );
         let mut streamed_pixels = Vec::new();
         while let Some((_, batch)) = corrected_stream.next_batch().unwrap() {
-            for row in 0..batch.rows() {
+            for row in 0..batch.height() {
                 streamed_pixels.extend_from_slice(batch.row(row));
             }
         }
@@ -412,14 +412,18 @@ fn scan_disposition(i: &Inventory) -> D {
 /// Finding 7: the job's policy, inner strictness and dimension limits
 /// decide whether the decode fails, and the inventory follows them.
 #[test]
-#[allow(deprecated)] // Exercises the legacy decode policy setter.
 fn job_policy_strictness_and_limits_are_followed() {
     use zencodec::decode::DecodePolicy;
     let orig = load(TESTORIG);
 
     // One stray byte between APP0 and DQT: a warning, an error when Strict.
     let d = insert(&orig, 20, &[0x00]);
-    let strict = || job().with_policy(DecodePolicy::strict());
+    let strict = || {
+        let mut cfg = JpegDecoderConfig::new();
+        let s = cfg.inner().clone().strict();
+        *cfg.inner_mut() = s;
+        cfg.job()
+    };
     assert!(decode(job(), &d).is_ok());
     assert!(decode(strict(), &d).is_err());
     assert_eq!(scan_disposition(&inv(&job(), &d)), D::ImageData);
@@ -427,9 +431,9 @@ fn job_policy_strictness_and_limits_are_followed() {
     // `allow_truncated: false` alone also makes the decode Strict.
     let mut no_trunc = DecodePolicy::none();
     no_trunc.allow_truncated = Some(false);
-    assert!(decode(job().with_policy(no_trunc), &d).is_err());
+    assert!(decode(job().try_with_policy(no_trunc).unwrap(), &d).is_err());
     assert_eq!(
-        scan_disposition(&inv(&job().with_policy(no_trunc), &d)),
+        scan_disposition(&inv(&job().try_with_policy(no_trunc).unwrap(), &d)),
         D::Skipped
     );
 
@@ -457,8 +461,8 @@ fn job_policy_strictness_and_limits_are_followed() {
     let p = load(PROG);
     let mut pol = DecodePolicy::none();
     pol.allow_progressive = Some(false);
-    assert!(decode(job().with_policy(pol), &p).is_err());
-    let i = inv(&job().with_policy(pol), &p);
+    assert!(decode(job().try_with_policy(pol).unwrap(), &p).is_err());
+    let i = inv(&job().try_with_policy(pol).unwrap(), &p);
     assert_eq!(scan_disposition(&i), D::Skipped);
     assert!(
         i.parts()[0].disposition().is_consumed(),
@@ -499,7 +503,7 @@ fn decode_f32(data: &[u8]) -> Vec<u8> {
     let out = job()
         .decoder(
             Cow::Owned(data.to_vec()),
-            &[zenpixels::PixelDescriptor::RGBF32_LINEAR],
+            &[zenpixels::PixelFormat::RGBF32_LINEAR],
         )
         .unwrap()
         .decode()
@@ -593,13 +597,14 @@ fn post_scan_dqt_of_a_progressive_frame_is_used() {
     assert_eq!(p.disposition(), D::Structure, "{}", show(p));
 }
 
-fn render_job(r: zencodec::GainMapRender) -> JpegDecodeJob {
+fn render_job(r: zencodec::gainmap::GainMapRender) -> JpegDecodeJob {
     job().with_gain_map_render(r)
 }
 
-const RECONSTRUCT: zencodec::GainMapRender = zencodec::GainMapRender::ReconstructHdr {
-    target_headroom: None,
-};
+const RECONSTRUCT: zencodec::gainmap::GainMapRender =
+    zencodec::gainmap::GainMapRender::ReconstructHdr {
+        target_headroom: None,
+    };
 
 /// Parts the inventory reports as the decoded gain map.
 fn gain_map_parts(i: &Inventory) -> Vec<&Part> {
@@ -657,9 +662,9 @@ fn gain_map_and_its_xmp_follow_the_decode() {
     let eoi = primary_eoi_end(&d);
     let gm_xmp = eoi + 2; // the gain map's APP1 right after its SOI
     assert_eq!(&d[gm_xmp..gm_xmp + 2], &[0xFF, 0xE1]);
-    for r in [zencodec::GainMapRender::Components, RECONSTRUCT] {
+    for r in [zencodec::gainmap::GainMapRender::Components, RECONSTRUCT] {
         let out = decode(render_job(r), &d).unwrap();
-        if r == zencodec::GainMapRender::Components {
+        if r == zencodec::gainmap::GainMapRender::Components {
             assert!(decoded_gain_map(&out).is_some());
         }
         let i = inv(&render_job(r), &d);
@@ -696,7 +701,7 @@ fn no_hdrgm_parameters_no_gain_map() {
         at = j + 1;
     }
     assert!(find(&d, XMP_NS).is_none());
-    for r in [zencodec::GainMapRender::Components, RECONSTRUCT] {
+    for r in [zencodec::gainmap::GainMapRender::Components, RECONSTRUCT] {
         let out = decode(render_job(r), &d).unwrap();
         assert!(decoded_gain_map(&out).is_none());
         let i = inv(&render_job(r), &d);
@@ -723,7 +728,7 @@ fn gain_map_xmp_unread_when_the_primary_has_parameters() {
     let mut b = a.clone();
     let rel = find(&b[gm..], b"GainMapMax=\"5.62238\"").unwrap();
     b[gm + rel + 12..gm + rel + 19].copy_from_slice(b"1.11111");
-    let c = zencodec::GainMapRender::Components;
+    let c = zencodec::gainmap::GainMapRender::Components;
     let ma = format!(
         "{:?}",
         decode(render_job(c), &a)
@@ -767,7 +772,7 @@ fn sef_trailer_does_not_swallow_the_gain_map() {
     d.extend(dir);
     d.extend(dl.to_le_bytes());
     d.extend(b"SEFT");
-    let c = zencodec::GainMapRender::Components;
+    let c = zencodec::gainmap::GainMapRender::Components;
     assert!(decoded_gain_map(&decode(render_job(c), &d).unwrap()).is_some());
     let i = inv(&render_job(c), &d);
     let p = leaf_at(&i, eoi + 100);
@@ -785,7 +790,6 @@ fn sef_trailer_does_not_swallow_the_gain_map() {
 /// JPEG): entry 1 is the gain map, nested in the APP15; entry 2 is not.
 #[cfg(feature = "ultrahdr")]
 #[test]
-#[allow(deprecated)] // Exercises the legacy decode policy setter.
 fn the_first_extracted_undefined_entry_is_the_gain_map() {
     let orig = load(UHDR);
     let eoi = primary_eoi_end(&orig);
@@ -831,7 +835,7 @@ fn the_first_extracted_undefined_entry_is_the_gain_map() {
     assert_eq!(d.len(), after);
     d.extend(&other);
 
-    let c = zencodec::GainMapRender::Components;
+    let c = zencodec::gainmap::GainMapRender::Components;
     let dims = decoded_gain_map(&decode(render_job(c), &d).unwrap());
     assert!(dims.is_some() && dims != Some((227, 149)), "{dims:?}");
     let i = inv(&render_job(c), &d);
@@ -879,9 +883,7 @@ fn the_first_extracted_undefined_entry_is_the_gain_map() {
     );
     // Strict validation must fail rather than promote the unrelated trailing
     // JPEG. The default assertions above intentionally retain the legacy case.
-    let mut policy = zencodec::decode::DecodePolicy::none();
-    policy.strict = Some(true);
-    let strict = || render_job(c).with_policy(policy.clone());
+    let strict = || level_job("strict").with_gain_map_render(c);
     assert!(
         decode(strict(), &d)
             .unwrap_err()
@@ -924,7 +926,7 @@ fn gain_map_extended_xmp_is_dropped() {
     };
     let (a, at) = mk(b"<!--SECRET-ONE-----");
     let (b, _) = mk(b"<!--SECRET-TWO-----");
-    let c = zencodec::GainMapRender::Components;
+    let c = zencodec::gainmap::GainMapRender::Components;
     let oa = decode(render_job(c), &a).unwrap();
     let ob = decode(render_job(c), &b).unwrap();
     let meta = |o: &DecodeOutput| {
@@ -949,7 +951,7 @@ fn components_on_plain_xmp_agrees_with_the_decoder() {
     let mut x = XMP_NS.to_vec();
     x.extend(b"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>");
     let d = insert(&orig, 20, &seg(0xE1, &x));
-    let c = zencodec::GainMapRender::Components;
+    let c = zencodec::gainmap::GainMapRender::Components;
     let output = decode(render_job(c), &d).unwrap();
     assert!(decoded_gain_map(&output).is_none());
     assert_eq!(pixels(&output), pixels(&decode(job(), &orig).unwrap()));
@@ -971,8 +973,8 @@ fn primary_iso_payload_is_not_gain_map_parameters() {
     };
     let (a, b) = (iso(b'A'), iso(b'B'));
     for r in [
-        zencodec::GainMapRender::BaseOnly,
-        zencodec::GainMapRender::Components,
+        zencodec::gainmap::GainMapRender::BaseOnly,
+        zencodec::gainmap::GainMapRender::Components,
         RECONSTRUCT,
     ] {
         let (oa, ob) = (
@@ -998,8 +1000,8 @@ fn primary_iso_payload_is_not_gain_map_parameters() {
 
 #[cfg(feature = "ultrahdr")]
 fn pixels_of(g: &zencodec::decode::DecodedGainMap) -> Vec<u8> {
-    let ps = g.pixels.as_slice();
-    (0..ps.rows()).flat_map(|y| ps.row(y).to_vec()).collect()
+    let ps = g.pixels.as_view();
+    (0..ps.height()).flat_map(|y| ps.row(y).to_vec()).collect()
 }
 
 /// The container probe (`zenjpeg::container::probe`) and the inventory
@@ -1211,9 +1213,7 @@ fn junk_before_an_rst_marker_is_unreferenced() {
 
 const LEVELS: [&str; 4] = ["balanced", "strict", "lenient", "permissive"];
 
-/// A job at a decoder strictness level (Strict through the decode policy,
-/// the others through the inner config).
-#[allow(deprecated)] // Exercises the legacy decode policy setter.
+/// A job at a decoder strictness level via the inner config.
 fn level_job(level: &str) -> JpegDecodeJob {
     let inner = |f: fn(zenjpeg::decode::DecodeConfig) -> zenjpeg::decode::DecodeConfig| {
         let mut cfg = JpegDecoderConfig::new();
@@ -1222,11 +1222,7 @@ fn level_job(level: &str) -> JpegDecodeJob {
         cfg.job()
     };
     match level {
-        "strict" => {
-            let mut p = zencodec::decode::DecodePolicy::none();
-            p.strict = Some(true);
-            job().with_policy(p)
-        }
+        "strict" => inner(|c| c.strict()),
         "lenient" => inner(|c| c.lenient()),
         "permissive" => inner(|c| c.permissive()),
         _ => job(),

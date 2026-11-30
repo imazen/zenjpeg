@@ -70,7 +70,7 @@ fn gray_coefficients_preserve_eight_bit_precision() {
         IdctMethod::Libjpeg,
         OutputTarget::Native16,
         DeblockMode::Off,
-        zencodec::AllocPreference::CodecDefault,
+        zencodec::resources::AllocPreference::CodecDefault,
         color_model::ColorModel::Gray,
         8,
     )

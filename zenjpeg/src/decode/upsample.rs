@@ -1334,10 +1334,9 @@ pub(super) fn upsample_h2v2_12bit(
 // f32 Nearest-Neighbor and libjpeg-compat Upsampling
 // ============================================================================
 
-/// Nearest-neighbor upsampling for f32 planes.
-///
-/// Replaces the inline box filter code in output.rs.
-pub fn upsample_nearest_f32(
+/// Cooperative-cancellation nearest-neighbor upsampling for f32 planes, checking `stop` every 32 rows.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn upsample_nearest_f32_stopped(
     input: &[f32],
     in_width: usize,
     in_height: usize,
@@ -1346,8 +1345,12 @@ pub fn upsample_nearest_f32(
     out_height: usize,
     scale_x: usize,
     scale_y: usize,
-) {
+    stop: &dyn enough::Stop,
+) -> crate::error::Result<()> {
     for py in 0..out_height {
+        if py & 31 == 0 {
+            stop.check()?;
+        }
         let sy = (py / scale_y).min(in_height.saturating_sub(1));
         let out_row = py * out_width;
         let in_row = sy * in_width;
@@ -1356,71 +1359,54 @@ pub fn upsample_nearest_f32(
             output[out_row + px] = input[in_row + sx];
         }
     }
+    Ok(())
 }
 
-/// libjpeg-turbo compatible upsampling for f32 planes.
-///
-/// Dispatches to the appropriate algorithm based on scale factors.
-pub fn upsample_libjpeg_f32(
+/// Cooperative-cancellation libjpeg-turbo compatible upsampling for f32 planes, writing into a pre-allocated buffer
+/// and checking `stop` every 32 rows.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn upsample_libjpeg_f32_into_stopped(
     input: &[f32],
     in_width: usize,
     in_height: usize,
+    output: &mut [f32],
     out_width: usize,
     out_height: usize,
     scale_x: usize,
     scale_y: usize,
-) -> Vec<f32> {
-    let mut output = vec![0.0f32; out_width * out_height];
+    stop: &dyn enough::Stop,
+) -> crate::error::Result<()> {
     match (scale_x, scale_y) {
         (2, 2) => upsample_h2v2_f32_libjpeg(
-            input,
-            in_width,
-            in_height,
-            &mut output,
-            out_width,
-            out_height,
+            input, in_width, in_height, output, out_width, out_height, stop,
         ),
         (2, 1) => upsample_h2v1_f32_libjpeg(
-            input,
-            in_width,
-            in_height,
-            &mut output,
-            out_width,
-            out_height,
+            input, in_width, in_height, output, out_width, out_height, stop,
         ),
         (1, 2) => upsample_h1v2_f32_libjpeg(
-            input,
-            in_width,
-            in_height,
-            &mut output,
-            out_width,
-            out_height,
+            input, in_width, in_height, output, out_width, out_height, stop,
         ),
         (1, 1) => {
             // No upsampling, just crop
             for y in 0..out_height {
+                if y & 31 == 0 {
+                    stop.check()?;
+                }
                 let in_y = y.min(in_height.saturating_sub(1));
                 for x in 0..out_width {
                     let in_x = x.min(in_width.saturating_sub(1));
                     output[y * out_width + x] = input[in_y * in_width + in_x];
                 }
             }
+            Ok(())
         }
         _ => {
             // Fall back to nearest-neighbor for unsupported ratios
-            upsample_nearest_f32(
-                input,
-                in_width,
-                in_height,
-                &mut output,
-                out_width,
-                out_height,
-                scale_x,
-                scale_y,
-            );
+            upsample_nearest_f32_stopped(
+                input, in_width, in_height, output, out_width, out_height, scale_x, scale_y, stop,
+            )
         }
     }
-    output
 }
 
 /// f32 version of libjpeg-turbo h2v1 upsampling with alternating bias.
@@ -1431,12 +1417,16 @@ fn upsample_h2v1_f32_libjpeg(
     output: &mut [f32],
     out_width: usize,
     out_height: usize,
-) {
+    stop: &dyn enough::Stop,
+) -> crate::error::Result<()> {
     if in_width == 0 || in_height == 0 {
-        return;
+        return Ok(());
     }
 
     for out_y in 0..out_height {
+        if out_y & 31 == 0 {
+            stop.check()?;
+        }
         let in_y = out_y.min(in_height.saturating_sub(1));
         let out_row = out_y * out_width;
         let in_row = in_y * in_width;
@@ -1488,6 +1478,7 @@ fn upsample_h2v1_f32_libjpeg(
             output[out_row + right_out] = curr;
         }
     }
+    Ok(())
 }
 
 /// f32 version of libjpeg-turbo h1v2 upsampling with alternating bias.
@@ -1498,12 +1489,16 @@ fn upsample_h1v2_f32_libjpeg(
     output: &mut [f32],
     out_width: usize,
     out_height: usize,
-) {
+    stop: &dyn enough::Stop,
+) -> crate::error::Result<()> {
     if in_width == 0 || in_height == 0 {
-        return;
+        return Ok(());
     }
 
     for out_y in 0..out_height {
+        if out_y & 31 == 0 {
+            stop.check()?;
+        }
         let in_y = out_y / 2;
         let in_y_clamped = in_y.min(in_height.saturating_sub(1));
         let is_upper = out_y % 2 == 0;
@@ -1525,6 +1520,7 @@ fn upsample_h1v2_f32_libjpeg(
             output[out_row + out_x] = near * 0.75 + far * 0.25;
         }
     }
+    Ok(())
 }
 
 /// f32 version of libjpeg-turbo fused h2v2 upsampling.
@@ -1535,12 +1531,16 @@ fn upsample_h2v2_f32_libjpeg(
     output: &mut [f32],
     out_width: usize,
     out_height: usize,
-) {
+    stop: &dyn enough::Stop,
+) -> crate::error::Result<()> {
     if in_width == 0 || in_height == 0 || out_width == 0 || out_height == 0 {
-        return;
+        return Ok(());
     }
 
     for out_y in 0..out_height {
+        if out_y & 31 == 0 {
+            stop.check()?;
+        }
         let in_y = out_y / 2;
         let in_y_clamped = in_y.min(in_height.saturating_sub(1));
         let is_upper = out_y % 2 == 0;
@@ -1604,6 +1604,7 @@ fn upsample_h2v2_f32_libjpeg(
             output[out_row + right_out] = this_colsum * 0.25;
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

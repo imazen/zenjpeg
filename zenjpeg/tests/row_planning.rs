@@ -4,35 +4,43 @@
 #![cfg(feature = "zencodec")]
 
 use std::io::Cursor;
-use std::sync::Arc;
 
 use zencodec::encode::{
     BoxedError, EncodeDeclaration, EncodeJob, EncodePlan, Encoder, EncoderConfig, InputRequirement,
-    OutputPhase, OutputTiming,
+    OutputPhase, OutputTiming, RowEncoder,
 };
 use zencodec::output_patch::OutputAccess;
 use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig as NativeConfig, XybSubsampling};
-use zenjpeg::{JpegEncodeJob, JpegEncoder, JpegEncoderConfig};
-use zenpixels::{Cicp, ColorContext, ColorPrimaries, PixelDescriptor, PixelSlice};
+use zenjpeg::{JpegEncodeJob, JpegEncoderConfig, JpegRowEncoder};
+use zenpixels::{ColorSpace, PixelFormat, PixelView};
 use zenpixels_convert::icc_profiles::DISPLAY_P3_V4;
+
+fn p3_icc() -> ColorSpace {
+    ColorSpace::Icc {
+        profile: DISPLAY_P3_V4.into(),
+        color_channels: 3,
+        alpha: zenpixels::AlphaMode::None,
+        intent: zenpixels::RenderingIntent::RelativeColorimetric,
+    }
+}
 
 fn declaration(
     width: u32,
     height: u32,
-    descriptor: PixelDescriptor,
-    context: Option<&ColorContext>,
+    descriptor: PixelFormat,
+    context: Option<&ColorSpace>,
     access: OutputAccess,
-) -> EncodeDeclaration<'_> {
+) -> EncodeDeclaration {
     let declaration = EncodeDeclaration::new(width, height, descriptor).with_access(access);
     match context {
-        Some(context) => declaration.with_color(context),
+        Some(context) => declaration.with_color(context.clone()).unwrap(),
         None => declaration,
     }
 }
 
 /// JPEG rows are one ordered pass that emits in that (final) pass, and the
 /// plan does not report colour carriers yet; only the timing varies.
-fn row_timing(plan: EncodePlan, declaration: &EncodeDeclaration<'_>) -> OutputTiming {
+fn row_timing(plan: EncodePlan, declaration: &EncodeDeclaration) -> OutputTiming {
     assert_eq!(plan.input, InputRequirement::Rows);
     assert_eq!(plan.output_phase, OutputPhase::FinalPass);
     assert_eq!(plan.carriers, None, "carrier evidence is not reported");
@@ -45,8 +53,8 @@ fn plan_rows(
     job: &JpegEncodeJob,
     width: u32,
     height: u32,
-    descriptor: PixelDescriptor,
-    context: Option<&ColorContext>,
+    descriptor: PixelFormat,
+    context: Option<&ColorSpace>,
     access: OutputAccess,
 ) -> Result<OutputTiming, BoxedError> {
     let declaration = declaration(width, height, descriptor, context, access);
@@ -54,19 +62,19 @@ fn plan_rows(
         .map(|plan| row_timing(plan, &declaration))
 }
 
-/// `Encoder::begin_declared`, as its output timing.
-fn begin_declared(
-    encoder: &mut JpegEncoder,
+/// `EncodeJob::row_encoder`, as its started encoder and output timing.
+fn start_rows(
+    job: JpegEncodeJob,
     width: u32,
     height: u32,
-    descriptor: PixelDescriptor,
-    context: Option<&ColorContext>,
+    descriptor: PixelFormat,
+    context: Option<&ColorSpace>,
     access: OutputAccess,
-) -> Result<OutputTiming, zencodec::At<zencodec::CodecError>> {
+) -> Result<(JpegRowEncoder, OutputTiming), zencodec::At<zencodec::CodecError>> {
     let declaration = declaration(width, height, descriptor, context, access);
-    encoder
-        .begin_declared(&declaration)
-        .map(|plan| row_timing(plan, &declaration))
+    let rows = job.row_encoder(&declaration)?;
+    let timing = row_timing(rows.plan().clone(), &declaration);
+    Ok((rows, timing))
 }
 
 fn configurations() -> Vec<JpegEncoderConfig> {
@@ -106,23 +114,25 @@ fn configurations() -> Vec<JpegEncoderConfig> {
 /// Declarations whose interpretation differs: default, Display P3 by
 /// descriptor, by context ICC and by context code points, linear input,
 /// and a contradiction.
-fn declarations() -> Vec<(&'static str, PixelDescriptor, Option<ColorContext>)> {
-    let p3 = PixelDescriptor::RGB8_SRGB.with_primaries(ColorPrimaries::DisplayP3);
+fn declarations() -> Vec<(&'static str, PixelFormat, Option<ColorSpace>)> {
+    let p3 = PixelFormat::RGB8_DISPLAY_P3;
     vec![
-        ("rgb8", PixelDescriptor::RGB8_SRGB, None),
-        ("gray8", PixelDescriptor::GRAY8_SRGB, None),
-        ("p3 descriptor", p3, None),
-        ("p3 icc", p3, Some(ColorContext::from_icc(DISPLAY_P3_V4))),
+        ("rgb8", PixelFormat::RGB8_SRGB, None),
+        ("gray8", PixelFormat::GRAY8_SRGB, None),
+        ("p3 descriptor", p3.clone(), None),
+        ("p3 icc", p3.clone(), Some(p3_icc())),
+        ("p3 cicp", p3.clone(), Some(p3.color().clone())),
+        ("linear", PixelFormat::RGBF32_LINEAR, None),
         (
-            "p3 cicp",
+            "narrow range",
             p3,
-            Some(ColorContext::from_cicp(Cicp::DISPLAY_P3)),
-        ),
-        ("linear", PixelDescriptor::RGBF32_LINEAR, None),
-        (
-            "contradiction",
-            p3,
-            Some(ColorContext::from_cicp(Cicp::SRGB)),
+            Some(
+                PixelFormat::RGB8_SRGB
+                    .with_range(zenpixels::SignalRange::Narrow)
+                    .unwrap()
+                    .color()
+                    .clone(),
+            ),
         ),
     ]
 }
@@ -139,16 +149,23 @@ fn effective_plan_matches_native_startup_across_modes_geometry_and_colour() {
                 for (what, descriptor, context) in declarations() {
                     for access in [OutputAccess::Forward, OutputAccess::SeekBack] {
                         let job = config.clone().job();
-                        let planned =
-                            plan_rows(&job, width, height, descriptor, context.as_ref(), access);
-                        let actual = begin_declared(
-                            &mut job.encoder().unwrap(),
+                        let planned = plan_rows(
+                            &job,
                             width,
                             height,
-                            descriptor,
+                            descriptor.clone(),
                             context.as_ref(),
                             access,
                         );
+                        let actual = start_rows(
+                            job,
+                            width,
+                            height,
+                            descriptor.clone(),
+                            context.as_ref(),
+                            access,
+                        )
+                        .map(|(_, timing)| timing);
                         match (planned, actual) {
                             (Ok(planned), Ok(actual)) => assert_eq!(
                                 planned, actual,
@@ -177,11 +194,11 @@ fn effective_plan_matches_native_startup_across_modes_geometry_and_colour() {
 #[test]
 fn erased_hooks_forward_the_plan_and_the_native_error() {
     use zencodec::encode::DynEncoderConfig;
-    let p3 = PixelDescriptor::RGB8_SRGB.with_primaries(ColorPrimaries::DisplayP3);
-    let context = ColorContext::from_icc(DISPLAY_P3_V4);
+    let p3 = PixelFormat::RGB8_DISPLAY_P3;
+    let context = p3_icc();
     let (mut planned, mut refused) = (0, 0);
     for config in configurations() {
-        for (descriptor, color) in [(PixelDescriptor::RGB8_SRGB, None), (p3, Some(&context))] {
+        for (descriptor, color) in [(PixelFormat::RGB8_SRGB, None), (p3.clone(), Some(&context))] {
             let declaration = declaration(17, 65, descriptor, color, OutputAccess::Forward);
             let typed = config.clone().job().plan_encode(&declaration);
             let erased_job = DynEncoderConfig::dyn_job(&config);
@@ -189,10 +206,10 @@ fn erased_hooks_forward_the_plan_and_the_native_error() {
                 (Ok(typed), Ok(erased)) => {
                     assert_eq!(typed, erased, "{config:?}");
                     let started = erased_job
-                        .into_encoder()
+                        .into_row_encoder(&declaration)
                         .unwrap()
-                        .begin_declared(&declaration)
-                        .unwrap();
+                        .plan()
+                        .clone();
                     typed.validate_started(&started).unwrap();
                     planned += 1;
                 }
@@ -216,20 +233,18 @@ fn erased_hooks_forward_the_plan_and_the_native_error() {
     );
 }
 
-/// Without a declared context, `begin_output` is `begin_declared(None)`.
+/// Without a declared context, `row_encoder` matches `plan_encode` for every access mode.
 #[test]
-fn begin_output_matches_the_plan_without_a_context() {
+fn row_encoder_matches_the_plan_without_a_context() {
     for config in configurations() {
         for height in [1, 16, 33] {
             for access in [OutputAccess::Forward, OutputAccess::SeekBack] {
                 let job = config.clone().job();
                 let planned =
-                    plan_rows(&job, 17, height, PixelDescriptor::RGB8_SRGB, None, access).unwrap();
-                let actual = job
-                    .encoder()
-                    .unwrap()
-                    .begin_output(17, height, PixelDescriptor::RGB8_SRGB, access)
-                    .unwrap();
+                    plan_rows(&job, 17, height, PixelFormat::RGB8_SRGB, None, access).unwrap();
+                let decl =
+                    EncodeDeclaration::new(17, height, PixelFormat::RGB8_SRGB).with_access(access);
+                let actual = job.row_encoder(&decl).unwrap().plan().timing;
                 assert_eq!(planned, actual, "{config:?}");
             }
         }
@@ -251,7 +266,7 @@ fn strided_rgb(width: usize, height: usize) -> (Vec<u8>, usize) {
 #[test]
 fn planning_is_repeatable_and_does_not_change_strided_encode_bytes() {
     let (data, stride) = strided_rgb(17, 33);
-    let pixels = || PixelSlice::new(&data, 17, 33, stride, PixelDescriptor::RGB8_SRGB).unwrap();
+    let pixels = || PixelView::new(&data, 17, 33, stride, &zenpixels::formats::RGB8_SRGB).unwrap();
     for config in configurations() {
         let expected = config
             .clone()
@@ -266,7 +281,7 @@ fn planning_is_repeatable_and_does_not_change_strided_encode_bytes() {
                 &job,
                 17,
                 33,
-                PixelDescriptor::RGB8_SRGB,
+                PixelFormat::RGB8_SRGB,
                 None,
                 OutputAccess::Forward,
             )
@@ -283,22 +298,32 @@ fn planning_is_repeatable_and_does_not_change_strided_encode_bytes() {
 #[test]
 fn declared_colour_reaches_the_header_and_streams_on_the_planned_schedule() {
     let (data, stride) = strided_rgb(17, 65);
-    let p3 = PixelDescriptor::RGB8_SRGB.with_primaries(ColorPrimaries::DisplayP3);
-    let context = Arc::new(ColorContext::from_icc(DISPLAY_P3_V4));
-    let pixels = || {
-        PixelSlice::new(&data, 17, 65, stride, p3)
-            .unwrap()
-            .with_color_context(context.clone())
-    };
+    let context = p3_icc();
+    let p3 = PixelFormat::new(zenpixels::SampleLayout::RGB8, context.clone()).unwrap();
+    let pixels = || PixelView::new(&data, 17, 65, stride, &p3).unwrap();
     let configs = configurations();
     // XYB (last) refuses a Display P3 declaration.
     for config in &configs[..configs.len() - 1] {
         let job = config.clone().job();
-        let planned = plan_rows(&job, 17, 65, p3, Some(&context), OutputAccess::Forward).unwrap();
+        let planned = plan_rows(
+            &job,
+            17,
+            65,
+            p3.clone(),
+            Some(&context),
+            OutputAccess::Forward,
+        )
+        .unwrap();
         let one_shot = job.clone().encoder().unwrap().encode(pixels()).unwrap();
-        let mut rows = job.encoder().unwrap();
-        let timing =
-            begin_declared(&mut rows, 17, 65, p3, Some(&context), OutputAccess::Forward).unwrap();
+        let (mut rows, timing) = start_rows(
+            job,
+            17,
+            65,
+            p3.clone(),
+            Some(&context),
+            OutputAccess::Forward,
+        )
+        .unwrap();
         assert_eq!(timing, planned);
         let mut streamed = Vec::new();
         if timing == OutputTiming::AT_FINISH {
@@ -308,7 +333,7 @@ fn declared_colour_reaches_the_header_and_streams_on_the_planned_schedule() {
         }
         let header = rows.pending_output().len();
         for y in 0..65 {
-            rows.push_rows(pixels().sub_rows(y, 1)).unwrap();
+            rows.push_rows(pixels().sub_rows(y, 1).unwrap()).unwrap();
             if timing == OutputTiming::AT_FINISH {
                 assert!(rows.pending_output().is_empty(), "{config:?}");
             } else if timing.lag_rows() == Some(y) {
@@ -354,13 +379,9 @@ fn zencodec_io_planned_row_adapter_writes_the_one_shot_file() {
         }
     }
     let (data, stride) = strided_rgb(97, 65);
-    let p3 = PixelDescriptor::RGB8_SRGB.with_primaries(ColorPrimaries::DisplayP3);
-    let context = Arc::new(ColorContext::from_icc(DISPLAY_P3_V4));
-    let pixels = || {
-        PixelSlice::new(&data, 97, 65, stride, p3)
-            .unwrap()
-            .with_color_context(context.clone())
-    };
+    let context = p3_icc();
+    let p3 = PixelFormat::new(zenpixels::SampleLayout::RGB8, context.clone()).unwrap();
+    let pixels = || PixelView::new(&data, 97, 65, stride, &p3).unwrap();
     let (mut written_files, mut refused) = (0, 0);
     for config in configurations() {
         let one_shot = config.clone().job().encoder().unwrap().encode(pixels());
@@ -409,28 +430,29 @@ fn zencodec_io_planned_row_adapter_writes_the_one_shot_file() {
 #[test]
 fn rows_contradicting_the_header_refuse_before_encoding() {
     let (data, stride) = strided_rgb(17, 16);
-    let rows = |context: ColorContext| {
-        PixelSlice::new(&data, 17, 16, stride, PixelDescriptor::RGB8_SRGB)
-            .unwrap()
-            .with_color_context(Arc::new(context))
+    let rows = |context: ColorSpace| {
+        PixelView::new_with_format_cow(
+            &data,
+            17,
+            16,
+            stride,
+            zenpixels::FormatCow::from_owned(
+                PixelFormat::new(zenpixels::SampleLayout::RGB8, context).unwrap(),
+            ),
+        )
+        .unwrap()
     };
-    let mut encoder = JpegEncoderConfig::new().job().encoder().unwrap();
-    encoder.begin(17, 16, PixelDescriptor::RGB8_SRGB).unwrap();
-    assert!(
-        encoder
-            .push_rows(rows(ColorContext::from_icc(DISPLAY_P3_V4)))
-            .is_err()
-    );
-    let mut encoder = JpegEncoderConfig::new().job().encoder().unwrap();
-    encoder.begin(17, 16, PixelDescriptor::RGB8_SRGB).unwrap();
+    let decl = EncodeDeclaration::new(17, 16, PixelFormat::RGB8_SRGB);
+    let mut encoder = JpegEncoderConfig::new().job().row_encoder(&decl).unwrap();
+    assert!(encoder.push_rows(rows(p3_icc())).is_err());
+    let mut encoder = JpegEncoderConfig::new().job().row_encoder(&decl).unwrap();
     encoder
-        .push_rows(rows(ColorContext::from_cicp(Cicp::SRGB)))
+        .push_rows(rows(PixelFormat::RGB8_SRGB.color().clone()))
         .unwrap();
     assert!(!encoder.finish().unwrap().data().is_empty());
 }
 
 #[test]
-#[allow(deprecated)] // Exercises the legacy metadata setter.
 fn invalid_input_limits_canvas_and_metadata_refuse_during_planning() {
     let config = JpegEncoderConfig::new();
     let plan = |job: zenjpeg::JpegEncodeJob, width, height| {
@@ -438,7 +460,7 @@ fn invalid_input_limits_canvas_and_metadata_refuse_during_planning() {
             &job,
             width,
             height,
-            PixelDescriptor::RGB8_SRGB,
+            PixelFormat::RGB8_SRGB,
             None,
             OutputAccess::Forward,
         )
@@ -456,19 +478,22 @@ fn invalid_input_limits_canvas_and_metadata_refuse_during_planning() {
             .clone()
             .job()
             .with_limits(zencodec::ResourceLimits::none().with_max_memory(1)),
-        config.clone().job().with_metadata_policy(
-            zencodec::Metadata::default().with_exif(vec![0; 70_000]),
-            zencodec::MetadataPolicy::PreserveExact,
-        ),
+        config
+            .clone()
+            .job()
+            .with_unfiltered_metadata(zenmeta::metadata::filter(
+                &zencodec::Metadata::default().with_exif(vec![0; 70_000]),
+                &zencodec::MetadataPolicy::PreserveExact,
+            )),
     ] {
         assert!(plan(job, 32, 32).is_err());
     }
 }
 
 /// A configured pre-blur filters the whole image before encoding, which only
-/// a packed RGB8 push applies (one-shot and accumulated encodes). Planning,
-/// `begin`, a canvas-sized row push and a pull encode cannot apply it, so they
-/// refuse instead of writing a file that differs from the one-shot encode.
+/// a packed RGB8 push applies (one-shot encodes). Planning and `row_encoder`
+/// cannot apply it, so they refuse instead of writing a file that differs from
+/// the one-shot encode.
 #[test]
 fn row_encodes_refuse_a_pre_blur_they_cannot_apply() {
     let (width, height) = (64u32, 48u32);
@@ -478,7 +503,7 @@ fn row_encodes_refuse_a_pre_blur_they_cannot_apply() {
         .map(|i| ((i * 7919) ^ (i >> 5)) as u8)
         .collect();
     let pixels =
-        || PixelSlice::new(&data, width, height, stride, PixelDescriptor::RGB8_SRGB).unwrap();
+        || PixelView::new(&data, width, height, stride, &zenpixels::formats::RGB8_SRGB).unwrap();
     let config = |sigma: f32| {
         let mut config = JpegEncoderConfig::new()
             .with_progressive(false)
@@ -504,52 +529,25 @@ fn row_encodes_refuse_a_pre_blur_they_cannot_apply() {
         sharp.data(),
         "one-shot applies the pre-blur"
     );
-    let mut accumulated = config(0.4).job().encoder().unwrap();
-    for y in (0..height).step_by(16) {
-        accumulated
-            .push_rows(pixels().sub_rows(y, 16.min(height - y)))
-            .unwrap();
-    }
-    assert!(
-        accumulated.finish().unwrap().data() == blurred.data(),
-        "accumulated rows apply the pre-blur"
-    );
 
     let job = config(0.4).job();
     let plan = plan_rows(
         &job,
         width,
         height,
-        PixelDescriptor::RGB8_SRGB,
+        PixelFormat::RGB8_SRGB,
         None,
         OutputAccess::Forward,
     );
     assert!(plan.is_err(), "planning");
-    let mut begun = job.clone().encoder().unwrap();
+    let decl = EncodeDeclaration::new(width, height, PixelFormat::RGB8_SRGB);
+    assert!(job.clone().row_encoder(&decl).is_err(), "row_encoder");
     assert!(
-        begun
-            .begin(width, height, PixelDescriptor::RGB8_SRGB)
+        job.with_canvas_size(width, height)
+            .row_encoder(&decl)
             .is_err(),
-        "begin"
+        "canvas-sized row_encoder"
     );
-    let mut canvas = job
-        .clone()
-        .with_canvas_size(width, height)
-        .encoder()
-        .unwrap();
-    assert!(canvas.push_rows(pixels()).is_err(), "canvas-sized rows");
-    let pulled = job
-        .with_canvas_size(width, height)
-        .encoder()
-        .unwrap()
-        .encode_from(&mut |y, mut out: zenpixels::PixelSliceMut<'_>| {
-            for row in 0..out.rows() {
-                let at = (y + row) as usize * stride;
-                out.row_mut(row).copy_from_slice(&data[at..at + row_bytes]);
-            }
-            out.rows() as usize
-        });
-    assert!(pulled.is_err(), "pull encode");
 }
 
 /// Cancellation refuses planning and keeps its original reason.
@@ -571,7 +569,7 @@ fn cancelled_planning_refuses_with_its_reason() {
         &job,
         32,
         32,
-        PixelDescriptor::RGB8_SRGB,
+        PixelFormat::RGB8_SRGB,
         None,
         OutputAccess::Forward,
     )
@@ -595,9 +593,9 @@ fn mpf_secondary_images_plan_at_finish_and_generic_gain_maps_refuse() {
     use zenjpeg::encode::EncoderSegments;
     use zenjpeg::encoder::HuffmanStrategy;
     let (data, stride) = strided_rgb(17, 65);
-    let pixels = || PixelSlice::new(&data, 17, 65, stride, PixelDescriptor::RGB8_SRGB).unwrap();
+    let pixels = || PixelView::new(&data, 17, 65, stride, &zenpixels::formats::RGB8_SRGB).unwrap();
     let secondary = JpegEncoderConfig::new()
-        .encode(PixelSlice::new(&data, 8, 8, stride, PixelDescriptor::RGB8_SRGB).unwrap())
+        .encode(PixelView::new(&data, 8, 8, stride, &zenpixels::formats::RGB8_SRGB).unwrap())
         .unwrap()
         .into_vec();
     let native = NativeConfig::ycbcr(83.0, ChromaSubsampling::Quarter)
@@ -620,7 +618,7 @@ fn mpf_secondary_images_plan_at_finish_and_generic_gain_maps_refuse() {
             &config.job(),
             17,
             65,
-            PixelDescriptor::RGB8_SRGB,
+            PixelFormat::RGB8_SRGB,
             None,
             OutputAccess::SeekBack,
         )
@@ -637,13 +635,14 @@ fn mpf_secondary_images_plan_at_finish_and_generic_gain_maps_refuse() {
         .unwrap()
         .encode(pixels())
         .unwrap();
-    let mut rows = with_mpf().job().encoder().unwrap();
-    let timing = rows
-        .begin_output(17, 65, PixelDescriptor::RGB8_SRGB, OutputAccess::SeekBack)
-        .unwrap();
+    let decl =
+        EncodeDeclaration::new(17, 65, PixelFormat::RGB8_SRGB).with_access(OutputAccess::SeekBack);
+    let mut rows = with_mpf().job().row_encoder(&decl).unwrap();
+    let timing = rows.plan().timing;
     assert_eq!(timing, OutputTiming::AT_FINISH);
     for y in (0..65).step_by(9) {
-        rows.push_rows(pixels().sub_rows(y, 9.min(65 - y))).unwrap();
+        rows.push_rows(pixels().sub_rows(y, 9.min(65 - y)).unwrap())
+            .unwrap();
         assert!(rows.pending_output().is_empty());
     }
     let finished = rows.finish().unwrap();

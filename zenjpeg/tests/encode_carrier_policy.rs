@@ -11,28 +11,33 @@
 
 use std::sync::Arc;
 
-use zencodec::encode::{EncodeDeclaration, EncodeJob, EncodePolicy, Encoder, EncoderConfig};
+use zencodec::color::{CicpEmission, ColorEmitFields};
+use zencodec::encode::{
+    EncodeDeclaration, EncodeJob, EncodePolicy, Encoder, EncoderConfig, RowEncoder,
+};
+use zencodec::errors::PolicyKind;
 use zencodec::{
-    At, CodecError, ColorEmitPolicy, ErrorCategory, Metadata, MetadataPolicy, PolicyKind,
+    At, CodecError, ColorEmitPolicy, ErrorCategory, IccRetention, Metadata, MetadataPolicy,
     UnsupportedOperation,
 };
 use zenjpeg::{JpegEncodeJob, JpegEncoderConfig};
-use zenpixels::{Cicp, ColorContext, ColorModel, ColorPrimaries, PixelDescriptor, PixelSlice};
+use zenpixels::{Cicp, ColorSpace, IccColorSpace, PixelFormat, PixelView};
 use zenpixels_convert::icc_profiles::DISPLAY_P3_V4;
 
 const W: u32 = 16;
 const H: u32 = 8;
 
-#[allow(deprecated)] // Exercises the legacy metadata setter.
 fn job(meta: &Metadata) -> JpegEncodeJob {
     JpegEncoderConfig::new()
         .job()
-        .with_metadata_policy(meta.clone(), MetadataPolicy::PreserveExact)
+        .with_unfiltered_metadata(zenmeta::metadata::filter(
+            meta,
+            &MetadataPolicy::PreserveExact,
+        ))
 }
 
-#[allow(deprecated)] // The legacy setter is a public way to forbid ICC output.
-fn legacy(job: JpegEncodeJob, policy: EncodePolicy) -> JpegEncodeJob {
-    job.with_policy(policy)
+fn with_checked_policy(job: JpegEncodeJob, policy: EncodePolicy) -> JpegEncodeJob {
+    job.try_with_policy(policy).unwrap()
 }
 
 fn encode(
@@ -40,20 +45,19 @@ fn encode(
     meta: &Metadata,
     policy: Option<EncodePolicy>,
 ) -> Result<Vec<u8>, At<CodecError>> {
-    encode_as(rows, meta, policy, PixelDescriptor::RGB8_SRGB, None)
+    encode_as(rows, meta, policy, PixelFormat::RGB8_SRGB, None)
 }
 
-/// `policy` goes through the legacy setter.
 fn encode_as(
     rows: bool,
     meta: &Metadata,
     policy: Option<EncodePolicy>,
-    descriptor: PixelDescriptor,
-    context: Option<Arc<ColorContext>>,
+    descriptor: PixelFormat,
+    context: Option<Arc<ColorSpace>>,
 ) -> Result<Vec<u8>, At<CodecError>> {
     let mut job = job(meta);
     if let Some(policy) = policy {
-        job = legacy(job, policy);
+        job = with_checked_policy(job, policy);
     }
     run(job, rows, descriptor, context)
 }
@@ -63,29 +67,23 @@ fn encode_as(
 fn run(
     job: JpegEncodeJob,
     rows: bool,
-    descriptor: PixelDescriptor,
-    context: Option<Arc<ColorContext>>,
+    descriptor: PixelFormat,
+    context: Option<Arc<ColorSpace>>,
 ) -> Result<Vec<u8>, At<CodecError>> {
     let data: Vec<u8> = (0..W * H * 3).map(|i| (i * 13 % 251) as u8).collect();
-    let mut pixels = PixelSlice::new(&data, W, H, W as usize * 3, descriptor).unwrap();
-    if let Some(context) = &context {
-        pixels = pixels.with_color_context(Arc::clone(context));
-    }
-    let mut encoder = job.encoder()?;
+    let descriptor = if let Some(context) = context {
+        PixelFormat::new(descriptor.layout(), (*context).clone())
+            .map_err(|error| zenjpeg::encoder::Error::icc_error(error.to_string()))?
+    } else {
+        descriptor
+    };
+    let pixels = PixelView::new(&data, W, H, W as usize * 3, &descriptor)
+        .map_err(|e| zenjpeg::encoder::Error::icc_error(e.to_string()))?;
     if !rows {
-        return Ok(encoder.encode(pixels)?.into_vec());
+        return Ok(job.encoder()?.encode(pixels)?.into_vec());
     }
-    let mut declaration = EncodeDeclaration::new(W, H, descriptor);
-    if let Some(context) = &context {
-        declaration = declaration.with_color(context);
-    }
-    if let Err(error) = encoder.begin_declared(&declaration) {
-        assert!(
-            encoder.pending_output().is_empty(),
-            "a refused row encode wrote bytes"
-        );
-        return Err(error);
-    }
+    let declaration = EncodeDeclaration::new(W, H, descriptor.clone());
+    let mut encoder = job.row_encoder(&declaration)?;
     encoder.push_rows(pixels)?;
     Ok(encoder.finish()?.into_vec())
 }
@@ -108,15 +106,20 @@ fn icc(jpeg: &[u8]) -> Option<Vec<u8>> {
 
 /// An RGB profile zenpixels cannot identify (identification hashes the bytes
 /// after the header): Display P3 with its last byte changed.
+fn icc_color(bytes: Vec<u8>) -> ColorSpace {
+    ColorSpace::Icc {
+        profile: bytes.into(),
+        color_channels: 3,
+        alpha: zenpixels::AlphaMode::None,
+        intent: zenpixels::RenderingIntent::RelativeColorimetric,
+    }
+}
+
 fn unidentified() -> Vec<u8> {
     let mut profile = DISPLAY_P3_V4.to_vec();
     let last = profile.len() - 1;
     profile[last] ^= 1;
-    assert!(
-        zenpixels::ColorProfileSource::Icc(&profile)
-            .resolve()
-            .is_none()
-    );
+    assert!(zenpixels::icc::IccIdentification::from_icc(&profile).is_none());
     profile
 }
 
@@ -134,8 +137,8 @@ fn lcms_2_17_rejects() -> Vec<(&'static str, Vec<u8>)> {
     let truncated = p3[..100].to_vec();
     // The header's colour-space field alone does not make a profile.
     assert_eq!(
-        zenpixels::ColorModel::from_icc(&truncated),
-        Some(ColorModel::Rgb)
+        IccColorSpace::from_icc(&truncated),
+        Some(IccColorSpace::Rgb)
     );
     vec![
         (
@@ -165,7 +168,12 @@ fn not_identified() -> Vec<(&'static str, Vec<u8>)> {
 }
 
 fn forbid() -> Option<EncodePolicy> {
-    Some(EncodePolicy::none().with_embed_icc(false))
+    Some(
+        EncodePolicy::none().with_color(ColorEmitPolicy::Custom(ColorEmitFields::new(
+            IccRetention::Drop,
+            CicpEmission::WhereValidCarrier,
+        ))),
+    )
 }
 
 fn assert_policy_refusal(result: Result<Vec<u8>, At<CodecError>>, what: &str) {
@@ -196,17 +204,14 @@ fn forbidding_the_profile_of_wide_gamut_pixels_is_a_policy_refusal() {
 }
 
 #[test]
-fn the_legacy_setter_drops_a_job_profile_it_cannot_identify() {
+fn forbidding_an_unidentified_job_profile_is_a_policy_refusal() {
     for (what, bytes) in not_identified() {
         let meta = Metadata::none().with_icc(bytes);
-        for policy in [forbid(), Some(EncodePolicy::strip_all())] {
-            for rows in [false, true] {
-                // Best effort, as before: no identified colour goes with it.
-                let file = encode(rows, &meta, policy)
-                    .unwrap_or_else(|error| panic!("{what}, rows {rows}: {error}"));
-                let absent = encode(rows, &Metadata::none(), None).unwrap();
-                assert_eq!(file, absent, "{what}, rows {rows}");
-            }
+        for rows in [false, true] {
+            assert_policy_refusal(
+                encode(rows, &meta, forbid()),
+                &format!("{what}, policy forbid, rows {rows}"),
+            );
         }
     }
     let meta = Metadata::none().with_icc(unidentified());
@@ -217,14 +222,14 @@ fn the_legacy_setter_drops_a_job_profile_it_cannot_identify() {
 }
 
 #[test]
-fn the_legacy_setter_keeps_a_colour_it_can_identify() {
-    let display_p3 = PixelDescriptor::RGB8_SRGB.with_primaries(ColorPrimaries::DisplayP3);
+fn forbidding_the_profile_with_identified_color_is_a_policy_refusal() {
+    let display_p3 = PixelFormat::RGB8_DISPLAY_P3;
     for (what, bytes) in not_identified() {
         for rows in [false, true] {
             // Display P3 pixels keep needing a carrier once the profile goes.
             let meta = Metadata::none().with_icc(bytes.clone());
             assert_policy_refusal(
-                encode_as(rows, &meta, forbid(), display_p3, None),
+                encode_as(rows, &meta, forbid(), display_p3.clone(), None),
                 &format!("{what} over Display P3 pixels, rows {rows}"),
             );
             // So do the Display P3 code points beside it.
@@ -239,16 +244,22 @@ fn the_legacy_setter_keeps_a_colour_it_can_identify() {
 
 #[test]
 fn forbidding_a_colour_context_profile_refuses() {
-    let rgb8 = PixelDescriptor::RGB8_SRGB;
+    let rgb8 = PixelFormat::RGB8_SRGB;
     for (what, bytes) in not_identified() {
-        let context = Some(Arc::new(ColorContext::from_icc(bytes.clone())));
+        let context = Some(Arc::new(icc_color(bytes.clone())));
         for rows in [false, true] {
             // The context is the pixels' own, authoritative description.
-            let alone = encode_as(rows, &Metadata::none(), forbid(), rgb8, context.clone());
+            let alone = encode_as(
+                rows,
+                &Metadata::none(),
+                forbid(),
+                rgb8.clone(),
+                context.clone(),
+            );
             assert!(alone.is_err(), "{what}, rows {rows}: dropped the context");
             // Repeated as job metadata, it is still the context.
             let meta = Metadata::none().with_icc(bytes.clone());
-            let both = encode_as(rows, &meta, forbid(), rgb8, context.clone());
+            let both = encode_as(rows, &meta, forbid(), rgb8.clone(), context.clone());
             assert!(
                 both.is_err(),
                 "{what}, rows {rows}: dropped the context repeated as metadata"
@@ -257,63 +268,67 @@ fn forbidding_a_colour_context_profile_refuses() {
     }
     // A complete RGB profile reaches the carrier decision: a policy refusal,
     // which planning reports too.
-    let context = Arc::new(ColorContext::from_icc(unidentified()));
+    let context = Arc::new(icc_color(unidentified()));
     for rows in [false, true] {
         assert_policy_refusal(
             encode_as(
                 rows,
                 &Metadata::none(),
                 forbid(),
-                rgb8,
+                rgb8.clone(),
                 Some(Arc::clone(&context)),
             ),
             &format!("unidentified context profile, rows {rows}"),
         );
     }
-    let job = legacy(job(&Metadata::none()), forbid().unwrap());
-    let declaration = EncodeDeclaration::new(W, H, rgb8).with_color(&context);
+    let job = with_checked_policy(job(&Metadata::none()), forbid().unwrap());
+    let declaration = EncodeDeclaration::new(W, H, rgb8)
+        .with_color((*context).clone())
+        .unwrap();
     assert!(job.plan_encode(&declaration).is_err());
 }
 
 #[test]
-fn setter_order_decides_whether_the_legacy_behaviour_applies() {
+fn checked_policy_setter_order_and_atomicity() {
     let meta = Metadata::none().with_icc(unidentified());
-    let rgb8 = PixelDescriptor::RGB8_SRGB;
-    let strip = EncodePolicy::strip_all();
+    let rgb8 = PixelFormat::RGB8_SRGB;
+    let strip = forbid().unwrap();
     let verbatim = EncodePolicy::none().with_color(ColorEmitPolicy::Verbatim);
     let refused = EncodePolicy::none().with_strict(true);
     for rows in [false, true] {
-        let absent = encode(rows, &Metadata::none(), None).unwrap();
-        // A checked `none()` specifies nothing: the legacy policy stays.
-        let mut checked = legacy(job(&meta), strip);
+        // A checked `none()` specifies nothing: the previous policy stays.
+        let mut checked = with_checked_policy(job(&meta), strip);
         checked.try_set_policy(EncodePolicy::none()).unwrap();
-        let file = run(checked, rows, rgb8, None).unwrap();
-        assert_eq!(file, absent, "legacy, then checked none(), rows {rows}");
+        assert_policy_refusal(
+            run(checked, rows, rgb8.clone(), None),
+            &format!("strip, then checked none(), rows {rows}"),
+        );
         // A refused checked policy leaves the job unchanged.
-        let mut checked = legacy(job(&meta), strip);
+        let mut checked = with_checked_policy(job(&meta), strip);
         assert_eq!(
             checked.try_set_policy(refused),
             Err(UnsupportedOperation::EncodePolicy)
         );
-        let file = run(checked, rows, rgb8, None).unwrap();
-        assert_eq!(
-            file, absent,
-            "legacy, then a refused checked policy, rows {rows}"
+        assert_policy_refusal(
+            run(checked, rows, rgb8.clone(), None),
+            &format!("strip, then a refused checked policy, rows {rows}"),
         );
         // An admitted checked policy replaces it: Verbatim writes the profile.
-        let mut checked = legacy(job(&meta), strip);
+        let mut checked = with_checked_policy(job(&meta), strip);
         checked.try_set_policy(verbatim).unwrap();
-        let file = run(checked, rows, rgb8, None).unwrap();
+        let file = run(checked, rows, rgb8.clone(), None).unwrap();
         assert_eq!(
             icc(&file),
             Some(unidentified()),
-            "legacy, then checked Verbatim, rows {rows}"
+            "strip, then checked Verbatim, rows {rows}"
         );
-        // The legacy setter after a checked policy replaces it in turn.
-        let mut checked = job(&meta);
-        checked.try_set_policy(verbatim).unwrap();
-        let file = run(legacy(checked, strip), rows, rgb8, None).unwrap();
-        assert_eq!(file, absent, "checked Verbatim, then legacy, rows {rows}");
+        // Replacing Verbatim with strip_all refuses dropping the profile.
+        let mut checked = with_checked_policy(job(&meta), verbatim);
+        checked.try_set_policy(strip).unwrap();
+        assert_policy_refusal(
+            run(checked, rows, rgb8.clone(), None),
+            &format!("checked Verbatim, then strip, rows {rows}"),
+        );
     }
 }
 

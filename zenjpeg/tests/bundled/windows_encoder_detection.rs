@@ -65,7 +65,7 @@ fn windows_fixtures_detect_as_windows_imaging() {
 
 #[test]
 fn windows_generic_quality_maps_to_value() {
-    use zencodec::SourceEncodingDetails;
+    use zencodec::decode::SourceEncodingDetails;
 
     let data = fixture("win_q85.jpg");
     let result = probe(&data).unwrap();

@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjpeg.txt 1833 lines (supported surface) | zenjpeg.features.txt 677 added (features: boundary-rd,controlled-decode,extended-jpeg,extended-metadata,inventory,layout,metadata,metadata-rewrite,moxcms,parallel,recompress,recompress-expert,ultrahdr,web-sys,zencodec) | zenjpeg.internal.txt 3662 lines (1033 hidden + 7165 excluded-feature)
+# files: zenjpeg.txt 1835 lines (supported surface) | zenjpeg.features.txt 684 added (features: boundary-rd,controlled-decode,extended-jpeg,extended-metadata,inventory,layout,metadata,metadata-rewrite,moxcms,parallel,recompress,recompress-expert,ultrahdr,web-sys,zencodec) | zenjpeg.internal.txt 3660 lines (1033 hidden + 7163 excluded-feature)
 
 ## summary
 #
@@ -17,7 +17,7 @@
 #   free functions                             68
 #   inherent methods                          522
 #   struct fields                             423
-#   enum variants                             440
+#   enum variants                             442
 #   re-exports                                  2
 #   trait roster entries (type × trait)       558
 #   auto-trait-complete types                 116
@@ -26,7 +26,7 @@
 # per-module pub lines:
 #   (root)                           70
 #   blur                              1
-#   container                       295
+#   container                       297
 #   deblock                          16
 #   decoder                         577
 #   detect                          145
@@ -36,7 +36,7 @@
 #   profile                           7
 #   target_quality                   18
 
-## items (1685 lines)
+## items (1687 lines)
 
 pub mod zenjpeg
 pub mod blur
@@ -163,6 +163,7 @@ pub container::xmp::XmpError::LengthLimit
 pub container::xmp::XmpError::LengthLimit::got: usize
 pub container::xmp::XmpError::LengthLimit::max: usize
 pub container::xmp::XmpError::NotUltraHdr
+pub container::xmp::XmpError::ParametersAbsent
 #[non_exhaustive] pub enum container::GainMapPresence [also: container::probe]
 pub container::GainMapPresence::GContainerOnly
 pub container::GainMapPresence::Iso21496
@@ -226,6 +227,7 @@ pub container::XmpError::LengthLimit
 pub container::XmpError::LengthLimit::got: usize
 pub container::XmpError::LengthLimit::max: usize
 pub container::XmpError::NotUltraHdr
+pub container::XmpError::ParametersAbsent
 #[non_exhaustive] pub struct container::ContainerItem [also: container::types]
 pub container::ContainerItem::length: core::option::Option<usize>
 pub container::ContainerItem::mime: alloc::string::String
@@ -286,18 +288,18 @@ pub fn container::create_mpf_header_typed(usize, &[(container::types::MpImageTyp
 pub fn container::create_xmp_app1_marker(&str) -> alloc::vec::Vec<u8> [also: container::xmp]
 pub fn container::find_jpeg_boundaries(&[u8]) -> alloc::vec::Vec<core::ops::range::Range<usize>> [also: container::marker]
 pub fn container::generate_container_directory(&[container::types::ContainerItem]) -> alloc::string::String [also: container::types]
-pub fn container::generate_gainmap_xmp(&zencodec::gainmap::GainMapParams) -> alloc::string::String [also: container::xmp]
+pub fn container::generate_gainmap_xmp(&zenpixels::color::GainMapMetadata) -> core::result::Result<alloc::string::String, container::xmp::XmpError> [also: container::xmp]
 pub fn container::generate_primary_xmp(usize) -> alloc::string::String [also: container::xmp]
 pub fn container::generate_primary_xmp_with_items(&[container::types::ContainerItem]) -> alloc::string::String [also: container::xmp]
-pub fn container::generate_xmp(&zencodec::gainmap::GainMapParams, usize) -> alloc::string::String [also: container::xmp]
-pub fn container::generate_xmp_with_items(&zencodec::gainmap::GainMapParams, &[container::types::ContainerItem]) -> alloc::string::String [also: container::xmp]
+pub fn container::generate_xmp(&zenpixels::color::GainMapMetadata, usize) -> core::result::Result<alloc::string::String, container::xmp::XmpError> [also: container::xmp]
+pub fn container::generate_xmp_with_items(&zenpixels::color::GainMapMetadata, &[container::types::ContainerItem]) -> core::result::Result<alloc::string::String, container::xmp::XmpError> [also: container::xmp]
 pub fn container::is_ultrahdr(&[u8]) -> bool [also: container::probe]
 pub fn container::iter(&[u8]) -> container::marker::MarkerIter<'_> [also: container::marker]
 pub fn container::parse_container_items(&str) -> alloc::vec::Vec<container::types::ContainerItem> [also: container::types]
 pub fn container::parse_mpf(&[u8]) -> core::result::Result<alloc::vec::Vec<container::types::MpfEntry>, container::mpf::MpfError> [also: container::mpf]
 pub fn container::parse_mpf_segment(&[u8], usize) -> core::result::Result<alloc::vec::Vec<container::types::MpfEntry>, container::mpf::MpfError> [also: container::mpf]
-pub fn container::parse_xmp(&str) -> core::result::Result<(zencodec::gainmap::GainMapParams, core::option::Option<usize>), container::xmp::XmpError> [also: container::xmp]
-pub fn container::parse_xmp_full(&str) -> (core::option::Option<zencodec::gainmap::GainMapParams>, alloc::vec::Vec<container::types::ContainerItem>) [also: container::xmp]
+pub fn container::parse_xmp(&str) -> core::result::Result<(zenpixels::color::GainMapMetadata, core::option::Option<usize>), container::xmp::XmpError> [also: container::xmp]
+pub fn container::parse_xmp_full(&str) -> (core::option::Option<zenpixels::color::GainMapMetadata>, alloc::vec::Vec<container::types::ContainerItem>) [also: container::xmp]
 pub fn container::primary_bounds(&[u8]) -> core::option::Option<core::ops::range::Range<usize>> [also: container::marker]
 pub fn container::probe(&[u8], container::probe::Wants) -> container::probe::ContainerProbe [also: container::probe]
 pub mod deblock

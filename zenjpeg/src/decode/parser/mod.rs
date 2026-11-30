@@ -142,7 +142,7 @@ pub(in crate::decode) fn empty_huffman_tables() -> Result<HuffmanTables> {
 ///
 /// Bundles the parser fields that `ScanlineReader` needs, replacing
 /// the previous 16-parameter constructor. Created via `JpegParser::into_scan_data()`.
-pub(super) struct ParsedScanData<'a> {
+pub(crate) struct ParsedScanData<'a> {
     pub precision: u8,
     pub data: &'a [u8],
     pub width: u32,
@@ -204,7 +204,7 @@ pub(super) enum DecodeMode {
 }
 
 /// Internal JPEG parser state.
-pub(super) struct JpegParser<'a> {
+pub(crate) struct JpegParser<'a> {
     pub(super) data: &'a [u8],
     pub(super) position: usize,
 
@@ -215,7 +215,7 @@ pub(super) struct JpegParser<'a> {
     pub(super) native_precision: bool,
     /// Lazily resolve category-16 tables preceding SOF, once per parser.
     pub(super) lossless_tables: Option<bool>,
-    pub(super) num_components: u8,
+    pub(crate) num_components: u8,
     pub(super) mode: JpegMode,
 
     // Component info
@@ -302,7 +302,7 @@ pub(super) struct JpegParser<'a> {
     /// own default: big untrusted output / coefficient buffers fallible, small
     /// bounded MCU strip scratch infallible. `Fallible` / `Infallible` force
     /// one path everywhere. See [`crate::foundation::alloc`].
-    pub(super) alloc_pref: zencodec::AllocPreference,
+    pub(super) alloc_pref: zencodec::resources::AllocPreference,
 
     /// Force f32 IDCT path (set by dimension-swapping transforms for exact results).
     pub(super) force_f32_idct: bool,
@@ -347,7 +347,7 @@ pub(super) struct JpegParser<'a> {
 impl<'a> JpegParser<'a> {
     /// Create a new parser with optional extras preservation.
     ///
-    /// `alloc_pref` defaults to [`CodecDefault`](zencodec::AllocPreference::CodecDefault),
+    /// `alloc_pref` defaults to [`CodecDefault`](zencodec::resources::AllocPreference::CodecDefault),
     /// preserving each allocation site's own fallibility default.
     #[allow(dead_code)] // May be used by tests or future code
     pub(super) fn new(
@@ -361,7 +361,7 @@ impl<'a> JpegParser<'a> {
             u64::MAX,
             preserve_config,
             Strictness::default(),
-            zencodec::AllocPreference::CodecDefault,
+            zencodec::resources::AllocPreference::CodecDefault,
         )
     }
 
@@ -386,7 +386,7 @@ impl<'a> JpegParser<'a> {
     /// multi-scan file cannot spend the budget repeatedly.
     ///
     /// Returns [`ErrorKind::ResourceLimitExceeded`](crate::error::ErrorKind)
-    /// with [`zencodec::LimitKind::Memory`] once the running total would pass
+    /// with [`zencodec::errors::LimitKind::Memory`] once the running total would pass
     /// the ceiling.
     pub(super) fn charge_memory(&mut self, bytes: usize, context: &'static str) -> Result<()> {
         // `0` means unlimited, matching `max_pixels` (see `read_frame_header`).
@@ -400,7 +400,7 @@ impl<'a> JpegParser<'a> {
             .ok_or_else(|| Error::size_overflow(context))?;
         if total > self.max_memory {
             return Err(Error::resource_limit_exceeded(
-                zencodec::LimitKind::Memory,
+                zencodec::errors::LimitKind::Memory,
                 total,
                 self.max_memory,
             ));
@@ -414,13 +414,13 @@ impl<'a> JpegParser<'a> {
     ///
     /// `max_memory` is the ceiling for header-dimension-scaled allocations;
     /// pass `u64::MAX` for unlimited. See [`JpegParser::charge_memory`].
-    pub(super) fn with_strictness(
+    pub(crate) fn with_strictness(
         data: &'a [u8],
         max_pixels: u64,
         max_memory: u64,
         preserve_config: Option<&PreserveConfig>,
         strictness: Strictness,
-        alloc_pref: zencodec::AllocPreference,
+        alloc_pref: zencodec::resources::AllocPreference,
     ) -> Result<Self> {
         // Check for SOI. Missing SOI means this isn't a JPEG at all, distinct
         // from a JPEG that starts correctly but is malformed further in —
@@ -582,7 +582,7 @@ impl<'a> JpegParser<'a> {
     pub(super) fn extract_gainmap_early(
         &mut self,
         _full_data: &[u8],
-    ) -> Result<(Option<(usize, usize)>, Option<zencodec::GainMapParams>)> {
+    ) -> Result<(Option<(usize, usize)>, Option<zenpixels::GainMapMetadata>)> {
         Ok((None, None))
     }
 
@@ -592,9 +592,9 @@ impl<'a> JpegParser<'a> {
     pub(super) fn extract_gainmap_early(
         &mut self,
         full_data: &[u8],
-    ) -> Result<(Option<(usize, usize)>, Option<zencodec::GainMapParams>)> {
+    ) -> Result<(Option<(usize, usize)>, Option<zenpixels::GainMapMetadata>)> {
         use super::extras::{MpfDirectory, SegmentType, detect_segment_type, parse_mpf_directory};
-        use crate::container::xmp::parse_xmp;
+        use crate::container::xmp::{XmpError, parse_xmp};
 
         const XMP_NS: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
         const MPF_SIG: &[u8] = b"MPF\0";
@@ -677,7 +677,7 @@ impl<'a> JpegParser<'a> {
                         mpf_header_pos = pos + MPF_SIG.len();
                     }
                 }
-                0xE2 if seg_data.starts_with(zencodec::ISO_21496_1_URN) => {
+                0xE2 if seg_data.starts_with(zenmeta::gainmap::ISO_21496_1_URN) => {
                     primary_iso = true;
                 }
                 _ => {}
@@ -686,13 +686,14 @@ impl<'a> JpegParser<'a> {
             pos += data_len;
         }
 
-        // Parse metadata from XMP
-        let metadata = xmp_data
-            .as_ref()
-            .and_then(|xmp| parse_xmp(xmp).ok().map(|(m, _)| m));
-
-        // hdrgm XMP or the ISO 21496-1 version record in the primary image.
-        let primary_signals = metadata.is_some() || primary_iso;
+        let primary_xmp = xmp_data.as_deref().map(parse_xmp);
+        // Directory-only XMP identifies a raw secondary without supplying
+        // rendering parameters. The secondary may carry the numeric record.
+        let primary_signals =
+            primary_iso || matches!(&primary_xmp, Some(Ok(_) | Err(XmpError::ParametersAbsent)));
+        let metadata = primary_xmp
+            .and_then(core::result::Result::ok)
+            .map(|(params, _)| params);
 
         // Extract gain map JPEG byte range from MPF directory
         // MPF offsets are relative to the start of the MP header (right after "MPF\0")
@@ -769,7 +770,9 @@ impl<'a> JpegParser<'a> {
             find_xmp_in_jpeg(&full_data[gm_start..gm_end])
                 .and_then(|gm_xmp| parse_xmp(&gm_xmp).ok().map(|(m, _)| m))
         } else if let (Some(meta), Some((gm_start, gm_end))) = (&metadata, gainmap_range) {
-            if meta.channels.iter().all(|c| c.max == 0.0) && meta.alternate_hdr_headroom == 0.0 {
+            if (0..3).all(|c| meta.channels().channel(c).max_gain_stops().numerator == 0)
+                && meta.alternate_hdr_headroom().numerator == 0
+            {
                 // Try the gain map JPEG's XMP
                 let gm_data = &full_data[gm_start..gm_end];
                 if let Some(gm_xmp) = find_xmp_in_jpeg(gm_data) {
@@ -1288,7 +1291,7 @@ impl<'a> JpegParser<'a> {
     // Info extraction
     // =========================================================================
 
-    pub(super) fn info(&self) -> JpegInfo {
+    pub(crate) fn info(&self) -> JpegInfo {
         let color_space = self.color_model.color_space();
         let is_xyb = self.color_model == ColorModel::Xyb;
 
@@ -1335,7 +1338,7 @@ impl<'a> JpegParser<'a> {
     ///
     /// This bundles all the parser fields needed by `ScanlineReader::new()`,
     /// including the colour model decided at SOF.
-    pub(super) fn into_scan_data(mut self, is_grayscale: bool) -> Result<ParsedScanData<'a>> {
+    pub(crate) fn into_scan_data(mut self, is_grayscale: bool) -> Result<ParsedScanData<'a>> {
         // Extract sampling factors
         let h_samp = if is_grayscale {
             [

@@ -20,7 +20,7 @@ pub(super) fn check_single_image(jpeg: &[u8]) -> Result<(), Error> {
 
 pub(super) fn check_segment(marker: u8, payload: &[u8]) -> Result<(), Error> {
     if marker == 0xe2
-        && (payload.starts_with(b"MPF\0") || payload.starts_with(zencodec::ISO_21496_1_URN))
+        && (payload.starts_with(b"MPF\0") || payload.starts_with(zenmeta::gainmap::ISO_21496_1_URN))
     {
         return Err(Error::Unsupported(MESSAGE));
     }

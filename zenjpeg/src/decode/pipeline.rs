@@ -154,7 +154,7 @@ impl StripProcessor {
         chroma_upsampling: ChromaUpsampling,
         idct_method: IdctMethod,
         output_target: OutputTarget,
-        alloc_pref: zencodec::AllocPreference,
+        alloc_pref: zencodec::resources::AllocPreference,
     ) -> Result<Self> {
         let is_grayscale = num_components == 1;
 

@@ -753,7 +753,7 @@ mod lossy_gain_map {
             d,
             w,
             h,
-            UhdrPixelFormat::RgbaF32,
+            UhdrPixelFormat::RGBAF32,
             UhdrColorGamut::Bt709,
             UhdrColorTransfer::Linear,
         )
@@ -857,7 +857,7 @@ mod lossy_gain_map {
                 d,
                 64,
                 64,
-                UhdrPixelFormat::Rgba8,
+                UhdrPixelFormat::RGBA8,
                 UhdrColorGamut::Bt709,
                 UhdrColorTransfer::Srgb,
             )
@@ -887,8 +887,8 @@ mod lossy_gain_map {
     }
 
     fn iso_records(jpeg: &[u8]) -> usize {
-        jpeg.windows(zencodec::ISO_21496_1_URN.len())
-            .filter(|w| *w == zencodec::ISO_21496_1_URN)
+        jpeg.windows(zenmeta::gainmap::ISO_21496_1_URN.len())
+            .filter(|w| *w == zenmeta::gainmap::ISO_21496_1_URN)
             .count()
     }
 

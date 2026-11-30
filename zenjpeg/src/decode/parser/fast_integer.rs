@@ -32,6 +32,7 @@ use crate::error::{Error, Result};
 use crate::foundation::alloc::{checked_size_2d, try_alloc_maybeuninit_pref};
 use crate::foundation::consts::DCT_BLOCK_SIZE;
 use crate::types::PixelFormat;
+use enough::Stop;
 
 type IdctFn = fn(&mut [i32; 64], &mut [i16], usize, u8);
 type UpsampleFn = fn(&[i16], usize, usize, &mut [i16], usize, usize);
@@ -165,13 +166,40 @@ impl<'a> JpegParser<'a> {
     /// Render the whole frame into `out` (`plan.output_len()` bytes, rows
     /// packed). Splits across threads when `parallel` is on, threads are
     /// allowed and the image is large enough.
+    #[allow(dead_code)]
     pub(super) fn fast_integer_into(
         &self,
         plan: &FastIntegerPlan<'_>,
         out: &mut [u8],
+        stop: &dyn Stop,
     ) -> Result<()> {
+        let row_bytes = checked_size_2d(plan.width, plan.bytes_per_pixel())?;
+        self.fast_integer_into_strided(plan, out, row_bytes, stop)
+    }
+
+    /// Render the whole frame into `out` with byte stride `dst_stride >= row_bytes`.
+    /// Padding bytes between `row_bytes` and `dst_stride` are left untouched.
+    pub(super) fn fast_integer_into_strided(
+        &self,
+        plan: &FastIntegerPlan<'_>,
+        out: &mut [u8],
+        dst_stride: usize,
+        stop: &dyn Stop,
+    ) -> Result<()> {
+        stop.check()?;
+        let row_bytes = checked_size_2d(plan.width, plan.bytes_per_pixel())?;
+        if dst_stride < row_bytes {
+            return Err(Error::stride_too_small(plan.width as u32, dst_stride));
+        }
+        let needed = if plan.height == 0 {
+            0
+        } else {
+            checked_size_2d(plan.height - 1, dst_stride)?
+                .checked_add(row_bytes)
+                .ok_or_else(|| Error::size_overflow("strided fast integer output"))?
+        };
         let out = out
-            .get_mut(..plan.output_len()?)
+            .get_mut(..needed)
             .ok_or_else(|| Error::internal("output too small for the fast integer path"))?;
         #[cfg(feature = "parallel")]
         if self.num_threads != 1
@@ -182,17 +210,23 @@ impl<'a> JpegParser<'a> {
             let batch = plan.mcu_rows.div_ceil(rayon::current_num_threads());
             let batch_bytes = batch
                 .saturating_mul(plan.mcu_height)
-                .saturating_mul(plan.width)
-                .saturating_mul(plan.bytes_per_pixel());
+                .saturating_mul(dst_stride);
             return out
                 .par_chunks_mut(batch_bytes)
                 .enumerate()
                 .try_for_each(|(i, chunk)| {
                     let start = i * batch;
-                    self.fast_integer_rows(plan, start, (start + batch).min(plan.mcu_rows), chunk)
+                    self.fast_integer_rows(
+                        plan,
+                        start,
+                        (start + batch).min(plan.mcu_rows),
+                        chunk,
+                        dst_stride,
+                        stop,
+                    )
                 });
         }
-        self.fast_integer_rows(plan, 0, plan.mcu_rows, out)
+        self.fast_integer_rows(plan, 0, plan.mcu_rows, out, dst_stride, stop)
     }
 
     /// Render MCU rows `start..end` into `out`, whose first byte is pixel row
@@ -203,11 +237,13 @@ impl<'a> JpegParser<'a> {
         start: usize,
         end: usize,
         out: &mut [u8],
+        dst_stride: usize,
+        stop: &dyn Stop,
     ) -> Result<()> {
         if plan.chroma == ChromaLayout::S444 {
-            self.fast_444_rows(plan, start, end, out)
+            self.fast_444_rows(plan, start, end, out, dst_stride, stop)
         } else {
-            self.fast_subsampled_rows(plan, start, end, out)
+            self.fast_subsampled_rows(plan, start, end, out, dst_stride, stop)
         }
     }
 
@@ -217,6 +253,8 @@ impl<'a> JpegParser<'a> {
         start: usize,
         end: usize,
         out: &mut [u8],
+        dst_stride: usize,
+        stop: &dyn Stop,
     ) -> Result<()> {
         let strip_width = p.comp_infos[0].comp_width;
         let strip_size = strip_width * p.mcu_height;
@@ -232,6 +270,7 @@ impl<'a> JpegParser<'a> {
         let cols = p.width.min(strip_width);
 
         for imcu_row in start..end {
+            stop.check()?;
             for (c, strip) in strips.iter_mut().enumerate() {
                 idct_comp_mcu_row(
                     &self.coeffs[c],
@@ -249,7 +288,7 @@ impl<'a> JpegParser<'a> {
             let rows = p.mcu_height.min(p.height.saturating_sub(y0));
             for row in 0..rows {
                 let s = row * strip_width;
-                let o = (y0 - start * p.mcu_height + row) * row_bytes;
+                let o = (y0 - start * p.mcu_height + row) * dst_stride;
                 p.kernel.row(
                     &strips[0][s..s + cols],
                     &strips[1][s..],
@@ -276,6 +315,8 @@ impl<'a> JpegParser<'a> {
         start: usize,
         end: usize,
         out: &mut [u8],
+        dst_stride: usize,
+        stop: &dyn Stop,
     ) -> Result<()> {
         let (h_ratio, v_ratio) = self.shape.chroma_ratios();
         let [info_y, info_cb, info_cr] = [&p.comp_infos[0], &p.comp_infos[1], &p.comp_infos[2]];
@@ -298,7 +339,7 @@ impl<'a> JpegParser<'a> {
         let mut cr_a = alloc(ext_size, "Cr ext_a buffer")?;
         let mut cr_b = alloc(ext_size, "Cr ext_b buffer")?;
         #[cfg(target_arch = "x86_64")]
-        let fused = p.fused_h2v2.is_some();
+        let fused = dst_stride == row_bytes && p.fused_h2v2.is_some();
         #[cfg(not(target_arch = "x86_64"))]
         let fused = false;
         let up_size = if p.upsample.is_some() && !fused {
@@ -310,7 +351,7 @@ impl<'a> JpegParser<'a> {
         let mut cr_up = alloc(up_size, "Cr upsample buffer")?;
         // Column-sum scratch for the fused h2v2 path (padded: width + 2 taps).
         #[cfg(target_arch = "x86_64")]
-        let (mut cs_cb, mut cs_cr) = if p.fused_h2v2.is_some() {
+        let (mut cs_cb, mut cs_cr) = if fused {
             (
                 alloc(c_strip_width + 2, "Cb colsum")?,
                 alloc(c_strip_width + 2, "Cr colsum")?,
@@ -342,6 +383,7 @@ impl<'a> JpegParser<'a> {
         let below = (c_strip_height + 1) * c_strip_width;
         let row1 = c_strip_width..2 * c_strip_width;
 
+        stop.check()?;
         idct_chroma(&mut cb_a, &mut cr_a, start);
         if start == 0 {
             // Top of the image: replicate the first chroma row upward.
@@ -358,6 +400,7 @@ impl<'a> JpegParser<'a> {
         }
 
         for imcu_row in start..end {
+            stop.check()?;
             // Below context: the first chroma row of the next MCU row, or (at
             // the bottom) the last real chroma row. `idct_chroma_into_ext`
             // already replicated that row over the padding rows, so the last
@@ -384,7 +427,7 @@ impl<'a> JpegParser<'a> {
 
             let y0 = imcu_row * p.mcu_height;
             let rows = p.mcu_height.min(p.height.saturating_sub(y0));
-            let out_row = |row: usize| (y0 - start * p.mcu_height + row) * row_bytes;
+            let out_row = |row: usize| (y0 - start * p.mcu_height + row) * dst_stride;
             match p.upsample {
                 None => {
                     // Nearest 4:2:0: each chroma row covers two luma rows and
@@ -409,7 +452,9 @@ impl<'a> JpegParser<'a> {
                     edge_replicate_h_padding(&mut cb_a, downsampled_w, c_strip_width, ext_height);
                     edge_replicate_h_padding(&mut cr_a, downsampled_w, c_strip_width, ext_height);
                     #[cfg(target_arch = "x86_64")]
-                    let fused = if let Some(token) = p.fused_h2v2 {
+                    let fused = if dst_stride == row_bytes
+                        && let Some(token) = p.fused_h2v2
+                    {
                         super::baseline_streaming::output_fancy_strip_fused(
                             token,
                             &cb_a,

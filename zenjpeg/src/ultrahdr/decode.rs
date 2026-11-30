@@ -53,7 +53,7 @@ impl UltraHdrExtras for DecodedExtras {
             })
             || self
                 .segments_by_marker(0xE2)
-                .any(|seg| seg.data.starts_with(zencodec::ISO_21496_1_URN))
+                .any(|seg| seg.data.starts_with(zenmeta::gainmap::ISO_21496_1_URN))
             || self
                 .gainmap()
                 .is_some_and(|jpeg| iso21496_record(jpeg).is_some())
@@ -64,17 +64,36 @@ impl UltraHdrExtras for DecodedExtras {
     }
 
     fn decode_gainmap(&self) -> Option<Result<GainMap>> {
-        // Get the gain map JPEG from secondary images
-        let gainmap_jpeg = self.gainmap()?;
-
-        // Channel form comes from the hdrgm/ISO metadata, not pixel
-        // inspection (the ultrahdr-rs#27 model; zenjpeg#152).
-        let single_channel = self
-            .ultrahdr_metadata()
-            .and_then(|m| m.ok())
-            .map(|(m, _)| m.is_single_channel());
-        Some(decode_gainmap_jpeg(gainmap_jpeg, single_channel))
+        decode_gainmap_with_xmp(self, true)
     }
+}
+
+/// ISO parameter arity and JPEG sample arity are independent. The legacy
+/// XMP path also supports maps that store luma in a three-component JPEG.
+pub(crate) fn decode_gainmap_with_xmp(
+    extras: &DecodedExtras,
+    allow_xmp: bool,
+) -> Option<Result<GainMap>> {
+    decode_gainmap_with_xmp_stop(extras, allow_xmp, &Unstoppable)
+}
+
+/// Like [`decode_gainmap_with_xmp`], propagating cooperative cancellation through
+/// the auxiliary gain-map JPEG decode.
+pub(crate) fn decode_gainmap_with_xmp_stop(
+    extras: &DecodedExtras,
+    allow_xmp: bool,
+    stop: &dyn enough::Stop,
+) -> Option<Result<GainMap>> {
+    let jpeg = extras.gainmap()?;
+    let iso = iso21496_from_gainmap_jpeg(jpeg).is_some_and(|record| record.is_ok());
+    let xmp_channels = if iso {
+        None
+    } else {
+        metadata_with_xmp(extras, allow_xmp)
+            .and_then(core::result::Result::ok)
+            .map(|(params, _)| !params.channels().is_multichannel())
+    };
+    Some(decode_gainmap_jpeg_with_stop(jpeg, xmp_channels, stop))
 }
 
 /// Resolve gain-map metadata without consulting XMP when extraction is denied.
@@ -118,7 +137,10 @@ fn xmp_metadata(extras: &DecodedExtras) -> Option<Result<(GainMapMetadata, Optio
 /// Preserve that distinction through the optional metadata API.
 fn optional_gainmap_xmp(xmp: &str) -> Option<Result<(GainMapMetadata, Option<usize>)>> {
     match parse_xmp(xmp) {
-        Err(crate::container::xmp::XmpError::NotUltraHdr) => None,
+        Err(
+            crate::container::xmp::XmpError::NotUltraHdr
+            | crate::container::xmp::XmpError::ParametersAbsent,
+        ) => None,
         result => Some(result.map_err(xmp_to_zenjpeg_error)),
     }
 }
@@ -294,7 +316,7 @@ pub fn decode_ultrahdr_hdr(
 
 /// Convert a [`crate::decode::DecodeResult`] to a `PixelBuffer`, preserving
 /// the decoded primaries and transfer. Maps the codec-internal [`JpegPixelFormat`]
-/// to [`zenpixels::PixelFormat`]; expands 3-channel RGB to 4-channel Rgba8
+/// to [`ultrahdr_core::PixelFormat`]; expands 3-channel RGB to 4-channel Rgba8
 /// when the codec returned packed RGB (the common case).
 fn decode_result_to_pixel_buffer(decoded: crate::decode::DecodeResult) -> Result<PixelBuffer> {
     let icc = decoded
@@ -311,9 +333,9 @@ fn decode_result_to_pixel_buffer(decoded: crate::decode::DecodeResult) -> Result
     })?;
 
     let (bytes, zp_format) = match format {
-        JpegPixelFormat::Rgb => (rgb_to_rgba8(&data), PixelFormat::Rgba8),
-        JpegPixelFormat::Rgba => (data, PixelFormat::Rgba8),
-        JpegPixelFormat::Gray => (data, PixelFormat::Gray8),
+        JpegPixelFormat::Rgb => (rgb_to_rgba8(&data), PixelFormat::RGBA8),
+        JpegPixelFormat::Rgba => (data, PixelFormat::RGBA8),
+        JpegPixelFormat::Gray => (data, PixelFormat::GRAY8),
         other => {
             return Err(Error::decode_error(format!(
                 "decode_ultrahdr: codec returned {other:?}; expected Rgb / Rgba / Gray"
@@ -335,11 +357,8 @@ pub(crate) fn base_color(icc: Option<&[u8]>) -> Result<(ColorPrimaries, Transfer
     if crate::color::icc::is_xyb_profile(icc) {
         return Ok((ColorPrimaries::Bt709, TransferFunction::Srgb));
     }
-    zenpixels::ColorProfileSource::Icc(icc)
-        .resolve()
-        .or_else(|| {
-            zenpixels::icc::IccIdentification::from_icc(icc).map(|id| (id.primaries, id.transfer))
-        })
+    zenpixels::icc::IccIdentification::from_icc(icc)
+        .map(|id| (id.primaries(), id.transfer()))
         .ok_or_else(|| {
             Error::unsupported_feature("Ultra HDR base ICC requires color-managed conversion")
         })
@@ -348,42 +367,50 @@ pub(crate) fn base_color(icc: Option<&[u8]>) -> Result<(ColorPrimaries, Transfer
 /// Convert an ICC base that permits metadata identification only into its named
 /// working space. Source ICC authority stays on the strided slice through CMS.
 pub(crate) fn prepare_base_pixels(pixels: PixelBuffer, icc: Option<&[u8]>) -> Result<PixelBuffer> {
+    prepare_base_pixels_with_stop(pixels, icc, &Unstoppable)
+}
+
+/// Like [`prepare_base_pixels`], checking `stop` per row during ICC conversion.
+pub(crate) fn prepare_base_pixels_with_stop(
+    pixels: PixelBuffer,
+    icc: Option<&[u8]>,
+    stop: &dyn enough::Stop,
+) -> Result<PixelBuffer> {
     let Some(icc) = icc else { return Ok(pixels) };
     if crate::color::icc::is_xyb_profile(icc)
-        || zenpixels::ColorProfileSource::Icc(icc).resolve().is_some()
+        || zenpixels::icc::IccIdentification::from_icc_substitutable(icc).is_some()
     {
         return Ok(pixels);
     }
-    use zenpixels_convert::cms::PluggableCms as _;
-    let target = pixels.descriptor();
-    let mut transform = zenpixels_convert::MoxCms
-        .build_source_transform(
-            zenpixels::ColorProfileSource::Icc(icc),
-            target.color_profile_source(),
-            target.pixel_format(),
-            target.pixel_format(),
-            &zenpixels::ConvertOptions::permissive(),
-        )
-        .ok_or(Error::unsupported_feature(
-            "Ultra HDR base ICC conversion declined",
-        ))?
+    use zenpixels_convert::CmsBackend as _;
+    let target = pixels.format();
+    let source_spec = zenpixels::PixelFormat::new(
+        target.layout(),
+        zenpixels::ColorSpace::Icc {
+            profile: alloc::sync::Arc::from(icc),
+            color_channels: 3,
+            alpha: target.color().alpha(),
+            intent: zenpixels::RenderingIntent::RelativeColorimetric,
+        },
+    )
+    .map_err(|error| Error::icc_error(alloc::format!("{error}")))?;
+    let transform = zenpixels_convert::MoxCms
+        .build_transform(&source_spec, target, None)
         .map_err(ultrahdr_to_zenjpeg_error)?;
-    transform
-        .prepare(pixels.width())
-        .map_err(ultrahdr_to_zenjpeg_error)?;
-    let mut output = PixelBuffer::try_new(pixels.width(), pixels.height(), target).map_err(
+    let mut output = PixelBuffer::new(pixels.width(), pixels.height(), target.clone()).map_err(
         crate::color::icc::pixel_buffer_error(
             (pixels.width() as usize)
                 .saturating_mul(pixels.height() as usize)
-                .saturating_mul(target.bytes_per_pixel()),
+                .saturating_mul(target.layout().bytes_per_pixel()),
             "Ultra HDR ICC output",
         ),
     )?;
-    let source = pixels.as_slice();
-    let mut destination = output.as_slice_mut();
+    let source = pixels.as_view();
+    let mut destination = output.as_view_mut();
     for y in 0..pixels.height() {
+        stop.check()?;
         transform
-            .try_transform_row(source.row(y), destination.row_mut(y), pixels.width())
+            .transform_row(source.row(y), destination.row_mut(y), pixels.width())
             .map_err(ultrahdr_to_zenjpeg_error)?;
     }
     Ok(output)
@@ -401,54 +428,71 @@ fn rgb_to_rgba8(rgb: &[u8]) -> Vec<u8> {
 
 /// Decode a gain map JPEG to GainMap struct (#152).
 ///
-/// `single_channel` is the metadata's channel form (`None` when no metadata
-/// parsed). Single (or unknown): decode with native Gray output — the exact
-/// luma plane (RGB-then-take-R rounds ±1 differently and promotes 4:2:0
-/// chroma noise on color-encoded maps). Multi-channel: decode RGB. The map
-/// decodes in stored orientation; callers orient it to the base (#151).
-fn decode_gainmap_jpeg(jpeg_data: &[u8], single_channel: Option<bool>) -> Result<GainMap> {
-    if single_channel != Some(false) {
+/// The SOF selects native sample arity unless legacy XMP explicitly asks
+/// for the luma plane of a color JPEG. Native Gray keeps exact luma codes.
+/// The map decodes in stored orientation; callers orient it to the base.
+pub(crate) fn decode_gainmap_jpeg(jpeg_data: &[u8], xmp_channels: Option<bool>) -> Result<GainMap> {
+    decode_gainmap_jpeg_with_stop(jpeg_data, xmp_channels, &Unstoppable)
+}
+
+/// Like [`decode_gainmap_jpeg`], propagating cooperative cancellation through
+/// the auxiliary JPEG decode without swallowing cancellation into the RGB fallback.
+pub(crate) fn decode_gainmap_jpeg_with_stop(
+    jpeg_data: &[u8],
+    xmp_channels: Option<bool>,
+    stop: &dyn enough::Stop,
+) -> Result<GainMap> {
+    stop.check()?;
+    let info = Decoder::new().read_info(jpeg_data)?;
+    stop.check()?;
+    let single_channel = match info.num_components {
+        1 => true,
+        3 => xmp_channels.unwrap_or(false),
+        _ => {
+            return Err(Error::unsupported_feature(
+                "gain-map JPEG must contain one or three components",
+            ));
+        }
+    };
+    if single_channel {
         // Some color encodings can't produce Gray output ("unsupported color
-        // conversion"); those fall through to the RGB path below.
-        if let Ok(decoded) = Decoder::new()
+        // conversion"); those fall through to the RGB path below, but
+        // cancellation must always propagate immediately.
+        match Decoder::new()
             .output_format(JpegPixelFormat::Gray)
             .auto_orient(false)
-            .decode(jpeg_data, enough::Unstoppable)
-            && let Some(px) = decoded.pixels_u8()
+            .decode(jpeg_data, stop)
         {
-            return Ok(GainMap {
-                width: decoded.width(),
-                height: decoded.height(),
-                channels: 1,
-                data: px.to_vec(),
-            });
+            Ok(decoded) => {
+                if let Some(px) = decoded.pixels_u8() {
+                    return Ok(GainMap {
+                        width: decoded.width(),
+                        height: decoded.height(),
+                        channels: 1,
+                        data: px.to_vec(),
+                    });
+                }
+            }
+            Err(e) if matches!(e.kind(), crate::error::ErrorKind::Cancelled(_)) => {
+                return Err(e);
+            }
+            Err(_) => {
+                stop.check()?;
+            }
         }
     }
 
     let decoded = Decoder::new()
         .output_format(JpegPixelFormat::Rgb)
         .auto_orient(false)
-        .decode(jpeg_data, enough::Unstoppable)?;
+        .decode(jpeg_data, stop)?;
     let width = decoded.width();
     let height = decoded.height();
     let rgb = decoded
         .pixels_u8()
         .ok_or_else(|| Error::decode_error("gain-map decode produced no u8 pixels".into()))?
         .to_vec();
-    let collapse = match single_channel {
-        // Metadata says luma-only: collapse regardless of decode noise.
-        Some(true) => true,
-        // Metadata says per-channel: keep all three.
-        Some(false) => false,
-        // No metadata: collapse only when provably achromatic (full scan,
-        // no sampling).
-        None => rgb
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .all(|px| px[0] == px[1] && px[1] == px[2]),
-    };
-    let (data, channels) = if collapse {
+    let (data, channels) = if single_channel {
         // BT.709 luma — the same weighting the Gray decode applies.
         (
             rgb.as_chunks::<3>()
@@ -510,7 +554,8 @@ pub(crate) fn primary_xmp_gain_map(
     // Field shape changed in 0.5: gain ranges live on channel records now,
     // not on a flat `gain_map_max: [f32; 3]`.
     let (metadata, len) = parse_xmp(extras.xmp()?).ok()?;
-    (metadata.channels.iter().any(|c| c.max != 0.0) || metadata.alternate_hdr_headroom != 0.0)
+    ((0..3).any(|c| metadata.channel(c).max_gain_stops().to_f64() != 0.0)
+        || metadata.alternate_hdr_headroom().to_f64() != 0.0)
         .then_some((metadata, len))
 }
 
@@ -536,11 +581,13 @@ mod tests {
     fn p3_fixture_icc() -> Vec<u8> {
         let pixels = [0.5_f32, 0.5, 0.5, 1.0];
         let bytes = pixels.iter().flat_map(|v| v.to_ne_bytes()).collect();
-        let hdr = PixelBuffer::from_vec(
+        let hdr = PixelBuffer::from_bytes(
             bytes,
             1,
             1,
-            zenpixels::PixelDescriptor::RGBAF32_LINEAR.with_primaries(ColorPrimaries::DisplayP3),
+            zenpixels::PixelFormat::RGBAF32_LINEAR
+                .with_primaries(ColorPrimaries::DisplayP3)
+                .unwrap(),
         )
         .unwrap();
         let jpeg = crate::ultrahdr::encode_ultrahdr_luma(&hdr).unwrap();
@@ -550,36 +597,37 @@ mod tests {
 
     #[test]
     fn base_icc_cms_preserves_strided_rows_and_alpha() {
-        use zenpixels::PixelDescriptor;
+        use zenpixels::PixelFormat as ZenPixelFormat;
         let icc = p3_fixture_icc();
         assert_eq!(
             zenpixels::icc::IccIdentification::from_icc(&icc)
                 .unwrap()
-                .valid_use,
+                .valid_use(),
             zenpixels::icc::IdentificationUse::MetadataOnly
         );
-        for desc in [PixelDescriptor::RGB8_SRGB, PixelDescriptor::RGBA8_SRGB] {
-            let desc = desc.with_primaries(ColorPrimaries::DisplayP3);
-            let bpp = desc.bytes_per_pixel();
+        for desc in [ZenPixelFormat::RGB8_SRGB, ZenPixelFormat::RGBA8_SRGB] {
+            let desc = desc.with_primaries(ColorPrimaries::DisplayP3).unwrap();
+            let bpp = desc.layout().bytes_per_pixel();
             let data: Vec<u8> = (0..6 * bpp).map(|i| (i * 37) as u8).collect();
-            let mut parts = PixelBuffer::from_vec(data, 3, 2, desc)
+            let mut parts = PixelBuffer::from_bytes(data, 3, 2, desc.clone())
                 .unwrap()
                 .into_parts();
-            parts.width = 2; // retain one pixel of padding on each row
-            let padded = PixelBuffer::try_from_parts(parts).unwrap();
-            let slice = padded.as_slice();
+            parts.width = 2;
+            let padded = PixelBuffer::from_parts(parts).unwrap();
+            let slice = padded.as_view();
             let packed: Vec<u8> = (0..2).flat_map(|y| slice.row(y).iter().copied()).collect();
-            let tight = PixelBuffer::from_vec(packed.clone(), 2, 2, desc).unwrap();
+            let tight = PixelBuffer::from_bytes(packed.clone(), 2, 2, desc.clone()).unwrap();
             let actual = prepare_base_pixels(padded, Some(&icc)).unwrap();
             let expected = prepare_base_pixels(tight, Some(&icc)).unwrap();
-            assert_eq!(actual.descriptor(), desc);
+            assert_eq!(actual.format().clone(), desc);
             assert_eq!(
-                actual.as_contiguous_bytes().unwrap(),
-                expected.as_contiguous_bytes().unwrap()
+                actual.as_view().as_contiguous_bytes().unwrap(),
+                expected.as_view().as_contiguous_bytes().unwrap()
             );
             if bpp == 4 {
                 for (before, after) in packed.as_chunks::<4>().0.iter().zip(
                     actual
+                        .as_view()
                         .as_contiguous_bytes()
                         .unwrap()
                         .as_chunks::<4>()
@@ -594,9 +642,9 @@ mod tests {
 
     #[test]
     fn base_icc_fast_paths_and_failed_transforms() {
-        use zenpixels::PixelDescriptor;
-        let desc = PixelDescriptor::RGBA8_SRGB.with_primaries(ColorPrimaries::DisplayP3);
-        let pixels = || PixelBuffer::from_vec(vec![10, 20, 30, 255], 1, 1, desc).unwrap();
+        use zenpixels::PixelFormat as ZenPixelFormat;
+        let desc = ZenPixelFormat::RGBA8_DISPLAY_P3;
+        let pixels = || PixelBuffer::from_bytes(vec![10, 20, 30, 255], 1, 1, desc.clone()).unwrap();
         for icc in [
             None,
             Some(&crate::foundation::consts::XYB_ICC_PROFILE[..]),
@@ -605,6 +653,7 @@ mod tests {
             assert_eq!(
                 prepare_base_pixels(pixels(), icc)
                     .unwrap()
+                    .as_view()
                     .as_contiguous_bytes()
                     .unwrap(),
                 &[10, 20, 30, 255]
@@ -613,11 +662,13 @@ mod tests {
         assert!(base_color(Some(b"invalid ICC")).is_err());
         assert!(prepare_base_pixels(pixels(), Some(b"invalid ICC")).is_err());
         let icc = p3_fixture_icc();
-        let unsupported = PixelBuffer::from_vec(
+        let unsupported = PixelBuffer::from_bytes(
             vec![30, 20, 10, 255],
             1,
             1,
-            PixelDescriptor::BGRA8_SRGB.with_primaries(ColorPrimaries::DisplayP3),
+            ZenPixelFormat::BGRA8_SRGB
+                .with_primaries(ColorPrimaries::DisplayP3)
+                .unwrap(),
         )
         .unwrap();
         assert!(prepare_base_pixels(unsupported, Some(&icc)).is_err());
@@ -648,7 +699,7 @@ mod tests {
 
     #[test]
     fn denied_xmp_is_not_used_for_gainmap_parameters() {
-        let xmp = crate::container::xmp::generate_xmp(&metadata(2.0, 3.0), 12);
+        let xmp = crate::container::xmp::generate_xmp(&metadata(2.0, 3.0), 12).unwrap();
         let extras = make_test_extras_with_xmp(&xmp);
         assert!(metadata_with_xmp(&extras, true).unwrap().is_ok());
         assert!(metadata_with_xmp(&extras, false).is_none());
@@ -670,17 +721,31 @@ mod tests {
         assert!(!extras.is_ultrahdr());
     }
     fn metadata(max: f64, headroom: f64) -> GainMapMetadata {
-        let mut m = GainMapMetadata::default();
-        for c in &mut m.channels {
-            c.min = 0.0;
-            c.max = max;
-            c.gamma = 1.0;
-            c.base_offset = 1.0 / 64.0;
-            c.alternate_offset = 1.0 / 64.0;
-        }
-        m.base_hdr_headroom = 0.0;
-        m.alternate_hdr_headroom = headroom;
-        m
+        let sf = |v: f64| {
+            let f = zenmeta::gainmap::Fraction::from_f64_cf(v);
+            zenpixels::SignedFraction::try_new(f.numerator, f.denominator)
+                .unwrap_or(zenpixels::SignedFraction::ZERO)
+        };
+        let uf = |v: f64| {
+            let u = zenmeta::gainmap::UFraction::from_f64_cf(v.max(0.0));
+            zenpixels::UnsignedFraction::try_new(u.numerator, u.denominator)
+                .unwrap_or(zenpixels::UnsignedFraction::ZERO)
+        };
+        let c = zenpixels::GainMapComponent::new(
+            zenpixels::SignedFraction::ZERO,
+            sf(max),
+            zenpixels::UnsignedFraction::ONE,
+            zenpixels::SignedFraction::ONE_64TH,
+            zenpixels::SignedFraction::ONE_64TH,
+        )
+        .unwrap();
+        GainMapMetadata::new(
+            zenpixels::GainMapChannels::Shared(c),
+            zenpixels::UnsignedFraction::ZERO,
+            uf(headroom),
+            zenpixels::GainMapColorSpace::Base,
+        )
+        .unwrap()
     }
 
     /// A stand-in gain-map image: SOI, one APP2 with `body`, EOI. The
@@ -691,15 +756,16 @@ mod tests {
     }
 
     fn iso_body(m: &GainMapMetadata) -> Vec<u8> {
-        zencodec::gainmap::serialize_iso21496_fmt(
+        zenmeta::gainmap::serialize_iso21496_metadata(
             m,
             ultrahdr_core::Iso21496Format::JpegApp2BodyWithUrn,
         )
+        .unwrap()
     }
 
     /// What the ISO 21496-1 record of `m` decodes to (its fractions round).
     fn iso_round_trip(m: &GainMapMetadata) -> GainMapMetadata {
-        zencodec::gainmap::parse_iso21496_fmt(
+        zenmeta::gainmap::parse_iso21496_metadata(
             &iso_body(m),
             ultrahdr_core::Iso21496Format::JpegApp2BodyWithUrn,
         )
@@ -712,7 +778,7 @@ mod tests {
     ) -> DecodedExtras {
         let mut extras = DecodedExtras::new();
         if let Some(m) = primary_xmp {
-            let xmp = crate::container::xmp::generate_gainmap_xmp(m);
+            let xmp = crate::container::xmp::generate_gainmap_xmp(m).unwrap();
             extras.add_segment(
                 0xE1,
                 [&b"http://ns.adobe.com/xap/1.0/\0"[..], xmp.as_bytes()].concat(),
@@ -745,18 +811,18 @@ mod tests {
         let extras = extras_with(Some(&xmp), Some(gainmap_jpeg_with_app2(&iso_body(&iso))));
         let (got, _) = extras.ultrahdr_metadata().unwrap().unwrap();
         assert_eq!(got, iso_round_trip(&iso));
-        assert_ne!(got.alternate_hdr_headroom, xmp.alternate_hdr_headroom);
+        assert_ne!(got.alternate_hdr_headroom(), xmp.alternate_hdr_headroom());
     }
 
     #[test]
     fn malformed_iso_record_falls_back_to_xmp_or_is_the_error() {
         // A version-only record (what the primary image carries) where the
         // gain-map image should hold the full metadata.
-        let truncated = [zencodec::ISO_21496_1_URN, &[0u8, 0, 0, 0][..]].concat();
+        let truncated = [zenmeta::gainmap::ISO_21496_1_URN, &[0u8, 0, 0, 0][..]].concat();
         let xmp = metadata(2.0, 2.0);
         let extras = extras_with(Some(&xmp), Some(gainmap_jpeg_with_app2(&truncated)));
         let (got, _) = extras.ultrahdr_metadata().unwrap().unwrap();
-        assert_eq!(got.alternate_hdr_headroom, xmp.alternate_hdr_headroom);
+        assert_eq!(got.alternate_hdr_headroom(), xmp.alternate_hdr_headroom());
         let extras = extras_with(None, Some(gainmap_jpeg_with_app2(&truncated)));
         assert!(matches!(extras.ultrahdr_metadata(), Some(Err(_))));
         // Its presence still marks the file as a gain-map image.
@@ -768,7 +834,10 @@ mod tests {
         let xmp = metadata(2.0, 2.0);
         let extras = extras_with(Some(&xmp), Some(gainmap_jpeg_with_app2(b"not iso")));
         let (got, _) = extras.ultrahdr_metadata().unwrap().unwrap();
-        assert_eq!(got.alternate_hdr_headroom, xmp.alternate_hdr_headroom);
-        assert_eq!(got.channels[0].max, xmp.channels[0].max);
+        assert_eq!(got.alternate_hdr_headroom(), xmp.alternate_hdr_headroom());
+        assert_eq!(
+            got.channel(0).max_gain_stops(),
+            xmp.channel(0).max_gain_stops()
+        );
     }
 }

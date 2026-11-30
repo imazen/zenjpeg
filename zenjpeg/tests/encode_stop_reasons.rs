@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
+use zencodec::encode::{EncodeDeclaration, EncodeJob, Encoder, EncoderConfig, RowEncoder};
 use zencodec::enough::{Stop, StopReason};
 use zencodec::how_far::{Child, Execution, PhaseSpec, PlanError, Pulse, Report};
 use zencodec::{At, CodecError, ErrorCategory, SharedPulse};
@@ -14,7 +14,7 @@ use zenjpeg::JpegEncoderConfig;
 use zenjpeg::encoder::{
     ChromaSubsampling, EncoderConfig as NativeConfig, ErrorKind, PixelLayout, YCbCrPlanes,
 };
-use zenpixels::{PixelDescriptor, PixelSlice};
+use zenpixels::{PixelFormat, PixelView};
 
 /// A deadline that has passed once `polls` reaches `fail_at`, and stays passed.
 #[derive(Clone)]
@@ -105,7 +105,7 @@ fn rgb(stride: usize) -> Vec<u8> {
 fn zencodec_one_shot_and_row_encodes_keep_the_deadline_reason() {
     let data = rgb(W as usize * 3);
     let pixels =
-        || PixelSlice::new(&data, W, H, W as usize * 3, PixelDescriptor::RGB8_SRGB).unwrap();
+        || PixelView::new(&data, W, H, W as usize * 3, &zenpixels::formats::RGB8_SRGB).unwrap();
     for (name, config) in [
         (
             "baseline",
@@ -135,22 +135,22 @@ fn zencodec_one_shot_and_row_encodes_keep_the_deadline_reason() {
         each_poll(
             &format!("{name} rows"),
             |stop| {
+                let decl = EncodeDeclaration::new(W, H, PixelFormat::RGB8_SRGB);
                 let mut encoder = config
                     .clone()
                     .job()
                     .with_pulse(SharedPulse::new(stop))
-                    .encoder()?;
-                encoder.begin(W, H, PixelDescriptor::RGB8_SRGB)?;
+                    .row_encoder(&decl)?;
                 for y in (0..H).step_by(16) {
                     let rows = (H - y).min(16);
                     let start = y as usize * W as usize * 3;
                     let end = start + rows as usize * W as usize * 3;
-                    let strip = PixelSlice::new(
+                    let strip = PixelView::new(
                         &data[start..end],
                         W,
                         rows,
                         W as usize * 3,
-                        PixelDescriptor::RGB8_SRGB,
+                        &zenpixels::formats::RGB8_SRGB,
                     )
                     .unwrap();
                     encoder.push_rows(strip)?;

@@ -163,7 +163,7 @@ impl StreamingBuffers {
         geom: &StreamingGeometry,
         chroma_upsampling: ChromaUpsampling,
         layout: Layout8,
-        alloc_pref: zencodec::AllocPreference,
+        alloc_pref: zencodec::resources::AllocPreference,
     ) -> Result<Self> {
         // Fancy h2v2 needs double-buffered Y and chroma strips (1-row lag for context)
         let need_fancy = !geom.is_grayscale
