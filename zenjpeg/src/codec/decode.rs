@@ -239,7 +239,7 @@ impl zencodec::decode::DecoderConfig for JpegDecoderConfig {
         //
         // `estimate_decode` keys the output-buffer size off a `PixelFormat`, so
         // map the negotiated descriptor's bytes-per-pixel to the closest format.
-        let format = match image.pixel_format().layout.bytes_per_pixel() {
+        let format = match image.pixel_format().layout().bytes_per_pixel() {
             1 | 2 => PixelFormat::Gray,
             4 | 8 => PixelFormat::Rgba,
             _ => PixelFormat::Rgb,
@@ -247,10 +247,10 @@ impl zencodec::decode::DecoderConfig for JpegDecoderConfig {
         let e = crate::heuristics::estimate_decode(image.width(), image.height(), format);
         // The model counts one byte per sample. U16 exits hold one more byte per
         // sample in their output buffer.
-        let wide_output = if image.pixel_format().layout.sample == SampleType::U16 {
+        let wide_output = if image.pixel_format().layout().sample() == SampleType::U16 {
             u64::from(image.width())
                 .saturating_mul(u64::from(image.height()))
-                .saturating_mul(image.pixel_format().layout.bytes_per_pixel() as u64 / 2)
+                .saturating_mul(image.pixel_format().layout().bytes_per_pixel() as u64 / 2)
         } else {
             0
         };
@@ -553,7 +553,7 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
             let descriptor =
                 decode_descriptor(preferred, &header, self.config.inner.correct_color.as_ref())?;
 
-            let cfg = if descriptor.layout.sample == zenpixels::SampleType::F32 {
+            let cfg = if descriptor.layout().sample() == zenpixels::SampleType::F32 {
                 cfg.output_target(crate::decode::OutputTarget::LinearF32)
             } else if u16_uses_native_codes(&descriptor, header.precision) {
                 cfg.output_target(crate::decode::OutputTarget::Native16)
@@ -650,9 +650,9 @@ impl JpegDecodeJob {
             && self.config.inner.deblock_mode == crate::decode::DeblockMode::Off
             && self.policy.is_none()
             && !preferred.iter().any(|p| {
-                p.layout.sample != zenpixels::SampleType::U8
+                p.layout().sample() != zenpixels::SampleType::U8
                     || !matches!(
-                        p.layout.order,
+                        p.layout().order(),
                         zenpixels::ChannelOrder::Gray
                             | zenpixels::ChannelOrder::Rgb
                             | zenpixels::ChannelOrder::Rgba
@@ -845,19 +845,23 @@ fn push_decoder_native<'a>(
     let mut descriptor = descriptor;
     let mcu_height = reader.luma_rows_per_mcu();
 
-    let ch_type = descriptor.layout.sample;
-    let ch_layout = descriptor.layout.order;
+    let ch_type = descriptor.layout().sample();
+    let ch_layout = descriptor.layout().order();
 
     // read_rows_rgba_f32 always outputs 4 channels, so if caller requested
     // RGBF32 we must upgrade to RGBAF32 to match the actual output layout.
     if ch_type == SampleType::F32 && ch_layout == ChannelOrder::Rgb {
         descriptor = ZenPixelFormat::new(
             zenpixels::SampleLayout::RGBAF32,
-            descriptor.color.with_alpha(zenpixels::AlphaMode::Straight),
-        );
+            descriptor
+                .color()
+                .clone()
+                .with_alpha(zenpixels::AlphaMode::Straight),
+        )
+        .map_err(|error| Error::decode_error(alloc::format!("{error}")))?;
     }
 
-    let row_bytes = width * descriptor.layout.bytes_per_pixel();
+    let row_bytes = width * descriptor.layout().bytes_per_pixel();
     if !begun {
         sink.begin(width as u32, height as u32, descriptor.clone())
             .map_err(wrap)?;
@@ -916,7 +920,7 @@ fn push_decoder_native<'a>(
             }
             (SampleType::U8, ChannelOrder::Rgba | ChannelOrder::Rgbx) => {
                 let out = ImgRefMut::new_stride(dst_bytes, row_bytes, batch_max, dst_stride);
-                if descriptor.layout.order.has_padding_slot() {
+                if descriptor.layout().order().has_padding_slot() {
                     reader.read_rows_rgbx8(out)?
                 } else {
                     reader.read_rows_rgba8(out)?
@@ -924,7 +928,7 @@ fn push_decoder_native<'a>(
             }
             (SampleType::U8, ChannelOrder::Bgra | ChannelOrder::Bgrx) => {
                 let out = ImgRefMut::new_stride(dst_bytes, row_bytes, batch_max, dst_stride);
-                if descriptor.layout.order.has_padding_slot() {
+                if descriptor.layout().order().has_padding_slot() {
                     reader.read_rows_bgrx8(out)?
                 } else {
                     reader.read_rows_bgra8(out)?
@@ -1004,8 +1008,8 @@ fn direct_path_pixel_format(
     num_components: u8,
 ) -> Option<PixelFormat> {
     use zenpixels::{ChannelOrder, SampleType};
-    let ch = descriptor.layout.sample;
-    let layout = descriptor.layout.order;
+    let ch = descriptor.layout().sample();
+    let layout = descriptor.layout().order();
     let is_gray_src = num_components == 1;
     match (ch, layout) {
         (SampleType::U8, ChannelOrder::Gray) if is_gray_src => Some(PixelFormat::Gray),
@@ -1331,21 +1335,23 @@ pub(super) fn build_decode_config(
 
 /// A decode exit for a preference, if this frame shape has one.
 fn supported_exit(desc: &ZenPixelFormat, is_gray: bool) -> Option<ZenPixelFormat> {
-    Some(match (is_gray, desc.layout.sample, desc.layout.order) {
-        (true, SampleType::U8, ChannelOrder::Gray) => ZenPixelFormat::GRAY8_SRGB,
-        (true, SampleType::U16, ChannelOrder::Gray) => ZenPixelFormat::GRAY16_SRGB,
-        (true, SampleType::F32, ChannelOrder::Gray) => ZenPixelFormat::GRAYF32_LINEAR,
-        (false, SampleType::U8, ChannelOrder::Rgb) => ZenPixelFormat::RGB8_SRGB,
-        (false, SampleType::U8, ChannelOrder::Rgbx) => ZenPixelFormat::RGBX8_SRGB,
-        (false, SampleType::U8, ChannelOrder::Rgba) => ZenPixelFormat::RGBA8_SRGB,
-        (false, SampleType::U8, ChannelOrder::Bgrx) => ZenPixelFormat::BGRX8_SRGB,
-        (false, SampleType::U8, ChannelOrder::Bgra) => ZenPixelFormat::BGRA8_SRGB,
-        (false, SampleType::U16, ChannelOrder::Rgb) => ZenPixelFormat::RGB16_SRGB,
-        (false, SampleType::U16, ChannelOrder::Rgba) => ZenPixelFormat::RGBA16_SRGB,
-        (false, SampleType::F32, ChannelOrder::Rgb) => ZenPixelFormat::RGBF32_LINEAR,
-        (false, SampleType::F32, ChannelOrder::Rgba) => ZenPixelFormat::RGBAF32_LINEAR,
-        _ => return None,
-    })
+    Some(
+        match (is_gray, desc.layout().sample(), desc.layout().order()) {
+            (true, SampleType::U8, ChannelOrder::Gray) => ZenPixelFormat::GRAY8_SRGB,
+            (true, SampleType::U16, ChannelOrder::Gray) => ZenPixelFormat::GRAY16_SRGB,
+            (true, SampleType::F32, ChannelOrder::Gray) => ZenPixelFormat::GRAYF32_LINEAR,
+            (false, SampleType::U8, ChannelOrder::Rgb) => ZenPixelFormat::RGB8_SRGB,
+            (false, SampleType::U8, ChannelOrder::Rgbx) => ZenPixelFormat::RGBX8_SRGB,
+            (false, SampleType::U8, ChannelOrder::Rgba) => ZenPixelFormat::RGBA8_SRGB,
+            (false, SampleType::U8, ChannelOrder::Bgrx) => ZenPixelFormat::BGRX8_SRGB,
+            (false, SampleType::U8, ChannelOrder::Bgra) => ZenPixelFormat::BGRA8_SRGB,
+            (false, SampleType::U16, ChannelOrder::Rgb) => ZenPixelFormat::RGB16_SRGB,
+            (false, SampleType::U16, ChannelOrder::Rgba) => ZenPixelFormat::RGBA16_SRGB,
+            (false, SampleType::F32, ChannelOrder::Rgb) => ZenPixelFormat::RGBF32_LINEAR,
+            (false, SampleType::F32, ChannelOrder::Rgba) => ZenPixelFormat::RGBAF32_LINEAR,
+            _ => return None,
+        },
+    )
 }
 
 /// Select the appropriate pixel descriptor for decode output.
@@ -1364,7 +1370,9 @@ pub(super) fn select_decode_descriptor(
         .iter()
         .filter_map(|desc| supported_exit(desc, is_gray));
     if precision > 8
-        && let Some(deep) = exits.clone().find(|d| d.layout.sample != SampleType::U8)
+        && let Some(deep) = exits
+            .clone()
+            .find(|d| d.layout().sample() != SampleType::U8)
     {
         return deep;
     }
@@ -1386,7 +1394,7 @@ pub(super) fn select_decode_descriptor(
 /// so asking for U16 cannot change which image comes out. Lossless frames below
 /// eight bits have no exact route through U8, so they read codes too.
 pub(super) fn u16_uses_native_codes(descriptor: &ZenPixelFormat, precision: u8) -> bool {
-    descriptor.layout.sample == zenpixels::SampleType::U16 && precision != 8
+    descriptor.layout().sample() == zenpixels::SampleType::U16 && precision != 8
 }
 
 /// Depth evidence for canonical U16 samples widened from `precision`-bit codes.
@@ -1606,7 +1614,7 @@ impl<'a> JpegDecoder<'a> {
             // layout selection. A later float alternative must not override U8.
             let selected =
                 select_decode_descriptor(preferred, header.num_components, header.precision);
-            let wants_f32 = selected.layout.sample == SampleType::F32;
+            let wants_f32 = selected.layout().sample() == SampleType::F32;
             if wants_f32 {
                 cfg = cfg.output_target(OutputTarget::LinearF32);
             }
@@ -1636,14 +1644,14 @@ impl<'a> JpegDecoder<'a> {
                 && !wants_f32
                 && !preferred
                     .iter()
-                    .any(|d| d.layout == zenpixels::SampleLayout::CMYK8_INVERTED);
+                    .any(|d| d.layout() == zenpixels::SampleLayout::CMYK8_INVERTED);
             if raw_cmyk_f32 {
                 cfg = cfg.output_target(OutputTarget::SrgbF32);
             }
 
-            let wants_u16 = !is_raw_cmyk && selected.layout.sample == SampleType::U16;
+            let wants_u16 = !is_raw_cmyk && selected.layout().sample() == SampleType::U16;
             if wants_u16 {
-                cfg = cfg.output_format(match selected.layout.order {
+                cfg = cfg.output_format(match selected.layout().order() {
                     zenpixels::ChannelOrder::Gray => PixelFormat::Gray,
                     zenpixels::ChannelOrder::Rgba => PixelFormat::Rgba,
                     _ => PixelFormat::Rgb,
@@ -1688,13 +1696,13 @@ impl<'a> JpegDecoder<'a> {
             // Stored ICC and current pixel interpretation are separate when a
             // JPEG transform has already changed the samples.
             let describe = |layout| {
-                let base = zencodec::helpers::codec_spec(layout).with_transfer(
-                    if layout.sample == SampleType::F32 {
+                let base = zencodec::helpers::codec_spec(layout)
+                    .with_transfer(if layout.sample() == SampleType::F32 {
                         zenpixels::Transfer::Linear
                     } else {
                         zenpixels::Transfer::Srgb
-                    },
-                );
+                    })
+                    .map_err(|error| Error::icc_error(alloc::format!("{error}")))?;
                 super::info::decoded_pixel_spec(
                     base,
                     &info.source_color,
@@ -1709,7 +1717,8 @@ impl<'a> JpegDecoder<'a> {
                 let count = (w as usize) * (h as usize);
                 let layout = if format == PixelFormat::Gray {
                     zenpixels::SampleLayout::GRAYF32
-                } else if samples.len() == count * 3 && selected.layout.order == ChannelOrder::Rgba
+                } else if samples.len() == count * 3
+                    && selected.layout().order() == ChannelOrder::Rgba
                 {
                     samples.try_reserve_exact(count).map_err(|_| {
                         Error::allocation_failed(
@@ -1747,7 +1756,7 @@ impl<'a> JpegDecoder<'a> {
                         .map_err(buffer_error)?
                 }
             } else if wants_u16 {
-                let desc = describe(selected.layout)?;
+                let desc = describe(selected.layout())?;
                 let bytes = match result.pixels_u16() {
                     Some(codes) => canonical_u16_samples(
                         codes.iter().copied(),
@@ -1770,7 +1779,7 @@ impl<'a> JpegDecoder<'a> {
                 buffer.assume_facts(evidence);
                 buffer
             } else {
-                let filler = selected.layout.order.has_padding_slot();
+                let filler = selected.layout().order().has_padding_slot();
                 let pf = match format {
                     PixelFormat::Gray => zenpixels::SampleLayout::GRAY8,
                     PixelFormat::Rgba if filler => zenpixels::SampleLayout::RGBX8,
@@ -1826,7 +1835,7 @@ impl<'a> JpegDecoder<'a> {
             // Check output size limits
             let output_bytes = output.pixels().height() as u64
                 * output.pixels().width() as u64
-                * output.pixels().format().layout.bytes_per_pixel() as u64;
+                * output.pixels().format().layout().bytes_per_pixel() as u64;
             self.limits.check_output_size(output_bytes).map_err(|_| {
                 Error::resource_limit_exceeded(
                     zencodec::LimitKind::OutputSize,
@@ -1947,7 +1956,9 @@ impl JpegDecoder<'_> {
         let (primaries, transfer) = crate::ultrahdr::base_color(extras.icc_profile())?;
         let descriptor = zenpixels::PixelFormat::RGBA8_SRGB
             .with_primaries(primaries)
-            .with_transfer(transfer);
+            .map_err(|error| Error::icc_error(alloc::format!("{error}")))?
+            .with_transfer(transfer)
+            .map_err(|error| Error::icc_error(alloc::format!("{error}")))?;
         let sdr = PixelBuf::from_bytes(pixels_u8, w, h, descriptor)
             .map_err(|_| Error::internal("pixel buffer creation failed"))?;
 
@@ -1957,7 +1968,7 @@ impl JpegDecoder<'_> {
         let wants_f16 = self
             .preferred
             .iter()
-            .any(|d| d.layout.sample == zenpixels::SampleType::F16);
+            .any(|d| d.layout().sample() == zenpixels::SampleType::F16);
         let format = if wants_f16 {
             HdrOutputFormat::LinearF16
         } else {
@@ -1986,7 +1997,11 @@ impl JpegDecoder<'_> {
                 TargetColorSpace::DisplayP3 => zenpixels::Primaries::DisplayP3,
                 TargetColorSpace::Rec2020 => zenpixels::Primaries::Bt2020,
             };
-            let descriptor = hdr.format().clone().with_primaries(primaries);
+            let descriptor = hdr
+                .format()
+                .clone()
+                .with_primaries(primaries)
+                .map_err(|error| Error::icc_error(alloc::format!("{error}")))?;
             if &descriptor == hdr.format() {
                 hdr
             } else {
@@ -2023,7 +2038,7 @@ impl JpegDecoder<'_> {
         // Mastering peak describes the encoded alternate capacity.
         let capacity_nits = SDR_WHITE_NITS * capacity_max;
         info.source_color.content_light_level = Some(reconstructed_max_rgb(&hdr.as_view())?);
-        let zenpixels::ColorSpace::Rgb { primaries, .. } = hdr.format().color else {
+        let zenpixels::ColorSpace::Rgb { primaries, .. } = hdr.format().color() else {
             return Err(Error::unsupported_feature(
                 "unknown reconstructed HDR primaries",
             ));
@@ -2052,7 +2067,7 @@ impl JpegDecoder<'_> {
 
         let output_bytes = output.pixels().height() as u64
             * output.pixels().width() as u64
-            * output.pixels().format().layout.bytes_per_pixel() as u64;
+            * output.pixels().format().layout().bytes_per_pixel() as u64;
         limits.check_output_size(output_bytes).map_err(|_| {
             Error::resource_limit_exceeded(
                 zencodec::LimitKind::OutputSize,
@@ -2079,7 +2094,7 @@ fn reconstructed_max_rgb(
     };
     let buffer_error = || crate::color::icc::pixel_buffer_error(0, "JPEG HDR light level");
     for y in 0..view.height() {
-        if view.format().layout.sample == SampleType::F16 {
+        if view.format().layout().sample() == SampleType::F16 {
             let row = view
                 .row_as::<zenpixels::F16Sample>(y)
                 .map_err(buffer_error())?;
@@ -2113,7 +2128,7 @@ fn orient_reconstructed_hdr(
     }
     let (w, h) = (image.width(), image.height());
     let (ow, oh) = orientation.output_dimensions(w, h);
-    let bpp = image.format().layout.bytes_per_pixel();
+    let bpp = image.format().layout().bytes_per_pixel();
     let pixels = w as usize * h as usize;
     let mut view = image.as_view_mut();
     let Some(bytes) = view.as_contiguous_bytes_mut() else {
@@ -2240,7 +2255,8 @@ fn decode_gain_map_components(
             total_channels: gainmap.channels,
             alpha: zenpixels::AlphaMode::None,
         },
-    );
+    )
+    .map_err(|error| Error::decode_error(alloc::format!("{error}")))?;
     let pixels = PixelBuf::from_bytes(gainmap.data, gainmap.width, gainmap.height, desc)
         .map_err(|_| Error::internal("gain-map pixel buffer creation failed"))?;
     let gm_info =

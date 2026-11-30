@@ -352,7 +352,7 @@ fn extract_hdr_row_rgba_linear(hdr: &PixelBuffer, y: u32, out: &mut [f32]) {
 
     let slice = hdr.as_view();
     let desc = slice.format();
-    let format = desc.layout;
+    let format = desc.layout();
     let transfer = transfer(desc);
     let stride = slice.stride_bytes();
     let data = slice.as_strided_bytes();
@@ -849,7 +849,7 @@ fn encode_sdr_base(
     gainmap_segments: EncoderSegments,
     stop: impl Stop,
 ) -> Result<Vec<u8>> {
-    let format = sdr.format().layout;
+    let format = sdr.format().layout();
     let layout = match format {
         PixelFormat::RGBA8 => PixelLayout::Rgba8Srgb,
         PixelFormat::RGB8 => PixelLayout::Rgb8Srgb,
@@ -919,16 +919,16 @@ fn encode_sdr_base(
 }
 
 fn primaries(spec: &zenpixels::PixelFormat) -> ColorPrimaries {
-    match spec.color {
-        zenpixels::ColorSpace::Rgb { primaries, .. } => primaries,
+    match spec.color() {
+        zenpixels::ColorSpace::Rgb { primaries, .. } => *primaries,
         _ => ColorPrimaries::Unknown,
     }
 }
 
 fn transfer(spec: &zenpixels::PixelFormat) -> TransferFunction {
-    match spec.color {
+    match spec.color() {
         zenpixels::ColorSpace::Rgb { transfer, .. }
-        | zenpixels::ColorSpace::Gray { transfer, .. } => transfer,
+        | zenpixels::ColorSpace::Gray { transfer, .. } => *transfer,
         _ => TransferFunction::Unknown,
     }
 }
@@ -947,7 +947,7 @@ fn base_icc_profile(sdr: &PixelBuffer) -> Result<Option<Cow<'static, [u8]>>> {
         profile,
         color_channels: 3,
         ..
-    } = &desc.color
+    } = &desc.color()
     {
         return Ok(Some(Cow::Owned(profile.to_vec())));
     }
@@ -965,7 +965,7 @@ fn base_icc_profile(sdr: &PixelBuffer) -> Result<Option<Cow<'static, [u8]>>> {
     {
         return Ok(None);
     }
-    let synthesized = desc.color.to_cicp_lossy().map(SynthesizedIcc::for_cicp);
+    let synthesized = desc.color().to_cicp_lossy().map(SynthesizedIcc::for_cicp);
     match synthesized {
         Some(SynthesizedIcc::Profile(icc)) => Ok(Some(icc)),
         Some(SynthesizedIcc::NotNeeded) => Ok(None),
@@ -1018,7 +1018,9 @@ mod tests {
     fn buf_with_transfer(transfer: TransferFunction) -> PixelBuffer {
         let px: [f32; 4] = [0.5, 0.5, 0.5, 1.0];
         let bytes: Vec<u8> = px.iter().flat_map(|f| f.to_ne_bytes()).collect();
-        let desc = zenpixels::PixelFormat::RGBAF32_LINEAR.with_transfer(transfer);
+        let desc = zenpixels::PixelFormat::RGBAF32_LINEAR
+            .with_transfer(transfer)
+            .unwrap();
         PixelBuffer::from_bytes(bytes, 1, 1, desc).expect("fixture")
     }
 
@@ -1030,7 +1032,9 @@ mod tests {
         let base = |transfer| {
             let desc = zenpixels::PixelFormat::RGBA8_SRGB
                 .with_primaries(ColorPrimaries::Bt709)
-                .with_transfer(transfer);
+                .unwrap()
+                .with_transfer(transfer)
+                .unwrap();
             PixelBuffer::from_bytes(alloc::vec![128u8; 4], 1, 1, desc).expect("fixture")
         };
         assert!(
@@ -1091,7 +1095,9 @@ mod tests {
         ] {
             let samples = [encoded, encoded, encoded, 1.0];
             let bytes = samples.iter().flat_map(|f| f.to_ne_bytes()).collect();
-            let desc = zenpixels::PixelFormat::RGBAF32_LINEAR.with_transfer(transfer);
+            let desc = zenpixels::PixelFormat::RGBAF32_LINEAR
+                .with_transfer(transfer)
+                .unwrap();
             let hdr = PixelBuffer::from_bytes(bytes, 1, 1, desc).unwrap();
             let mut row = [0.0; 4];
             extract_hdr_row_rgba_linear(&hdr, 0, &mut row);

@@ -14,7 +14,7 @@ use zenjpeg::ultrahdr::{
 
 /// Create a simple HDR test image (linear RGB float).
 fn rgb_primaries(spec: &zenpixels::PixelFormat) -> zenpixels::Primaries {
-    let zenpixels::ColorSpace::Rgb { primaries, .. } = spec.color else {
+    let zenpixels::ColorSpace::Rgb { primaries, .. } = spec.color() else {
         panic!("expected RGB layout");
     };
     primaries

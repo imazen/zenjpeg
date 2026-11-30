@@ -33,7 +33,7 @@ fn declaration(
 ) -> EncodeDeclaration {
     let declaration = EncodeDeclaration::new(width, height, descriptor).with_access(access);
     match context {
-        Some(context) => declaration.with_color(context.clone()),
+        Some(context) => declaration.with_color(context.clone()).unwrap(),
         None => declaration,
     }
 }
@@ -115,13 +115,13 @@ fn configurations() -> Vec<JpegEncoderConfig> {
 /// descriptor, by context ICC and by context code points, linear input,
 /// and a contradiction.
 fn declarations() -> Vec<(&'static str, PixelFormat, Option<ColorSpace>)> {
-    let p3 = PixelFormat::RGB8_SRGB.with_primaries(Primaries::DisplayP3);
+    let p3 = PixelFormat::RGB8_DISPLAY_P3;
     vec![
         ("rgb8", PixelFormat::RGB8_SRGB, None),
         ("gray8", PixelFormat::GRAY8_SRGB, None),
         ("p3 descriptor", p3.clone(), None),
         ("p3 icc", p3.clone(), Some(p3_icc())),
-        ("p3 cicp", p3.clone(), Some(p3.clone().color)),
+        ("p3 cicp", p3.clone(), Some(p3.color().clone())),
         ("linear", PixelFormat::RGBF32_LINEAR, None),
         (
             "narrow range",
@@ -129,7 +129,9 @@ fn declarations() -> Vec<(&'static str, PixelFormat, Option<ColorSpace>)> {
             Some(
                 PixelFormat::RGB8_SRGB
                     .with_range(zenpixels::SignalRange::Narrow)
-                    .color,
+                    .unwrap()
+                    .color()
+                    .clone(),
             ),
         ),
     ]
@@ -191,7 +193,7 @@ fn effective_plan_matches_native_startup_across_modes_geometry_and_colour() {
 #[test]
 fn erased_hooks_forward_the_plan_and_the_native_error() {
     use zencodec::encode::DynEncoderConfig;
-    let p3 = PixelFormat::RGB8_SRGB.with_primaries(Primaries::DisplayP3);
+    let p3 = PixelFormat::RGB8_DISPLAY_P3;
     let context = p3_icc();
     let (mut planned, mut refused) = (0, 0);
     for config in configurations() {
@@ -298,7 +300,7 @@ fn planning_is_repeatable_and_does_not_change_strided_encode_bytes() {
 fn declared_colour_reaches_the_header_and_streams_on_the_planned_schedule() {
     let (data, stride) = strided_rgb(17, 65);
     let context = p3_icc();
-    let p3 = PixelFormat::new(zenpixels::SampleLayout::RGB8, context.clone());
+    let p3 = PixelFormat::new(zenpixels::SampleLayout::RGB8, context.clone()).unwrap();
     let pixels = || PixelView::new(&data, 17, 65, stride, &p3).unwrap();
     let configs = configurations();
     // XYB (last) refuses a Display P3 declaration.
@@ -380,7 +382,7 @@ fn zencodec_io_planned_row_adapter_writes_the_one_shot_file() {
     }
     let (data, stride) = strided_rgb(97, 65);
     let context = p3_icc();
-    let p3 = PixelFormat::new(zenpixels::SampleLayout::RGB8, context.clone());
+    let p3 = PixelFormat::new(zenpixels::SampleLayout::RGB8, context.clone()).unwrap();
     let pixels = || PixelView::new(&data, 97, 65, stride, &p3).unwrap();
     let (mut written_files, mut refused) = (0, 0);
     for config in configurations() {
@@ -436,10 +438,9 @@ fn rows_contradicting_the_header_refuse_before_encoding() {
             17,
             16,
             stride,
-            zenpixels::FormatCow::from_owned(PixelFormat::new(
-                zenpixels::SampleLayout::RGB8,
-                context,
-            )),
+            zenpixels::FormatCow::from_owned(
+                PixelFormat::new(zenpixels::SampleLayout::RGB8, context).unwrap(),
+            ),
         )
         .unwrap()
     };
@@ -449,7 +450,7 @@ fn rows_contradicting_the_header_refuse_before_encoding() {
     let mut encoder = JpegEncoderConfig::new().job().encoder().unwrap();
     encoder.begin(17, 16, PixelFormat::RGB8_SRGB).unwrap();
     encoder
-        .push_rows(rows(PixelFormat::RGB8_SRGB.color))
+        .push_rows(rows(PixelFormat::RGB8_SRGB.color().clone()))
         .unwrap();
     assert!(!encoder.finish().unwrap().data().is_empty());
 }

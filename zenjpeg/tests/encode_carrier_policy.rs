@@ -17,7 +17,7 @@ use zencodec::{
     UnsupportedOperation,
 };
 use zenjpeg::{JpegEncodeJob, JpegEncoderConfig};
-use zenpixels::{Cicp, ColorSpace, IccColorSpace, PixelFormat, PixelView, Primaries};
+use zenpixels::{Cicp, ColorSpace, IccColorSpace, PixelFormat, PixelView};
 use zenpixels_convert::icc_profiles::DISPLAY_P3_V4;
 
 const W: u32 = 16;
@@ -64,10 +64,12 @@ fn run(
     context: Option<Arc<ColorSpace>>,
 ) -> Result<Vec<u8>, At<CodecError>> {
     let data: Vec<u8> = (0..W * H * 3).map(|i| (i * 13 % 251) as u8).collect();
-    let mut descriptor = descriptor;
-    if let Some(context) = context {
-        descriptor.color = (*context).clone();
-    }
+    let descriptor = if let Some(context) = context {
+        PixelFormat::new(descriptor.layout(), (*context).clone())
+            .map_err(|error| zenjpeg::encoder::Error::icc_error(error.to_string()))?
+    } else {
+        descriptor
+    };
     let pixels = PixelView::new(&data, W, H, W as usize * 3, &descriptor)
         .map_err(|e| zenjpeg::encoder::Error::icc_error(e.to_string()))?;
     let mut encoder = job.encoder()?;
@@ -218,7 +220,7 @@ fn forbidding_an_unidentified_job_profile_is_a_policy_refusal() {
 
 #[test]
 fn forbidding_the_profile_with_identified_color_is_a_policy_refusal() {
-    let display_p3 = PixelFormat::RGB8_SRGB.with_primaries(Primaries::DisplayP3);
+    let display_p3 = PixelFormat::RGB8_DISPLAY_P3;
     for (what, bytes) in not_identified() {
         for rows in [false, true] {
             // Display P3 pixels keep needing a carrier once the profile goes.
@@ -277,7 +279,9 @@ fn forbidding_a_colour_context_profile_refuses() {
         );
     }
     let job = with_checked_policy(job(&Metadata::none()), forbid().unwrap());
-    let declaration = EncodeDeclaration::new(W, H, rgb8).with_color((*context).clone());
+    let declaration = EncodeDeclaration::new(W, H, rgb8)
+        .with_color((*context).clone())
+        .unwrap();
     assert!(job.plan_encode(&declaration).is_err());
 }
 

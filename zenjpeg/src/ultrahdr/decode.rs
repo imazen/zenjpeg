@@ -385,14 +385,15 @@ pub(crate) fn prepare_base_pixels_with_stop(
     use zenpixels_convert::CmsBackend as _;
     let target = pixels.format();
     let source_spec = zenpixels::PixelFormat::new(
-        target.layout,
+        target.layout(),
         zenpixels::ColorSpace::Icc {
             profile: alloc::sync::Arc::from(icc),
             color_channels: 3,
-            alpha: target.color.alpha(),
+            alpha: target.color().alpha(),
             intent: zenpixels::RenderingIntent::RelativeColorimetric,
         },
-    );
+    )
+    .map_err(|error| Error::icc_error(alloc::format!("{error}")))?;
     let transform = zenpixels_convert::MoxCms
         .build_transform(&source_spec, target)
         .map_err(ultrahdr_to_zenjpeg_error)?;
@@ -400,7 +401,7 @@ pub(crate) fn prepare_base_pixels_with_stop(
         crate::color::icc::pixel_buffer_error(
             (pixels.width() as usize)
                 .saturating_mul(pixels.height() as usize)
-                .saturating_mul(target.layout.bytes_per_pixel()),
+                .saturating_mul(target.layout().bytes_per_pixel()),
             "Ultra HDR ICC output",
         ),
     )?;
@@ -583,7 +584,9 @@ mod tests {
             bytes,
             1,
             1,
-            zenpixels::PixelFormat::RGBAF32_LINEAR.with_primaries(ColorPrimaries::DisplayP3),
+            zenpixels::PixelFormat::RGBAF32_LINEAR
+                .with_primaries(ColorPrimaries::DisplayP3)
+                .unwrap(),
         )
         .unwrap();
         let jpeg = crate::ultrahdr::encode_ultrahdr_luma(&hdr).unwrap();
@@ -602,8 +605,8 @@ mod tests {
             zenpixels::icc::IdentificationUse::MetadataOnly
         );
         for desc in [ZenPixelFormat::RGB8_SRGB, ZenPixelFormat::RGBA8_SRGB] {
-            let desc = desc.with_primaries(ColorPrimaries::DisplayP3);
-            let bpp = desc.layout.bytes_per_pixel();
+            let desc = desc.with_primaries(ColorPrimaries::DisplayP3).unwrap();
+            let bpp = desc.layout().bytes_per_pixel();
             let data: Vec<u8> = (0..6 * bpp).map(|i| (i * 37) as u8).collect();
             let mut parts = PixelBuffer::from_bytes(data, 3, 2, desc.clone())
                 .unwrap()
@@ -639,7 +642,7 @@ mod tests {
     #[test]
     fn base_icc_fast_paths_and_failed_transforms() {
         use zenpixels::PixelFormat as ZenPixelFormat;
-        let desc = ZenPixelFormat::RGBA8_SRGB.with_primaries(ColorPrimaries::DisplayP3);
+        let desc = ZenPixelFormat::RGBA8_DISPLAY_P3;
         let pixels = || PixelBuffer::from_bytes(vec![10, 20, 30, 255], 1, 1, desc.clone()).unwrap();
         for icc in [
             None,
@@ -662,7 +665,9 @@ mod tests {
             vec![30, 20, 10, 255],
             1,
             1,
-            ZenPixelFormat::BGRA8_SRGB.with_primaries(ColorPrimaries::DisplayP3),
+            ZenPixelFormat::BGRA8_SRGB
+                .with_primaries(ColorPrimaries::DisplayP3)
+                .unwrap(),
         )
         .unwrap();
         assert!(prepare_base_pixels(unsupported, Some(&icc)).is_err());

@@ -22,7 +22,7 @@ struct BoundedSink {
 impl DecodeRowSink for BoundedSink {
     fn begin(&mut self, width: u32, height: u32, spec: PixelFormat) -> Result<(), SinkError> {
         assert!(self.spec.is_none(), "a sink begins once");
-        self.stride = width as usize * spec.layout.bytes_per_pixel() + 7;
+        self.stride = width as usize * spec.layout().bytes_per_pixel() + 7;
         self.image.resize(self.stride * height as usize, 0xa5);
         self.spec = Some(spec);
         Ok(())
@@ -123,7 +123,7 @@ fn bounded_padded_sink_matches_one_shot_at_odd_edges() {
 fn icc_only_p3_and_xyb_bind_current_rgb_and_source_icc() {
     let (w, h) = (17, 19);
     let rgb = pattern(w, h);
-    let p3 = PixelFormat::RGB8_SRGB.with_primaries(Primaries::DisplayP3);
+    let p3 = PixelFormat::RGB8_DISPLAY_P3;
     let jpeg = JpegEncoderConfig::new()
         .job()
         .encoder()
@@ -139,7 +139,7 @@ fn icc_only_p3_and_xyb_bind_current_rgb_and_source_icc() {
         profile,
         color_channels: 3,
         ..
-    } = &pixels.format().color
+    } = &pixels.format().color()
     else {
         panic!("the stored Display P3 ICC must remain authoritative for the RGB samples");
     };
@@ -167,7 +167,7 @@ fn ultrahdr_reconstruction_bakes_exif_after_applying_the_map() {
     use zenpixels_convert::icc_profiles::DISPLAY_P3_V4;
 
     let (w, h) = (17, 19);
-    let base_spec = PixelFormat::RGB8_SRGB.with_primaries(Primaries::DisplayP3);
+    let base_spec = PixelFormat::RGB8_DISPLAY_P3;
     let base = PixelBuf::from_bytes(pattern(w, h), w, h, base_spec).unwrap();
     let mut exif = zencodec::exif::Exif::new(zencodec::exif::TextEncoding::Ascii);
     exif.set_orientation(Orientation::Rotate90);
@@ -232,10 +232,13 @@ fn ultrahdr_reconstruction_bakes_exif_after_applying_the_map() {
             Some(DISPLAY_P3_V4)
         );
         let pixels = output.pixels();
-        assert_eq!(pixels.origin().unwrap().icc.as_deref(), Some(DISPLAY_P3_V4));
-        assert!(matches!(pixels.format().color, ColorSpace::Rgb {
+        assert_eq!(
+            pixels.origin().unwrap().icc().map(AsRef::as_ref),
+            Some(DISPLAY_P3_V4)
+        );
+        assert!(matches!(pixels.format().color(), ColorSpace::Rgb {
             primaries: Primaries::DisplayP3, transfer: Transfer::Linear,
-            white: Some(white), .. } if white == DiffuseWhite::BT2408));
+            white: Some(white), .. } if *white == DiffuseWhite::BT2408));
         let sc = &output.info().source_color;
         assert!(sc.content_light_level.is_some());
         assert!(sc.mastering_display.is_some());
@@ -306,9 +309,9 @@ fn adobe_cmyk_and_ycck_passthrough_declare_inverted_ink() {
         });
         let decoded = JpegDecoderConfig::new().decode(&jpeg).unwrap();
         let pixels = decoded.pixels();
-        assert_eq!(pixels.format().layout.order, ChannelOrder::CmykInverted);
+        assert_eq!(pixels.format().layout().order(), ChannelOrder::CmykInverted);
         assert!(matches!(
-            pixels.format().color,
+            pixels.format().color(),
             ColorSpace::Cmyk { inverted: true, .. }
         ));
         for y in 0..pixels.height() {
@@ -343,7 +346,8 @@ fn linear_gray_codes_keep_their_gray_icc_carrier() {
             alpha: AlphaMode::None,
             intent: RenderingIntent::RelativeColorimetric,
         },
-    );
+    )
+    .unwrap();
     let samples = [72u8; 64];
     let jpeg = JpegEncoderConfig::grayscale(90.0)
         .job()

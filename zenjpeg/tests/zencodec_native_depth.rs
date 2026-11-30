@@ -89,7 +89,7 @@ impl DecodeRowSink for Sink {
         // Padded rows, so a write past a row's active samples is visible.
         self.size = (width, height);
         self.descriptor = Some(descriptor.clone());
-        self.stride = width as usize * descriptor.layout.order.channels() + 5;
+        self.stride = width as usize * descriptor.layout().order().channels() + 5;
         self.buffer = vec![0xABCD; self.stride * height as usize];
         Ok(())
     }
@@ -101,7 +101,7 @@ impl DecodeRowSink for Sink {
     ) -> Result<PixelViewMut<'_>, SinkError> {
         let (y, width, height) = (strip.y, strip.width, strip.height);
         // The stride must be a whole number of pixels for the view.
-        let pixel = descriptor.layout.order.channels();
+        let pixel = descriptor.layout().order().channels();
         let stride = self.stride.div_ceil(pixel) * pixel;
         if stride != self.stride {
             self.stride = stride;
@@ -143,7 +143,7 @@ fn check_job_paths(
         .unwrap();
     let pixels = one_shot.pixels();
     let descriptor = pixels.format();
-    assert_eq!(descriptor.layout.sample, SampleType::U16);
+    assert_eq!(descriptor.layout().sample(), SampleType::U16);
     let samples = output_words(&one_shot);
 
     let mut sink = Sink::default();
@@ -152,7 +152,7 @@ fn check_job_paths(
         .unwrap();
     assert!(sink.finished);
     assert_eq!(&info.native_format, descriptor);
-    let active = sink.size.0 as usize * descriptor.layout.order.channels();
+    let active = sink.size.0 as usize * descriptor.layout().order().channels();
     let mut pushed = Vec::new();
     for row in sink.buffer.chunks_exact(sink.stride) {
         pushed.extend_from_slice(&row[..active]);
@@ -336,7 +336,7 @@ fn a_list_offering_more_than_u8_does_not_narrow() {
             PixelFormat::RGB16_SRGB,
         ],
     );
-    assert_eq!(output.pixels().format().layout.sample, SampleType::F32);
+    assert_eq!(output.pixels().format().layout().sample(), SampleType::F32);
     // Eight-bit frames keep plain first-supported ranking.
     let eight = seed("10-p8-c3-sof30-mode0-s1");
     let output = decode(&eight, &[PixelFormat::RGB8_SRGB, PixelFormat::RGB16_SRGB]);
@@ -382,7 +382,7 @@ fn eight_bit_frames_widen_exactly_when_asked_and_stay_u8_otherwise() {
         let data = seed(name);
         let plain = decode(&data, &[]);
         assert_eq!(
-            plain.pixels().format().layout.sample,
+            plain.pixels().format().layout().sample(),
             SampleType::U8,
             "{name}"
         );
@@ -405,7 +405,7 @@ fn eight_bit_frames_widen_exactly_when_asked_and_stay_u8_otherwise() {
 fn lossless_below_eight_bits_widens_from_its_codes() {
     let data = seed("30-p2-c1-sof31-mode0-s1");
     let plain = decode(&data, &[]);
-    assert_eq!(plain.pixels().format().layout.sample, SampleType::U8);
+    assert_eq!(plain.pixels().format().layout().sample(), SampleType::U8);
     let (_, samples) = check_paths(&data, &[PixelFormat::GRAY16_SRGB]);
     let expected: Vec<u16> = native_codes(&data, true, false)
         .iter()
@@ -423,7 +423,7 @@ fn deep_raw_cmyk_leaves_as_f32_unless_cmyk8_is_named() {
         let data = seed(name);
         let output = decode(&data, &[]);
         assert_eq!(
-            output.pixels().format().layout,
+            output.pixels().format().layout(),
             zenpixels::SampleLayout::new(SampleType::F32, ChannelOrder::CmykInverted),
             "{name}"
         );
@@ -458,7 +458,8 @@ fn deep_raw_cmyk_leaves_as_f32_unless_cmyk8_is_named() {
                 alpha: zenpixels::AlphaMode::None,
                 icc: None,
             },
-        );
+        )
+        .unwrap();
         let narrowed = decode(&data, core::slice::from_ref(&inverted));
         assert_eq!(narrowed.pixels().format(), &inverted, "{name}");
     }
@@ -539,7 +540,7 @@ fn oracle_zencodec_u16_exit_matches_djpeg_codes() {
         let (channels, expected) = djpeg(&[], &data);
         let output = decode(&data, &[]);
         assert_eq!(
-            output.pixels().format().layout.order.channels(),
+            output.pixels().format().layout().order().channels(),
             channels,
             "{name}"
         );

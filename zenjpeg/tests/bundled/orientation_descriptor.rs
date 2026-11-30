@@ -223,7 +223,7 @@ fn descriptor_keeps_display_p3_icc() {
     let output = decoder_config.decode(&jpeg).expect("decode failed");
 
     assert!(matches!(
-        &output.pixels().format().color,
+        &output.pixels().format().color(),
         zenpixels::ColorSpace::Icc { profile, color_channels: 3, .. }
             if profile.as_ref() == fake_icc
     ));
@@ -368,7 +368,7 @@ impl zencodec::decode::DecodeRowSink for CollectSink {
         height: u32,
         descriptor: zenpixels::PixelFormat,
     ) -> Result<(), zencodec::decode::SinkError> {
-        let bpp = descriptor.layout.bytes_per_pixel();
+        let bpp = descriptor.layout().bytes_per_pixel();
         self.stride = width as usize * bpp;
         self.data.resize(self.stride * height as usize, 0);
         Ok(())

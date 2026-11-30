@@ -94,7 +94,8 @@ pub(super) fn source_color_from_header(
 /// reads of YCbCr frames), which the wave-only scanline reader does not keep.
 pub(super) fn needs_plane_reads(descriptor: &PixelFormat) -> bool {
     use zenpixels::{ChannelOrder, SampleType};
-    descriptor.layout.sample == SampleType::F32 || descriptor.layout.order == ChannelOrder::Gray
+    descriptor.layout().sample() == SampleType::F32
+        || descriptor.layout().order() == ChannelOrder::Gray
 }
 
 /// Derive the correct [`PixelFormat`] for decoded JPEG pixels.
@@ -126,7 +127,7 @@ pub(super) fn decoded_pixel_spec(
     }
     if cfg!(feature = "moxcms")
         && source.icc_profile.is_some()
-        && base.layout.order.is_rgb_family()
+        && base.layout().order().is_rgb_family()
         && corrected.is_some()
     {
         let primaries = match corrected {
@@ -134,23 +135,26 @@ pub(super) fn decoded_pixel_spec(
             Some(TargetColorSpace::Rec2020) => Primaries::Bt2020,
             _ => Primaries::Bt709,
         };
-        return Ok(base.with_primaries(primaries));
+        return base
+            .with_primaries(primaries)
+            .map_err(|error| crate::error::Error::icc_error(alloc::format!("{error}")));
     }
-    if base.layout.sample == SampleType::F32 {
+    if base.layout().sample() == SampleType::F32 {
         let origin = source.authoritative_origin();
-        let primaries = if let Some(profile) = origin.icc {
+        let primaries = if let Some(profile) = origin.icc() {
             zenpixels::icc::IccIdentification::from_icc(&profile)
                 .map_or(Primaries::Unknown, |id| id.primaries())
-        } else if let Some(cicp) = origin.cicp {
+        } else if let Some(cicp) = origin.cicp() {
             Primaries::from_cicp(cicp.color_primaries).unwrap_or(Primaries::Unknown)
         } else {
             Primaries::Bt709
         };
-        return Ok(base
+        return base
             .with_primaries(primaries)
-            .with_transfer(Transfer::Linear));
+            .and_then(|format| format.with_transfer(Transfer::Linear))
+            .map_err(|error| crate::error::Error::icc_error(alloc::format!("{error}")));
     }
-    zencodec::helpers::pixel_format_for_decoded_pixels(base.layout, source, None)
+    zencodec::helpers::pixel_format_for_decoded_pixels(base.layout(), source, None)
         .map_err(|error| crate::error::Error::icc_error(alloc::format!("{error}")))
 }
 

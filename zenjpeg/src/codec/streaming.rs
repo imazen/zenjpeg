@@ -51,15 +51,15 @@ impl zencodec::decode::StreamingDecode for JpegStreamingDecoder<'_> {
             }
 
             let width = self.reader.width() as usize;
-            let bpp = self.descriptor.layout.bytes_per_pixel();
+            let bpp = self.descriptor.layout().bytes_per_pixel();
             let row_bytes = width * bpp;
             // Allocate for MCU-row batch instead of single row
             let batch_rows = self.mcu_height as usize;
             let batch_bytes = row_bytes * batch_rows;
             self.row_buf.resize(batch_bytes, 0);
 
-            let ch_type = self.descriptor.layout.sample;
-            let ch_layout = self.descriptor.layout.order;
+            let ch_type = self.descriptor.layout().sample();
+            let ch_layout = self.descriptor.layout().order();
 
             let count = match (ch_type, ch_layout) {
                 (SampleType::U8, ChannelOrder::Gray) => {
@@ -73,7 +73,7 @@ impl zencodec::decode::StreamingDecode for JpegStreamingDecoder<'_> {
                     self.reader.read_rows_rgb8(out)?
                 }
                 (SampleType::U8, ChannelOrder::Rgba | ChannelOrder::Rgbx) => {
-                    if self.descriptor.layout.order.has_padding_slot() {
+                    if self.descriptor.layout().order().has_padding_slot() {
                         let out =
                             ImgRefMut::new(&mut self.row_buf[..batch_bytes], row_bytes, batch_rows);
                         self.reader.read_rows_rgbx8(out)?
@@ -84,7 +84,7 @@ impl zencodec::decode::StreamingDecode for JpegStreamingDecoder<'_> {
                     }
                 }
                 (SampleType::U8, ChannelOrder::Bgra | ChannelOrder::Bgrx) => {
-                    if self.descriptor.layout.order.has_padding_slot() {
+                    if self.descriptor.layout().order().has_padding_slot() {
                         let out =
                             ImgRefMut::new(&mut self.row_buf[..batch_bytes], row_bytes, batch_rows);
                         self.reader.read_rows_bgrx8(out)?

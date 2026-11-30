@@ -307,12 +307,12 @@ static ENCODE_DESCRIPTORS: &[PixelFormat] = &[
     PixelFormat::RGBF32_LINEAR,
     PixelFormat::RGBAF32_LINEAR,
     PixelFormat::GRAYF32_LINEAR,
-    PixelFormat::new(zenpixels::SampleLayout::RGB16, ColorSpace::LINEAR_SRGB),
-    PixelFormat::new(
+    PixelFormat::new_const(zenpixels::SampleLayout::RGB16, ColorSpace::LINEAR_SRGB),
+    PixelFormat::new_const(
         zenpixels::SampleLayout::RGBA16,
         ColorSpace::LINEAR_SRGB_ALPHA,
     ),
-    PixelFormat::new(zenpixels::SampleLayout::GRAY16, ColorSpace::GRAY_LINEAR),
+    PixelFormat::new_const(zenpixels::SampleLayout::GRAY16, ColorSpace::GRAY_LINEAR),
 ];
 
 /// Map generic quality (libjpeg-turbo scale) to jpegli native quality.
@@ -835,7 +835,7 @@ fn working_icc(
 }
 
 fn profile_of(spec: &PixelFormat) -> Option<&Arc<[u8]>> {
-    match &spec.color {
+    match spec.color() {
         ColorSpace::Icc { profile, .. } => Some(profile),
         _ => None,
     }
@@ -863,7 +863,7 @@ fn identify_cicp(cicp: Cicp) -> Option<(Primaries, Transfer)> {
 }
 
 fn pixel_transfer(spec: &PixelFormat) -> Transfer {
-    match &spec.color {
+    match spec.color() {
         ColorSpace::Rgb { transfer, .. } | ColorSpace::Gray { transfer, .. } => *transfer,
         ColorSpace::Icc { profile, .. } => zenpixels::icc::IccIdentification::from_icc(profile)
             .map_or(Transfer::Unknown, |id| id.transfer()),
@@ -872,8 +872,8 @@ fn pixel_transfer(spec: &PixelFormat) -> Transfer {
 }
 
 fn pixel_primaries(spec: &PixelFormat) -> Primaries {
-    match spec.color {
-        ColorSpace::Rgb { primaries, .. } => primaries,
+    match spec.color() {
+        ColorSpace::Rgb { primaries, .. } => *primaries,
         _ => Primaries::Unknown,
     }
 }
@@ -924,19 +924,20 @@ impl LinearCms {
         };
         let target_icc = working_icc(synthesized)?;
         let target = PixelFormat::new(
-            descriptor.layout,
+            descriptor.layout(),
             ColorSpace::Icc {
                 profile: target_icc,
                 color_channels: if layout.is_grayscale() { 1 } else { 3 },
-                alpha: descriptor.color.alpha(),
+                alpha: descriptor.color().alpha(),
                 intent: zenpixels::RenderingIntent::RelativeColorimetric,
             },
-        );
+        )
+        .map_err(|error| Error::icc_error(alloc::format!("{error}")))?;
         use zenpixels_convert::CmsBackend as _;
         let transform = zenpixels_convert::MoxCms
             .build_transform(descriptor, &target)
             .map_err(cms_error)?;
-        let row_bytes = (width as usize).saturating_mul(target.layout.bytes_per_pixel());
+        let row_bytes = (width as usize).saturating_mul(target.layout().bytes_per_pixel());
         let row = zenpixels::PixelBuf::new(width, 1, target).map_err(
             crate::color::icc::pixel_buffer_error(row_bytes, "linear ICC row"),
         )?;
@@ -1160,10 +1161,10 @@ impl JpegEncoder {
     fn pixel_layout(&self, desc: &PixelFormat) -> Result<PixelLayout, Error> {
         use zenpixels::{AlphaMode, ChannelOrder, Primaries, SampleType, SignalRange, Transfer};
         desc.validate().map_err(cms_error)?;
-        if !desc.layout.packing.is_full()
-            || desc.color.alpha() == AlphaMode::Premultiplied
+        if !desc.layout().packing().is_full()
+            || desc.color().alpha() == AlphaMode::Premultiplied
             || matches!(
-                desc.color,
+                desc.color(),
                 ColorSpace::Rgb {
                     range: SignalRange::Narrow,
                     ..
@@ -1182,14 +1183,14 @@ impl JpegEncoder {
             return Ok(layout);
         }
         let profile = profile_of(desc);
-        if desc.layout.sample != SampleType::U8
+        if desc.layout().sample() != SampleType::U8
             || (profile.is_none()
                 && !matches!(pixel_transfer(desc), Transfer::Unknown | Transfer::AdobeRgb))
             || !(matches!(
                 self.effective_config.color_mode,
                 crate::encode::encoder_types::ColorMode::YCbCr { .. }
             ) || profile.is_some()
-                && desc.layout.order == ChannelOrder::Gray
+                && desc.layout().order() == ChannelOrder::Gray
                 && matches!(
                     self.effective_config.color_mode,
                     crate::encode::encoder_types::ColorMode::Grayscale
@@ -1198,7 +1199,7 @@ impl JpegEncoder {
             return Err(zencodec::UnsupportedOperation::PixelFormat.into());
         }
         if profile.is_some() {
-            return match desc.layout.order {
+            return match desc.layout().order() {
                 ChannelOrder::Gray => Ok(PixelLayout::Gray8Srgb),
                 ChannelOrder::Rgb => Ok(PixelLayout::Rgb8Srgb),
                 ChannelOrder::Rgba => Ok(PixelLayout::Rgba8Srgb),
@@ -1263,13 +1264,13 @@ impl JpegEncoder {
                 "profile-tagged bytes require keeping their ICC carrier".into(),
             ));
         }
-        match desc.layout.order {
+        match desc.layout().order() {
             ChannelOrder::Rgb => Ok(PixelLayout::Rgb8Srgb),
-            ChannelOrder::Rgba if desc.layout.order.has_padding_slot() => {
+            ChannelOrder::Rgba if desc.layout().order().has_padding_slot() => {
                 Ok(PixelLayout::Rgbx8Srgb)
             }
             ChannelOrder::Rgba => Ok(PixelLayout::Rgba8Srgb),
-            ChannelOrder::Bgra if desc.layout.order.has_padding_slot() => {
+            ChannelOrder::Bgra if desc.layout().order().has_padding_slot() => {
                 Ok(PixelLayout::Bgrx8Srgb)
             }
             ChannelOrder::Bgra => Ok(PixelLayout::Bgra8Srgb),
@@ -1528,12 +1529,11 @@ impl JpegEncoder {
                     .filter(|transfer| transfer.to_cicp() == Some(c.transfer_characteristics))
                     .unwrap_or(Transfer::Unknown);
                 if gray {
-                    PixelFormat::GRAY8_SRGB.with_transfer(transfer).color
+                    ColorSpace::GRAY_SRGB.with_transfer(transfer)
                 } else {
-                    PixelFormat::RGB8_SRGB
+                    ColorSpace::SRGB
                         .with_primaries(primaries)
                         .with_transfer(transfer)
-                        .color
                 }
             };
             let plan = zencodec::resolve_color_emit(&src, &color, &JPEG_ENCODE_CAPS, color_policy)
@@ -2121,7 +2121,7 @@ impl zencodec::encode::Encoder for JpegEncoder {
         match &mut self.accumulator {
             None => {
                 self.bound = Some(self.bind_color(&desc, layout)?);
-                let bpp = desc.layout.bytes_per_pixel();
+                let bpp = desc.layout().bytes_per_pixel();
                 let row_bytes = width as usize * bpp;
                 let estimated_total = row_bytes * rows.height() as usize * 4;
                 let mut buf = Vec::new();
@@ -2200,7 +2200,7 @@ impl zencodec::encode::Encoder for JpegEncoder {
 
         // Allocate strip buffer: preferred_strip_height rows.
         let strip_h = 16u32.min(img_h); // MCU-aligned strip
-        let bpp = desc.layout.bytes_per_pixel();
+        let bpp = desc.layout().bytes_per_pixel();
         let stride = img_w as usize * bpp;
         let buf_size = strip_h as usize * stride;
         let mut buf = alloc::vec![0u8; buf_size];
@@ -2247,20 +2247,24 @@ impl zencodec::encode::Encoder for JpegEncoder {
 fn descriptor_to_layout(desc: &PixelFormat) -> Result<PixelLayout, Error> {
     use zenpixels::{ChannelOrder, SampleType, Transfer};
 
-    match (desc.layout.sample, desc.layout.order, pixel_transfer(desc)) {
+    match (
+        desc.layout().sample(),
+        desc.layout().order(),
+        pixel_transfer(desc),
+    ) {
         (SampleType::U8, ChannelOrder::Rgb, Transfer::Srgb) => Ok(PixelLayout::Rgb8Srgb),
         (SampleType::U8, ChannelOrder::Rgbx, Transfer::Srgb) => Ok(PixelLayout::Rgbx8Srgb),
         (SampleType::U8, ChannelOrder::Bgrx, Transfer::Srgb) => Ok(PixelLayout::Bgrx8Srgb),
         (SampleType::U8, ChannelOrder::Rgba, Transfer::Srgb) => {
             // Distinguish RGBA (has alpha) from RGBX (padding byte)
-            if desc.layout.order.has_padding_slot() {
+            if desc.layout().order().has_padding_slot() {
                 Ok(PixelLayout::Rgbx8Srgb)
             } else {
                 Ok(PixelLayout::Rgba8Srgb)
             }
         }
         (SampleType::U8, ChannelOrder::Bgra, Transfer::Srgb) => {
-            if desc.layout.order.has_padding_slot() {
+            if desc.layout().order().has_padding_slot() {
                 Ok(PixelLayout::Bgrx8Srgb)
             } else {
                 Ok(PixelLayout::Bgra8Srgb)
@@ -2295,10 +2299,10 @@ fn descriptor_to_layout(desc: &PixelFormat) -> Result<PixelLayout, Error> {
 /// them at f32 precision.
 fn srgb16_layout(desc: &PixelFormat) -> Option<PixelLayout> {
     use zenpixels::{ChannelOrder, SampleType, Transfer};
-    if desc.layout.sample != SampleType::U16 || pixel_transfer(desc) != Transfer::Srgb {
+    if desc.layout().sample() != SampleType::U16 || pixel_transfer(desc) != Transfer::Srgb {
         return None;
     }
-    match desc.layout.order {
+    match desc.layout().order() {
         ChannelOrder::Rgb => Some(PixelLayout::RgbF32Linear),
         ChannelOrder::Rgba => Some(PixelLayout::RgbaF32Linear),
         ChannelOrder::Gray => Some(PixelLayout::GrayF32Linear),
@@ -2311,8 +2315,8 @@ fn srgb16_layout(desc: &PixelFormat) -> Option<PixelLayout> {
 fn decode_srgb16(rows: &PixelView<'_>, out: &mut Vec<u8>) -> Result<(), Error> {
     use linear_srgb::default::{srgb_u16_to_linear_rgba_slice, srgb_u16_to_linear_slice};
     let desc = rows.format().clone();
-    let samples = rows.width() as usize * desc.layout.order.channels();
-    let rgba = desc.layout.order == zenpixels::ChannelOrder::Rgba;
+    let samples = rows.width() as usize * desc.layout().order().channels();
+    let rgba = desc.layout().order() == zenpixels::ChannelOrder::Rgba;
     let len = samples
         .checked_mul(4 * rows.height() as usize)
         .ok_or_else(|| Error::allocation_failed(usize::MAX, "16-bit sRGB rows"))?;
@@ -2419,7 +2423,8 @@ mod tests {
                 alpha: zenpixels::AlphaMode::None,
                 intent: zenpixels::RenderingIntent::RelativeColorimetric,
             },
-        );
+        )
+        .unwrap();
         assert!(
             LinearCms::prepare(&spec, PixelLayout::RgbF32Linear, 1)
                 .unwrap()
@@ -2432,7 +2437,9 @@ mod tests {
         use zenpixels_convert::icc_profiles::ADOBE_RGB;
         let desc = PixelFormat::RGB8_SRGB
             .with_primaries(Primaries::AdobeRgb)
-            .with_transfer(Transfer::AdobeRgb);
+            .unwrap()
+            .with_transfer(Transfer::AdobeRgb)
+            .unwrap();
         let good = JpegEncoderConfig::new()
             .job()
             .try_with_metadata_policy(

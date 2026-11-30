@@ -127,21 +127,17 @@ fn srgb_to_linear(v: f32) -> f32 {
 }
 
 fn p3(base: PixelFormat) -> PixelFormat {
-    base.with_primaries(Primaries::DisplayP3)
+    base.with_primaries(Primaries::DisplayP3).unwrap()
 }
 
-fn with_icc(mut spec: PixelFormat, profile: impl Into<Arc<[u8]>>) -> PixelFormat {
-    spec.color = ColorSpace::Icc {
-        profile: profile.into(),
-        color_channels: if spec.layout.order.is_gray_family() {
-            1
-        } else {
-            3
-        },
-        alpha: spec.color.alpha(),
-        intent: RenderingIntent::RelativeColorimetric,
-    };
-    spec
+fn with_icc(spec: PixelFormat, profile: impl Into<Arc<[u8]>>) -> PixelFormat {
+    let color = ColorSpace::from_icc(
+        profile.into(),
+        spec.color().alpha(),
+        RenderingIntent::RelativeColorimetric,
+    )
+    .unwrap();
+    PixelFormat::new(spec.layout(), color).unwrap()
 }
 
 fn synthesized(cicp: Cicp) -> Vec<u8> {
@@ -246,10 +242,10 @@ fn sixteen_bit_samples_decode_to_their_stored_values() {
     let linear16 = JpegEncoderConfig::supported_pixel_formats()
         .iter()
         .find(|d| {
-            d.layout.sample == zenpixels::SampleType::U16
-                && d.layout.order == zenpixels::ChannelOrder::Rgb
+            d.layout().sample() == zenpixels::SampleType::U16
+                && d.layout().order() == zenpixels::ChannelOrder::Rgb
                 && matches!(
-                    d.color,
+                    d.color(),
                     ColorSpace::Rgb {
                         transfer: zenpixels::Transfer::Linear,
                         ..
@@ -496,7 +492,9 @@ fn profile_metadata_must_agree_with_explicit_primaries() {
     assert_eq!(icc.as_deref(), Some(DISPLAY_P3_V4));
     assert_samples(&samples, 4, "Display P3 ICC on Display P3 samples");
 
-    let bt2020 = PixelFormat::RGB8_SRGB.with_primaries(Primaries::Bt2020);
+    let bt2020 = PixelFormat::RGB8_SRGB
+        .with_primaries(Primaries::Bt2020)
+        .unwrap();
     let error = job()
         .encoder()
         .unwrap()
@@ -525,12 +523,18 @@ fn linear_icc_one_shot_matches_every_row_feeding_path() {
     for descriptor in [
         PixelFormat::RGBF32_LINEAR,
         PixelFormat::RGBAF32_LINEAR,
-        PixelFormat::RGB16_SRGB.with_transfer(zenpixels::Transfer::Linear),
-        PixelFormat::RGBA16_SRGB.with_transfer(zenpixels::Transfer::Linear),
+        PixelFormat::RGB16_SRGB
+            .with_transfer(zenpixels::Transfer::Linear)
+            .unwrap(),
+        PixelFormat::RGBA16_SRGB
+            .with_transfer(zenpixels::Transfer::Linear)
+            .unwrap(),
         PixelFormat::GRAYF32_LINEAR,
-        PixelFormat::GRAY16_SRGB.with_transfer(zenpixels::Transfer::Linear),
+        PixelFormat::GRAY16_SRGB
+            .with_transfer(zenpixels::Transfer::Linear)
+            .unwrap(),
     ] {
-        let gray = descriptor.layout.order.channels() == 1;
+        let gray = descriptor.layout().order().channels() == 1;
         let descriptor = if gray { descriptor } else { p3(descriptor) };
         let icc = if gray {
             match SynthesizedIcc::for_gray_cicp(Cicp::new(1, 8, 0, true)) {
@@ -541,8 +545,8 @@ fn linear_icc_one_shot_matches_every_row_feeding_path() {
             synthesized(Cicp::new(12, 8, 0, true))
         };
         let context = with_icc(descriptor.clone(), icc);
-        let bpp = descriptor.layout.bytes_per_pixel();
-        let channels = descriptor.layout.order.channels();
+        let bpp = descriptor.layout().bytes_per_pixel();
+        let channels = descriptor.layout().order().channels();
         let sample_bytes = bpp / channels;
         let mut raster = Raster::new(bpp, 3, 0xA5);
         for y in 0..H {
@@ -573,10 +577,10 @@ fn linear_icc_one_shot_matches_every_row_feeding_path() {
             )
             .unwrap()
         };
-        let mut separate_owner = context.clone();
-        if let ColorSpace::Icc { profile, .. } = &mut separate_owner.color {
-            *profile = Arc::from(profile.as_ref());
-        }
+        let ColorSpace::Icc { profile, .. } = context.color() else {
+            panic!("ICC context expected");
+        };
+        let separate_owner = with_icc(context.clone(), Arc::<[u8]>::from(profile.as_ref()));
         let origin = zenpixels::ColorOrigin::from_cicp(Cicp::SRGB);
         for config in [
             quality(),
@@ -678,11 +682,11 @@ fn linear_icc_rejected_batches_leave_the_row_state_usable() {
         assert_eq!(rows.finish().unwrap().data(), expected);
     }
     // A narrow-range declaration cannot be treated as a full-range ICC source.
-    let unsupported = PixelFormat::RGBF32_LINEAR.with_range(zenpixels::SignalRange::Narrow);
-    let declaration = EncodeDeclaration::new(W, H, unsupported);
-    let mut rows = quality().job().encoder().unwrap();
-    assert!(rows.begin_declared(&declaration).is_err());
-    assert!(rows.pending_output().is_empty());
+    assert!(
+        PixelFormat::RGBF32_LINEAR
+            .with_range(zenpixels::SignalRange::Narrow)
+            .is_err()
+    );
 }
 
 #[test]
@@ -701,7 +705,11 @@ fn linear_icc_one_shot_propagates_cms_and_native_start_refusals() {
             .is_err()
     );
     let raster = rgb16();
-    let narrow = raster.slice(PixelFormat::RGB16_SRGB.with_range(zenpixels::SignalRange::Narrow));
+    let narrow = raster.slice(
+        PixelFormat::RGB16_SRGB
+            .with_range(zenpixels::SignalRange::Narrow)
+            .unwrap(),
+    );
     assert!(quality().job().encoder().unwrap().encode(narrow).is_err());
 }
 

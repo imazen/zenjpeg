@@ -50,7 +50,7 @@ fn base_only_default_decodes_sdr() {
         "BaseOnly must not surface a DecodedGainMap"
     );
     assert_eq!(
-        out.pixels().format().layout.sample,
+        out.pixels().format().layout().sample(),
         SampleType::U8,
         "BaseOnly output is the SDR base image"
     );
@@ -105,8 +105,8 @@ fn reconstruct_hdr_produces_linear_hdr_with_envelope() {
         .decode()
         .unwrap();
 
-    assert_eq!(out.pixels().format().layout.sample, SampleType::F32);
-    assert!(matches!(out.pixels().format().color,
+    assert_eq!(out.pixels().format().layout().sample(), SampleType::F32);
+    assert!(matches!(out.pixels().format().color(),
         zenpixels::ColorSpace::Rgb { transfer: Transfer::Linear, white: Some(white), .. } if white == zenpixels::DiffuseWhite::BT2408));
     assert!(out.info().source_color.mastering_display.is_some());
 }
@@ -124,7 +124,7 @@ fn components_surfaces_decoded_gain_map() {
         .decode()
         .unwrap();
     assert_eq!(
-        out.pixels().format().layout.sample,
+        out.pixels().format().layout().sample(),
         SampleType::U8,
         "Components keeps the SDR base as the primary buffer"
     );
@@ -166,7 +166,7 @@ fn reconstruct_on_plain_jpeg_decodes_base() {
         .decode()
         .unwrap();
     assert_eq!(out.pixels().width(), 8);
-    assert_eq!(out.pixels().format().layout.sample, SampleType::U8);
+    assert_eq!(out.pixels().format().layout().sample(), SampleType::U8);
 }
 
 // ── Orientation pairing (#151) ──────────────────────────────────────────────
@@ -454,7 +454,7 @@ fn display_p3_content_light_reports_measured_native_maxrgb() {
     };
     let out = render(&[], None);
     let pixels = out.pixels();
-    assert!(matches!(pixels.format().color,
+    assert!(matches!(pixels.format().color(),
         zenpixels::ColorSpace::Rgb { primaries: Primaries::DisplayP3,
             transfer: Transfer::Linear, white: Some(white), .. } if white == DiffuseWhite::BT2408));
     let decode_code = |code| ((f64::from(code) / 255.0 + 0.055) / 1.055).powf(2.4) * 4.0;
@@ -490,7 +490,7 @@ fn display_p3_content_light_reports_measured_native_maxrgb() {
     );
     assert_eq!(mastering.white_point_xy, [0.3127, 0.3290]);
     let fp16 = render(&[PixelFormat::RGBAF16_LINEAR], None);
-    assert_eq!(fp16.pixels().format().layout.sample, SampleType::F16);
+    assert_eq!(fp16.pixels().format().layout().sample(), SampleType::F16);
     assert_eq!(fp16.info().source_color.content_light_level, Some(native));
     let at_base = render(&[], Some(1.0));
     assert_eq!(

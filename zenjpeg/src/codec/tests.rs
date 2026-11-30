@@ -36,13 +36,13 @@ mod api_tests {
     use zencodec::encode::{EncodeJob as _, Encoder as _, EncoderConfig as _};
 
     fn view<P: zenpixels::PixelType>(img: imgref::ImgRef<'_, P>) -> PixelView<'_> {
-        let spec = zencodec::helpers::codec_spec(P::LAYOUT).with_transfer(
-            if P::LAYOUT.sample == zenpixels::SampleType::U8 {
+        let spec = zencodec::helpers::codec_spec(P::LAYOUT)
+            .with_transfer(if P::LAYOUT.sample() == zenpixels::SampleType::U8 {
                 zenpixels::Transfer::Srgb
             } else {
                 zenpixels::Transfer::Linear
-            },
-        );
+            })
+            .unwrap();
         PixelView::new_with_format_cow(
             bytemuck::cast_slice(img.buf()),
             img.width() as u32,
@@ -237,7 +237,7 @@ mod api_tests {
         header.is_xyb = false;
         header.icc_profile = Some(b"invalid unconverted ICC".to_vec());
         assert!(matches!(
-            decode_descriptor(&[], &header, None).unwrap().color,
+            decode_descriptor(&[], &header, None).unwrap().color(),
             zenpixels::ColorSpace::Rgb {
                 transfer: zenpixels::Transfer::Unknown,
                 ..
@@ -1143,7 +1143,7 @@ mod cmyk_tests {
         let pixels = output.pixels();
 
         // Verify 4 channels via CMYK8 descriptor
-        assert_eq!(pixels.format().layout.bytes_per_pixel(), 4);
+        assert_eq!(pixels.format().layout().bytes_per_pixel(), 4);
 
         // source_color.channel_count should be 4 (CMYK)
         assert_eq!(info.source_color.channel_count, Some(4));
@@ -1201,8 +1201,8 @@ mod cmyk_tests {
         assert_eq!(rgb_info.height, cmyk_info.height);
 
         // BadRgb output is 3-channel RGB8, Passthrough is 4-channel CMYK8
-        assert_eq!(output_rgb.pixels().format().layout.bytes_per_pixel(), 3);
-        assert_eq!(output_cmyk.pixels().format().layout.bytes_per_pixel(), 4);
+        assert_eq!(output_rgb.pixels().format().layout().bytes_per_pixel(), 3);
+        assert_eq!(output_cmyk.pixels().format().layout().bytes_per_pixel(), 4);
 
         // Manual CMYK→RGB conversion on raw CMYK data should produce something
         // close to the auto-converted RGB (within the known maxDelta of ~39)
@@ -1273,8 +1273,13 @@ mod cmyk_tests {
         let img = Img::new(pixels, 8, 8);
         let encoded = enc
             .encode(
-                PixelView::from_pixels_with_color(img.buf(), 8, 8, ZenPixelFormat::RGB8_SRGB.color)
-                    .unwrap(),
+                PixelView::from_pixels_with_color(
+                    img.buf(),
+                    8,
+                    8,
+                    ZenPixelFormat::RGB8_SRGB.color().clone(),
+                )
+                .unwrap(),
             )
             .unwrap();
         let jpeg_data = encoded.into_vec();
@@ -1297,8 +1302,8 @@ mod cmyk_tests {
             .unwrap();
 
         assert_eq!(
-            out_passthrough.pixels().format().layout.bytes_per_pixel(),
-            out_badrgb.pixels().format().layout.bytes_per_pixel()
+            out_passthrough.pixels().format().layout().bytes_per_pixel(),
+            out_badrgb.pixels().format().layout().bytes_per_pixel()
         );
         assert_eq!(out_passthrough.info().width, out_badrgb.info().width);
         assert_eq!(out_passthrough.info().height, out_badrgb.info().height);
@@ -1395,7 +1400,7 @@ mod cmyk_tests {
         let cmyk_info = output_cmyk.info();
         assert_eq!(cmyk_info.source_color.channel_count, Some(4));
         assert!(!cmyk_info.has_alpha);
-        assert_eq!(output_cmyk.pixels().format().layout.bytes_per_pixel(), 4);
+        assert_eq!(output_cmyk.pixels().format().layout().bytes_per_pixel(), 4);
 
         // Same dimensions
         assert_eq!(output_rgb.info().width, cmyk_info.width);
@@ -1822,7 +1827,7 @@ mod incremental_decode_tests {
         ) -> Result<(), SinkError> {
             self.width = width;
             self.height = height;
-            let bpp = format.layout.bytes_per_pixel();
+            let bpp = format.layout().bytes_per_pixel();
             self.pixels = vec![0u8; width as usize * height as usize * bpp];
             self.format = Some(format);
             Ok(())
@@ -1837,7 +1842,7 @@ mod incremental_decode_tests {
             strip: RowStrip,
             format: ZenPixelFormat,
         ) -> Result<PixelViewMut<'_>, SinkError> {
-            let bpp = format.layout.bytes_per_pixel();
+            let bpp = format.layout().bytes_per_pixel();
             let row_bytes = self.width as usize * bpp;
             let start = strip.y as usize * row_bytes;
             let end = start + strip.height as usize * row_bytes;

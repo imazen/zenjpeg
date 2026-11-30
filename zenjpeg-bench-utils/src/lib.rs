@@ -1003,8 +1003,8 @@ pub fn load_png_bytes(data: &[u8]) -> Result<RgbImage, PngLoadError> {
     )
     .map_err(|e| PngLoadError::Decode(e.to_string()))?;
     let src_format = output.pixels.format();
-    let alpha = src_format.color.alpha();
-    let raw_color = match src_format.layout.order {
+    let alpha = src_format.color().alpha();
+    let raw_color = match src_format.layout().order() {
         ChannelOrder::Gray | ChannelOrder::GrayAlpha => ColorSpace::GRAY_SRGB.with_alpha(alpha),
         _ => ColorSpace::SRGB.with_alpha(alpha),
     };

@@ -25,7 +25,8 @@ fn pixels(data: &[u8]) -> PixelView<'_> {
             alpha: AlphaMode::None,
             intent: RenderingIntent::RelativeColorimetric,
         },
-    );
+    )
+    .unwrap();
     PixelView::new_with_format_cow(data, 16, 17, 48, zenpixels::FormatCow::from_owned(desc))
         .unwrap()
 }
@@ -378,8 +379,9 @@ fn later_conflicting_color_declaration_refuses_before_header() {
         alpha: AlphaMode::None,
         intent: RenderingIntent::RelativeColorimetric,
     };
-    let declaration =
-        EncodeDeclaration::new(16, 17, PixelFormat::RGB8_SRGB).with_color(conflicting);
+    let declaration = EncodeDeclaration::new(16, 17, PixelFormat::RGB8_SRGB)
+        .with_color(conflicting)
+        .unwrap();
     assert!(job.plan_encode(&declaration).is_err());
     let mut encoder = job.encoder().unwrap();
     assert!(encoder.begin_declared(&declaration).is_err());

@@ -251,9 +251,9 @@ impl JpegIncrementalDecoder {
                     &header,
                     self.config.inner.correct_color.as_ref(),
                 )?;
-                let format_streamable = format.layout.sample == SampleType::U8
+                let format_streamable = format.layout().sample() == SampleType::U8
                     && matches!(
-                        format.layout.order,
+                        format.layout().order(),
                         ChannelOrder::Gray
                             | ChannelOrder::Rgb
                             | ChannelOrder::Rgba
@@ -509,7 +509,7 @@ impl JpegIncrementalDecoder {
             .as_ref()
             .ok_or_else(|| Error::internal("incremental decode: format missing"))?;
 
-        let bpp = format.layout.bytes_per_pixel();
+        let bpp = format.layout().bytes_per_pixel();
         let row_bytes = width
             .checked_mul(bpp)
             .ok_or_else(|| Error::allocation_failed(usize::MAX, "incremental JPEG row stride"))?;
@@ -533,8 +533,8 @@ impl JpegIncrementalDecoder {
             self.row_buf.resize(batch_bytes, 0);
         }
 
-        let sample = format.layout.sample;
-        let order = format.layout.order;
+        let sample = format.layout().sample();
+        let order = format.layout().order();
         let out = ImgRefMut::new(&mut self.row_buf[..batch_bytes], row_bytes, batch_rows);
         let count = match (sample, order) {
             (SampleType::U8, ChannelOrder::Gray) => reader.read_rows_gray8(out)?,
@@ -713,7 +713,7 @@ impl JpegIncrementalDecoder {
             let remaining = height.saturating_sub(self.buffered_y);
             if remaining > 0 {
                 let rows = remaining.min(sink.max_buffer_rows().get());
-                let row_bytes = width as usize * format.layout.bytes_per_pixel();
+                let row_bytes = width as usize * format.layout().bytes_per_pixel();
                 let y = self.buffered_y;
                 {
                     let mut dst = sink
@@ -754,7 +754,7 @@ impl JpegIncrementalDecoder {
                 self.check(pulse)?;
             }
             let rows = self.pending_rows.min(sink.max_buffer_rows().get());
-            let stride = width as usize * format.layout.bytes_per_pixel();
+            let stride = width as usize * format.layout().bytes_per_pixel();
             let start = self.pending_offset_rows * stride;
             {
                 let mut dst = sink
