@@ -411,7 +411,7 @@ fn required_srgb_icc_is_verbatim_by_default_but_explicit_drop_refuses() {
     let input = img_parts::jpeg::Jpeg::from_bytes(sample.as_slice().to_vec().into()).unwrap();
     let icc = input.icc_profile().expect("fixture contains the sRGB ICC");
     assert_eq!(
-        zenpixels::icc::IccIdentification::from_icc(&icc).map(|id| (id.primaries, id.transfer)),
+        zenpixels::icc::IccIdentification::from_icc(&icc).map(|id| (id.primaries(), id.transfer())),
         Some((zenpixels::Primaries::Bt709, zenpixels::Transfer::Srgb))
     );
     let meta = Metadata::none().with_icc(icc.as_ref());

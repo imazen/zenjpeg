@@ -2038,12 +2038,12 @@ impl JpegDecoder<'_> {
             0.005,
         ));
 
-        let hdr =
-            hdr.with_origin(info.source_color.color_origin())
-                .with_hdr(zenpixels::HdrMetadata {
-                    content_light_level: info.source_color.content_light_level,
-                    mastering: info.source_color.mastering_display,
-                });
+        let hdr = hdr.with_origin(info.source_color.color_origin()).with_hdr(
+            zenpixels::HdrMetadata::new(
+                info.source_color.content_light_level,
+                info.source_color.mastering_display,
+            ),
+        );
         let mut output = DecodeOutput::new(hdr, info).with_extras(extras);
         #[cfg(feature = "metadata")]
         if let Ok(probe) = crate::detect::probe(&self.data) {
@@ -2080,7 +2080,9 @@ fn reconstructed_max_rgb(
     let buffer_error = || crate::color::icc::pixel_buffer_error(0, "JPEG HDR light level");
     for y in 0..view.height() {
         if view.format().layout.sample == SampleType::F16 {
-            let row = view.row_as::<zenpixels::F16Sample>(y).map_err(buffer_error())?;
+            let row = view
+                .row_as::<zenpixels::F16Sample>(y)
+                .map_err(buffer_error())?;
             let to_f32 = |s: zenpixels::F16Sample| half::f16::from_bits(s.to_bits()).to_f32();
             for &[r, g, b, _] in row.as_chunks::<4>().0 {
                 measure(to_f32(r), to_f32(g), to_f32(b));

@@ -152,7 +152,7 @@ fn emit_cicp_pq_synthesizes_icc() {
     );
     let id = zenpixels::icc::IccIdentification::from_icc(&icc).expect("identify PQ ICC");
     assert_eq!(
-        (id.primaries, id.transfer),
+        (id.primaries(), id.transfer()),
         (zenpixels::Primaries::Bt2020, zenpixels::Transfer::Pq)
     );
 

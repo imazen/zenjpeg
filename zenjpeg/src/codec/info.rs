@@ -140,7 +140,7 @@ pub(super) fn decoded_pixel_spec(
         let origin = source.authoritative_origin();
         let primaries = if let Some(profile) = origin.icc {
             zenpixels::icc::IccIdentification::from_icc(&profile)
-                .map_or(Primaries::Unknown, |id| id.primaries)
+                .map_or(Primaries::Unknown, |id| id.primaries())
         } else if let Some(cicp) = origin.cicp {
             Primaries::from_cicp(cicp.color_primaries).unwrap_or(Primaries::Unknown)
         } else {

@@ -11,7 +11,7 @@ use zenpixels_convert::icc_profiles::{ADOBE_RGB, DISPLAY_P3_V4};
 fn descriptor(base: PixelFormat, profile: &[u8]) -> PixelFormat {
     let (p, t) = zenpixels::icc::IccIdentification::from_icc(profile)
         .map_or((Primaries::Unknown, Transfer::Unknown), |id| {
-            (id.primaries, id.transfer)
+            (id.primaries(), id.transfer())
         });
     base.with_primaries(p).with_transfer(t)
 }

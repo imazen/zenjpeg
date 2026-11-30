@@ -358,7 +358,7 @@ pub(crate) fn base_color(icc: Option<&[u8]>) -> Result<(ColorPrimaries, Transfer
         return Ok((ColorPrimaries::Bt709, TransferFunction::Srgb));
     }
     zenpixels::icc::IccIdentification::from_icc(icc)
-        .map(|id| (id.primaries, id.transfer))
+        .map(|id| (id.primaries(), id.transfer()))
         .ok_or_else(|| {
             Error::unsupported_feature("Ultra HDR base ICC requires color-managed conversion")
         })
@@ -598,7 +598,7 @@ mod tests {
         assert_eq!(
             zenpixels::icc::IccIdentification::from_icc(&icc)
                 .unwrap()
-                .valid_use,
+                .valid_use(),
             zenpixels::icc::IdentificationUse::MetadataOnly
         );
         for desc in [ZenPixelFormat::RGB8_SRGB, ZenPixelFormat::RGBA8_SRGB] {

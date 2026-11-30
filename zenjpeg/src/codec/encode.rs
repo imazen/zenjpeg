@@ -852,7 +852,7 @@ fn icc_carrier(profile: &Arc<[u8]>, gray: bool) -> ColorSpace {
 
 fn identify_icc(profile: &[u8]) -> Option<(Primaries, Transfer)> {
     zenpixels::icc::IccIdentification::from_icc_substitutable(profile)
-        .map(|id| (id.primaries, id.transfer))
+        .map(|id| (id.primaries(), id.transfer()))
 }
 
 fn identify_cicp(cicp: Cicp) -> Option<(Primaries, Transfer)> {
@@ -866,7 +866,7 @@ fn pixel_transfer(spec: &PixelFormat) -> Transfer {
     match &spec.color {
         ColorSpace::Rgb { transfer, .. } | ColorSpace::Gray { transfer, .. } => *transfer,
         ColorSpace::Icc { profile, .. } => zenpixels::icc::IccIdentification::from_icc(profile)
-            .map_or(Transfer::Unknown, |id| id.transfer),
+            .map_or(Transfer::Unknown, |id| id.transfer()),
         _ => Transfer::Unknown,
     }
 }
@@ -909,7 +909,7 @@ impl LinearCms {
             if layout.is_grayscale() {
                 1
             } else {
-                id.primaries.to_cicp().ok_or(Error::icc_error(
+                id.primaries().to_cicp().ok_or(Error::icc_error(
                     "linear ICC primaries have no code point".into(),
                 ))?
             },
@@ -1312,7 +1312,7 @@ impl JpegEncoder {
             // This is metadata validation. A metadata-only match is converted
             // through LinearCms before the native linear-to-sRGB operation.
             let identified = zenpixels::icc::IccIdentification::from_icc(icc)
-                .map(|id| (id.primaries, id.transfer));
+                .map(|id| (id.primaries(), id.transfer()));
             if asserted.is_some() && identified.map(|(p, _)| p) != asserted {
                 return refuse("the descriptor's primaries contradict the pixels' ICC profile");
             }
@@ -1377,7 +1377,7 @@ impl JpegEncoder {
                     _ => None,
                 },
             ) && zenpixels::icc::IccIdentification::from_icc(icc)
-                .is_some_and(|id| (id.primaries, id.transfer) != asserted)
+                .is_some_and(|id| (id.primaries(), id.transfer()) != asserted)
             {
                 return Err(Error::icc_error(
                     "the supplied ICC contradicts the pixels' current colour".into(),
@@ -1386,7 +1386,7 @@ impl JpegEncoder {
             let metadata_transfer = metadata
                 .0
                 .and_then(zenpixels::icc::IccIdentification::from_icc)
-                .map(|id| id.transfer)
+                .map(|id| id.transfer())
                 .or_else(|| identify(metadata).map(|(_, transfer)| transfer));
             if transfer_changes(layout, descriptor) && metadata_transfer == Some(Transfer::Linear) {
                 return Err(Error::icc_error(
@@ -2402,8 +2402,8 @@ mod tests {
         }
         let srgb = profiles::profile("sRGB-v2-magic.icc");
         let description = zenpixels::icc::IccIdentification::from_icc(&srgb).unwrap();
-        assert_eq!(description.primaries, Primaries::Bt709);
-        assert_eq!(description.transfer, Transfer::Srgb);
+        assert_eq!(description.primaries(), Primaries::Bt709);
+        assert_eq!(description.transfer(), Transfer::Srgb);
         assert!(zenpixels::icc::IccIdentification::from_icc(b"opaque").is_none());
         assert!(is_default_meaning((Some(&srgb), None), false));
         let gray_linear = (None, Some(Cicp::new(2, 8, 0, true)));
