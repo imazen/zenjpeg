@@ -7,13 +7,13 @@ use zencodec::{
     At, CodecSet, Orientation, OrientationHint,
     decode::*,
     encode::{EncodeJob, EncoderConfig},
-    operation::{Decision, Decline, DecodeRequest, PolicySet, Question},
+    operation::{Decision, Decline, DecodeOptions, PolicySet, Question},
     source::SliceReadAt,
     storage::StorageBudget,
 };
 use zencodec_io::{CollectSink, DriveOptions, PolicyDecoder, drive_from_read_at, drive_from_slice};
 use zenjpeg::{JpegDecoderConfig, JpegEncoderConfig};
-use zenpixels::{PixelDescriptor, PixelSlice, PixelSliceMut};
+use zenpixels::{PixelFormat, PixelView, PixelViewMut};
 
 const WIDTH: u32 = 97;
 const HEIGHT: u32 = 65;
@@ -28,7 +28,16 @@ fn base(progressive: bool) -> Vec<u8> {
     JpegEncoderConfig::new()
         .with_calibrated_quality(87.0)
         .with_progressive(progressive)
-        .encode(PixelSlice::new(&bytes, WIDTH, HEIGHT, stride, PixelDescriptor::RGB8_SRGB).unwrap())
+        .encode(
+            PixelView::new(
+                &bytes,
+                WIDTH,
+                HEIGHT,
+                stride,
+                &zenpixels::formats::RGB8_SRGB,
+            )
+            .unwrap(),
+        )
         .unwrap()
         .into_vec()
 }
@@ -73,19 +82,17 @@ struct Sink {
     effects: usize,
 }
 impl DecodeRowSink for Sink {
-    fn begin(&mut self, w: u32, h: u32, d: PixelDescriptor) -> Result<(), SinkError> {
+    fn begin(&mut self, w: u32, h: u32, d: PixelFormat) -> Result<(), SinkError> {
         self.effects += 1;
         self.output.begin(w, h, d)
     }
     fn provide_next_buffer(
         &mut self,
-        y: u32,
-        h: u32,
-        w: u32,
-        d: PixelDescriptor,
-    ) -> Result<PixelSliceMut<'_>, SinkError> {
+        strip: RowStrip,
+        d: PixelFormat,
+    ) -> Result<PixelViewMut<'_>, SinkError> {
         self.effects += 1;
-        self.output.provide_next_buffer(y, h, w, d)
+        self.output.provide_next_buffer(strip, d)
     }
     fn finish(&mut self) -> Result<(), SinkError> {
         self.effects += 1;
@@ -102,17 +109,17 @@ fn generic_erased_and_registered_paths_match_native_pixels() {
         let base = base(progressive);
         for bytes in [base.clone(), with_profile(&base, false, false)] {
             for descriptor in [
-                PixelDescriptor::RGB8_SRGB,
-                PixelDescriptor::RGBA8_SRGB,
-                PixelDescriptor::BGRA8_SRGB,
-                PixelDescriptor::RGBX8_SRGB,
-                PixelDescriptor::BGRX8_SRGB,
+                PixelFormat::RGB8_SRGB,
+                PixelFormat::RGBA8_SRGB,
+                PixelFormat::BGRA8_SRGB,
+                PixelFormat::RGBX8_SRGB,
+                PixelFormat::BGRX8_SRGB,
             ] {
                 let config = JpegDecoderConfig::new();
                 let direct = config
                     .clone()
                     .job()
-                    .decoder(Cow::Borrowed(&bytes), &[descriptor])
+                    .decoder(Cow::Borrowed(&bytes), core::slice::from_ref(&descriptor))
                     .unwrap()
                     .decode()
                     .unwrap();
@@ -123,15 +130,21 @@ fn generic_erased_and_registered_paths_match_native_pixels() {
                         0 => config
                             .clone()
                             .job()
-                            .dyn_controlled_decoder(&[descriptor], budget.clone())
+                            .dyn_controlled_decoder(
+                                core::slice::from_ref(&descriptor),
+                                budget.clone(),
+                            )
                             .unwrap(),
                         1 => set
                             .decode_job(zencodec::ImageFormat::Jpeg)
                             .unwrap()
-                            .into_controlled_decoder(&[descriptor], budget.clone())
+                            .into_controlled_decoder(
+                                core::slice::from_ref(&descriptor),
+                                budget.clone(),
+                            )
                             .unwrap(),
-                        _ => DecodeRequest::new()
-                            .preferring_output(vec![descriptor])
+                        _ => DecodeOptions::new()
+                            .prefer_pixel_formats(vec![descriptor.clone()])
                             .start_controlled(&set, budget.clone())
                             .unwrap(),
                     };
@@ -159,7 +172,7 @@ fn generic_erased_and_registered_paths_match_native_pixels() {
                     }
                     assert_eq!(session.report().decisions().count(), 2);
                     let pixels = sink.output.as_pixel_slice().unwrap();
-                    assert_eq!(pixels.descriptor(), direct.pixels().descriptor());
+                    assert_eq!(pixels.format(), direct.pixels().format());
                     for y in 0..HEIGHT {
                         assert_eq!(
                             pixels.row(y),
@@ -224,7 +237,6 @@ fn unavailable_profiles_and_policy_refusal_have_no_sink_effects() {
 }
 
 #[test]
-#[allow(deprecated)] // Exercises the legacy metadata setter.
 fn late_orientation_is_bound_before_adoption_and_matches_direct_decode() {
     let mut exif = zencodec::exif::Exif::new(zencodec::exif::TextEncoding::Ascii);
     exif.set_orientation(Orientation::Rotate90);
@@ -234,14 +246,14 @@ fn late_orientation_is_bound_before_adoption_and_matches_direct_decode() {
         .collect::<Vec<_>>();
     let encoded = JpegEncoderConfig::new()
         .job()
-        .with_metadata_policy(metadata, zencodec::MetadataPolicy::PreserveExact)
+        .with_unfiltered_metadata(metadata.filtered(&zencodec::MetadataPolicy::PreserveExact))
         .encode(
-            PixelSlice::new(
+            PixelView::new(
                 &raw,
                 WIDTH,
                 HEIGHT,
                 WIDTH as usize * 3,
-                PixelDescriptor::RGB8_SRGB,
+                &zenpixels::formats::RGB8_SRGB,
             )
             .unwrap(),
         )
@@ -272,14 +284,14 @@ fn late_orientation_is_bound_before_adoption_and_matches_direct_decode() {
         drive_from_slice(&mut session, &bytes, &mut sink, None, 11).unwrap();
         let actual = sink.as_pixel_slice().unwrap();
         assert_eq!(
-            (actual.width(), actual.rows()),
+            (actual.width(), actual.height()),
             (direct.width(), direct.height())
         );
         assert_eq!(
             session.info().unwrap().orientation,
             direct.info().orientation
         );
-        for y in 0..actual.rows() {
+        for y in 0..actual.height() {
             assert_eq!(actual.row(y), direct.pixels().row(y));
         }
     }
@@ -368,7 +380,9 @@ fn implicit_conversion_and_crop_are_refused_before_input() {
         .correct_color(Some(zenjpeg::decoder::TargetColorSpace::Srgb));
     for job in [
         corrected.job(),
-        JpegDecoderConfig::new().job().with_crop_hint(0, 0, 3, 3),
+        JpegDecoderConfig::new()
+            .job()
+            .with_crop_hint(zencodec::Rect::new(0, 0, 3, 3)),
     ] {
         let storage = budget();
         let error = match job.dyn_controlled_decoder(&[], storage.clone()) {
@@ -389,14 +403,11 @@ fn unqualified_native_float_rows_refuse_before_effects() {
     // Until qualified, neither descriptor equality nor a callback may bless it.
     for progressive in [false, true] {
         let bytes = base(progressive);
-        for descriptor in [
-            PixelDescriptor::RGBF32_LINEAR,
-            PixelDescriptor::RGBAF32_LINEAR,
-        ] {
+        for descriptor in [PixelFormat::RGBF32_LINEAR, PixelFormat::RGBAF32_LINEAR] {
             let storage = budget();
             let native = JpegDecoderConfig::new()
                 .job()
-                .dyn_controlled_decoder(&[descriptor], storage.clone())
+                .dyn_controlled_decoder(core::slice::from_ref(&descriptor), storage.clone())
                 .unwrap();
             let mut seen = false;
             let mut resolver = |q: Question<'_>| -> Result<Decision, At<Infallible>> {
@@ -429,19 +440,19 @@ fn ordinary_float_rgb_strips_compact_rgba_and_keep_linear_labels() {
         let bytes = base(progressive);
         let mut rgb = JpegDecoderConfig::new()
             .job()
-            .streaming_decoder(Cow::Borrowed(&bytes), &[PixelDescriptor::RGBF32_LINEAR])
+            .streaming_decoder(Cow::Borrowed(&bytes), &[PixelFormat::RGBF32_LINEAR])
             .unwrap();
         let mut rgba = JpegDecoderConfig::new()
             .job()
-            .streaming_decoder(Cow::Borrowed(&bytes), &[PixelDescriptor::RGBAF32_LINEAR])
+            .streaming_decoder(Cow::Borrowed(&bytes), &[PixelFormat::RGBAF32_LINEAR])
             .unwrap();
         while let Some((y, rgb)) = rgb.next_batch().unwrap() {
             let (ry, rgba) = rgba.next_batch().unwrap().unwrap();
             assert_eq!(y, ry);
-            assert_eq!(rgb.descriptor(), PixelDescriptor::RGBF32_LINEAR);
-            assert_eq!(rgba.descriptor(), PixelDescriptor::RGBAF32_LINEAR);
-            assert_eq!(rgb.rows(), rgba.rows());
-            for row in 0..rgb.rows() {
+            assert_eq!(rgb.format(), &PixelFormat::RGBF32_LINEAR);
+            assert_eq!(rgba.format(), &PixelFormat::RGBAF32_LINEAR);
+            assert_eq!(rgb.height(), rgba.height());
+            for row in 0..rgb.height() {
                 for (rgb, rgba) in rgb
                     .row(row)
                     .as_chunks::<12>()
@@ -468,14 +479,15 @@ fn grayscale_byte_rows_match_the_native_decoder() {
         let bytes = JpegEncoderConfig::new()
             .with_progressive(progressive)
             .encode(
-                PixelSlice::new(&raw, WIDTH, HEIGHT, stride, PixelDescriptor::GRAY8_SRGB).unwrap(),
+                PixelView::new(&raw, WIDTH, HEIGHT, stride, &zenpixels::formats::GRAY8_SRGB)
+                    .unwrap(),
             )
             .unwrap();
         let mut oracle = jpeg_decoder::Decoder::new(std::io::Cursor::new(bytes.data()));
         let oracle_pixels = oracle.decode().expect("independent grayscale decoder");
         assert_eq!(oracle_pixels.len(), WIDTH as usize * HEIGHT as usize);
         let direct = JpegDecoderConfig::new().decode(bytes.data()).unwrap();
-        assert_eq!(direct.pixels().descriptor(), PixelDescriptor::GRAY8_SRGB);
+        assert_eq!(direct.pixels().format(), &PixelFormat::GRAY8_SRGB);
         let native = JpegDecoderConfig::new()
             .job()
             .dyn_controlled_decoder(&[], budget())
@@ -495,7 +507,7 @@ fn grayscale_byte_rows_match_the_native_decoder() {
                 .collect::<Vec<_>>()
         );
         let actual = sink.as_pixel_slice().unwrap();
-        assert_eq!(actual.descriptor(), direct.pixels().descriptor());
+        assert_eq!(actual.format(), direct.pixels().format());
         for y in 0..HEIGHT {
             assert_eq!(actual.row(y), direct.pixels().row(y));
         }
@@ -725,15 +737,15 @@ fn controlled_grayscale_fixtures_match_reference_raster_hashes() {
         let data = std::fs::read(root.join(format!("{name}.jpg"))).unwrap();
         let native = JpegDecoderConfig::new()
             .job()
-            .dyn_controlled_decoder(&[PixelDescriptor::GRAY8_SRGB], budget())
+            .dyn_controlled_decoder(&[PixelFormat::GRAY8_SRGB], budget())
             .unwrap();
         let mut session = PolicyDecoder::new(native, PolicySet::new());
         let mut sink = CollectSink::new();
         drive_from_slice(&mut session, &data, &mut sink, None, 7).unwrap();
         let pixels = sink.as_pixel_slice().unwrap();
-        assert_eq!(pixels.descriptor(), PixelDescriptor::GRAY8_SRGB);
+        assert_eq!(pixels.format(), &PixelFormat::GRAY8_SRGB);
         let mut hash = Sha256::new();
-        for y in 0..pixels.rows() {
+        for y in 0..pixels.height() {
             for &sample in pixels.row(y) {
                 hash.update(u16::from(sample).to_be_bytes());
             }
@@ -812,7 +824,7 @@ fn controlled_xyb_refusal_precedes_output() {
         zenjpeg::encode::EncoderConfig::xyb(87.0, zenjpeg::encode::XybSubsampling::Full);
     let raw = [17, 31, 61].repeat(16);
     let bytes = config
-        .encode(PixelSlice::new(&raw, 4, 4, 12, PixelDescriptor::RGB8_SRGB).unwrap())
+        .encode(PixelView::new(&raw, 4, 4, 12, &zenpixels::formats::RGB8_SRGB).unwrap())
         .unwrap();
     let native = JpegDecoderConfig::new()
         .job()
@@ -833,12 +845,12 @@ fn linear_grayscale_streaming_rows_match_native_samples() {
         let bytes = JpegEncoderConfig::new()
             .with_progressive(progressive)
             .encode(
-                PixelSlice::new(
+                PixelView::new(
                     &raw,
                     WIDTH,
                     HEIGHT,
                     WIDTH as usize,
-                    PixelDescriptor::GRAY8_SRGB,
+                    &zenpixels::formats::GRAY8_SRGB,
                 )
                 .unwrap(),
             )
@@ -860,12 +872,12 @@ fn linear_grayscale_streaming_rows_match_native_samples() {
         );
         let mut reader = JpegDecoderConfig::new()
             .job()
-            .streaming_decoder(Cow::Borrowed(&bytes), &[PixelDescriptor::GRAYF32_LINEAR])
+            .streaming_decoder(Cow::Borrowed(&bytes), &[PixelFormat::GRAYF32_LINEAR])
             .unwrap();
         let mut count = 0;
         while let Some((y, pixels)) = reader.next_batch().unwrap() {
-            assert_eq!(pixels.descriptor(), PixelDescriptor::GRAYF32_LINEAR);
-            for row in 0..pixels.rows() {
+            assert_eq!(pixels.format(), &PixelFormat::GRAYF32_LINEAR);
+            for row in 0..pixels.height() {
                 assert_eq!(
                     pixels.row(row),
                     bytemuck::cast_slice::<f32, u8>(
@@ -873,7 +885,7 @@ fn linear_grayscale_streaming_rows_match_native_samples() {
                     )
                 );
             }
-            count += pixels.rows();
+            count += pixels.height();
         }
         assert_eq!(count, HEIGHT);
     }
@@ -885,22 +897,19 @@ fn advertised_rgba_float_decode_preserves_rgb_bits_and_supplies_opaque_alpha() {
         let bytes = base(progressive);
         let config = JpegDecoderConfig::new();
         assert!(
-            <JpegDecoderConfig as DecoderConfig>::supported_descriptors()
-                .contains(&PixelDescriptor::RGBAF32_LINEAR)
+            <JpegDecoderConfig as DecoderConfig>::supported_pixel_formats()
+                .contains(&PixelFormat::RGBAF32_LINEAR)
         );
         let rgb = config
             .clone()
             .job()
-            .decoder(Cow::Borrowed(&bytes), &[PixelDescriptor::RGBF32_LINEAR])
+            .decoder(Cow::Borrowed(&bytes), &[PixelFormat::RGBF32_LINEAR])
             .unwrap()
             .decode()
             .unwrap();
         for preferred in [
-            vec![PixelDescriptor::RGBAF32_LINEAR],
-            vec![
-                PixelDescriptor::RGBAF32_LINEAR,
-                PixelDescriptor::RGBF32_LINEAR,
-            ],
+            vec![PixelFormat::RGBAF32_LINEAR],
+            vec![PixelFormat::RGBAF32_LINEAR, PixelFormat::RGBF32_LINEAR],
         ] {
             let rgba = config
                 .clone()
@@ -909,7 +918,7 @@ fn advertised_rgba_float_decode_preserves_rgb_bits_and_supplies_opaque_alpha() {
                 .unwrap()
                 .decode()
                 .unwrap();
-            assert_eq!(rgba.pixels().descriptor(), PixelDescriptor::RGBAF32_LINEAR);
+            assert_eq!(rgba.pixels().format(), &PixelFormat::RGBAF32_LINEAR);
             assert_eq!((rgba.width(), rgba.height()), (rgb.width(), rgb.height()));
             assert_eq!(rgba.metadata(), rgb.metadata());
             for y in 0..rgba.height() {
@@ -927,14 +936,11 @@ fn advertised_rgba_float_decode_preserves_rgb_bits_and_supplies_opaque_alpha() {
             }
         }
         let codecs = CodecSet::new().with_decoder(config);
-        let checked = DecodeRequest::new()
-            .with_output(PixelDescriptor::RGBAF32_LINEAR)
+        let checked = DecodeOptions::new()
+            .require_pixel_format(PixelFormat::RGBAF32_LINEAR)
             .decode(&codecs, &bytes)
             .unwrap();
-        assert_eq!(
-            checked.pixels().descriptor(),
-            PixelDescriptor::RGBAF32_LINEAR
-        );
+        assert_eq!(checked.pixels().format(), &PixelFormat::RGBAF32_LINEAR);
     }
 }
 
@@ -943,10 +949,10 @@ fn ranked_native_output_does_not_promote_a_later_float_preference() {
     for progressive in [false, true] {
         let bytes = base(progressive);
         for preferred in [
-            [PixelDescriptor::RGB8_SRGB, PixelDescriptor::RGBF32_LINEAR],
-            [PixelDescriptor::RGBA8_SRGB, PixelDescriptor::RGBAF32_LINEAR],
-            [PixelDescriptor::RGBF32_LINEAR, PixelDescriptor::RGB8_SRGB],
-            [PixelDescriptor::RGBAF32_LINEAR, PixelDescriptor::RGBA8_SRGB],
+            [PixelFormat::RGB8_SRGB, PixelFormat::RGBF32_LINEAR],
+            [PixelFormat::RGBA8_SRGB, PixelFormat::RGBAF32_LINEAR],
+            [PixelFormat::RGBF32_LINEAR, PixelFormat::RGB8_SRGB],
+            [PixelFormat::RGBAF32_LINEAR, PixelFormat::RGBA8_SRGB],
         ] {
             let config = JpegDecoderConfig::new();
             let expected = config
@@ -956,13 +962,13 @@ fn ranked_native_output_does_not_promote_a_later_float_preference() {
                 .unwrap()
                 .decode()
                 .unwrap();
-            let actual = DecodeRequest::new()
-                .preferring_output(preferred.to_vec())
+            let actual = DecodeOptions::new()
+                .prefer_pixel_formats(preferred.to_vec())
                 .decode(&CodecSet::new().with_decoder(config), &bytes)
                 .unwrap();
             assert_eq!(
-                actual.pixels().descriptor(),
-                expected.pixels().descriptor(),
+                actual.pixels().format(),
+                expected.pixels().format(),
                 "progressive={progressive}, preferred={preferred:?}"
             );
             assert_eq!(actual.metadata(), expected.metadata());
@@ -988,13 +994,13 @@ fn completion_retains_native_metadata_and_ancillary_owners() {
         let direct = config
             .clone()
             .job()
-            .decoder(Cow::Borrowed(&bytes), &[PixelDescriptor::RGB8_SRGB])
+            .decoder(Cow::Borrowed(&bytes), &[PixelFormat::RGB8_SRGB])
             .unwrap()
             .decode()
             .unwrap();
         let native = config
             .job()
-            .dyn_controlled_decoder(&[PixelDescriptor::RGB8_SRGB], budget())
+            .dyn_controlled_decoder(&[PixelFormat::RGB8_SRGB], budget())
             .unwrap();
         let mut resolver =
             |_q: Question<'_>| -> Result<Decision, At<Infallible>> { Ok(Decision::UsePreset) };

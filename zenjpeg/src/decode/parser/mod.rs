@@ -142,7 +142,7 @@ pub(in crate::decode) fn empty_huffman_tables() -> Result<HuffmanTables> {
 ///
 /// Bundles the parser fields that `ScanlineReader` needs, replacing
 /// the previous 16-parameter constructor. Created via `JpegParser::into_scan_data()`.
-pub(super) struct ParsedScanData<'a> {
+pub(crate) struct ParsedScanData<'a> {
     pub precision: u8,
     pub data: &'a [u8],
     pub width: u32,
@@ -204,7 +204,7 @@ pub(super) enum DecodeMode {
 }
 
 /// Internal JPEG parser state.
-pub(super) struct JpegParser<'a> {
+pub(crate) struct JpegParser<'a> {
     pub(super) data: &'a [u8],
     pub(super) position: usize,
 
@@ -215,7 +215,7 @@ pub(super) struct JpegParser<'a> {
     pub(super) native_precision: bool,
     /// Lazily resolve category-16 tables preceding SOF, once per parser.
     pub(super) lossless_tables: Option<bool>,
-    pub(super) num_components: u8,
+    pub(crate) num_components: u8,
     pub(super) mode: JpegMode,
 
     // Component info
@@ -414,7 +414,7 @@ impl<'a> JpegParser<'a> {
     ///
     /// `max_memory` is the ceiling for header-dimension-scaled allocations;
     /// pass `u64::MAX` for unlimited. See [`JpegParser::charge_memory`].
-    pub(super) fn with_strictness(
+    pub(crate) fn with_strictness(
         data: &'a [u8],
         max_pixels: u64,
         max_memory: u64,
@@ -594,7 +594,7 @@ impl<'a> JpegParser<'a> {
         full_data: &[u8],
     ) -> Result<(Option<(usize, usize)>, Option<zencodec::GainMapParams>)> {
         use super::extras::{MpfDirectory, SegmentType, detect_segment_type, parse_mpf_directory};
-        use crate::container::xmp::parse_xmp;
+        use crate::container::xmp::{XmpError, parse_xmp};
 
         const XMP_NS: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
         const MPF_SIG: &[u8] = b"MPF\0";
@@ -686,13 +686,14 @@ impl<'a> JpegParser<'a> {
             pos += data_len;
         }
 
-        // Parse metadata from XMP
-        let metadata = xmp_data
-            .as_ref()
-            .and_then(|xmp| parse_xmp(xmp).ok().map(|(m, _)| m));
-
-        // hdrgm XMP or the ISO 21496-1 version record in the primary image.
-        let primary_signals = metadata.is_some() || primary_iso;
+        let primary_xmp = xmp_data.as_deref().map(parse_xmp);
+        // Directory-only XMP identifies a raw secondary without supplying
+        // rendering parameters. The secondary may carry the numeric record.
+        let primary_signals =
+            primary_iso || matches!(&primary_xmp, Some(Ok(_) | Err(XmpError::ParametersAbsent)));
+        let metadata = primary_xmp
+            .and_then(core::result::Result::ok)
+            .map(|(params, _)| params);
 
         // Extract gain map JPEG byte range from MPF directory
         // MPF offsets are relative to the start of the MP header (right after "MPF\0")
@@ -1288,7 +1289,7 @@ impl<'a> JpegParser<'a> {
     // Info extraction
     // =========================================================================
 
-    pub(super) fn info(&self) -> JpegInfo {
+    pub(crate) fn info(&self) -> JpegInfo {
         let color_space = self.color_model.color_space();
         let is_xyb = self.color_model == ColorModel::Xyb;
 
@@ -1335,7 +1336,7 @@ impl<'a> JpegParser<'a> {
     ///
     /// This bundles all the parser fields needed by `ScanlineReader::new()`,
     /// including the colour model decided at SOF.
-    pub(super) fn into_scan_data(mut self, is_grayscale: bool) -> Result<ParsedScanData<'a>> {
+    pub(crate) fn into_scan_data(mut self, is_grayscale: bool) -> Result<ParsedScanData<'a>> {
         // Extract sampling factors
         let h_samp = if is_grayscale {
             [
