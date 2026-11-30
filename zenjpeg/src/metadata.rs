@@ -138,7 +138,7 @@ fn component<'a>(req: &ScrubRequest<'a>, gain_map: bool) -> Result<Plan<'a>, Err
             }
             MarkerKind::App(2)
                 if span.payload.starts_with(b"MPF\0")
-                    || span.payload.starts_with(zencodec::ISO_21496_1_URN) =>
+                    || span.payload.starts_with(zenmeta::gainmap::ISO_21496_1_URN) =>
             {
                 if !gain_map {
                     return Err(Error::Unsupported(
@@ -194,7 +194,7 @@ fn segment(marker: u8, payload: &[u8]) -> Result<Vec<u8>, Error> {
         .len()
         .checked_add(2)
         .and_then(|n| u16::try_from(n).ok())
-        .ok_or(Error::Limit(zencodec::LimitKind::OutputSize))?;
+        .ok_or(Error::Limit(zencodec::errors::LimitKind::OutputSize))?;
     let mut out = Vec::new();
     out.try_reserve_exact(payload.len() + 4)
         .map_err(|_| Error::Allocation)?;
@@ -209,7 +209,7 @@ fn plan<'a>(req: &ScrubRequest<'a>) -> Result<Plan<'a>, Error> {
     for (i, span) in marker::iter(req.input()).enumerate() {
         req.check()?;
         if i >= req.max_carriers() {
-            return Err(Error::Limit(zencodec::LimitKind::MetadataCarriers));
+            return Err(Error::Limit(zencodec::errors::LimitKind::MetadataCarriers));
         }
         if span.kind == MarkerKind::App(2) && span.payload.starts_with(b"MPF\0") {
             if mpf {
@@ -226,7 +226,10 @@ fn plan<'a>(req: &ScrubRequest<'a>) -> Result<Plan<'a>, Error> {
 
 fn gain_map<'a>(req: &ScrubRequest<'a>) -> Result<Plan<'a>, Error> {
     use crate::container::{MpImageType, mpf, xmp};
-    use zencodec::gainmap::{Iso21496Format, parse_iso21496_fmt, serialize_iso21496_fmt};
+    use zenmeta::gainmap::{
+        ISO_21496_1_PRIMARY_APP2_BODY, Iso21496Format, parse_iso21496_metadata,
+        serialize_iso21496_metadata,
+    };
     let entries = mpf::parse_mpf(req.input()).map_err(|_| Error::Malformed("MPF index"))?;
     if entries.len() != 2
         || entries[0].offset != 0
@@ -259,14 +262,14 @@ fn gain_map<'a>(req: &ScrubRequest<'a>) -> Result<Plan<'a>, Error> {
     let gain_signals = signals(req, gain)?;
     if base_signals
         .iso
-        .is_some_and(|iso| iso != zencodec::ISO_21496_1_PRIMARY_APP2_BODY)
+        .is_some_and(|iso| iso != ISO_21496_1_PRIMARY_APP2_BODY)
     {
         return Err(Error::Malformed("primary ISO gain-map version marker"));
     }
     let params = if let Some(iso) = gain_signals.iso {
         // Present ISO is authoritative. A broken ISO declaration never falls
         // back to XMP or default headroom.
-        parse_iso21496_fmt(iso, Iso21496Format::JpegApp2BodyWithUrn)
+        parse_iso21496_metadata(iso, Iso21496Format::JpegApp2BodyWithUrn)
             .map_err(|_| Error::Malformed("ISO gain-map parameters"))?
     } else {
         let xml = gain_signals
@@ -279,10 +282,12 @@ fn gain_map<'a>(req: &ScrubRequest<'a>) -> Result<Plan<'a>, Error> {
             .map_err(|_| Error::Unsupported("gain-map XMP interpretation"))?
             .0
     };
-    params
-        .validate()
-        .map_err(|_| Error::Malformed("gain-map values"))?;
-    if params.backward_direction || !params.use_base_color_space {
+    if !params.is_valid() {
+        return Err(Error::Malformed("gain-map values"));
+    }
+    if params.direction() != Some(zenpixels::GainMapDirection::Forward)
+        || params.application_space() != zenpixels::GainMapColorSpace::Base
+    {
         return Err(Error::Unsupported(
             "legacy JPEG XMP cannot represent this gain-map direction/color contract",
         ));
@@ -342,7 +347,8 @@ fn gain_map<'a>(req: &ScrubRequest<'a>) -> Result<Plan<'a>, Error> {
     let iso = if let Some(raw) = gain_signals.iso {
         raw.to_vec()
     } else {
-        serialize_iso21496_fmt(&params, Iso21496Format::JpegApp2BodyWithUrn)
+        serialize_iso21496_metadata(&params, Iso21496Format::JpegApp2BodyWithUrn)
+            .map_err(|_| Error::Malformed("gain-map parameters cannot be represented in ISO"))?
     };
     inject(
         &mut gain_plan,
@@ -356,7 +362,9 @@ fn gain_map<'a>(req: &ScrubRequest<'a>) -> Result<Plan<'a>, Error> {
         edited_gain_xmp(
             req,
             gain_signals.xmp,
-            &xmp::generate_gainmap_xmp(&params),
+            &xmp::generate_gainmap_xmp(&params).map_err(|_| {
+                Error::Malformed("gain-map parameters cannot be represented in XMP")
+            })?,
             Some(&params),
         )?,
         "regenerated gain-map XMP",
@@ -364,7 +372,7 @@ fn gain_map<'a>(req: &ScrubRequest<'a>) -> Result<Plan<'a>, Error> {
     inject(
         &mut base_plan,
         &base_req,
-        segment(0xe2, zencodec::ISO_21496_1_PRIMARY_APP2_BODY)?,
+        segment(0xe2, ISO_21496_1_PRIMARY_APP2_BODY)?,
         "regenerated primary ISO signal",
     )?;
     inject(
@@ -387,9 +395,9 @@ fn gain_map<'a>(req: &ScrubRequest<'a>) -> Result<Plan<'a>, Error> {
         .output_len()
         .checked_add(dummy.len())
         .filter(|&n| n <= u32::MAX as usize)
-        .ok_or(Error::Limit(zencodec::LimitKind::OutputSize))?;
+        .ok_or(Error::Limit(zencodec::errors::LimitKind::OutputSize))?;
     if gain_plan.output_len() > u32::MAX as usize {
-        return Err(Error::Limit(zencodec::LimitKind::OutputSize));
+        return Err(Error::Limit(zencodec::errors::LimitKind::OutputSize));
     }
     inject(
         &mut base_plan,
@@ -425,16 +433,16 @@ fn signals<'a>(req: &ScrubRequest<'_>, image: &'a [u8]) -> Result<Signals<'a>, E
     for (i, span) in marker::iter(image).enumerate() {
         req.check()?;
         if i >= req.max_carriers() {
-            return Err(Error::Limit(zencodec::LimitKind::MetadataCarriers));
+            return Err(Error::Limit(zencodec::errors::LimitKind::MetadataCarriers));
         }
         if span.kind == MarkerKind::App(2)
-            && span.payload.starts_with(zencodec::ISO_21496_1_URN)
+            && span.payload.starts_with(zenmeta::gainmap::ISO_21496_1_URN)
             && s.iso.replace(span.payload).is_some()
         {
             return Err(Error::Malformed("duplicate ISO gain-map metadata"));
         }
         if span.kind == MarkerKind::App(1) && span.payload.starts_with(XMP) {
-            req.packet(span.payload.len())?;
+            req.check_metadata_budget(span.payload.len())?;
             let xml = core::str::from_utf8(&span.payload[XMP.len()..])
                 .map_err(|_| Error::Malformed("XMP UTF-8"))?;
             if s.xmp.replace(xml).is_some() {
@@ -452,18 +460,26 @@ fn inject<'a>(
 ) -> Result<(), Error> {
     plan.inject_after_first(req, bytes, name)
 }
-fn same_params(a: &zencodec::GainMapParams, b: &zencodec::GainMapParams) -> bool {
+fn same_params(a: &zenpixels::GainMapMetadata, b: &zenpixels::GainMapMetadata) -> bool {
     let near = |x: f64, y: f64| (x - y).abs() <= 1e-6;
-    a.backward_direction == b.backward_direction
-        && a.use_base_color_space == b.use_base_color_space
-        && near(a.base_hdr_headroom, b.base_hdr_headroom)
-        && near(a.alternate_hdr_headroom, b.alternate_hdr_headroom)
-        && a.channels.iter().zip(&b.channels).all(|(x, y)| {
-            near(x.min, y.min)
-                && near(x.max, y.max)
-                && near(x.gamma, y.gamma)
-                && near(x.base_offset, y.base_offset)
-                && near(x.alternate_offset, y.alternate_offset)
+    a.direction() == b.direction()
+        && a.application_space() == b.application_space()
+        && near(
+            a.base_hdr_headroom().to_f64(),
+            b.base_hdr_headroom().to_f64(),
+        )
+        && near(
+            a.alternate_hdr_headroom().to_f64(),
+            b.alternate_hdr_headroom().to_f64(),
+        )
+        && (0..3).all(|c| {
+            let x = a.channels().channel(c);
+            let y = b.channels().channel(c);
+            near(x.min_gain_stops().to_f64(), y.min_gain_stops().to_f64())
+                && near(x.max_gain_stops().to_f64(), y.max_gain_stops().to_f64())
+                && near(x.gamma().to_f64(), y.gamma().to_f64())
+                && near(x.base_offset().to_f64(), y.base_offset().to_f64())
+                && near(x.alternate_offset().to_f64(), y.alternate_offset().to_f64())
         })
 }
 
@@ -475,9 +491,9 @@ fn normalize_icc<'a>(
 ) -> Result<(), Error> {
     let total = parts.iter().flatten().try_fold(0usize, |a, p| {
         a.checked_add(p.len())
-            .ok_or(Error::Limit(zencodec::LimitKind::MetadataSize))
+            .ok_or(Error::Limit(zencodec::errors::LimitKind::MetadataSize))
     })?;
-    req.packet(total)?;
+    req.check_metadata_budget(total)?;
     if !req.normalize_icc() || ranges.is_empty() {
         return Ok(());
     }
@@ -491,7 +507,7 @@ fn normalize_icc<'a>(
     if let Some(normalized) = req.icc(&joined)? {
         let count = normalized.len().div_ceil(65519);
         if count > 255 {
-            return Err(Error::Limit(zencodec::LimitKind::OutputSize));
+            return Err(Error::Limit(zencodec::errors::LimitKind::OutputSize));
         }
         let mut encoded = Vec::new();
         encoded
@@ -518,7 +534,7 @@ fn edited_gain_xmp(
     req: &ScrubRequest<'_>,
     source: Option<&str>,
     required: &str,
-    params: Option<&zencodec::GainMapParams>,
+    params: Option<&zenpixels::GainMapMetadata>,
 ) -> Result<Vec<u8>, Error> {
     use crate::container::xmp;
     if !req.edit_xmp() || source.is_none() {
@@ -535,7 +551,7 @@ fn edited_gain_xmp(
         req.max_metadata(),
         req.pulse(),
     )?;
-    req.packet(merged.len())?;
+    req.check_metadata_budget(merged.len())?;
     let merged = core::str::from_utf8(&merged).map_err(|_| Error::Service("merged XMP UTF-8"))?;
     let packet =
         zenmeta::xmp::Packet::parse(merged).map_err(|_| Error::Service("merged XMP XML"))?;

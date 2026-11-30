@@ -111,13 +111,14 @@ impl std::error::Error for ProbeError {}
 /// Codec-agnostic classification of [`probe`] failures (zencodec #103). Mirrors
 /// the encode/decode taxonomy so a consumer routing on category sees probe and
 /// full-decode failures the same way.
-impl zencodec::CategorizedError for ProbeError {
+impl zencodec::errors::CategorizedError for ProbeError {
     fn codec_name(&self) -> Option<&'static str> {
         Some("zenjpeg")
     }
 
     fn category(&self) -> zencodec::ErrorCategory {
-        use zencodec::{ErrorCategory as C, ImageError as Img, UnsupportedImageKind as UImg};
+        use zencodec::ErrorCategory as C;
+        use zencodec::errors::{ImageError as Img, UnsupportedImageKind as UImg};
         match self {
             // Not enough bytes yet, or header cut short → need more input.
             Self::TooShort | Self::Truncated => C::Image(Img::UnexpectedEof),
@@ -195,7 +196,7 @@ pub fn probe(data: &[u8]) -> Result<JpegProbe, ProbeError> {
     })
 }
 
-impl zencodec::SourceEncodingDetails for JpegProbe {
+impl zencodec::decode::SourceEncodingDetails for JpegProbe {
     fn source_generic_quality(&self) -> Option<f32> {
         // Map to generic 0-100 scale. IJG quality is already 0-100.
         // For other scales, approximate.
@@ -665,9 +666,8 @@ mod tests {
 
     #[test]
     fn probe_error_category_mapping() {
-        use zencodec::{
-            CategorizedError, ErrorCategory as C, ImageError as Img, UnsupportedImageKind as UImg,
-        };
+        use zencodec::ErrorCategory as C;
+        use zencodec::errors::{CategorizedError, ImageError as Img, UnsupportedImageKind as UImg};
         assert_eq!(ProbeError::TooShort.codec_name(), Some("zenjpeg"));
         assert_eq!(
             ProbeError::TooShort.category(),

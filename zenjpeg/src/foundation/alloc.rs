@@ -553,7 +553,7 @@ pub fn try_alloc_vec<T: Default + Clone>(count: usize, context: &'static str) ->
 #[inline]
 pub fn try_alloc_zeroed(count: usize, context: &'static str) -> Result<Vec<u8>> {
     zeroed_with_policy(
-        zencodec::AllocPreference::Fallible,
+        zencodec::resources::AllocPreference::Fallible,
         true,
         count,
         context,
@@ -565,7 +565,7 @@ pub fn try_alloc_zeroed(count: usize, context: &'static str) -> Result<Vec<u8>> 
 #[inline]
 pub fn try_alloc_zeroed_f32(count: usize, context: &'static str) -> Result<Vec<f32>> {
     zeroed_with_policy(
-        zencodec::AllocPreference::Fallible,
+        zencodec::resources::AllocPreference::Fallible,
         true,
         count,
         context,
@@ -600,7 +600,7 @@ pub fn try_with_capacity<T>(capacity: usize, context: &'static str) -> Result<Ve
 // Concrete zero-only buffers share the allocator-zeroed success path; policy
 // controls failure handling. Generic Default and arbitrary fills stay separate.
 //
-// [`AllocPreference`](zencodec::AllocPreference) is a **3-mode, per-site
+// [`AllocPreference`](zencodec::resources::AllocPreference) is a **3-mode, per-site
 // override** of that default: `Fallible` / `Infallible` force one path
 // everywhere; `CodecDefault` (and any future `#[non_exhaustive]` variant)
 // keeps each site's own default. The `*_pref` helpers below take the caller's
@@ -608,19 +608,22 @@ pub fn try_with_capacity<T>(capacity: usize, context: &'static str) -> Result<Ve
 // non-`_pref` helpers keep the always-fallible behaviour for callers that do
 // not thread a preference.
 
-/// Resolve the 3-mode [`AllocPreference`](zencodec::AllocPreference) against
+/// Resolve the 3-mode [`AllocPreference`](zencodec::resources::AllocPreference) against
 /// THIS site's default fallibility.
 ///
-/// * [`Fallible`](zencodec::AllocPreference::Fallible) → always `true`.
-/// * [`Infallible`](zencodec::AllocPreference::Infallible) → always `false`.
-/// * [`CodecDefault`](zencodec::AllocPreference::CodecDefault) (and any future
+/// * [`Fallible`](zencodec::resources::AllocPreference::Fallible) → always `true`.
+/// * [`Infallible`](zencodec::resources::AllocPreference::Infallible) → always `false`.
+/// * [`CodecDefault`](zencodec::resources::AllocPreference::CodecDefault) (and any future
 ///   `#[non_exhaustive]` variant) → the site default, unchanged.
 #[inline]
 #[must_use]
-pub fn resolve_fallible(pref: zencodec::AllocPreference, site_default_fallible: bool) -> bool {
+pub fn resolve_fallible(
+    pref: zencodec::resources::AllocPreference,
+    site_default_fallible: bool,
+) -> bool {
     match pref {
-        zencodec::AllocPreference::Fallible => true,
-        zencodec::AllocPreference::Infallible => false,
+        zencodec::resources::AllocPreference::Fallible => true,
+        zencodec::resources::AllocPreference::Infallible => false,
         _ => site_default_fallible,
     }
 }
@@ -633,7 +636,7 @@ pub fn resolve_fallible(pref: zencodec::AllocPreference, site_default_fallible: 
 /// count]`, using the allocator's error handler on OOM.
 #[inline]
 pub fn try_alloc_maybeuninit_pref<T: Default + Clone>(
-    pref: zencodec::AllocPreference,
+    pref: zencodec::resources::AllocPreference,
     site_default_fallible: bool,
     count: usize,
     context: &'static str,
@@ -648,7 +651,7 @@ pub fn try_alloc_maybeuninit_pref<T: Default + Clone>(
 /// Shared success path for concrete zero-only buffers. Error classification
 /// preserves the stricter byte-helper bound and typed multiplication checks.
 fn zeroed_with_policy<T: bytemuck::Zeroable>(
-    pref: zencodec::AllocPreference,
+    pref: zencodec::resources::AllocPreference,
     site_default_fallible: bool,
     count: usize,
     context: &'static str,
@@ -677,7 +680,7 @@ fn zeroed_with_policy<T: bytemuck::Zeroable>(
 /// error handler (or capacity-overflow panic) when infallible.
 #[inline]
 pub fn try_alloc_zeroed_bytes_pref(
-    pref: zencodec::AllocPreference,
+    pref: zencodec::resources::AllocPreference,
     site_default_fallible: bool,
     count: usize,
     context: &'static str,
@@ -692,7 +695,7 @@ pub fn try_alloc_zeroed_bytes_pref(
 /// error handler (or capacity-overflow panic) when infallible.
 #[inline]
 pub fn try_alloc_zeroed_pref(
-    pref: zencodec::AllocPreference,
+    pref: zencodec::resources::AllocPreference,
     site_default_fallible: bool,
     count: usize,
     context: &'static str,
@@ -707,7 +710,7 @@ pub fn try_alloc_zeroed_pref(
 /// error handler (or capacity-overflow panic) when infallible.
 #[inline]
 pub fn try_alloc_zeroed_f32_pref(
-    pref: zencodec::AllocPreference,
+    pref: zencodec::resources::AllocPreference,
     site_default_fallible: bool,
     count: usize,
     context: &'static str,
@@ -722,7 +725,7 @@ pub fn try_alloc_zeroed_f32_pref(
 /// error handler (or capacity-overflow panic) when infallible.
 #[inline]
 pub fn try_alloc_dct_blocks_pref(
-    pref: zencodec::AllocPreference,
+    pref: zencodec::resources::AllocPreference,
     site_default_fallible: bool,
     count: usize,
     context: &'static str,
@@ -736,7 +739,7 @@ pub fn try_alloc_dct_blocks_pref(
 /// infallible it is `vec![value; count]`.
 #[inline]
 pub fn try_alloc_filled_pref<T: Clone>(
-    pref: zencodec::AllocPreference,
+    pref: zencodec::resources::AllocPreference,
     site_default_fallible: bool,
     count: usize,
     value: T,
@@ -778,7 +781,7 @@ pub fn try_alloc_maybeuninit<T: Default + Clone>(
 #[inline]
 pub fn try_alloc_zeroed_bytes(count: usize, context: &'static str) -> Result<Vec<u8>> {
     zeroed_with_policy(
-        zencodec::AllocPreference::Fallible,
+        zencodec::resources::AllocPreference::Fallible,
         true,
         count,
         context,
@@ -798,7 +801,7 @@ pub fn try_alloc_zeroed_bytes(count: usize, context: &'static str) -> Result<Vec
 #[inline]
 pub fn try_alloc_dct_blocks(count: usize, context: &'static str) -> Result<Vec<[i16; 64]>> {
     zeroed_with_policy(
-        zencodec::AllocPreference::Fallible,
+        zencodec::resources::AllocPreference::Fallible,
         true,
         count,
         context,
@@ -925,9 +928,9 @@ mod tests {
     #[test]
     fn zeroed_policies_preserve_contents_and_generic_fills() {
         for pref in [
-            zencodec::AllocPreference::CodecDefault,
-            zencodec::AllocPreference::Fallible,
-            zencodec::AllocPreference::Infallible,
+            zencodec::resources::AllocPreference::CodecDefault,
+            zencodec::resources::AllocPreference::Fallible,
+            zencodec::resources::AllocPreference::Infallible,
         ] {
             for site in [false, true] {
                 for n in [0, 1, 4095, 4096, 4097] {
@@ -1001,7 +1004,7 @@ mod tests {
     #[should_panic(expected = "capacity overflow")]
     fn infallible_zeroed_layout_overflow_panics() {
         let _ = try_alloc_zeroed_f32_pref(
-            zencodec::AllocPreference::Infallible,
+            zencodec::resources::AllocPreference::Infallible,
             true,
             usize::MAX,
             "overflow",
@@ -1192,7 +1195,7 @@ mod tests {
     // ── AllocPreference (3-mode per-site override) ──────────────────────────
 
     use crate::error::ErrorKind;
-    use zencodec::AllocPreference;
+    use zencodec::resources::AllocPreference;
 
     #[test]
     fn codec_default_keeps_site_default_true() {

@@ -10,7 +10,7 @@ use zencodec::decode::{
     erase_controlled,
 };
 use zencodec::source::AccessPattern;
-use zencodec::storage::{StorageBudget, StorageError};
+use zencodec::storage::{BudgetError, StorageBudget};
 use zencodec_coroutine::{CoroutineDecoder, CoroutineError};
 
 #[derive(Debug)]
@@ -39,8 +39,8 @@ impl From<CoroutineError> for ControlledError {
         Self::Coroutine(e)
     }
 }
-impl From<StorageError> for ControlledError {
-    fn from(e: StorageError) -> Self {
+impl From<BudgetError> for ControlledError {
+    fn from(e: BudgetError) -> Self {
         Self::Coroutine(e.into())
     }
 }
@@ -57,13 +57,13 @@ impl From<Error> for ControlledError {
 
 pub(super) fn start(
     job: JpegDecodeJob,
-    preferred: &[PixelDescriptor],
+    preferred: &[zenpixels::PixelFormat],
     storage: StorageBudget,
 ) -> Result<Box<DynControlledDecoder>, BoxedError> {
     // Existing implicit CMS, crop and gain-map routes require their own
     // qualification. Do not silently select a different implementation.
     if job.crop_hint.is_some()
-        || job.gain_map_render != zencodec::GainMapRender::BaseOnly
+        || job.gain_map_render != zencodec::gainmap::GainMapRender::BaseOnly
         || job.config.inner.correct_color.is_some()
         || job.config.inner.crop_region.is_some()
         || job.config.inner.decode_transform.is_some()
@@ -103,12 +103,12 @@ pub(super) fn start(
             let total = ctx.len().await?;
             job.limits.check_input_size(total).map_err(|_| {
                 Error::resource_limit_exceeded(
-                    zencodec::LimitKind::InputSize,
+                    zencodec::errors::LimitKind::InputSize,
                     total,
                     job.limits.max_input_bytes.unwrap_or(0),
                 )
             })?;
-            let len = usize::try_from(total).map_err(|_| StorageError::SizeOverflow)?;
+            let len = usize::try_from(total).map_err(|_| BudgetError::SizeOverflow)?;
             let mut input = source_storage.bytes(len)?;
             for (i, chunk) in input.as_mut_slice().chunks_mut(4096).enumerate() {
                 check_stop()?;
@@ -140,11 +140,11 @@ pub(super) fn start(
             let mut full = to_image_info(&full_header);
             super::super::info::populate_complete_container_scope(data, &mut full);
             let mut output = job.output_info(data)?;
-            output.native_format = decode_descriptor(&formats, &header, None);
+            output.native_format = decode_descriptor(&formats, &header, None)?;
             let output_bytes = u64::from(output.width)
                 .checked_mul(u64::from(output.height))
-                .and_then(|n| n.checked_mul(output.native_format.bytes_per_pixel() as u64))
-                .ok_or(StorageError::SizeOverflow)?;
+                .and_then(|n| n.checked_mul(output.native_format.layout().bytes_per_pixel() as u64))
+                .ok_or(BudgetError::SizeOverflow)?;
             job.limits
                 .check_output_size(output_bytes)
                 .map_err(Error::from)?;
@@ -177,7 +177,7 @@ pub(super) fn start(
                 || header.is_xyb
             {
                 Some(InterpretationUnavailable::UnsupportedColor)
-            } else if output.native_format.channel_type() != zenpixels::ChannelType::U8 {
+            } else if output.native_format.layout().sample() != zenpixels::SampleType::U8 {
                 // Integer strip reconstruction and whole-image float IDCT differ.
                 Some(InterpretationUnavailable::UnqualifiedOutput)
             } else {
@@ -201,11 +201,11 @@ pub(super) fn start(
                 details.source_encoding = source_encoding.map(|probe| Box::new(probe) as _);
             }
             ctx.set_info(full);
-            ctx.set_output_descriptor(output.native_format);
+            ctx.set_output_pixel_format(output.native_format.clone());
             let mut facts = InterpretationFacts::new(
                 output.width,
                 output.height,
-                Some(output.native_format),
+                Some(output.native_format.clone()),
                 InterpretationState::Final,
             );
             if let Some(reason) = unavailable {
@@ -234,7 +234,7 @@ mod tests {
     #[test]
     fn unqualified_configuration_guards_are_independent() {
         let changes: &[fn(&mut JpegDecodeJob)] = &[
-            |j| j.gain_map_render = zencodec::GainMapRender::Components,
+            |j| j.gain_map_render = zencodec::gainmap::GainMapRender::Components,
             |j| j.config.inner.crop_region = Some(crate::decode::CropRegion::pixels(0, 0, 1, 1)),
             |j| {
                 j.config.inner.decode_transform = Some(crate::lossless::LosslessTransform::Rotate90)
@@ -272,10 +272,10 @@ mod tests {
         let native: ControlledError = Error::invalid_jpeg_data("controlled native failure").into();
         assert!(native.to_string().contains("controlled native failure"));
         assert!(native.source().is_some());
-        let storage: ControlledError = StorageError::SizeOverflow.into();
+        let storage: ControlledError = BudgetError::SizeOverflow.into();
         assert_eq!(
             storage.to_string(),
-            CoroutineError::from(StorageError::SizeOverflow).to_string()
+            CoroutineError::from(BudgetError::SizeOverflow).to_string()
         );
         assert!(storage.source().is_some());
     }

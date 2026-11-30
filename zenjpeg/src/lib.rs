@@ -348,6 +348,8 @@ pub use codec::{
     JpegEncoder,
     JpegEncoderConfig,
     JpegEncoding,
+    JpegIncrementalDecoder,
+    JpegRowEncoder,
     JpegStreamingDecoder,
 };
 

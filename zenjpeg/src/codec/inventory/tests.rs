@@ -539,11 +539,10 @@ fn everything_fixture_dispositions_match_the_decoder() {
         info.orientation,
         zencodec::Orientation::from_exif(6).unwrap()
     );
-    assert_eq!((out.pixels().width(), out.pixels().rows()), (16, 8));
+    assert_eq!((out.pixels().width(), out.pixels().height()), (16, 8));
 }
 
 #[test]
-#[allow(deprecated)] // Exercises the legacy best-effort policy setter on purpose.
 fn metadata_policy_agrees_across_probe_decode_streaming_and_inventory() {
     use alloc::borrow::Cow;
     use zencodec::decode::{DecodePolicy, StreamingDecode as _};
@@ -554,7 +553,12 @@ fn metadata_policy_agrees_across_probe_decode_streaming_and_inventory() {
             .with_allow_exif(exif)
             .with_allow_icc(icc)
             .with_allow_xmp(xmp);
-        let job = || JpegDecoderConfig::new().job().with_policy(policy);
+        let job = || {
+            JpegDecoderConfig::new()
+                .job()
+                .try_with_policy(policy)
+                .unwrap()
+        };
         let check = |info: &zencodec::ImageInfo| {
             assert_eq!(
                 info.embedded_metadata.exif.is_some(),
@@ -613,7 +617,7 @@ fn everything_fixture_passes_check_inventory() {
 fn encoder_output_passes_check_inventory() {
     use zencodec::encode::{EncodeJob as _, Encoder as _, EncoderConfig as _};
     use zencodec::{Metadata, MetadataPolicy};
-    use zenpixels::{PixelDescriptor, PixelSlice};
+    use zenpixels::PixelView;
     let (w, h) = (40u32, 24u32);
     let px: Vec<u8> = (0..w * h * 3).map(|i| (i * 37 % 251) as u8).collect();
     let tiff = b"MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0".to_vec();
@@ -622,11 +626,14 @@ fn encoder_output_passes_check_inventory() {
         .with_xmp(b"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>".to_vec());
     for progressive in [false, true] {
         let slice =
-            PixelSlice::new(&px, w, h, (w * 3) as usize, PixelDescriptor::RGB8_SRGB).unwrap();
+            PixelView::new(&px, w, h, (w * 3) as usize, &zenpixels::formats::RGB8_SRGB).unwrap();
         let bytes = crate::JpegEncoderConfig::new()
             .with_progressive(progressive)
             .job()
-            .with_metadata_policy(meta.clone(), MetadataPolicy::PreserveExact)
+            .with_unfiltered_metadata(zenmeta::metadata::filter(
+                &meta,
+                &MetadataPolicy::PreserveExact,
+            ))
             .encoder()
             .unwrap()
             .encode(slice)
@@ -656,7 +663,7 @@ fn components_decode_of_the_fixture_fails_and_the_inventory_follows() {
     let job = || {
         JpegDecoderConfig::new()
             .job()
-            .with_gain_map_render(zencodec::GainMapRender::Components)
+            .with_gain_map_render(zencodec::gainmap::GainMapRender::Components)
     };
     let decoded = job()
         .decoder(alloc::borrow::Cow::Borrowed(&f.bytes[..]), &[])

@@ -7,6 +7,13 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 ## [Unreleased]
 
+### QUEUED BREAKING CHANGES
+
+- Adopt the zenpixels 0.5 and zencodec 0.3 pixel contracts (including Stage A2
+  `zenmeta` split and Stage C2-light/C4 `RowEncoder` / `with_fidelity`).
+  Gain-map XMP writing returns a typed error when the parameters cannot be
+  represented.
+
 ### Performance
 
 - Compact retained raw DCT buffers for adaptive/trellis RDO from `Block8x8f`
@@ -18,7 +25,6 @@ All notable changes to zenjpeg are documented here. Earlier history
   with `rate_by_bits`, and parallel Y/Cb/Cr DC trellis), single-pass
   `tokenize_ac_first_scan`, and parallel per-scan progressive tokenization and
   replay (~2.0–2.6× faster `Default` encoding at 1T/8T on 8.06 MPx).
-
 ### Fixed
 
 - Suppress automatic restart-marker injection in progressive mode when
@@ -26,7 +32,13 @@ All notable changes to zenjpeg are documented here. Earlier history
   table mapping, B-channel DC trellis stride (`b_blocks_w`), and extended XYB
   DC clamp (`16383`), and add zero-copy DC trellis scratch buffers plus
   deterministic row-parallel AC trellis (`e479a0d4`).
-
+- Preserve original ICC and EXIF across HDR orientation baking. Report the
+  active linear gamut and diffuse white on the pixels, and measure content
+  light in native-gamut MaxRGB for both float output precisions.
+- Decode ISO gain map sample arity from the JPEG frame. A gray map can drive
+  three different parameter records in full-frame and streaming readers.
+- Refuse a retained ICC that conflicts with explicit pixel primaries before
+  writing a JPEG header. Honor inverted CMYK8 preferences on deep raw exits.
 - Retain baseline Huffman scan records and trailing ZRL positions for optional
   JPEG reconstruction metadata without changing ordinary coefficients
   (`02d16937`).
@@ -45,7 +57,7 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 ### Fixed: zencodec decoder keeps depths above 8 bits
 
-- The zencodec decoder advertises and honors `RGB16_SRGB`, `RGBA16_SRGB` and `GRAY16_SRGB` on one-shot, push and streaming paths. A frame above 8 bits with no supported preference, or a preference list offering U16 or F32 anywhere, now leaves deep instead of narrowing to U8; a list offering only U8 still gets U8. Samples are canonical U16 (nearest `code * 65535 / max`, every code recoverable) with `ExactDepth` on the one-shot and streaming results. Deep raw CMYK leaves as `CmykF32Inverted`, since no U16 CMYK descriptor exists, unless `CMYK8` is named. Eight-bit frames widen by exactly 257 when U16 is asked for and are otherwise unchanged.
+- The zencodec decoder advertises and honors `RGB16_SRGB`, `RGBA16_SRGB` and `GRAY16_SRGB` on one-shot, push and streaming paths. A frame above 8 bits with no supported preference, or a preference list offering U16 or F32 anywhere, now leaves deep instead of narrowing to U8; a list offering only U8 still gets U8. Samples are canonical U16 (nearest `code * 65535 / max`, every code recoverable) with `ExactDepth` on the one-shot and streaming results. Deep raw CMYK leaves as `CmykF32Inverted`, since no U16 CMYK descriptor exists, unless inverted CMYK8 is named. Eight-bit frames widen by exactly 257 when U16 is asked for and are otherwise unchanged.
 - Behavior change for callers passing no preference: 12-bit and lossless deep JPEG now returns U16 from `decode`, `push_decoder` and `streaming_decoder`, and `output_info` says so.
 
 - Concrete zeroed byte, f32 and DCT-block buffers request allocator-zeroed storage in every policy. Preserve helper-specific overflow/allocation errors and arbitrary Default/Clone fill contracts; correct reserve/fill implementation comments.

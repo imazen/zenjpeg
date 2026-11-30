@@ -183,7 +183,7 @@ pub(crate) fn transform_secondary(
             break;
         }
         if matches!(span.kind, crate::container::MarkerKind::App(2))
-            && span.payload.starts_with(zencodec::ISO_21496_1_URN)
+            && span.payload.starts_with(zenmeta::gainmap::ISO_21496_1_URN)
         {
             segments = segments.add_raw(0xE2, span.payload.to_vec());
         }

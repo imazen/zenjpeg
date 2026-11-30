@@ -158,7 +158,7 @@ impl ExifFields {
         if self.orientation.is_none() && self.copyright.is_none() {
             return None;
         }
-        let mut exif = zencodec::exif::Exif::new(zencodec::exif::TextEncoding::Ascii);
+        let mut exif = zenmeta::exif::Exif::new(zenmeta::exif::TextEncoding::Ascii);
         if let Some(orient) = self.orientation {
             // zenjpeg's repr-u16 enum uses the EXIF values 1-8 directly, so
             // the mapping is total; Identity is an unreachable fallback.
@@ -284,7 +284,7 @@ mod tests {
             .copyright("© 2026 Example") // odd-length UTF-8, exercises padding
             .to_bytes()
             .expect("should produce bytes");
-        let parsed = zencodec::exif::Exif::parse(&bytes).expect("zencodec must parse our output");
+        let parsed = zenmeta::exif::Exif::parse(&bytes).expect("zenmeta must parse our output");
         assert_eq!(parsed.orientation().map(|o| o.to_exif()), Some(7));
         assert_eq!(parsed.copyright().as_deref(), Some("© 2026 Example"));
     }

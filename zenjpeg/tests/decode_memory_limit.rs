@@ -126,7 +126,7 @@ fn assert_memory_limited(err: &zenjpeg::decoder::Error, what: &str) {
         } => {
             assert_eq!(
                 *kind,
-                zencodec::LimitKind::Memory,
+                zencodec::errors::LimitKind::Memory,
                 "{what}: wrong limit kind ({kind:?}); expected Memory"
             );
             assert!(

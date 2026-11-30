@@ -153,15 +153,14 @@ fn idct_raw_block(tok: IdctToken, dct: &[i16; DCT_BLOCK_SIZE]) -> [f32; DCT_BLOC
     for k in 0..DCT_BLOCK_SIZE {
         natural[k] = dct[k] as f32 * 0.125;
     }
-    let mut out = [0.0f32; DCT_BLOCK_SIZE];
     #[cfg(target_arch = "x86_64")]
     if let Some(t) = tok.v3 {
+        let mut out = [0.0f32; DCT_BLOCK_SIZE];
         inverse_dct_8x8_into_with_token(t, &natural, &mut out);
         return out;
     }
     let _ = tok;
-    out = inverse_dct_8x8(&natural);
-    out
+    inverse_dct_8x8(&natural)
 }
 
 /// Reconstruct 8×8 level-shifted spatial pixels `[-128, 127]` from zigzag i16
@@ -191,15 +190,14 @@ fn idct_quantized_zigzag(
             natural[nat_idx] = (q as f32) * (qvals_natural[nat_idx] as f32);
         }
     }
-    let mut out = [0.0f32; DCT_BLOCK_SIZE];
     #[cfg(target_arch = "x86_64")]
     if let Some(t) = tok.v3 {
+        let mut out = [0.0f32; DCT_BLOCK_SIZE];
         inverse_dct_8x8_into_with_token(t, &natural, &mut out);
         return out;
     }
     let _ = tok;
-    out = inverse_dct_8x8(&natural);
-    out
+    inverse_dct_8x8(&natural)
 }
 
 /// Build the per-coefficient distortion weight table (`w[k] / q[k]^2`).

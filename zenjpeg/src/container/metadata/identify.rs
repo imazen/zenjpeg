@@ -127,7 +127,7 @@ fn identify_app2(payload: &[u8]) -> Option<ItemKind<'_>> {
     if let Some(tiff) = payload.strip_prefix(crate::container::mpf::MPF_IDENTIFIER) {
         return Some(ItemKind::Mpf(tiff));
     }
-    if let Some(data) = payload.strip_prefix(zencodec::ISO_21496_1_URN) {
+    if let Some(data) = payload.strip_prefix(zenmeta::gainmap::ISO_21496_1_URN) {
         return Some(ItemKind::GainMapIso21496(GainMapIso21496 { data }));
     }
     None

@@ -24,9 +24,9 @@ fn main() {
         if want_render {
             want_render = false;
             render = Some(match arg.as_str() {
-                "base" => zencodec::GainMapRender::BaseOnly,
-                "components" => zencodec::GainMapRender::Components,
-                "reconstruct" => zencodec::GainMapRender::ReconstructHdr {
+                "base" => zencodec::gainmap::GainMapRender::BaseOnly,
+                "components" => zencodec::gainmap::GainMapRender::Components,
+                "reconstruct" => zencodec::gainmap::GainMapRender::ReconstructHdr {
                     target_headroom: None,
                 },
                 other => {

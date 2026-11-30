@@ -1,7 +1,7 @@
 //! UltraHDR encoding workflow helpers.
 //!
 //! Provides high-level functions for encoding UltraHDR JPEGs from HDR
-//! source images. Inputs are [`zenpixels::PixelBuffer`] (re-exported here
+//! source images. Inputs are [`zenpixels::PixelBuf`] (re-exported here
 //! as [`super::UhdrRawImage`] for back-compat).
 
 use crate::container::xmp::{create_xmp_app1_marker, generate_gainmap_xmp, generate_primary_xmp};
@@ -19,8 +19,10 @@ use ultrahdr_core::{
     gainmap::{GainMapConfig, RowEncoder, compute_gain_row, compute_gainmap},
     pixel_buffer_from_vec,
 };
-use zencodec::Iso21496Format;
-use zencodec::gainmap::{ISO_21496_1_PRIMARY_APP2_BODY, serialize_iso21496_fmt};
+use zenmeta::gainmap::{
+    ISO_21496_1_PRIMARY_APP2_BODY, Iso21496Format,
+    serialize_iso21496_metadata as serialize_iso21496_fmt,
+};
 use zentone::Bt2446C;
 
 /// Encode an HDR image as UltraHDR JPEG.
@@ -184,7 +186,7 @@ fn split_and_compute_gainmap<C: LumaToneMap>(
 ) -> Result<(PixelBuffer, GainMap, GainMapMetadata)> {
     let width = hdr.width();
     let height = hdr.height();
-    let hdr_gamut = hdr.descriptor().primaries;
+    let hdr_gamut = primaries(hdr.format());
 
     let split_cfg = SplitConfig {
         luma_weights: luma_weights_for(hdr_gamut),
@@ -200,7 +202,7 @@ fn split_and_compute_gainmap<C: LumaToneMap>(
     let mut sdr_buffer = ultrahdr_core::new_pixel_buffer(
         width,
         height,
-        PixelFormat::RgbaF32,
+        PixelFormat::RGBAF32,
         hdr_gamut,
         TransferFunction::Linear,
     )
@@ -246,7 +248,7 @@ fn split_and_compute_gainmap<C: LumaToneMap>(
         // Copy the splitter's SDR row into the RgbaF32 output buffer. Stride
         // is exactly width*16 here (new_pixel_buffer hands back tight rows),
         // but go through row_mut to stay generic over future stride changes.
-        let mut sdr_slice = sdr_buffer.as_slice_mut();
+        let mut sdr_slice = sdr_buffer.as_view_mut();
         let dst = sdr_slice.row_mut(y);
         let row_bytes: &[u8] = bytemuck::cast_slice(&sdr_row[..w * 4]);
         dst[..row_bytes.len()].copy_from_slice(row_bytes);
@@ -316,20 +318,40 @@ fn build_gainmap_metadata(config: &GainMapConfig, min_max: (f32, f32)) -> GainMa
     } else {
         config.max_boost
     };
-    let channel = GainMapChannel {
-        min: (config.min_boost as f64).log2(),
-        max: (config.max_boost as f64).log2(),
-        gamma: config.gamma as f64,
-        base_offset: config.base_offset as f64,
-        alternate_offset: config.alternate_offset as f64,
+    let sf = |v: f64| {
+        let f = zenmeta::gainmap::Fraction::from_f64_cf(v);
+        zenpixels::SignedFraction::try_new(f.numerator, f.denominator)
+            .unwrap_or(zenpixels::SignedFraction::ZERO)
     };
-    let mut metadata = GainMapMetadata::default();
-    metadata.channels = [channel; 3];
-    metadata.base_hdr_headroom = (config.base_hdr_headroom as f64).log2();
-    metadata.alternate_hdr_headroom = (config.alternate_hdr_headroom.max(observed) as f64).log2();
-    metadata.use_base_color_space = true;
-    metadata.backward_direction = false;
-    metadata
+    let uf = |v: f64| {
+        let u = zenmeta::gainmap::UFraction::from_f64_cf(v.max(0.0));
+        zenpixels::UnsignedFraction::try_new(u.numerator, u.denominator)
+            .unwrap_or(zenpixels::UnsignedFraction::ZERO)
+    };
+    let lo = sf((config.min_boost as f64).log2());
+    let hi = sf((config.max_boost as f64).log2());
+    let hi = if lo.cmp_rational(hi).is_gt() { lo } else { hi };
+    let gamma = uf(config.gamma as f64);
+    let gamma = if gamma.numerator == 0 {
+        zenpixels::UnsignedFraction::ONE
+    } else {
+        gamma
+    };
+    let channel = GainMapChannel::new(
+        lo,
+        hi,
+        gamma,
+        sf(config.base_offset as f64),
+        sf(config.alternate_offset as f64),
+    )
+    .expect("valid gain-map component");
+    GainMapMetadata::new(
+        zenpixels::GainMapChannels::Shared(channel),
+        uf((config.base_hdr_headroom as f64).log2()),
+        uf((config.alternate_hdr_headroom.max(observed) as f64).log2()),
+        zenpixels::GainMapColorSpace::Base,
+    )
+    .expect("valid gain-map metadata")
 }
 
 /// Map a [`ColorPrimaries`] to the matching luma-weights triplet expected
@@ -350,11 +372,11 @@ fn luma_weights_for(primaries: ColorPrimaries) -> [f32; 3] {
 fn extract_hdr_row_rgba_linear(hdr: &PixelBuffer, y: u32, out: &mut [f32]) {
     use ultrahdr_core::color::transfer::{hlg_eotf, pq_eotf, srgb_eotf};
 
-    let slice = hdr.as_slice();
-    let desc = slice.descriptor();
-    let format = desc.pixel_format();
-    let transfer = desc.transfer();
-    let stride = slice.stride();
+    let slice = hdr.as_view();
+    let desc = slice.format();
+    let format = desc.layout();
+    let transfer = transfer(desc);
+    let stride = slice.stride_bytes();
     let data = slice.as_strided_bytes();
     let width = slice.width() as usize;
     let row_off = y as usize * stride;
@@ -366,14 +388,14 @@ fn extract_hdr_row_rgba_linear(hdr: &PixelBuffer, y: u32, out: &mut [f32]) {
             TransferFunction::Pq => pq_eotf(c),
             // HLG with default display peak (1000 nits) — same fallback as
             // ultrahdr-core's `apply_transfer_to_linear`.
-            TransferFunction::Hlg => hlg_eotf(c, 1000.0),
+            TransferFunction::Hlg(_) => hlg_eotf(c, 1000.0),
             _ => srgb_eotf(c),
         }
     };
 
     for x in 0..width {
         let (r, g, b) = match format {
-            PixelFormat::Rgba8 => {
+            PixelFormat::RGBA8 => {
                 let i = row_off + x * 4;
                 (
                     data[i] as f32 / 255.0,
@@ -381,7 +403,7 @@ fn extract_hdr_row_rgba_linear(hdr: &PixelBuffer, y: u32, out: &mut [f32]) {
                     data[i + 2] as f32 / 255.0,
                 )
             }
-            PixelFormat::Rgb8 => {
+            PixelFormat::RGB8 => {
                 let i = row_off + x * 3;
                 (
                     data[i] as f32 / 255.0,
@@ -389,7 +411,7 @@ fn extract_hdr_row_rgba_linear(hdr: &PixelBuffer, y: u32, out: &mut [f32]) {
                     data[i + 2] as f32 / 255.0,
                 )
             }
-            PixelFormat::RgbaF32 => {
+            PixelFormat::RGBAF32 => {
                 let i = row_off + x * 16;
                 (
                     f32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]),
@@ -397,7 +419,7 @@ fn extract_hdr_row_rgba_linear(hdr: &PixelBuffer, y: u32, out: &mut [f32]) {
                     f32::from_le_bytes([data[i + 8], data[i + 9], data[i + 10], data[i + 11]]),
                 )
             }
-            PixelFormat::RgbaF16 => {
+            PixelFormat::RGBAF16 => {
                 let i = row_off + x * 8;
                 (
                     half::f16::from_le_bytes([data[i], data[i + 1]]).to_f32(),
@@ -405,7 +427,7 @@ fn extract_hdr_row_rgba_linear(hdr: &PixelBuffer, y: u32, out: &mut [f32]) {
                     half::f16::from_le_bytes([data[i + 4], data[i + 5]]).to_f32(),
                 )
             }
-            PixelFormat::RgbF16 => {
+            PixelFormat::RGBF16 => {
                 let i = row_off + x * 6;
                 (
                     half::f16::from_le_bytes([data[i], data[i + 1]]).to_f32(),
@@ -413,7 +435,7 @@ fn extract_hdr_row_rgba_linear(hdr: &PixelBuffer, y: u32, out: &mut [f32]) {
                     half::f16::from_le_bytes([data[i + 4], data[i + 5]]).to_f32(),
                 )
             }
-            PixelFormat::Gray8 => {
+            PixelFormat::GRAY8 => {
                 let i = row_off + x;
                 let v = data[i] as f32 / 255.0;
                 (v, v, v)
@@ -424,7 +446,7 @@ fn extract_hdr_row_rgba_linear(hdr: &PixelBuffer, y: u32, out: &mut [f32]) {
         let (lr, lg, lb) = match format {
             // f32/f16 paths already store linear (or PQ/HLG/sRGB-encoded
             // float values) — apply the transfer if present.
-            PixelFormat::RgbaF32 | PixelFormat::RgbaF16 | PixelFormat::RgbF16 => {
+            PixelFormat::RGBAF32 | PixelFormat::RGBAF16 | PixelFormat::RGBF16 => {
                 (linearize(r), linearize(g), linearize(b))
             }
             // 8-bit paths: 8-bit linear isn't really a thing in practice; if
@@ -502,9 +524,9 @@ pub fn encode_ultrahdr_luma(hdr: &PixelBuffer) -> Result<Vec<u8>> {
 /// - HLG rows come out of `hlg_eotf(·, 1000.0)` in absolute display nits
 ///   at the BT.2100 1000-nit reference (scale `1.0`).
 fn curve_input_scale_nits(hdr: &PixelBuffer) -> f32 {
-    match hdr.as_slice().descriptor().transfer() {
+    match transfer(hdr.format()) {
         TransferFunction::Pq => 10_000.0,
-        TransferFunction::Hlg => 1.0,
+        TransferFunction::Hlg(_) => 1.0,
         _ => 203.0,
     }
 }
@@ -513,10 +535,10 @@ fn curve_input_scale_nits(hdr: &PixelBuffer) -> f32 {
 /// Rgba8 `PixelBuffer`. Uses the `linear-srgb` crate's OETF directly so
 /// we don't need a private duplicate (#71).
 fn linear_f32_to_srgb_rgba8(sdr_linear: &PixelBuffer) -> Result<PixelBuffer> {
-    let slice = sdr_linear.as_slice();
-    let stride = slice.stride();
+    let slice = sdr_linear.as_view();
+    let stride = slice.stride_bytes();
     let width = slice.width();
-    let height = slice.rows();
+    let height = slice.height();
     let bytes = slice.as_strided_bytes();
 
     let mut out = Vec::with_capacity((width as usize) * (height as usize) * 4);
@@ -555,8 +577,8 @@ fn linear_f32_to_srgb_rgba8(sdr_linear: &PixelBuffer) -> Result<PixelBuffer> {
         out,
         width,
         height,
-        PixelFormat::Rgba8,
-        sdr_linear.descriptor().primaries,
+        PixelFormat::RGBA8,
+        primaries(sdr_linear.format()),
         TransferFunction::Srgb,
     )
     .map_err(ultrahdr_to_zenjpeg_error)
@@ -609,7 +631,7 @@ pub fn encode_with_gainmap_format(
     let gainmap_jpeg = encode_gainmap_jpeg(gainmap, gainmap_quality, &stop)?;
     stop.check()?;
 
-    let metadata_markers = build_gainmap_metadata_markers(metadata, metadata_format);
+    let metadata_markers = build_gainmap_metadata_markers(metadata, metadata_format)?;
     let mut gainmap_final = gainmap_jpeg;
     for marker in metadata_markers.iter().rev() {
         gainmap_final = inject_marker_after_soi(&gainmap_final, marker)?;
@@ -672,7 +694,9 @@ pub fn encode_with_gainmap_metadata(
             "gain-map JPEG cannot preserve source XMP/HDR fields; resolve them explicitly before encoding",
         ));
     }
-    if metadata.backward_direction || !metadata.use_base_color_space {
+    if metadata.backward_direction() == Some(true)
+        || metadata.application_space() != zenpixels::GainMapColorSpace::Base
+    {
         return Err(Error::unsupported_feature(
             "gain-map XMP requires SDR base and base color space",
         ));
@@ -692,7 +716,7 @@ pub fn encode_with_gainmap_metadata(
         let cicp = if let Some(cicp) = retained.cicp {
             cicp
         } else {
-            let primaries = sdr.descriptor().primaries.to_cicp().ok_or_else(|| {
+            let primaries = primaries(sdr.format()).to_cicp().ok_or_else(|| {
                 Error::unsupported_feature("unknown base primaries require an ICC profile")
             })?;
             zencodec::Cicp::new(primaries, 13, 0, true)
@@ -712,10 +736,10 @@ pub fn encode_with_gainmap_metadata(
     // Filtering reconciles existing tags; author a missing tag at this boundary.
     if retained.orientation != zencodec::Orientation::Identity {
         let mut exif = match retained.exif.as_deref() {
-            Some(bytes) => zencodec::exif::Exif::parse(bytes).ok_or_else(|| {
+            Some(bytes) => zenmeta::exif::Exif::parse(bytes).ok_or_else(|| {
                 Error::unsupported_feature("cannot preserve orientation in malformed EXIF")
             })?,
-            None => zencodec::exif::Exif::default(),
+            None => zenmeta::exif::Exif::default(),
         };
         if exif.orientation() != Some(retained.orientation) {
             exif.set_orientation(retained.orientation);
@@ -749,7 +773,7 @@ fn tonemap_to_pixel_buffer(hdr: &PixelBuffer, target_gamut: ColorPrimaries) -> R
         bytes,
         hdr.width(),
         hdr.height(),
-        PixelFormat::Rgba8,
+        PixelFormat::RGBA8,
         target_gamut,
         TransferFunction::Srgb,
     )
@@ -763,23 +787,24 @@ fn tonemap_to_pixel_buffer(hdr: &PixelBuffer, target_gamut: ColorPrimaries) -> R
 fn build_gainmap_metadata_markers(
     metadata: &GainMapMetadata,
     format: GainMapEncodingFormat,
-) -> Vec<Vec<u8>> {
+) -> Result<Vec<Vec<u8>>> {
     let mut markers = Vec::with_capacity(2);
     if matches!(
         format,
         GainMapEncodingFormat::Xmp | GainMapEncodingFormat::Both
     ) {
-        let xmp = generate_gainmap_xmp(metadata);
+        let xmp = generate_gainmap_xmp(metadata).map_err(ultrahdr_to_zenjpeg_error)?;
         markers.push(create_xmp_app1_marker(&xmp));
     }
     if matches!(
         format,
         GainMapEncodingFormat::Iso21496 | GainMapEncodingFormat::Both
     ) {
-        let iso_body = serialize_iso21496_fmt(metadata, Iso21496Format::JpegApp2BodyWithUrn);
+        let iso_body = serialize_iso21496_fmt(metadata, Iso21496Format::JpegApp2BodyWithUrn)
+            .map_err(ultrahdr_to_zenjpeg_error)?;
         markers.push(wrap_app2(&iso_body));
     }
-    markers
+    Ok(markers)
 }
 
 /// Wrap a body in a JPEG APP2 marker (`FF E2` + big-endian length-with-self
@@ -848,10 +873,10 @@ fn encode_sdr_base(
     gainmap_segments: EncoderSegments,
     stop: impl Stop,
 ) -> Result<Vec<u8>> {
-    let format = sdr.descriptor().pixel_format();
+    let format = sdr.format().layout();
     let layout = match format {
-        PixelFormat::Rgba8 => PixelLayout::Rgba8Srgb,
-        PixelFormat::Rgb8 => PixelLayout::Rgb8Srgb,
+        PixelFormat::RGBA8 => PixelLayout::Rgba8Srgb,
+        PixelFormat::RGB8 => PixelLayout::Rgb8Srgb,
         _ => {
             return Err(Error::unsupported_feature(
                 "SDR PixelBuffer must be Rgba8 or Rgb8 for UltraHDR encoding",
@@ -868,7 +893,7 @@ fn encode_sdr_base(
         gainmap_segments.has(SegmentType::Xmp) || caller_xmp_signals_a_gain_map(config);
     let mut segments = EncoderSegments::new();
     for seg in config.segments.iter().flat_map(EncoderSegments::segments) {
-        let replaced = seg.data.starts_with(zencodec::ISO_21496_1_URN)
+        let replaced = seg.data.starts_with(zenmeta::gainmap::ISO_21496_1_URN)
             || (replaces_xmp
                 && matches!(
                     seg.segment_type,
@@ -907,8 +932,29 @@ fn encode_sdr_base(
     let config_with_segments = config.clone().with_segments(segments);
     let mut encoder = config_with_segments.encode_from_bytes(sdr.width(), sdr.height(), layout)?;
 
-    encoder.push_packed(sdr.as_slice().as_strided_bytes(), stop)?;
+    let view = sdr.as_view();
+    encoder.push(
+        view.as_strided_bytes(),
+        view.height() as usize,
+        view.stride_bytes(),
+        stop,
+    )?;
     encoder.finish()
+}
+
+fn primaries(spec: &zenpixels::PixelFormat) -> ColorPrimaries {
+    match spec.color() {
+        zenpixels::ColorSpace::Rgb { primaries, .. } => *primaries,
+        _ => ColorPrimaries::Unknown,
+    }
+}
+
+fn transfer(spec: &zenpixels::PixelFormat) -> TransferFunction {
+    match spec.color() {
+        zenpixels::ColorSpace::Rgb { transfer, .. }
+        | zenpixels::ColorSpace::Gray { transfer, .. } => *transfer,
+        _ => TransferFunction::Unknown,
+    }
 }
 
 /// The ICC profile an SDR base needs so readers do not take it for sRGB:
@@ -920,22 +966,30 @@ fn encode_sdr_base(
 /// profile in the `EncoderConfig` segments instead.
 fn base_icc_profile(sdr: &PixelBuffer) -> Result<Option<Cow<'static, [u8]>>> {
     use zenpixels_convert::icc_profiles::SynthesizedIcc;
-    let desc = sdr.descriptor();
+    let desc = sdr.format();
+    if let zenpixels::ColorSpace::Icc {
+        profile,
+        color_channels: 3,
+        ..
+    } = &desc.color()
+    {
+        return Ok(Some(Cow::Owned(profile.to_vec())));
+    }
     // Untagged means sRGB to every reader: right for BT.709 primaries with
     // the sRGB (or unstated) transfer, and for unknown primaries (nothing to
     // state). BT.709 primaries with another transfer (BT.709, linear, gamma
     // 2.2, PQ, HLG) need a profile like any other colour: the BT.709 OETF is
     // not the sRGB curve (zenpixels#88).
     let srgb_like_transfer = matches!(
-        desc.transfer,
+        transfer(desc),
         TransferFunction::Srgb | TransferFunction::Unknown
     );
-    if desc.primaries == ColorPrimaries::Unknown
-        || (desc.primaries == ColorPrimaries::Bt709 && srgb_like_transfer)
+    if primaries(desc) == ColorPrimaries::Unknown
+        || (primaries(desc) == ColorPrimaries::Bt709 && srgb_like_transfer)
     {
         return Ok(None);
     }
-    let synthesized = zenpixels::Cicp::from_descriptor(&desc).map(SynthesizedIcc::for_cicp);
+    let synthesized = desc.color().to_cicp_lossy().map(SynthesizedIcc::for_cicp);
     match synthesized {
         Some(SynthesizedIcc::Profile(icc)) => Ok(Some(icc)),
         Some(SynthesizedIcc::NotNeeded) => Ok(None),
@@ -943,8 +997,8 @@ fn base_icc_profile(sdr: &PixelBuffer) -> Result<Option<Cow<'static, [u8]>>> {
             "UltraHDR SDR base in {:?} primaries with {:?} transfer: no ICC profile \
              describes it here; supply one in the EncoderConfig's segments (an APP2 \
              ICC_PROFILE segment)",
-            desc.primaries,
-            desc.transfer
+            primaries(desc),
+            transfer(desc)
         ))),
     }
 }
@@ -988,8 +1042,10 @@ mod tests {
     fn buf_with_transfer(transfer: TransferFunction) -> PixelBuffer {
         let px: [f32; 4] = [0.5, 0.5, 0.5, 1.0];
         let bytes: Vec<u8> = px.iter().flat_map(|f| f.to_ne_bytes()).collect();
-        let desc = zenpixels::PixelDescriptor::RGBAF32_LINEAR.with_transfer(transfer);
-        PixelBuffer::from_vec(bytes, 1, 1, desc).expect("fixture")
+        let desc = zenpixels::PixelFormat::RGBAF32_LINEAR
+            .with_transfer(transfer)
+            .unwrap();
+        PixelBuffer::from_bytes(bytes, 1, 1, desc).expect("fixture")
     }
 
     /// BT.709 primaries: the sRGB transfer stays untagged (every reader
@@ -998,10 +1054,12 @@ mod tests {
     #[test]
     fn bt709_base_is_tagged_only_when_its_curve_is_not_srgb() {
         let base = |transfer| {
-            let desc = zenpixels::PixelDescriptor::RGBA8_SRGB
+            let desc = zenpixels::PixelFormat::RGBA8_SRGB
                 .with_primaries(ColorPrimaries::Bt709)
-                .with_transfer(transfer);
-            PixelBuffer::from_vec(alloc::vec![128u8; 4], 1, 1, desc).expect("fixture")
+                .unwrap()
+                .with_transfer(transfer)
+                .unwrap();
+            PixelBuffer::from_bytes(alloc::vec![128u8; 4], 1, 1, desc).expect("fixture")
         };
         assert!(
             base_icc_profile(&base(TransferFunction::Srgb))
@@ -1037,7 +1095,9 @@ mod tests {
             10_000.0
         );
         assert_eq!(
-            curve_input_scale_nits(&buf_with_transfer(TransferFunction::Hlg)),
+            curve_input_scale_nits(&buf_with_transfer(TransferFunction::Hlg(
+                zenpixels::HlgMode::Scene
+            ))),
             1.0
         );
     }
@@ -1050,17 +1110,19 @@ mod tests {
         let curve = Bt2446C::new(203.0, 100.0);
         let white = curve.map_luma(1.0);
         assert!((white - 0.9).abs() < 0.02, "SDR diffuse white: {white}");
-        let hlg_white = linear_srgb::tf::linear_to_hlg(hlg_ootf_inv(203.0, 1000.0));
+        let hlg_white = linear_srgb::default::linear_to_hlg(hlg_ootf_inv(203.0, 1000.0));
         for (transfer, encoded) in [
             (TransferFunction::Linear, 1.0),
             (TransferFunction::Srgb, 1.0),
             (TransferFunction::Pq, pq_oetf(203.0 / 10_000.0)),
-            (TransferFunction::Hlg, hlg_white),
+            (TransferFunction::Hlg(zenpixels::HlgMode::Scene), hlg_white),
         ] {
             let samples = [encoded, encoded, encoded, 1.0];
             let bytes = samples.iter().flat_map(|f| f.to_ne_bytes()).collect();
-            let desc = zenpixels::PixelDescriptor::RGBAF32_LINEAR.with_transfer(transfer);
-            let hdr = PixelBuffer::from_vec(bytes, 1, 1, desc).unwrap();
+            let desc = zenpixels::PixelFormat::RGBAF32_LINEAR
+                .with_transfer(transfer)
+                .unwrap();
+            let hdr = PixelBuffer::from_bytes(bytes, 1, 1, desc).unwrap();
             let mut row = [0.0; 4];
             extract_hdr_row_rgba_linear(&hdr, 0, &mut row);
             let scale = curve_input_scale_nits(&hdr);

@@ -5,12 +5,15 @@
 //! optimized-table and progressive configurations report `AT_FINISH`.
 //! Explicit settings survive the effort preset.
 
-use zencodec::encode::{EncodeJob, Encoder, EncoderConfig, OutputTiming};
-use zencodec::{CategorizedError, ErrorCategory, Metadata, MetadataPolicy, ResourceLimits};
+use zencodec::encode::{
+    EncodeDeclaration, EncodeJob, Encoder, EncoderConfig, OutputTiming, RowEncoder,
+};
+use zencodec::errors::CategorizedError;
+use zencodec::{ErrorCategory, Metadata, MetadataPolicy, ResourceLimits};
 use zencodec_testkit as tk;
 use zenjpeg::encoder::ChromaSubsampling;
 use zenjpeg::{JpegDecoderConfig as D, JpegEncoderConfig as E};
-use zenpixels::{PixelDescriptor, PixelSlice};
+use zenpixels::{PixelFormat, PixelView};
 
 /// Fixed general-purpose tables, sequential scan: the streaming configuration.
 fn fixed(sub: ChromaSubsampling) -> E {
@@ -33,11 +36,19 @@ fn pixels(w: u32, h: u32, ch: usize) -> Vec<u8> {
     v
 }
 
-fn desc(ch: usize) -> PixelDescriptor {
+fn desc(ch: usize) -> PixelFormat {
     match ch {
-        1 => PixelDescriptor::GRAY8_SRGB,
-        3 => PixelDescriptor::RGB8_SRGB,
-        _ => PixelDescriptor::RGBA8_SRGB,
+        1 => PixelFormat::GRAY8_SRGB,
+        3 => PixelFormat::RGB8_SRGB,
+        _ => PixelFormat::RGBA8_SRGB,
+    }
+}
+
+fn desc_ref(ch: usize) -> &'static PixelFormat {
+    match ch {
+        1 => &zenpixels::formats::GRAY8_SRGB,
+        3 => &zenpixels::formats::RGB8_SRGB,
+        _ => &zenpixels::formats::RGBA8_SRGB,
     }
 }
 
@@ -48,12 +59,11 @@ fn meta() -> Metadata {
     Metadata::none().with_exif(&exif[..]).with_xmp(&xmp[..])
 }
 
-#[allow(deprecated)] // Exercises the legacy metadata setter.
 fn one_shot(cfg: &E, px: &[u8], w: u32, h: u32, ch: usize, m: &Metadata) -> Vec<u8> {
-    let s = PixelSlice::new(px, w, h, w as usize * ch, desc(ch)).unwrap();
+    let s = PixelView::new(px, w, h, w as usize * ch, desc_ref(ch)).unwrap();
     cfg.clone()
         .job()
-        .with_metadata_policy(m.clone(), MetadataPolicy::PreserveExact)
+        .with_unfiltered_metadata(zenmeta::metadata::filter(m, &MetadataPolicy::PreserveExact))
         .encoder()
         .unwrap()
         .encode(s)
@@ -61,10 +71,9 @@ fn one_shot(cfg: &E, px: &[u8], w: u32, h: u32, ch: usize, m: &Metadata) -> Vec<
         .into_vec()
 }
 
-/// `begin`, push in strips of `strip` rows, drain after each. Returns the
-/// timing, the file, and the bytes pending after `begin` and after each
-/// pushed row count.
-#[allow(deprecated)] // Exercises the legacy metadata setter.
+/// Start a `RowEncoder`, push in strips of `strip` rows, drain after each.
+/// Returns the timing, the file, and the bytes pending after construction and
+/// after each pushed row count.
 fn streamed(
     cfg: &E,
     px: &[u8],
@@ -73,16 +82,17 @@ fn streamed(
     m: &Metadata,
 ) -> (OutputTiming, Vec<u8>, Vec<(u32, usize)>) {
     let stride = w as usize * ch;
+    let decl = EncodeDeclaration::new(w, h, desc(ch));
     let mut enc = cfg
         .clone()
         .job()
-        .with_metadata_policy(m.clone(), MetadataPolicy::PreserveExact)
-        .encoder()
+        .with_unfiltered_metadata(zenmeta::metadata::filter(m, &MetadataPolicy::PreserveExact))
+        .row_encoder(&decl)
         .unwrap();
-    let timing = enc.begin(w, h, desc(ch)).unwrap();
+    let timing = enc.plan().timing;
     let mut out = Vec::new();
     let mut seen = vec![(0, enc.pending_output().len())];
-    let take = |enc: &mut zenjpeg::JpegEncoder, out: &mut Vec<u8>| {
+    let take = |enc: &mut zenjpeg::JpegRowEncoder, out: &mut Vec<u8>| {
         let n = enc.pending_output().len();
         out.extend_from_slice(enc.pending_output());
         enc.consume_output(n);
@@ -91,12 +101,12 @@ fn streamed(
     let mut y = 0;
     while y < h {
         let n = strip.min(h - y);
-        let s = PixelSlice::new(
+        let s = PixelView::new(
             &px[y as usize * stride..(y + n) as usize * stride],
             w,
             n,
             stride,
-            desc(ch),
+            desc_ref(ch),
         )
         .unwrap();
         enc.push_rows(s).unwrap();
@@ -157,15 +167,18 @@ fn fixed_tables_stream_byte_identical_to_one_shot() {
 }
 
 #[test]
-#[allow(deprecated)] // Exercises the legacy metadata setter.
 fn metadata_is_in_the_header_pending_at_begin() {
     let cfg = fixed(ChromaSubsampling::Quarter);
-    let mut enc = cfg
+    let decl = EncodeDeclaration::new(64, 48, desc(3));
+    let enc = cfg
         .job()
-        .with_metadata_policy(meta(), MetadataPolicy::PreserveExact)
-        .encoder()
+        .with_unfiltered_metadata(zenmeta::metadata::filter(
+            &meta(),
+            &MetadataPolicy::PreserveExact,
+        ))
+        .row_encoder(&decl)
         .unwrap();
-    assert!(enc.begin(64, 48, desc(3)).unwrap().streams());
+    assert!(enc.plan().timing.streams());
     let header = enc.pending_output();
     let has = |needle: &[u8]| header.windows(needle.len()).any(|w| w == needle);
     assert_eq!(&header[..2], &[0xFF, 0xD8], "SOI");
@@ -272,14 +285,20 @@ fn canvas_size_push_rows_keeps_the_configuration() {
     let (w, h) = (64u32, 48u32);
     let px = pixels(w, h, 3);
     let cfg = E::new();
-    let mut enc = cfg.clone().job().with_canvas_size(w, h).encoder().unwrap();
+    let decl = EncodeDeclaration::new(w, h, desc(3));
+    let mut enc = cfg
+        .clone()
+        .job()
+        .with_canvas_size(w, h)
+        .row_encoder(&decl)
+        .unwrap();
     for y in (0..h).step_by(16) {
-        let s = PixelSlice::new(
+        let s = PixelView::new(
             &px[y as usize * w as usize * 3..][..16 * w as usize * 3],
             w,
             16,
             w as usize * 3,
-            desc(3),
+            desc_ref(3),
         )
         .unwrap();
         enc.push_rows(s).unwrap();
@@ -294,24 +313,28 @@ fn row_protocol_errors() {
     let (w, h) = (32u32, 32u32);
     let px = pixels(w, h, 3);
     let cfg = fixed(ChromaSubsampling::Quarter);
-    let all = || PixelSlice::new(&px, w, h, w as usize * 3, desc(3)).unwrap();
+    let all = || PixelView::new(&px, w, h, w as usize * 3, desc_ref(3)).unwrap();
     // More rows than declared.
-    let mut enc = cfg.clone().job().encoder().unwrap();
-    enc.begin(w, h - 8, desc(3)).unwrap();
+    let mut enc = cfg
+        .clone()
+        .job()
+        .row_encoder(&EncodeDeclaration::new(w, h - 8, desc(3)))
+        .unwrap();
     assert!(enc.push_rows(all()).is_err());
     // Another pixel format than declared.
-    let mut enc = cfg.clone().job().encoder().unwrap();
-    enc.begin(w, h, desc(4)).unwrap();
-    assert!(enc.push_rows(all()).is_err());
-    // begin after rows.
-    let mut enc = cfg.clone().job().with_canvas_size(w, h).encoder().unwrap();
-    enc.push_rows(PixelSlice::new(&px, w, 8, w as usize * 3, desc(3)).unwrap())
+    let mut enc = cfg
+        .clone()
+        .job()
+        .row_encoder(&EncodeDeclaration::new(w, h, desc(4)))
         .unwrap();
-    assert!(enc.begin(w, h, desc(3)).is_err());
+    assert!(enc.push_rows(all()).is_err());
     // Fewer rows than declared.
-    let mut enc = cfg.clone().job().encoder().unwrap();
-    enc.begin(w, h, desc(3)).unwrap();
-    enc.push_rows(PixelSlice::new(&px, w, 8, w as usize * 3, desc(3)).unwrap())
+    let mut enc = cfg
+        .clone()
+        .job()
+        .row_encoder(&EncodeDeclaration::new(w, h, desc(3)))
+        .unwrap();
+    enc.push_rows(PixelView::new(&px, w, 8, w as usize * 3, desc_ref(3)).unwrap())
         .unwrap();
     assert!(enc.finish().is_err());
 }
@@ -327,19 +350,17 @@ fn output_limit_counts_streamed_bytes() {
             .clone()
             .job()
             .with_limits(ResourceLimits::none().with_max_output(max))
-            .encoder()
-            .unwrap();
-        enc.begin(w, h, desc(3))?;
+            .row_encoder(&EncodeDeclaration::new(w, h, desc(3)))?;
         let stride = w as usize * 3;
         let mut y = 0;
         while y < h {
             let n = 16.min(h - y);
-            let s = PixelSlice::new(
+            let s = PixelView::new(
                 &px[y as usize * stride..(y + n) as usize * stride],
                 w,
                 n,
                 stride,
-                desc(3),
+                desc_ref(3),
             )
             .unwrap();
             enc.push_rows(s)?;
@@ -404,10 +425,13 @@ fn strided_crops_push_without_a_trailing_stride() {
     let crop = |y: u32, n: u32| {
         let start = y as usize * stride;
         let end = start + (n as usize - 1) * stride + w as usize * 3;
-        PixelSlice::new(&wide[start..end], w, n, stride, desc(3)).unwrap()
+        PixelView::new(&wide[start..end], w, n, stride, desc_ref(3)).unwrap()
     };
-    let mut enc = cfg.clone().job().encoder().unwrap();
-    enc.begin(w, h, desc(3)).unwrap();
+    let mut enc = cfg
+        .clone()
+        .job()
+        .row_encoder(&EncodeDeclaration::new(w, h, desc(3)))
+        .unwrap();
     let mut got = Vec::new();
     for y in (0..h).step_by(16) {
         enc.push_rows(crop(y, 16)).unwrap();
@@ -422,21 +446,30 @@ fn strided_crops_push_without_a_trailing_stride() {
 }
 
 #[test]
-fn a_failed_begin_leaves_the_encoder_as_it_was() {
+fn a_failed_row_encoder_start_does_not_affect_subsequent_streaming() {
     let (w, h) = (64u32, 48u32);
     let px = pixels(w, h, 3);
     let cfg = fixed(ChromaSubsampling::Quarter);
-    let mut enc = cfg.clone().job().encoder().unwrap();
-    // Gray+alpha is not an encode layout: refused, nothing declared.
-    assert!(enc.begin(w, h, PixelDescriptor::GRAYA8_SRGB).is_err());
-    assert!(enc.pending_output().is_empty());
-    // The same encoder then declares and streams normally.
-    assert!(enc.begin(w, h, desc(3)).unwrap().streams());
+    // Gray+alpha is not an encode layout: refused before any output.
+    assert!(
+        cfg.clone()
+            .job()
+            .row_encoder(&EncodeDeclaration::new(w, h, PixelFormat::GRAYA8_SRGB))
+            .is_err()
+    );
+    // A valid declaration on the same config streams normally.
+    let mut enc = cfg
+        .clone()
+        .job()
+        .row_encoder(&EncodeDeclaration::new(w, h, desc(3)))
+        .unwrap();
+    assert!(enc.plan().timing.streams());
     let mut got = enc.pending_output().to_vec();
     let n = got.len();
     enc.consume_output(n);
     for y in (0..h).step_by(16) {
-        let s = PixelSlice::new(&px[y as usize * 192..][..16 * 192], w, 16, 192, desc(3)).unwrap();
+        let s =
+            PixelView::new(&px[y as usize * 192..][..16 * 192], w, 16, 192, desc_ref(3)).unwrap();
         enc.push_rows(s).unwrap();
         let n = enc.pending_output().len();
         got.extend_from_slice(enc.pending_output());
@@ -447,23 +480,15 @@ fn a_failed_begin_leaves_the_encoder_as_it_was() {
 }
 
 #[test]
-fn one_shot_paths_are_refused_after_begin() {
-    let px = pixels(32, 32, 3);
-    let cfg = fixed(ChromaSubsampling::Quarter);
-    let mut enc = cfg.clone().job().encoder().unwrap();
-    enc.begin(32, 32, desc(3)).unwrap();
-    let s = PixelSlice::new(&px, 32, 32, 96, desc(3)).unwrap();
-    assert!(enc.encode(s).is_err());
-    let mut enc = cfg.job().encoder().unwrap();
-    enc.begin(32, 32, desc(3)).unwrap();
-    let e = enc.begin(32, 32, desc(3)).unwrap_err();
-    assert!(e.to_string().contains("twice"), "{e}");
-}
-
-#[test]
 fn prefer_streaming_picks_fixed_tables_unless_chosen_explicitly() {
     let (w, h) = (64u32, 48u32);
-    let begin = |cfg: E| cfg.job().encoder().unwrap().begin(w, h, desc(3)).unwrap();
+    let begin = |cfg: E| {
+        cfg.job()
+            .row_encoder(&EncodeDeclaration::new(w, h, desc(3)))
+            .unwrap()
+            .plan()
+            .timing
+    };
     assert_eq!(begin(E::new()), OutputTiming::AT_FINISH);
     assert_eq!(E::new().prefers_streaming(), Some(false));
     let prefer = E::new().with_prefer_streaming(true);
@@ -542,16 +567,16 @@ fn finish_after_a_cancelled_push_reports_the_cancellation() {
         .with_pulse(zencodec::how_far::SharedPulse::new(
             zencodec::how_far::StopOnly::new(Trip(tripped.clone())),
         ))
-        .encoder()
+        .row_encoder(&EncodeDeclaration::new(w, h, desc(3)))
         .unwrap();
-    assert!(enc.begin(w, h, desc(3)).unwrap().streams());
+    assert!(enc.plan().timing.streams());
     let strip = |y: u32| {
-        PixelSlice::new(
+        PixelView::new(
             &px[y as usize * stride..][..16 * stride],
             w,
             16,
             stride,
-            desc(3),
+            desc_ref(3),
         )
         .unwrap()
     };

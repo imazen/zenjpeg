@@ -13,6 +13,13 @@ use zenjpeg::ultrahdr::{
 };
 
 /// Create a simple HDR test image (linear RGB float).
+fn rgb_primaries(spec: &zenpixels::PixelFormat) -> zenpixels::Primaries {
+    let zenpixels::ColorSpace::Rgb { primaries, .. } = spec.color() else {
+        panic!("expected RGB layout");
+    };
+    *primaries
+}
+
 fn create_test_hdr(width: u32, height: u32) -> UhdrRawImage {
     let mut data = Vec::with_capacity((width * height * 16) as usize);
 
@@ -35,7 +42,7 @@ fn create_test_hdr(width: u32, height: u32) -> UhdrRawImage {
         data,
         width,
         height,
-        UhdrPixelFormat::RgbaF32,
+        UhdrPixelFormat::RGBAF32,
         UhdrColorGamut::Bt709,
         UhdrColorTransfer::Linear,
     )
@@ -86,9 +93,9 @@ fn test_encode_decode_roundtrip() {
 
     // Verify metadata has reasonable values (gain_map_max is log2 [f64; 3] per channel)
     assert!(
-        metadata.channels[0].max as f32 > 0.0
-            || metadata.channels[1].max as f32 > 0.0
-            || metadata.channels[2].max as f32 > 0.0,
+        metadata.channel(0).max_gain_stops().to_f32() > 0.0
+            || metadata.channel(1).max_gain_stops().to_f32() > 0.0
+            || metadata.channel(2).max_gain_stops().to_f32() > 0.0,
         "HDR should have gain_map_max > 0.0 (log2 boost > 1.0) in at least one channel"
     );
 
@@ -102,13 +109,24 @@ fn test_encode_decode_roundtrip() {
     assert!(gainmap.height > 0);
 }
 
-// NOTE: reconstruct_hdr was removed from the API - use UltraHdrReader instead
 #[test]
-#[ignore = "reconstruct_hdr API was removed - use UltraHdrReader for HDR reconstruction"]
 fn test_hdr_reconstruction() {
-    // This test used reconstruct_hdr() which no longer exists.
-    // Use UltraHdrReader with UltraHdrMode::Hdr for HDR reconstruction.
-    unimplemented!("reconstruct_hdr API was removed");
+    use zenjpeg::ultrahdr::{HdrOutputFormat, decode_ultrahdr_hdr, encode_ultrahdr_luma};
+    let jpeg = encode_ultrahdr_luma(&create_test_hdr(32, 24)).unwrap();
+    let sdr = decode_ultrahdr_hdr(&jpeg, 1.0, HdrOutputFormat::LinearFloat).unwrap();
+    let hdr = decode_ultrahdr_hdr(&jpeg, 4.0, HdrOutputFormat::LinearFloat).unwrap();
+    assert_eq!((hdr.width(), hdr.height()), (32, 24));
+    assert_ne!(
+        hdr.as_view().as_strided_bytes(),
+        sdr.as_view().as_strided_bytes()
+    );
+    assert!(
+        hdr.as_view()
+            .row_as::<f32>(12)
+            .unwrap()
+            .iter()
+            .any(|&v| v > 1.0)
+    );
 }
 
 #[test]
@@ -140,7 +158,7 @@ fn test_tonemapper_extraction() {
         vec![0u8; 64],
         2,
         2,
-        UhdrPixelFormat::RgbaF32,
+        UhdrPixelFormat::RGBAF32,
         UhdrColorGamut::Bt709,
         UhdrColorTransfer::Linear,
     )
@@ -151,16 +169,41 @@ fn test_tonemapper_extraction() {
         .expect("Tonemapper application should succeed");
 }
 
-// NOTE: reencode_ultrahdr was removed from the API
 #[test]
-#[ignore = "reencode_ultrahdr API was removed"]
 fn test_reencode_ultrahdr() {
-    // This test used reencode_ultrahdr() which no longer exists.
-    unimplemented!("reencode_ultrahdr API was removed");
+    use zenjpeg::ultrahdr::{
+        GainMapEncodingFormat, decode_ultrahdr, encode_ultrahdr_luma, encode_with_gainmap_format,
+    };
+    let original = encode_ultrahdr_luma(&create_test_hdr(32, 24)).unwrap();
+    let base = decode_ultrahdr(&original).unwrap();
+    let decoded = Decoder::new().decode(&original, Unstoppable).unwrap();
+    let extras = decoded.extras().unwrap();
+    let gain = extras.decode_gainmap().unwrap().unwrap();
+    let (parameters, _) = extras.ultrahdr_metadata().unwrap().unwrap();
+    let jpeg = encode_with_gainmap_format(
+        &base,
+        &gain,
+        &parameters,
+        &EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter),
+        95.0,
+        GainMapEncodingFormat::Iso21496,
+        Unstoppable,
+    )
+    .unwrap();
+    let decoded = Decoder::new().decode(&jpeg, Unstoppable).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (32, 24));
+    let extras = decoded.extras().unwrap();
+    let (actual, _) = extras.ultrahdr_metadata().unwrap().unwrap();
+    assert_eq!(actual, parameters);
+    let actual_gain = extras.decode_gainmap().unwrap().unwrap();
+    assert_eq!(
+        (actual_gain.width, actual_gain.height, actual_gain.channels),
+        (gain.width, gain.height, gain.channels)
+    );
 }
 
 /// Smoke test for the idiot-proof convenience entry: a single call should
-/// produce a valid Ultra HDR JPEG from an HDR `PixelBuffer` with no config
+/// produce a valid Ultra HDR JPEG from an HDR `PixelBuf` with no config
 /// assembly required.
 #[test]
 fn encode_ultrahdr_luma_smoke() {
@@ -571,7 +614,7 @@ fn encode_ultrahdr_with_tonemapper_round_trip() {
     assert!(extras2.is_ultrahdr());
 }
 
-/// Build a synthetic SDR `PixelBuffer` (Rgba8 / sRGB) the same shape as the
+/// Build a synthetic SDR `PixelBuf` (Rgba8 / sRGB) the same shape as the
 /// HDR test image. Used by the encode_with_gainmap_* coverage tests, which
 /// need a paired HDR+SDR to feed `compute_gainmap` — we don't have a public
 /// `tonemap_to_pixel_buffer` to derive SDR from HDR ourselves.
@@ -591,11 +634,11 @@ fn create_test_sdr(width: u32, height: u32) -> ultrahdr_core::PixelBuffer {
         data,
         width,
         height,
-        UhdrPixelFormat::Rgba8,
+        UhdrPixelFormat::RGBA8,
         UhdrColorGamut::Bt709,
         UhdrColorTransfer::Srgb,
     )
-    .expect("synthetic SDR PixelBuffer")
+    .expect("synthetic SDR PixelBuf")
 }
 
 #[test]
@@ -729,7 +772,7 @@ fn gain_map_jpegs() -> (
 fn hdr_peak(jpeg: &[u8]) -> f32 {
     use zenjpeg::ultrahdr::{HdrOutputFormat, decode_ultrahdr_hdr};
     let hdr = decode_ultrahdr_hdr(jpeg, 8.0, HdrOutputFormat::LinearFloat).expect("HDR decode");
-    hdr.as_slice()
+    hdr.as_view()
         .as_strided_bytes()
         .as_chunks::<4>()
         .0
@@ -747,7 +790,7 @@ fn gain_map_metadata_round_trips_in_every_format() {
     };
     let (metadata, files) = gain_map_jpegs();
     let iso = parse_iso21496_fmt(
-        &serialize_iso21496_fmt(&metadata, Iso21496Format::JpegApp2BodyWithUrn),
+        &serialize_iso21496_fmt(&metadata, Iso21496Format::JpegApp2BodyWithUrn).unwrap(),
         Iso21496Format::JpegApp2BodyWithUrn,
     )
     .unwrap();
@@ -759,11 +802,20 @@ fn gain_map_metadata_round_trips_in_every_format() {
         match format {
             GainMapEncodingFormat::Xmp => {
                 assert!(
-                    (got.alternate_hdr_headroom - metadata.alternate_hdr_headroom).abs() < 1e-4,
+                    (got.alternate_hdr_headroom().to_f64()
+                        - metadata.alternate_hdr_headroom().to_f64())
+                    .abs()
+                        < 1e-4,
                     "{format:?}: {got:?}"
                 );
-                for (g, m) in got.channels.iter().zip(&metadata.channels) {
-                    assert!((g.max - m.max).abs() < 1e-4, "{format:?}: {got:?}");
+                for i in 0..3 {
+                    assert!(
+                        (got.channel(i).max_gain_stops().to_f64()
+                            - metadata.channel(i).max_gain_stops().to_f64())
+                        .abs()
+                            < 1e-4,
+                        "{format:?}: {got:?}"
+                    );
                 }
             }
             _ => assert_eq!(got, iso, "{format:?}"),
@@ -804,8 +856,8 @@ fn iso21496_format_writes_no_xmp() {
             .windows(28)
             .any(|w| w == b"http://ns.adobe.com/xap/1.0/");
         let iso = jpeg
-            .windows(zencodec::ISO_21496_1_URN.len())
-            .filter(|w| *w == zencodec::ISO_21496_1_URN)
+            .windows(zenmeta::gainmap::ISO_21496_1_URN.len())
+            .filter(|w| *w == zenmeta::gainmap::ISO_21496_1_URN)
             .count();
         let decoded = Decoder::new().decode(jpeg, Unstoppable).unwrap();
         let primary_xmp = decoded.extras().unwrap().xmp().is_some();
@@ -836,7 +888,7 @@ fn without_primary_iso_record(jpeg: &[u8]) -> Vec<u8> {
     while jpeg[pos] == 0xFF && jpeg[pos + 1] != 0xDA {
         let len = u16::from_be_bytes([jpeg[pos + 2], jpeg[pos + 3]]) as usize;
         let payload = &jpeg[pos + 4..pos + 2 + len];
-        if jpeg[pos + 1] == 0xE2 && payload.starts_with(zencodec::ISO_21496_1_URN) {
+        if jpeg[pos + 1] == 0xE2 && payload.starts_with(zenmeta::gainmap::ISO_21496_1_URN) {
             record = Some(pos..pos + 2 + len);
         } else if jpeg[pos + 1] == 0xE2 && payload.starts_with(b"MPF\0") {
             mpf = Some(pos);
@@ -965,10 +1017,10 @@ fn strip_app1_xmp(jpeg: &[u8]) -> Vec<u8> {
 fn create_test_hdr_in(primaries: UhdrColorGamut) -> UhdrRawImage {
     let hdr = create_test_hdr(64, 64);
     pixel_buffer_from_vec(
-        hdr.as_slice().as_strided_bytes().to_vec(),
+        hdr.as_view().as_strided_bytes().to_vec(),
         64,
         64,
-        UhdrPixelFormat::RgbaF32,
+        UhdrPixelFormat::RGBAF32,
         primaries,
         UhdrColorTransfer::Linear,
     )
@@ -979,10 +1031,10 @@ fn create_test_hdr_in(primaries: UhdrColorGamut) -> UhdrRawImage {
 fn create_test_sdr_in(primaries: UhdrColorGamut) -> UhdrRawImage {
     let sdr = create_test_sdr(64, 64);
     pixel_buffer_from_vec(
-        sdr.as_slice().as_strided_bytes().to_vec(),
+        sdr.as_view().as_strided_bytes().to_vec(),
         64,
         64,
-        UhdrPixelFormat::Rgba8,
+        UhdrPixelFormat::RGBA8,
         primaries,
         UhdrColorTransfer::Srgb,
     )
@@ -1111,12 +1163,12 @@ fn inventory_marks_the_selected_iso_gain_map_record() {
             continue;
         }
         let offset = jpeg
-            .windows(zencodec::ISO_21496_1_URN.len())
-            .rposition(|bytes| bytes == zencodec::ISO_21496_1_URN)
+            .windows(zenmeta::gainmap::ISO_21496_1_URN.len())
+            .rposition(|bytes| bytes == zenmeta::gainmap::ISO_21496_1_URN)
             .unwrap() as u64;
         for render in [
-            zencodec::GainMapRender::Components,
-            zencodec::GainMapRender::BaseOnly,
+            zencodec::gainmap::GainMapRender::Components,
+            zencodec::gainmap::GainMapRender::BaseOnly,
         ] {
             let inventory = zenjpeg::JpegDecoderConfig::new()
                 .job()
@@ -1131,7 +1183,7 @@ fn inventory_marks_the_selected_iso_gain_map_record() {
                 .unwrap();
             assert_eq!(
                 record.disposition() == Disposition::Metadata(MetadataKind::GainMap),
-                render == zencodec::GainMapRender::Components,
+                render == zencodec::gainmap::GainMapRender::Components,
                 "{format:?}/{render:?}: {record:?}"
             );
         }
@@ -1145,9 +1197,12 @@ fn explicit_gain_map_policy_preserves_display_and_removes_private_metadata() {
     let sdr = create_test_sdr_in(UhdrColorGamut::DisplayP3);
     let (gainmap, metadata) =
         compute_gainmap(&hdr, &sdr, &GainMapConfig::default(), &Unstoppable).unwrap();
+    let mut exif = zenmeta::exif::Exif::new(zenmeta::exif::TextEncoding::Ascii);
+    exif.set_orientation(zencodec::Orientation::Rotate90);
+    exif.set_artist("PRIVATE-ARTIST");
     let source = zencodec::Metadata::none()
         .with_orientation(zencodec::Orientation::Rotate90)
-        .with_artist("PRIVATE-ARTIST")
+        .with_exif(zenmeta::exif::serialize(&exif))
         .with_cicp(zencodec::Cicp::DISPLAY_P3);
     let config = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
         .with_segments(zenjpeg::encode::EncoderSegments::new().add_comment("PRIVATE-COMMENT"));
@@ -1169,7 +1224,7 @@ fn explicit_gain_map_policy_preserves_display_and_removes_private_metadata() {
         let extras = decoded.extras().unwrap();
         assert!(extras.icc_profile().is_some());
         assert_eq!(
-            zencodec::exif::Exif::parse(extras.exif().unwrap())
+            zenmeta::exif::Exif::parse(extras.exif().unwrap())
                 .unwrap()
                 .orientation(),
             Some(zencodec::Orientation::Rotate90)
@@ -1209,10 +1264,10 @@ fn convenience_hdr_readers_retain_display_p3_primaries() {
     let config = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter);
     let jpeg = encode_with_gainmap(&sdr, &gainmap, &metadata, &config, 75.0, Unstoppable).unwrap();
     let base = decode_ultrahdr(&jpeg).unwrap();
-    assert_eq!(base.descriptor().primaries, UhdrColorGamut::DisplayP3);
+    assert_eq!(rgb_primaries(base.format()), UhdrColorGamut::DisplayP3);
     let output =
         decode_ultrahdr_hdr(&jpeg, 4.0, zenjpeg::ultrahdr::HdrOutputFormat::LinearFloat).unwrap();
-    assert_eq!(output.descriptor().primaries, UhdrColorGamut::DisplayP3);
+    assert_eq!(rgb_primaries(output.format()), UhdrColorGamut::DisplayP3);
     let decoded = Decoder::new().decode(&jpeg, Unstoppable).unwrap();
     let rows = create_hdr_reconstructor(
         decoded.width(),
@@ -1247,14 +1302,14 @@ fn codec_hdr_matches_native_for_iso_aliases_and_wide_gamut() {
         let actual = zenjpeg::JpegDecoderConfig::new()
             .job()
             .with_orientation(zencodec::OrientationHint::Preserve)
-            .with_gain_map_render(zencodec::GainMapRender::ReconstructHdr {
+            .with_gain_map_render(zencodec::gainmap::GainMapRender::ReconstructHdr {
                 target_headroom: Some(4.0),
             })
             .decoder(std::borrow::Cow::Borrowed(jpeg), &[])
             .unwrap()
             .decode()
             .unwrap();
-        let (r, g, b) = expected.descriptor().primaries.chromaticity().unwrap();
+        let (r, g, b) = rgb_primaries(expected.format()).chromaticity().unwrap();
         assert_eq!(
             actual
                 .info()
@@ -1269,7 +1324,7 @@ fn codec_hdr_matches_native_for_iso_aliases_and_wide_gamut() {
             use zencodec::inventory::{Disposition, MetadataKind};
             let inventory = zenjpeg::JpegDecoderConfig::new()
                 .job()
-                .with_gain_map_render(zencodec::GainMapRender::ReconstructHdr {
+                .with_gain_map_render(zencodec::gainmap::GainMapRender::ReconstructHdr {
                     target_headroom: Some(4.0),
                 })
                 .inventory(jpeg)
@@ -1282,14 +1337,10 @@ fn codec_hdr_matches_native_for_iso_aliases_and_wide_gamut() {
                 "file {index}"
             );
         }
-        assert_eq!(
-            actual.pixels().descriptor(),
-            expected.descriptor(),
-            "file {index}"
-        );
+        assert_eq!(actual.pixels().format(), expected.format(), "file {index}");
         assert_eq!(
             actual.pixels().as_strided_bytes(),
-            expected.as_slice().as_strided_bytes(),
+            expected.as_view().as_strided_bytes(),
             "file {index}"
         );
     }
@@ -1297,7 +1348,6 @@ fn codec_hdr_matches_native_for_iso_aliases_and_wide_gamut() {
 
 #[cfg(all(feature = "zencodec", feature = "inventory"))]
 #[test]
-#[allow(deprecated)] // Exercises the legacy decode policy setter.
 fn codec_hdr_policy_agrees_with_inventory() {
     use zencodec::decode::{Decode, DecodeJob, DecodePolicy, DecoderConfig};
     use zencodec::inventory::{Disposition, PartKind};
@@ -1312,8 +1362,9 @@ fn codec_hdr_policy_agrees_with_inventory() {
         let job = || {
             zenjpeg::JpegDecoderConfig::new()
                 .job()
-                .with_policy(policy)
-                .with_gain_map_render(zencodec::GainMapRender::ReconstructHdr {
+                .try_with_policy(policy)
+                .unwrap()
+                .with_gain_map_render(zencodec::gainmap::GainMapRender::ReconstructHdr {
                     target_headroom: Some(4.0),
                 })
         };
@@ -1355,28 +1406,42 @@ fn codec_hdr_color_conversion_follows_gainmap_application() {
     let got = config
         .job()
         .with_orientation(zencodec::OrientationHint::Preserve)
-        .with_gain_map_render(zencodec::GainMapRender::ReconstructHdr {
+        .with_gain_map_render(zencodec::gainmap::GainMapRender::ReconstructHdr {
             target_headroom: Some(4.0),
         })
         .decoder(std::borrow::Cow::Borrowed(&jpeg), &[])
         .unwrap()
         .decode()
         .unwrap();
-    let descriptor = native.descriptor().with_primaries(UhdrColorGamut::Bt709);
-    let mut expected = zenpixels::PixelBuffer::new(native.width(), native.height(), descriptor);
-    let mut converter =
-        zenpixels_convert::RowConverter::new(native.descriptor(), descriptor).unwrap();
+    let descriptor = native
+        .format()
+        .clone()
+        .with_primaries(UhdrColorGamut::Bt709)
+        .unwrap();
+    let mut expected =
+        zenpixels::PixelBuf::new(native.width(), native.height(), descriptor.clone()).unwrap();
+    let converter = zenpixels_convert::RowPlan::build(
+        native.format().clone(),
+        descriptor.clone(),
+        &zenpixels_convert::ConvertPolicy::default()
+            .with_gamut(zenpixels_convert::GamutPolicy::PreserveExtended),
+        None,
+    )
+    .unwrap();
     for row in 0..native.height() {
-        converter.convert_row(
-            native.as_slice().row(row),
-            expected.as_slice_mut().row_mut(row),
-            native.width(),
-        );
+        converter
+            .convert_row_at(
+                row,
+                native.as_view().row(row),
+                expected.as_view_mut().row_mut(row),
+                native.width(),
+            )
+            .unwrap();
     }
-    assert_eq!(got.pixels().descriptor(), descriptor);
+    assert_eq!(got.pixels().format(), &descriptor);
     assert_eq!(
         got.pixels().as_strided_bytes(),
-        expected.as_slice().as_strided_bytes()
+        expected.as_view().as_strided_bytes()
     );
 }
 
@@ -1403,8 +1468,9 @@ fn codec_hdr_obeys_progressive_policy() {
     let job = || {
         zenjpeg::JpegDecoderConfig::new()
             .job()
-            .with_policy(DecodePolicy::none().with_allow_progressive(false))
-            .with_gain_map_render(zencodec::GainMapRender::ReconstructHdr {
+            .try_with_policy(DecodePolicy::none().with_allow_progressive(false))
+            .unwrap()
+            .with_gain_map_render(zencodec::gainmap::GainMapRender::ReconstructHdr {
                 target_headroom: Some(4.0),
             })
     };
@@ -1505,10 +1571,10 @@ fn bt709_base_with_another_transfer_is_not_left_untagged() {
     let sdr = create_test_sdr_in(UhdrColorGamut::Bt709);
     let (gm, meta) = compute_gainmap(&hdr, &sdr, &GainMapConfig::default(), &Unstoppable).unwrap();
     let linear = pixel_buffer_from_vec(
-        sdr.as_slice().as_strided_bytes().to_vec(),
+        sdr.as_view().as_strided_bytes().to_vec(),
         64,
         64,
-        UhdrPixelFormat::Rgba8,
+        UhdrPixelFormat::RGBA8,
         UhdrColorGamut::Bt709,
         UhdrColorTransfer::Linear,
     )

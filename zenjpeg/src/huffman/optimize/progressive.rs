@@ -144,6 +144,7 @@ impl ProgressiveTokenBuffer {
     }
 
     /// Merges a single-scan `ProgressiveTokenBuffer` into `self` in scan order.
+    #[cfg(feature = "parallel")]
     pub(crate) fn merge_scan(&mut self, mut other: ProgressiveTokenBuffer) {
         let base_offset = self.tokens.len();
         self.tokens.append(&mut other.tokens);

@@ -54,10 +54,11 @@
 //! ```
 
 mod decode;
+pub(crate) use decode::decode_gainmap_jpeg;
 #[cfg(feature = "zencodec")]
-pub(crate) use decode::metadata_with_xmp;
+pub(crate) use decode::{base_color, prepare_base_pixels_with_stop, ultrahdr_to_zenjpeg_error};
 #[cfg(feature = "zencodec")]
-pub(crate) use decode::{base_color, prepare_base_pixels, ultrahdr_to_zenjpeg_error};
+pub(crate) use decode::{decode_gainmap_with_xmp_stop, metadata_with_xmp};
 
 #[cfg(feature = "inventory")]
 pub(crate) use decode::{primary_xmp_gain_map, xmp_segment_range};
@@ -113,8 +114,11 @@ pub use ultrahdr_core::{
     gainmap::{RowDecoder, RowEncoder, StreamDecoder, StreamEncoder},
 };
 
-// ISO 21496-1 payload parse/serialize: now in zencodec.
-pub use zencodec::gainmap::{parse_iso21496_fmt, serialize_iso21496_fmt};
+// ISO 21496-1 payload parse/serialize: now in zenmeta.
+pub use zenmeta::gainmap::{
+    parse_iso21496_metadata as parse_iso21496_fmt,
+    serialize_iso21496_metadata as serialize_iso21496_fmt,
+};
 // XMP parse/generate + JPEG ISO/MPF marker helpers: now zenjpeg-internal,
 // re-exported here for back-compat with consumers that imported the old
 // `ultrahdr_core::metadata::{iso21496,xmp}` paths.
