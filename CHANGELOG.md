@@ -23,11 +23,11 @@ All notable changes to zenjpeg are documented here. Earlier history
   `restart_interval == 0` under parallel encoding, fix XYB trellis luma/chroma
   table mapping, B-channel DC trellis stride (`b_blocks_w`), and extended XYB
   DC clamp (`16383`), and add zero-copy DC trellis scratch buffers plus
-  deterministic row-parallel AC trellis (`b330d7eb`).
+  deterministic row-parallel AC trellis (`e479a0d4`).
 
 - Retain baseline Huffman scan records and trailing ZRL positions for optional
   JPEG reconstruction metadata without changing ordinary coefficients
-  (`00a00b0f`).
+  (`02d16937`).
 
 - Validate limits and native geometry before ICC conversion-row allocation; preserve resource error categories for CMS buffer allocation failures.
 
@@ -39,7 +39,7 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 - Correct absent GDepth/Dynamic Depth format to RangeInverse, normalize millimeter ranges to meters, and reject unknown format/unit labels. Preserve the explicit enum constructor default.
 
-- Buffer arbitrary pre-sampled planar row pushes, preserve chroma phase across odd row boundaries, and validate layouts before consuming input. Full-resolution/pre-sampled modes may alternate at complete-strip boundaries. (`ed37e5ed`)
+- Buffer arbitrary pre-sampled planar row pushes, preserve chroma phase across odd row boundaries, and validate layouts before consuming input. Full-resolution/pre-sampled modes may alternate at complete-strip boundaries. (`de36a483`)
 
 ### Fixed: zencodec decoder keeps depths above 8 bits
 
@@ -48,7 +48,7 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 - Concrete zeroed byte, f32 and DCT-block buffers request allocator-zeroed storage in every policy. Preserve helper-specific overflow/allocation errors and arbitrary Default/Clone fill contracts; correct reserve/fill implementation comments.
 
-- Align root/fuzz codec and pixel sources (`6c888700`), lock the paired research dev-tools
+- Align root/fuzz codec and pixel sources (`4a7e774e`), lock the paired research dev-tools
   and compatible resize source; retain all numeric gates and public API
   snapshots. [Qualification receipts](benchmarks/sibling_cohort_2026-11-05.pointer.md).
 
@@ -81,12 +81,12 @@ All notable changes to zenjpeg are documented here. Earlier history
   independent 3-band progressive scan search (`R8` inspired by
   Galaxy4594/jpegli-redux, BSD-3-Clause), cached scan-matched RDO with
   parallel scan trials, and step-ratio distortion tilt on YCbCr 4:4:4
-  (`503d22a1`).
+  (`860f262f`).
 - Upgrade `OptimizationPreset::HybridMaxCompression` with an O(width)
   sliding-IDCT perceptual seam/activity RDO layer (damped norm, 3×3 spatial
   activity + chroma saturation prior, and stripe-parallel closed-loop seam
   visibility feedback) maintaining `1T == MT` byte-exact determinism and
-  bounded ~0.20 GiB peak RSS on 8 MPx 4:4:4 (`a0967cfd`).
+  bounded ~0.20 GiB peak RSS on 8 MPx 4:4:4 (`031d51ba`).
 
 - Process packed RGB8, RGBA8 and BGRA8 in fixed-size blocks during forward
   XYB conversion. [Performance and parity checks](benchmarks/xyb_forward_2026-11-28.md).
@@ -96,23 +96,23 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 - Vectorize XYB decoding's existing f64 sRGB transfer and exact u8 packing,
   skip unused bias statistics, and reuse full-resolution component planes
-  (`385eb776`, `0eb37bef`, `bc3a3046`). Preserve u8/f32 output; see
+  (`a8353447`, `70f0ed20`, `d997142e`). Preserve u8/f32 output; see
   [measurement and verification](benchmarks/xyb_decode_2026-11-24.md).
 
-- Share built-in Huffman construction and entropy block code, and cache linear conversion dispatch outside strip loops (`07c0dd0f`). [Size, throughput and exact-output qualification](benchmarks/dispatch_and_size_2026-11-23.md).
+- Share built-in Huffman construction and entropy block code, and cache linear conversion dispatch outside strip loops (`fb63c10c`). [Size, throughput and exact-output qualification](benchmarks/dispatch_and_size_2026-11-23.md).
 
 - Upgrade `archmage` and `magetypes` to `0.9.33` and advance patched sibling revisions (`zenresize`, `zenflate`, `zenpixels`, `zenpixels-convert`, `linear-srgb`, `zensim`/`zensim-regress`) to Wave A `main`.
 - Refresh codec, pixel, resize, color and metric git pins to current main revisions in root and fuzz graphs; use current associated ICC helpers with stable SIMD dependencies.
 
 - Accept the archmage and magetypes 0.9.31 stable release.
 
-- Show the diagnostics viewer’s actual resolved encoder plan and expose the codec auto optimizer (`72432fbe`).
-- Report buffered JPEG scan work and output rows in separate Pulse phases when planning is supported; unplanned and native paths retain their documented reporting limits (`a5ea723b`).
-- Enforce checked JPEG metadata retention through later configuration, refusing unsupported or conflicting carriers before output (`c53cc3b2`).
+- Show the diagnostics viewer’s actual resolved encoder plan and expose the codec auto optimizer (`45b17a35`).
+- Report buffered JPEG scan work and output rows in separate Pulse phases when planning is supported; unplanned and native paths retain their documented reporting limits (`9fd31988`).
+- Enforce checked JPEG metadata retention through later configuration, refusing unsupported or conflicting carriers before output (`ad1c6d90`).
 
-- Consolidate diagnostics settings, expose codec defaults, and add configurable quality sweeps with Butteraugli (`182c8a27`).
-- Organize diagnostics settings around quantization mode, color path and sampling, showing only applicable tuning controls (`c03b5029`).
-- Make the diagnostics viewer responsive, with floating settings and quantization cell editors (`d692d3db`).
+- Consolidate diagnostics settings, expose codec defaults, and add configurable quality sweeps with Butteraugli (`92245a70`).
+- Organize diagnostics settings around quantization mode, color path and sampling, showing only applicable tuning controls (`34be6adb`).
+- Make the diagnostics viewer responsive, with floating settings and quantization cell editors (`3c959181`).
 
 ### Added
 
@@ -133,13 +133,13 @@ All notable changes to zenjpeg are documented here. Earlier history
   `EncoderConfig::record_history` carries a source chain forward, which all three
   `recompress` strategies do. Field choice is measured, not enumerated: zensr
   `benchmarks/zenjpeg_knobs_2026-10-30.md`.
-- Add opt-in, unstable per-block encoder diagnostics (`d07a8710`) and a WASM viewer (`0d98644d`) for AQ, quantization tables, and interactive comparison.
+- Add opt-in, unstable per-block encoder diagnostics (`5e273409`) and a WASM viewer (`cfc11316`) for AQ, quantization tables, and interactive comparison.
 
 ### Fixed
 
-- Replicate strip chroma at the stride and resolution consumed by DCT, including fused/gamma-aware bottom edges, pre-sampled right/bottom edges and standard even-height 420/440 tails. Repair separate fused-parallel chroma storage, bottom rows and padded AQ geometry (`989fc609`). [Qualification](benchmarks/encode_strip_padding_2026-11-10.md).
+- Replicate strip chroma at the stride and resolution consumed by DCT, including fused/gamma-aware bottom edges, pre-sampled right/bottom edges and standard even-height 420/440 tails. Repair separate fused-parallel chroma storage, bottom rows and padded AQ geometry (`c4ca511e`). [Qualification](benchmarks/encode_strip_padding_2026-11-10.md).
 
-- Show that progressive diagnostics encodes always optimize Huffman tables, and preserve the sequential choice (`d315724a`).
+- Show that progressive diagnostics encodes always optimize Huffman tables, and preserve the sequential choice (`db4de0fb`).
 
 - Controlled decoding now returns final owned details through `take_details`,
   preserving configured metadata, native extras and embedded MPF image bytes
@@ -201,9 +201,9 @@ All notable changes to zenjpeg are documented here. Earlier history
   accept `Option<&dyn how_far::Pulse>`; `None` adds no per-call control.
   Metadata rewrite services receive the original optional request control.
   Matching root graph, native controlled decode, metadata rewrite and row
-  planning controls pass (`265a0447`). API snapshots are generated and checked;
+  planning controls pass (`9353f757`). API snapshots are generated and checked;
   the standalone fuzz graph is paired and all fuzz bins compile.
-  Qualification scope: `docs/OPTIONAL_PULSE.md` (`926a9a7b`).
+  Qualification scope: `docs/OPTIONAL_PULSE.md` (`fabf3715`).
 - An encode whose policy forbids EXIF now refuses a non-identity orientation
   (`ErrorKind::EncodePolicyRejected`, category `Policy(Encode)`) instead of
   dropping JPEG's only orientation carrier.
@@ -241,14 +241,14 @@ All notable changes to zenjpeg are documented here. Earlier history
   wave paths. Minimal reference fixtures and a shared native-component
   fuzz/regression harness cover stride, malformed input and precision (initial
   required-control implementation: `935f6fbe`; optional source migration:
-  `926a9a7b`).
+  `fabf3715`).
 - Native component decoding for up to ten channels, per-component quantization
   table retention across scans, and all sixteen arithmetic conditioning slots.
 
-- Decode 12-bit DCT and 2–16-bit predictive lossless JPEG into native integer samples, including strided scanline reads. Sample equality is checked against libjpeg-turbo 3.2.0 (`bba8efa8`).
+- Decode 12-bit DCT and 2–16-bit predictive lossless JPEG into native integer samples, including strided scanline reads. Sample equality is checked against libjpeg-turbo 3.2.0 (`0d3ec53e`).
 
-- Native raw-component and typed CMYK16 row readers, lossless CMYK and two-component decoding, and additional integral 12-bit sampling layouts (`0def834c`).
-- Twelve-bit coefficient-preserving sequential/progressive transcoding and spatial transforms using the existing lossless encoder (`e2c872a3`).
+- Native raw-component and typed CMYK16 row readers, lossless CMYK and two-component decoding, and additional integral 12-bit sampling layouts (`9a38de32`).
+- Twelve-bit coefficient-preserving sequential/progressive transcoding and spatial transforms using the existing lossless encoder (`c8f54f56`).
 
 
 - Default-off `controlled-decode`: required interpretation suspension through native jobs, erased jobs and stored requests, admitted input/row staging, structured refusal reasons and terminal cleanup. See `docs/CONTROLLED_DECODING.md` for qualification limits.
@@ -323,11 +323,11 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 - `probe_full_metadata` walks recognized metadata through the primary image EOI, including inter-scan/post-scan ICC, EXIF and XMP. It rejects incomplete primary input and retains decode-policy filtering; trailers and nested images are outside its scope.
 
-- Header ICC extraction now uses the native decoder chunk validator: missing, duplicate, inconsistent, empty and out-of-range chunk sets no longer become partial profiles. Complete legacy zero-of-one profiles remain readable. Header scope still ends at the first SOS; this does not certify trailing or nested metadata (`2a1f3cbf`).
+- Header ICC extraction now uses the native decoder chunk validator: missing, duplicate, inconsistent, empty and out-of-range chunk sets no longer become partial profiles. Complete legacy zero-of-one profiles remain readable. Header scope still ends at the first SOS; this does not certify trailing or nested metadata (`5cd725b7`).
 
 ### Dependency compatibility
 
-- Admit archmage/magetypes 0.9.31-beta.1 and use token-explicit constructor aliases in the WASM examples/tests (`3212f8bf`). Workspace library lint/tests and the all-target build check pass on the current main base; existing ignored tests remain unchanged.
+- Admit archmage/magetypes 0.9.31-beta.1 and use token-explicit constructor aliases in the WASM examples/tests (`3381cc2f`). Workspace library lint/tests and the all-target build check pass on the current main base; existing ignored tests remain unchanged.
 
 ### QUEUED BREAKING CHANGES
 
@@ -337,16 +337,16 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 - `ScanlineReader` and `UltraHdrReader` no longer automatically implement `UnwindSafe` / `RefUnwindSafe` because readers can borrow unrestricted Pulse callbacks. Send/Sync and existing Stop signatures are retained (`935f6fbe`).
 
-- Add `sample_precision` to `DecodedCoefficients` and `TransformedCoefficients`; struct constructors must supply 8 or 12 (`e2c872a3`).
+- Add `sample_precision` to `DecodedCoefficients` and `TransformedCoefficients`; struct constructors must supply 8 or 12 (`c8f54f56`).
 
-- Add `OutputTarget::Native16` and `U16` variants to `DecodedPixels` / `OwnedDecodedPixels`; exhaustive matches must handle native samples (`bba8efa8`).
+- Add `OutputTarget::Native16` and `U16` variants to `DecodedPixels` / `OwnedDecodedPixels`; exhaustive matches must handle native samples (`0d3ec53e`).
 
-- Temporarily remove content-adaptive constructors/types, packed source-feature hooks, Zq variants/metrics, analyzer-seeded targeting, and the `target-zq`, `__picker-research`, `__zensim-research`, `recompress-iqa` features. Preserve the full integration at `to-revisit/zenanalyze` (`fc19be17`). Ordinary JPEG AQ and trellis remain; recompression uses its existing unmeasured one-shot path (`adcbc608`).
+- Temporarily remove content-adaptive constructors/types, packed source-feature hooks, Zq variants/metrics, analyzer-seeded targeting, and the `target-zq`, `__picker-research`, `__zensim-research`, `recompress-iqa` features. Preserve the full integration at `to-revisit/zenanalyze` (`66584ad1`). Ordinary JPEG AQ and trellis remain; recompression uses its existing unmeasured one-shot path (`2f82374a`).
 
 
 ### Development
 
-- Add a checked fixed-batch Coz worker and explicit DC-only fixture matrix with independent readback tooling (`33c8365f`, `4cc1c6de`). No production optimization is included.
+- Add a checked fixed-batch Coz worker and explicit DC-only fixture matrix with independent readback tooling (`786f905d`, `87d12dbc`). No production optimization is included.
 
 ### Dependency integration
 
@@ -365,7 +365,7 @@ All notable changes to zenjpeg are documented here. Earlier history
   4:2:2, 4:4:0 and 4:4:4 (it was up to 1.42x on 4:4:0 triangle before);
   `benchmarks/bgr_output_round3_2026-10-17.txt`. The unclamped store of the
   AVX2 w16 libjpeg IDCT, which skipped the level shift and bound, is removed.
-  (`b557ca58`, `65a5b2dd`, `6e0d21ed`)
+  (`854301df`, `fe648db5`, `b91228a9`)
 - Decoder colour model: the stored component model (gray, YCbCr, RGB, XYB,
   CMYK, YCCK) is decided once, when SOF is parsed, with jpegli's `ProcessSOF`
   rule, and every path and report reads that one value
@@ -386,7 +386,7 @@ All notable changes to zenjpeg are documented here. Earlier history
     the model (`Rgb`, `Xyb`, `Cmyk`; it was always `YCbCr` or `Grayscale`).
   - XYB needs the RGB decision: an XYB ICC profile on a YCbCr-signalled frame
     decodes and reports YCbCr, and on a one- or four-component frame reports
-    `Grayscale` / `Cmyk` with `is_xyb == false` (it reported `Xyb`). (`ad89eb43`)
+    `Grayscale` / `Cmyk` with `is_xyb == false` (it reported `Xyb`). (`2b78891a`)
 - Which decode path serves a frame is decided from the model, one exact
   sampling classification and whether the first scan is interleaved. Shapes no
   MCU-walking kernel models (4:4:0 and 4:1:1 under the fused/wave parallel
@@ -397,20 +397,20 @@ All notable changes to zenjpeg are documented here. Earlier history
   (2,2)/(1,2)/(1,2) and (4,1)/(2,1)/(2,1) no longer take the fused kernels
   (they take the threaded fast integer path), and the planar wave state
   (`read_rows_ycbcr_native_i16` with threads) is no longer attached for
-  4:4:0, (1,2)x3, (2,1)x3, (2,2)/(1,2)/(1,2) and (2,2)/(2,1)/(2,1). (`ad89eb43`)
+  4:4:0, (1,2)x3, (2,1)x3, (2,2)/(1,2)/(1,2) and (2,2)/(2,1)/(2,1). (`2b78891a`)
 - One row-kernel family converts IDCT planes to pixels on every MCU- or
   strip-walking integer path (streaming, fused, wave, fast integer, scanline
   strip); the fast integer coefficient path writes the requested layout directly and
   its sequential and parallel variants share one per-range routine. Streaming
   4:2:2 nearest-neighbour decode converts straight from the half-width chroma
-  rows, as the fused and wave paths do (same pixels, one pass fewer). (`ad89eb43`)
+  rows, as the fused and wave paths do (same pixels, one pass fewer). (`2b78891a`)
 - Scanline reads derived from decoded RGB use one formula set in every reader
   mode: `read_rows_gray8` is libjpeg-turbo's rounded `rgb_gray_convert` luma
   (was a truncated `(299 R + 587 G + 114 B) / 1000` in buffered mode),
   `read_rows_ycbcr_f32` uses the exact BT.601 matrix (buffered mode used
   three-digit coefficients), and integer samples linearize through the exact
   8-bit table on every path (`read_rows_gray_linear_f32` and grayscale/RGB
-  `read_rows_rgba_f32` used the f32 polynomial in streaming mode). (`ad89eb43`)
+  `read_rows_rgba_f32` used the f32 polynomial in streaming mode). (`2b78891a`)
 - The per-component integer path (CMYK/YCCK, and shapes no fast path serves)
   chose its IDCT by upsampler: jpegli's 12-bit kernel under nearest-neighbour
   and libjpeg's islow under the triangle filter, whatever `IdctMethod` said.
@@ -418,22 +418,22 @@ All notable changes to zenjpeg are documented here. Earlier history
   does. Pixels change by up to 3 on such files for nearest-neighbour with the
   default method and for the triangle filter with `IdctMethod::Jpegli`.
   `Decoder::decode_to_ycbcr_f32` had the same rule and never applied the
-  decoder's method; its Y plane now equals the scanline `read_rows_gray8`. (`ad89eb43`)
+  decoder's method; its Y plane now equals the scanline `read_rows_gray8`. (`2b78891a`)
 - Owned scanline readers (`scanline_reader_cow(Cow::Owned)`) of progressive
   YCbCr/RGB files use the same coefficient reader as borrowed ones (they
   decoded to RGB first, so their gray and YCbCr reads were lossy
-  re-derivations). (`ad89eb43`)
+  re-derivations). (`2b78891a`)
 - Scanline readers on the coefficient route (progressive, non-interleaved)
   honour `output_target` like the streaming route; they always used the 8-bit
   target. With an f32 target the strip keeps the unclamped IDCT output, and
   8-bit reads convert it and clamp the result. `read_rows_gray_f32` and
   `read_rows_ycbcr_f32` of gray and YCbCr frames return those samples
   unclamped, so on progressive files under an f32 target they can now leave
-  [0, 1] (and [-0.5, 0.5] for chroma), as on the streaming route. (`ad89eb43`)
+  [0, 1] (and [-0.5, 0.5] for chroma), as on the streaming route. (`2b78891a`)
 - Borrowed scanline readers of progressive YCbCr 4:1:1 and chroma-above-luma
   files hold decoded RGB (the strip no longer serves those shapes), so their
   `read_rows_gray8` and `read_rows_ycbcr_f32` derive luma and YCbCr from R, G,
-  B instead of returning the Y/Cb/Cr planes. (`ad89eb43`)
+  B instead of returning the Y/Cb/Cr planes. (`2b78891a`)
 - `read_rows_ycbcr_native_i16` is an explicit unsupported feature where there
   are no YCbCr planes to return: XYB frames (it returned the XYB planes on
   baseline files), CMYK/YCCK, and readers that hold decoded pixels
@@ -441,14 +441,14 @@ All notable changes to zenjpeg are documented here. Earlier history
   transform and deblock fallbacks), which failed with "internal error:
   missing Y quantization table". Borrowed progressive YCbCr 4:1:1 and
   chroma-above-luma readers returned planes from the coefficient strip and now
-  get this error, since the strip no longer serves those shapes. (`ad89eb43`)
+  get this error, since the strip no longer serves those shapes. (`2b78891a`)
 - Wave-parallel (`parallel`, nearest-neighbour 4:2:2 / 4:2:0, MCU-row DRI)
   readers of YCbCr frames refuse `read_rows_rgba_f32` with
   `UnsupportedFeature`, like the other reads that need the planes (it failed
   with "internal error: missing Y quantization table").
   `decode_rows(Gray)`, `decode_rows_f32` and the zencodec gray / f32 streaming
   decode build their reader without the wave-only route, so they no longer
-  fail in that configuration. (`ad89eb43`)
+  fail in that configuration. (`2b78891a`)
 - zencodec, zenmeta and the testkit share revision `023a65c7`. This lets consumers use the current shared interface without introducing a second zencodec trait identity.
 
 - zenpixels/zenpixels-convert pinned to main 1d3ddd21 (converged 0.2.17), from e3fab915. HDR metadata types come from `zenpixels::hdr` instead of the root aliases 0.2.17 deprecates.
@@ -494,48 +494,48 @@ All notable changes to zenjpeg are documented here. Earlier history
 - Preserve the explicitly supplied native parallel mode when the generic job uses its default parallel policy.
 
 - Native settings supplied through `JpegEncoderConfig::inner_mut` survive the adapter: its generic effort preset no longer replaces an explicitly selected scan mode or Huffman strategy. Streaming preference also leaves the native configuration intact.
-- Ultra HDR SDR bases with BT.709 primaries and the BT.709 transfer now carry an ICC profile; they went out untagged, and readers decoded them with the sRGB curve, which differs across the whole range (encoded 0.5 is linear 0.2140 under sRGB, 0.2597 under BT.709). zenpixels is repinned to `e3fab915`, which adds the (1,1) profile and refuses the primaries-10 profiles whose matrix was singular (zenpixels#88). Test: `bt709_base_is_tagged_only_when_its_curve_is_not_srgb`. (b49d6061)
+- Ultra HDR SDR bases with BT.709 primaries and the BT.709 transfer now carry an ICC profile; they went out untagged, and readers decoded them with the sRGB curve, which differs across the whole range (encoded 0.5 is linear 0.2140 under sRGB, 0.2597 under BT.709). zenpixels is repinned to `e3fab915`, which adds the (1,1) profile and refuses the primaries-10 profiles whose matrix was singular (zenpixels#88). Test: `bt709_base_is_tagged_only_when_its_curve_is_not_srgb`. (8cdb53d2)
 
-- Ultra HDR SDR bases in Display P3 or BT.2020 now carry an ICC profile that says what the base holds (zenjpeg#233; zenpixels#86, #87). zenpixels is repinned to `8bec0afe`, whose `synthesize_icc_for_cicp` serves the exact, `cicp`-tagged profile: a BT.2020 base with the sRGB transfer got a profile with the BT.709 curve, and a Display P3 base got a profile libultrahdr does not recognise (it decoded the base and the HDR rendition as BT.709). The `ultrahdr` feature now enables zenpixels-convert's `icc-db`, which those profiles come from; without `zencodec` a BT.2020 + sRGB base had no profile at all. libultrahdr's `readIccColorGamut` reads the new P3 profile as DISPLAY_P3 and the BT.2020 one as BT_2100. (2416d3f7)
+- Ultra HDR SDR bases in Display P3 or BT.2020 now carry an ICC profile that says what the base holds (zenjpeg#233; zenpixels#86, #87). zenpixels is repinned to `8bec0afe`, whose `synthesize_icc_for_cicp` serves the exact, `cicp`-tagged profile: a BT.2020 base with the sRGB transfer got a profile with the BT.709 curve, and a Display P3 base got a profile libultrahdr does not recognise (it decoded the base and the HDR rendition as BT.709). The `ultrahdr` feature now enables zenpixels-convert's `icc-db`, which those profiles come from; without `zencodec` a BT.2020 + sRGB base had no profile at all. libultrahdr's `readIccColorGamut` reads the new P3 profile as DISPLAY_P3 and the BT.2020 one as BT_2100. (0dd6cc4e)
 
-- `EncoderConfig::grayscale` with colour input (every RGB/BGR/RGBX/RGBA layout, 8-bit, 16-bit and f32) wrote a three-component JPEG; it now writes the luminance only, as documented (#235). The streaming encoder decided the component count from the input format alone; `ComputedConfig::writes_gray` now also covers the grayscale mode. Test: `tests/grayscale_from_colour.rs`. (09cdd984)
+- `EncoderConfig::grayscale` with colour input (every RGB/BGR/RGBX/RGBA layout, 8-bit, 16-bit and f32) wrote a three-component JPEG; it now writes the luminance only, as documented (#235). The streaming encoder decided the component count from the input format alone; `ComputedConfig::writes_gray` now also covers the grayscale mode. Test: `tests/grayscale_from_colour.rs`. (f7940623)
 
-- `zjpeg` exits with a failure status when any file fails (`process` and the deprecated `optimize`, `transform` and `restructure`); it printed the error and exited 0. (073132ca)
+- `zjpeg` exits with a failure status when any file fails (`process` and the deprecated `optimize`, `transform` and `restructure`); it printed the error and exited 0. (d71a2d1f)
 
-- `zjpeg process --search-ssim2` / `--search-distance`: the bisection set its next bounds from the best attempt so far instead of the attempt just measured, so after an attempt on the other side of the band it moved away from the band (attempts 50, 75.5, 88.25, 94.6, … where SSIM2 jumps across the band at q70). (5d487334)
+- `zjpeg process --search-ssim2` / `--search-distance`: the bisection set its next bounds from the best attempt so far instead of the attempt just measured, so after an attempt on the other side of the band it moved away from the band (attempts 50, 75.5, 88.25, 94.6, … where SSIM2 jumps across the band at q70). (0b86b09c)
 
-- `zjpeg process`, lossy path (any quality, crop, resize or encoder option) (10712ac5):
+- `zjpeg process`, lossy path (any quality, crop, resize or encoder option) (596d6bdb):
   - the EXIF orientation was applied to the pixels and the tag kept, so viewers rotated the output a second time; the tag is now reset to 1. `--orient keep` was ignored (the decoder orients by default) and now keeps pixels and tag as stored.
   - `--rotate` and `--flip` were ignored when combined with a lossy option; they now apply after the EXIF orientation.
   - crop and resize were computed on the stored dimensions, not the oriented ones, so an EXIF-rotated photo came out with swapped proportions.
   - a gain map (and any other MPF secondary image) was copied unchanged through orientation, rotation, flip and crop, misaligned with the primary. It now gets the primary's transform and proportionally scaled crop, and is re-encoded at quality 90 with its own metadata; `--pad` with a kept gain map is refused (`--strip gainmaps` to drop it).
   - the deprecated `optimize --auto-orient` resets the tag too, and refuses files with a gain map (it cannot rotate one; `process` can); without `--auto-orient` it no longer orients the pixels.
 
-- Progressive AC-first scans report an invalid Huffman code and a run past Se as every other scan path does (#224). An invalid code fails the decode at Strict and Balanced (lenient levels take it as EOB with `InvalidHuffmanCode` and keep decoding); it was taken as an EOB with no error or warning at every level, and the rest of the scan was skipped as stray bytes. A run past Se now consumes its value bits, as libjpeg-turbo does, and reports `AcIndexOverflow` (Strict rejects); it ended the block silently, before its value bit on the slow lookup path. The structural inventory follows. The 177-file conformance corpus decodes the same at every strictness level. (13d1ca0c)
+- Progressive AC-first scans report an invalid Huffman code and a run past Se as every other scan path does (#224). An invalid code fails the decode at Strict and Balanced (lenient levels take it as EOB with `InvalidHuffmanCode` and keep decoding); it was taken as an EOB with no error or warning at every level, and the rest of the scan was skipped as stray bytes. A run past Se now consumes its value bits, as libjpeg-turbo does, and reports `AcIndexOverflow` (Strict rejects); it ended the block silently, before its value bit on the slow lookup path. The structural inventory follows. The 177-file conformance corpus decodes the same at every strictness level. (1a57962d)
 
-- Lossless output for two legal sampling layouts decoded to wrong pixels (found by the new `fuzz_lossless` coefficient oracle; libjpeg-turbo now decodes both to the input's pixels) (844ee202):
+- Lossless output for two legal sampling layouts decoded to wrong pixels (found by the new `fuzz_lossless` coefficient oracle; libjpeg-turbo now decodes both to the input's pixels) (bcb37b97):
   - one-component frames that declare sampling factors other than 1x1 (e.g. 4x1): the sequential writer (`transform`, `apply_exif_orientation`, sequential `restructure`) walked the padded grid in multi-block MCUs, but a one-component scan is non-interleaved, one block of the true grid per MCU (T.81 A.2.2); libjpeg-turbo reported extraneous bytes and wrong rows. `RestartInterval::EveryMcuRows` counts that frame's MCUs the same way.
   - progressive `restructure` when a component other than the first has the largest sampling (luma 1x1 with chroma 2x1, as `cjpeg -sample 1x1,2x1,1x1` writes): the DC scan was interleaved as if every component were 1x1.
   Tests: `tests/lossless_sampling_layouts.rs`, with two 24x16 fixtures in `tests/crash_repro/`.
 
-- Lossless transforms, `restructure` and `apply_exif_orientation` carry every byte after the primary image or fail; they dropped some silently and refused others that lose nothing (b7644c9e). Carried now: a `GCamera:MicroVideo` or Motion Photo video, and any other trailer, copied verbatim at the end of the file (MicroVideo was dropped; a Motion Photo directory item was refused), with the directory's lengths rewritten; an `hdrgm` gain map that the MPF index does not list, transformed and added to the index (dropped); files with Adobe-style extended XMP, whose directory is now read from the standard packet (every call failed with "invalid XMP directory"); an MPF index whose images were stripped, passed through with the XMP as it was and the dangling index not written (refused). A JPEG inside a video after the primary is no longer taken as the gain map (it was, and the rest of the video was dropped). Refused now instead of dropped: a signalled gain map that cannot be read (no EOI, or larger than the primary) when transforming, and non-fill bytes between secondary JPEGs. Transformed secondaries are bounded by the primary (each at most its pixels, all together at most four times), so a 2 KB file declaring sixteen 50 MP secondaries is refused at once instead of taking 3.75 s. Tests: `tests/mpf_bounds.rs`. This is the carry policy decided on 2026-10-11 (refuse only real loss).
+- Lossless transforms, `restructure` and `apply_exif_orientation` carry every byte after the primary image or fail; they dropped some silently and refused others that lose nothing (4a833318). Carried now: a `GCamera:MicroVideo` or Motion Photo video, and any other trailer, copied verbatim at the end of the file (MicroVideo was dropped; a Motion Photo directory item was refused), with the directory's lengths rewritten; an `hdrgm` gain map that the MPF index does not list, transformed and added to the index (dropped); files with Adobe-style extended XMP, whose directory is now read from the standard packet (every call failed with "invalid XMP directory"); an MPF index whose images were stripped, passed through with the XMP as it was and the dangling index not written (refused). A JPEG inside a video after the primary is no longer taken as the gain map (it was, and the rest of the video was dropped). Refused now instead of dropped: a signalled gain map that cannot be read (no EOI, or larger than the primary) when transforming, and non-fill bytes between secondary JPEGs. Transformed secondaries are bounded by the primary (each at most its pixels, all together at most four times), so a 2 KB file declaring sixteen 50 MP secondaries is refused at once instead of taking 3.75 s. Tests: `tests/mpf_bounds.rs`. This is the carry policy decided on 2026-10-11 (refuse only real loss).
 
-- A DHT that defines a DC symbol above 15 is rejected when it is defined, at every strictness (Permissive skips the segment), as libjpeg-turbo and jpegli do. DC categories end at 15 (16 exists only in lossless coding); category 16 was accepted and decoded two ways (`decode_value` gave the extra bits, `huff_extend` the bits plus one). The structural inventory applies the same rule. (6b079a68)
+- A DHT that defines a DC symbol above 15 is rejected when it is defined, at every strictness (Permissive skips the segment), as libjpeg-turbo and jpegli do. DC categories end at 15 (16 exists only in lossless coding); category 16 was accepted and decoded two ways (`decode_value` gave the extra bits, `huff_extend` the bits plus one). The structural inventory applies the same rule. (00c4c2f1)
 
-- The streaming `UltraHdrReader`, `Decoder::decode`'s gain-map extraction (`GainMapHandling::PreserveRaw` / `Decode`) and the scanline reader's `gain_map_jpeg` find an MPF-listed gain map that carries its own metadata (its ISO 21496-1 record or its `hdrgm` XMP) when the primary image signals neither, as `UltraHdrExtras::is_ultrahdr` and libultrahdr 1.4.0 do. They reported no gain map for such files. (a91a4aa6)
+- The streaming `UltraHdrReader`, `Decoder::decode`'s gain-map extraction (`GainMapHandling::PreserveRaw` / `Decode`) and the scanline reader's `gain_map_jpeg` find an MPF-listed gain map that carries its own metadata (its ISO 21496-1 record or its `hdrgm` XMP) when the primary image signals neither, as `UltraHdrExtras::is_ultrahdr` and libultrahdr 1.4.0 do. They reported no gain map for such files. (96395139)
 
-- A JPEG whose XMP nests elements deeply no longer aborts the process. zenmeta's XMP reader handed the packet to roxmltree, whose parser recurses per element: a 30 KB packet nesting 10,000 elements overflowed a 2 MiB thread stack in the default zencodec decode (and in `UltraHdrExtras` and the lossless and rewrite paths, which read XMP the same way). zenmeta now rejects nesting past 64 levels before parsing; zencodec, zenmeta and the testkit are pinned to zencodec `f7f21dc7`. (a24dbd42)
+- A JPEG whose XMP nests elements deeply no longer aborts the process. zenmeta's XMP reader handed the packet to roxmltree, whose parser recurses per element: a 30 KB packet nesting 10,000 elements overflowed a 2 MiB thread stack in the default zencodec decode (and in `UltraHdrExtras` and the lossless and rewrite paths, which read XMP the same way). zenmeta now rejects nesting past 64 levels before parsing; zencodec, zenmeta and the testkit are pinned to zencodec `f7f21dc7`. (1b0dd9f0)
 
-- Caller segments no longer contradict the colour model an encode writes (`EncoderConfig::with_segments`, `add_segment`, `EncoderSegments::set_jfif` / `set_printer_dpi`, preserved `DecodedExtras`, and for ICC the request's `icc_profile`) (c7e419b0):
+- Caller segments no longer contradict the colour model an encode writes (`EncoderConfig::with_segments`, `add_segment`, `EncoderSegments::set_jfif` / `set_printer_dpi`, preserved `DecodedExtras`, and for ICC the request's `icc_profile`) (305c2119):
   - RGB and XYB output carry no caller JFIF APP0 (JFIF means YCbCr to libjpeg-turbo and jpegli, so the file decoded with the YCbCr matrix applied to R, G, B or XYB planes); its pixel density goes with it, as libjpeg-turbo omits JFIF for RGB output. YCbCr and grayscale output keep it.
   - No output carries a caller's Adobe APP14. A preserved transform 0 (any Adobe-RGB JPEG, or zenjpeg's own RGB output re-encoded with its metadata) made YCbCr output decode as RGB; RGB and XYB output carry only the encoder's own APP14.
   - XYB output carries only its own ICC profile; a caller's was written as a second profile set.
 
-- `Decoder::decode_into` on baseline 4:2:0 / 4:2:2 files with MCU-row restart markers, built with `parallel`, returned "coefficient data unavailable" (#215): it took the coefficient fast path, but the fused parallel decode those files take holds pixels, not coefficients. It now uses the fused result, as `decode` does. (d831b937)
+- `Decoder::decode_into` on baseline 4:2:0 / 4:2:2 files with MCU-row restart markers, built with `parallel`, returned "coefficient data unavailable" (#215): it took the coefficient fast path, but the fused parallel decode those files take holds pixels, not coefficients. It now uses the fused result, as `decode` does. (7e24ddb7)
 
-- `zjpeg`: `--strip` applies on every pipeline, after the output is written (512dab48). On the default lossless path (no lossy option; `--orient` defaults to auto) and on restructure, every `--strip` value was ignored: `--strip exif` wrote the input back byte-identical, EXIF included. On the re-encode path, `--strip gainmaps` wrote the EXIF APP1 header twice (ExifTool: "Malformed APP1 EXIF segment"), left the gain-map XMP naming the removed map, and failed on an ICC profile or XMP larger than one segment. Stripping gain maps removes the MPF index, the ISO 21496-1 records, the images after the primary and an XMP packet that declares the `hdrgm` namespace (whole: there is no XMP editor; a note says so), and refuses when other data follows the primary.
+- `zjpeg`: `--strip` applies on every pipeline, after the output is written (e8615a8f). On the default lossless path (no lossy option; `--orient` defaults to auto) and on restructure, every `--strip` value was ignored: `--strip exif` wrote the input back byte-identical, EXIF included. On the re-encode path, `--strip gainmaps` wrote the EXIF APP1 header twice (ExifTool: "Malformed APP1 EXIF segment"), left the gain-map XMP naming the removed map, and failed on an ICC profile or XMP larger than one segment. Stripping gain maps removes the MPF index, the ISO 21496-1 records, the images after the primary and an XMP packet that declares the `hdrgm` namespace (whole: there is no XMP editor; a note says so), and refuses when other data follows the primary.
 
-- UltraHDR encode, standard-range base (7fa790f2):
+- UltraHDR encode, standard-range base (de525a8b):
   - an XYB base takes sRGB pixels and no caller ICC profile: XYB writes its
     own profile, and a P3 or BT.2020 base (or a caller profile) got a second,
     conflicting profile set next to it; these are now errors;
@@ -547,7 +547,7 @@ All notable changes to zenjpeg are documented here. Earlier history
     PQ, HLG) gets a profile or is an error; it was written untagged, which
     reads as sRGB.
 
-- `layout` lossy edits of Ultra HDR files carry the gain map correctly (ebb98555):
+- `layout` lossy edits of Ultra HDR files carry the gain map correctly (033f010c):
   - the map takes the primary's plan, scaled to its own size: the crop, the
     orientation (EXIF auto-orient included) and the resize; it was only
     resized to the output's proportions, so a crop or rotation misregistered it;
@@ -600,13 +600,13 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 - Shared codec-testkit checks cover checked policy admission, inventory boundaries
   and rewrite limits/retention, with independent JPEG pixel decoding.
-- `fuzz_differential` compares pixels with zune-jpeg only on streams `Strictness::Strict` accepts, as the replay in `tests/fuzz_regression.rs` already did: on a malformed stream both decoders recover, by different policies, and `fuzz/regression/truncation-ac-overflow-slow-path` crashed the target with a difference of 27 (#198). (f7cc8250)
+- `fuzz_differential` compares pixels with zune-jpeg only on streams `Strictness::Strict` accepts, as the replay in `tests/fuzz_regression.rs` already did: on a malformed stream both decoders recover, by different policies, and `fuzz/regression/truncation-ac-overflow-slow-path` crashed the target with a difference of 27 (#198). (3903c729)
 - `fuzz_lossless` (and its replay in `tests/fuzz_regression.rs`) checks that an
   output holds no more JPEG streams than its input and that, without a
   transform, every block the image covers keeps its coefficients; its size
   bound counts MPF secondaries without an EOI, and only the primary is capped,
   so large declared secondaries are exercised instead of skipped.
-  (d4bf4318)
+  (e1d390bb)
 
 
 ### Shared rewrite contract
@@ -627,10 +627,10 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 ### QUEUED BREAKING CHANGES (published 0.8.4 audit)
 
-- Existing at `b88f02e3`: lost encoder auto traits and shifted discriminants in
+- Existing at `0476605d`: lost encoder auto traits and shifted discriminants in
   `DecodeWarning`, `EncoderFamily`, and `ProgressiveScanMode`. The forced-patch
-  audit also confirms removed scanline methods (`de79d22e`) and quant-table
-  variant/method changes (`22485f82`), in addition to the Pattern-B breaks below.
+  audit also confirms removed scanline methods (`2620bec5`) and quant-table
+  variant/method changes (`6be36880`), in addition to the Pattern-B breaks below.
   [Full audit and metadata validation](zenjpeg/docs/METADATA_INTEGRATION.md).
 - Lossless transforms, `restructure` and `apply_exif_orientation` fail where
   0.8.4 wrote output: on files they cannot carry whole (a nested secondary
@@ -673,7 +673,7 @@ All notable changes to zenjpeg are documented here. Earlier history
   djpeg and ExifTool checks. Shared lossless and metadata-rewrite fuzz checks
   also run against every existing committed regression/metadata seed.
 - Verify the EXIF boundary explicitly: zencodec metadata is bare TIFF; native `DecodedExtras` retains the APP1 `Exif\0\0` prefix.
-- Require ultrahdr-core 0.6.0 when enabling Ultra HDR; the encoder uses its `f16` feature, which 0.5 does not provide (`154df755`).
+- Require ultrahdr-core 0.6.0 when enabling Ultra HDR; the encoder uses its `f16` feature, which 0.5 does not provide (`70211a96`).
 - Add default-off `metadata-rewrite` with codec-owned `metadata::rewrite`, moved
   from zencodecs (`aa21cba0`). zencodec owns its public request/plan types;
   zenmeta owns shared EXIF/service/plan processing. Gain-map scrubbing repairs
@@ -718,96 +718,96 @@ All notable changes to zenjpeg are documented here. Earlier history
   coefficient path (sequential and threaded), `decode_into`, every scanline
   read, `decode_to_ycbcr_f32` (BT.601 conversion of the R, G, B planes, was the
   planes relabelled Y, Cb, Cr) and `read_rows_ycbcr_native_i16` (now an error
-  naming RGB). Several of these applied the YCbCr matrix to R, G, B. (`ad89eb43`)
+  naming RGB). Several of these applied the YCbCr matrix to R, G, B. (`2b78891a`)
 - `decode()` and `decode_into()` with `PixelFormat::Bgr` returned RGB order on
-  the streaming baseline path. (`ad89eb43`)
+  the streaming baseline path. (`2b78891a`)
 - `ScanlineReader::read_rows_gray8`, `read_rows_gray_f32` and
   `read_rows_gray_linear_f32` on baseline YCbCr 4:2:0 and 4:4:0 files returned
   the wrong luma for the last row of every MCU row (the row the streaming
   strip reader defers for chroma context): on a 2048x2048 4:2:0 file 258,848
-  gray8 pixels differed from libjpeg-turbo's grayscale decode, by up to 246. (`ad89eb43`)
+  gray8 pixels differed from libjpeg-turbo's grayscale decode, by up to 246. (`2b78891a`)
 - `ScanlineReader::read_rows_bgr8` used a separate per-pixel f32 conversion and
-  differed from `read_rows_rgb8` by 1 on YCbCr files. (`ad89eb43`)
+  differed from `read_rows_rgb8` by 1 on YCbCr files. (`2b78891a`)
 - XYB files read through borrowed scanline readers of progressive files (the
   coefficient strip) got the YCbCr matrix instead of the XYB conversion, and
-  `ScanlineReader::info()` reported `YCbCr` for XYB files. (`ad89eb43`)
+  `ScanlineReader::info()` reported `YCbCr` for XYB files. (`2b78891a`)
 - Baseline XYB files with MCU-row DRI over 1024 MCUs or more failed to decode
   with `parallel` ("no decoded data"): the fused path took them and the output
-  stage then skipped its result for XYB. (`ad89eb43`)
+  stage then skipped its result for XYB. (`2b78891a`)
 - The scanline strip readers built the next MCU row's first chroma row before
   replicating the last real chroma column over the MCU padding: with 4:2:0, the
   triangle filter and an even width that is not a multiple of 16, the last
   column of the last row of each MCU row was off by up to 8 from libjpeg-turbo
-  (`zj_040_decode_diff_2.jpg`). (`ad89eb43`)
+  (`zj_040_decode_diff_2.jpg`). (`2b78891a`)
 - The threaded fast integer path (buffered decodes of 2,000,000 px and up) skipped the
   right-edge chroma replication its sequential twin did, so the last column of
   even, non-MCU-aligned 4:2:0 / 4:2:2 images differed between `num_threads(1)`
-  and the default. (`ad89eb43`)
+  and the default. (`2b78891a`)
 - Crafted sampling no longer panics or diverges across thread counts: a
   fractional horizontal ratio (3x1 luma over 2x1 chroma) indexed past the
   chroma strip in the fused box path; YCbCr 4:4:0 and 4:1:1 reached the
   4:2:x box kernel; oversampled grayscale (a non-interleaved scan) reached the
-  scanline strip and fused kernels, which assume an interleaved MCU. (`ad89eb43`)
+  scanline strip and fused kernels, which assume an interleaved MCU. (`2b78891a`)
 - Non-interleaved sequential files (one scan per component) reached the
   scanline strip and wave readers, which walk interleaved MCUs, and came out
   as garbage (max diff 255 on ~99% of bytes) while `decode()` refused the
-  streaming path for them. Interleaving is part of the path plan now. (`ad89eb43`)
+  streaming path for them. Interleaving is part of the path plan now. (`2b78891a`)
 - `decode_into` with RGBA/BGRA output, nearest-neighbour upsampling and a
   progressive 4:2:0 file wider than 8192 pixels panicked
-  (`row too wide for box-filter 4bpp tail`). (`ad89eb43`)
+  (`row too wide for box-filter 4bpp tail`). (`2b78891a`)
 - `decode_into` with `parallel` consumes a fused-parallel result instead of
-  failing with "coefficient data unavailable". (`ad89eb43`)
+  failing with "coefficient data unavailable". (`2b78891a`)
 - `decode_into(PixelFormat::Gray)` failed with "unsupported color conversion"
   on grayscale JPEGs: baseline at every thread count, progressive, and
   oversampled (sampling above 1x1), while `decode()` to `Gray` succeeded. Every
-  `decode_into` now converts exactly as `decode()` does. (`ad89eb43`)
+  `decode_into` now converts exactly as `decode()` does. (`2b78891a`)
 - The fused parallel path no longer charges its output buffer against
   `max_memory` before deciding it cannot run (the fallback path then charged
-  again). (`ad89eb43`)
+  again). (`2b78891a`)
 - Wave-parallel scanline readers serve every 8-bit RGB-family read (`bgr8`,
   `rgbx8`, `bgrx8`, ...) and crop; they served only `read_rows_rgb8` and
   ignored crop. For RGB frames they also serve the derived and f32 reads; for
   YCbCr frames those need the planes and fail with an error that says so.
-  Wave-only readers of 4:2:2 frames reported `Subsampling::S420`. (`ad89eb43`)
+  Wave-only readers of 4:2:2 frames reported `Subsampling::S420`. (`2b78891a`)
 - The AVX2 YCbCr kernels zero-extended Y while the AVX-512 kernel and the
   scalar tail sign-extended it. Strip rows from the unclamped IDCT (an f32
   `output_target` with `IdctMethod::Jpegli`) go below 0, so 8-bit scanline
   reads turned ringing below black into white specks in each 16-pixel SIMD
-  block, and `read_rows_rgb8` and `read_rows_rgbx8` disagreed on AVX-512 hosts. (`ad89eb43`)
+  block, and `read_rows_rgb8` and `read_rows_rgbx8` disagreed on AVX-512 hosts. (`2b78891a`)
 - Scanline strip and wave readers of grayscale frames used the IDCT method as
   configured, while `decode()` uses `Libjpeg` for one-component frames (#154):
-  with `IdctMethod::Jpegli` their gray rows differed from `decode()`. (`ad89eb43`)
+  with `IdctMethod::Jpegli` their gray rows differed from `decode()`. (`2b78891a`)
 - `read_rows_ycbcr_f32` panicked when the planes held fewer than the requested
   rows; it reads the rows that fit, and a plane shorter than one row is an
   `InvalidBufferSize` error. A stride below the width is `StrideTooSmall` (was
-  an internal error). (`ad89eb43`)
+  an internal error). (`2b78891a`)
 - Wave-parallel scanline readers ignored `output_target` and the deblock mode:
   the wave decodes with the clamped IDCT and never filters, so under an f32
   target or `Boundary4Tap` their rows differed from `num_threads(1)`. Readers
-  with an f32 target or a deblock mode no longer take the wave route. (`ad89eb43`)
+  with an f32 target or a deblock mode no longer take the wave route. (`2b78891a`)
 - Strip rows from the unclamped IDCT (f32 `output_target`) are bounded to
   +/-2047. A legal block with extreme chroma rang past that and overflowed the
   i16 sums of the AVX2 upsamplers and the chroma centring, so 8-bit reads of
-  one file differed between SIMD tiers. (`ad89eb43`)
+  one file differed between SIMD tiers. (`2b78891a`)
 - `read_rows_ycbcr_native_i16` from the planar wave filled the chroma padding
   columns past the image with decoded padding instead of repeating the last
   real column as the sequential strip does, so those columns depended on the
-  thread count. (`ad89eb43`)
+  thread count. (`2b78891a`)
 - The scanline fallbacks for orientation transforms and coefficient deblocking
   decoded with the caller's `output_format` and `output_target`, then read the
   bytes as RGB: with `Bgr`, `read_rows_rgb8` returned B, G, R; with `Rgba` rows
-  were read at a 3-byte stride; with an f32 target the reader failed. (`ad89eb43`)
+  were read at a 3-byte stride; with an f32 target the reader failed. (`2b78891a`)
 - A TEM marker (`FF01`) or a stray RST marker between SOF and the first SOS:
   the `decode()` loop read TEM as a segment with a length and the scan locator
   read both that way, while the header walk skipped them, so the walkers could
   disagree on which SOS came first (a scanline reader walked a non-interleaved scan as
   interleaved MCUs). Every walker now treats both as standalone (T.81 B.1.1.3),
-  and a file whose first scan disagrees with the header walk is rejected. (`ad89eb43`)
+  and a file whose first scan disagrees with the header walk is rejected. (`2b78891a`)
 - Lossless transforms (`transform`, `apply_exif_orientation`), progressive
   restructuring and recompress `Preserve` wrote every preserved APPn/COM
   segment right after SOI. A JFIF or Adobe segment the source carried between
   SOF and SOS moved in front of SOF and changed the output's colour model
-  (jpegli: max diff 207). Each preserved segment now keeps its side of SOF. (`ad89eb43`)
+  (jpegli: max diff 207). Each preserved segment now keeps its side of SOF. (`2b78891a`)
 - The same rewrites still moved colour markers that sat after the first SOS
   (between scans) in front of SOF, and placed every segment before SOF when a
   stray byte preceded SOF: the output decoded RGB as YCbCr or the reverse
@@ -815,22 +815,22 @@ All notable changes to zenjpeg are documented here. Earlier history
   reads it (stray bytes skipped), and a segment that sat after the first SOS
   goes before the second scan header of a progressive output; a single-scan
   output keeps it after the frame header, except JFIF, Adobe and ICC, which had
-  no effect on the source and are dropped. (`24993caa`)
+  no effect on the source and are dropped. (`2789c717`)
 - A lossless transform of an Ultra HDR file whose GContainer XMP sat after SOF
   copied the XMP with the source's `Item:Length` next to a transformed gain map
   of a different length; the rewrite (or its refusal) now applies on both sides
-  of SOF. (`24993caa`)
+  of SOF. (`2789c717`)
 - The colour-model check accepted `JFIF` followed by any byte; it now requires
-  `JFIF\0`, as libjpeg-turbo and this crate's segment parser do. (`6cc03ca4`)
-- Honor decode EXIF/ICC/XMP extraction flags across probe, buffered decode, streaming metadata, attached native extras and inventory. Remove the adapter's unconditional preserve-all override; denied XMP is also excluded from gain-map parameter fallback. No public signatures change (follow-up to `d2a417df`).
+  `JFIF\0`, as libjpeg-turbo and this crate's segment parser do. (`024d3cfd`)
+- Honor decode EXIF/ICC/XMP extraction flags across probe, buffered decode, streaming metadata, attached native extras and inventory. Remove the adapter's unconditional preserve-all override; denied XMP is also excluded from gain-map parameter fallback. No public signatures change (follow-up to `0975076b`).
 
-- Pixel auto-orientation and inventory select the first reported EXIF packet, including post-scan EXIF; fill bytes cannot redirect lookup into another segment's payload. Streaming metadata uses that same packet and reports transformed dimensions. First-EXIF-without-orientation no longer falls through to a later packet. Published signatures are unchanged; these are accepted-input/output corrections (follow-up to `ce321b8b`).
+- Pixel auto-orientation and inventory select the first reported EXIF packet, including post-scan EXIF; fill bytes cannot redirect lookup into another segment's payload. Streaming metadata uses that same packet and reports transformed dimensions. First-EXIF-without-orientation no longer falls through to a later packet. Published signatures are unchanged; these are accepted-input/output corrections (follow-up to `5aa258c1`).
 
-- Accept standalone TEM markers after the frame header; inventory leaves following bytes separate. Components decoding treats ordinary XMP without gain-map properties as absent gain-map metadata, preserving base pixels instead of failing. Signatures are unchanged (follow-up to `b473e0f9`).
+- Accept standalone TEM markers after the frame header; inventory leaves following bytes separate. Components decoding treats ordinary XMP without gain-map properties as absent gain-map metadata, preserving base pixels instead of failing. Signatures are unchanged (follow-up to `ebb4dfe1`).
 
-- Dynamic Depth extraction honors primary GContainer padding with checked offsets; native MPF parsing checks IFD/entry offsets on 32-bit targets and allocates its bounded image list fallibly. No signatures change (follow-up to `4064e3cb`).
+- Dynamic Depth extraction honors primary GContainer padding with checked offsets; native MPF parsing checks IFD/entry offsets on 32-bit targets and allocates its bounded image list fallibly. No signatures change (follow-up to `aa77bf15`).
 
-- Preserve default decoding of MPF JPEGs embedded inside the primary APP payload; strict mode rejects that layout. Inventory and native extraction share range admission, retaining duplicate-copy bounds. Lossless rewriting checks relocation independently and refuses unsupported embedded layouts. This restores the existing default acceptance; published signatures are unchanged (follow-up to `9a5694d4`).
+- Preserve default decoding of MPF JPEGs embedded inside the primary APP payload; strict mode rejects that layout. Inventory and native extraction share range admission, retaining duplicate-copy bounds. Lossless rewriting checks relocation independently and refuses unsupported embedded layouts. This restores the existing default acceptance; published signatures are unchanged (follow-up to `f317459b`).
 
 - Prefetch the exact progressive JPEG corpus key used by i686 tests; codec-corpus 1.1.0 caches the parent and nested requests separately.
 - Lossy recompression refuses auxiliary-image inputs that its single-image emitters cannot preserve. MPF, ISO gain-map and namespace-aware XMP signaling share an admission guard; lossless restructuring remains available. The expert coefficient emitter refuses dangling auxiliary metadata too. Published signatures are unchanged.
@@ -844,7 +844,7 @@ All notable changes to zenjpeg are documented here. Earlier history
   retains its APP1-payload behavior. This is an observable metadata-byte change
   relative to published 0.8.4, without a signature change.
 - Gate inventory-only Ultra HDR helper imports on `inventory`, so ordinary
-  Ultra HDR/zencodec builds also pass warnings-as-errors (`db07f503` follow-up).
+  Ultra HDR/zencodec builds also pass warnings-as-errors (`6c2c4c69` follow-up).
 - MPF offset arithmetic and entry-list allocation failures from PR 225
   (`897af486`) now return errors, including overflowing offsets on 32-bit hosts.
 - The workspace no longer enables archmage's `testable_dispatch` for every
@@ -900,7 +900,7 @@ All notable changes to zenjpeg are documented here. Earlier history
   path serves the layout; 0 for IJG on RGB, 1 on YCbCr; 1 for jpegli against
   `dequant_bias(true)`). zenjpeg's decode of each
   fixture must equal its decode of the twin jpegli's rule picks. CI compiles
-  the test under clippy; running it needs the tools. (`e174aeac`)
+  the test under clippy; running it needs the tools. (`fa092a6c`)
 - `__zensim-research` and the recovered `zq_rd_probe` example bind the existing
   Zq loop to complete Rust candidate scoring/current attribution, with explicit
   seeds, scalar/neutral/active controls, per-pass engagement traces and terminal
@@ -1216,7 +1216,7 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 - **`zenjpeg/fuzz` could not resolve at all** — every fresh resolve died before
   compiling a line with `failed to select a version for the requirement
-  zenanalyze = "^0.2.0"` (crates.io tops out at 0.1.0). `147444fe` (2026-08-29)
+  zenanalyze = "^0.2.0"` (crates.io tops out at 0.1.0). `4f2b3390` (2026-08-29)
   moved `zenanalyze` from a git rev pin to a crates.io version resolved through
   a `[patch.crates-io]` at the **repo-root** manifest — the right shape there —
   but a `[patch]` table is only read from the workspace root of the build being
@@ -1382,7 +1382,7 @@ All notable changes to zenjpeg are documented here. Earlier history
 - **BREAKING:** the `zencodec::encode::EncoderConfig` / `EncodeJob` / `Encoder` /
   `zencodec::decode::DecoderConfig` / `DecodeJob` / `Decode` / `StreamingDecode`
   trait impls in `crate::codec` switch `type Error` from `crate::error::Error`
-  to `whereat::At<zencodec::CodecError>` (a548bb98, "Pattern B"). Any downstream
+  to `whereat::At<zencodec::CodecError>` (36574227, "Pattern B"). Any downstream
   code naming the associated `Error` type directly (rather than going through
   `?`/`.into()` or the codec-agnostic `CategorizedError` trait) must update to
   the new envelope type.
@@ -1392,21 +1392,21 @@ All notable changes to zenjpeg are documented here. Earlier history
   `Result<_, At<CodecError>>` instead of `Result<_, crate::error::Error>`.
   Recover the native `Error` detail via `CodecError::detail`
   (`zencodec::CodecError`) when needed.
-- Landed on `main` in a548bb98 without an accompanying version bump, so `main`
+- Landed on `main` in 36574227 without an accompanying version bump, so `main`
   could otherwise publish this break as a patch release. **Defensive pre-bump:**
-  crate version advanced 0.8.7 → 0.9.0 (b03e7253, Cargo.toml only — not a
+  crate version advanced 0.8.7 → 0.9.0 (e966c566, Cargo.toml only — not a
   publish/tag/release; those still need the owner's explicit go-ahead) so a
   future `cargo publish` from `main` reflects the break in its version number.
   `cargo semver-checks` itself cannot currently run against this crate (see
   below) — the break was confirmed by direct inspection of the trait `type
-  Error` and convenience-method return-type changes in a548bb98.
+  Error` and convenience-method return-type changes in 36574227.
   - **Known limitation:** `cargo semver-checks check-release -p zenjpeg` fails
     to even build the "current" side — it extracts the crate standalone
     (`cargo add --path`), which loses the workspace's `[patch.crates-io]`
     override that currently supplies the unreleased `zencodec`
     `CategorizedError`/`ErrorCategory`/`LimitKind`/`CodecError` API this crate's
     error taxonomy depends on. This is a pre-existing condition of the Pattern-B
-    work (a548bb98), not something introduced by the fixes in this entry.
+    work (36574227), not something introduced by the fixes in this entry.
     **Update:** `zencodec` 0.1.26 published, but the `[patch.crates-io]` entry
     was not immediately droppable — see the "zencodec 0.1.26" entry below.
     **Update 2:** `zencodec-testkit` 0.1.0 is now published and the
@@ -1437,7 +1437,7 @@ All notable changes to zenjpeg are documented here. Earlier history
   feature). The declared-grid-vs-quantization-basis defect in the fused
   metadata is tracked separately (#193) and untouched here.
 - **zencodec encode memory pre-flight now gates on the calibrated peak
-  estimate (281c948f).** With `ResourceLimits::max_memory_bytes` set, all
+  estimate (26edba9a).** With `ResourceLimits::max_memory_bytes` set, all
   zencodec encode entry points compare the budget against
   `heuristics::estimate_encode(..)`'s `peak_memory_bytes` (the
   VmHWM-calibrated working set, a safe upper bound from the 2026-06-23
@@ -1513,13 +1513,13 @@ All notable changes to zenjpeg are documented here. Earlier history
   unifies on one `zencodec` again. Drop the patch for good once
   `zencodec-testkit` publishes.
 - **deps: `zencodec-testkit` 0.1.0 published — `[patch.crates-io] zencodec`
-  retired** (follow-up to the entry above, 8ce6af00). The testkit dev-dep is
+  retired** (follow-up to the entry above, 2266dc9e). The testkit dev-dep is
   now the plain crates.io `"0.1.0"` (its `zencodec ^0.1.26` requirement
   resolves from the registry, so the graph unifies on one `zencodec` with no
   patch), and the workspace `[patch.crates-io] zencodec` tag-pin is removed.
   Only the pre-existing `ultrahdr-core` patch remains.
 - **deps: `ultrahdr-core` bumped to `>=0.5, <0.7` — the remaining
-  `[patch.crates-io]` entry noted above is now retired too** (5ddb6a10).
+  `[patch.crates-io]` entry noted above is now retired too** (e841f9bd).
   `ultrahdr-core` 0.6.0 published on crates.io (imazen/ultrahdr) already
   contains the git-rev this workspace was patched to (`3ac20f99`, confirmed
   via `git merge-base --is-ancestor`), so the patch is redundant. Also picks
@@ -1598,7 +1598,7 @@ All notable changes to zenjpeg are documented here. Earlier history
   0.125..0.225 with a distance up to 25% off. The two now agree on every one of
   32,000 sampled (distance, subsampling) points; they disagreed on 160 of them
   before.
-- **`Public API surface` CI job was red on `main`** since 37e44fda added
+- **`Public API surface` CI job was red on `main`** since 36f7e09a added
   `TargetOptions::seeded_for_image` + `zq_seed::predict_q0_from_image`
   (user-approved) without regenerating `docs/public-api/zenjpeg.txt`; the
   snapshot is regenerated. The #92 decoder helpers (`BitReader::starved`,
@@ -1844,7 +1844,7 @@ All notable changes to zenjpeg are documented here. Earlier history
   (workflow_dispatch) regenerates `values_archmage.csv` on an x86_64 runner.
 
 - **Lossless transforms/restructure emitted corrupt or silently-wrong JPEGs
-  in four distinct ways** (issues #194, #195; fixed in c453d299, verified
+  in four distinct ways** (issues #194, #195; fixed in e25465e3, verified
   against mozjpeg 4.1.5 `jpegtran`/`djpeg`): (1) Huffman frequency counting
   walked blocks in raster order while entropy encoding walked MCU-interleaved
   order, so a DC category unique to encode order got a zero-length code and
@@ -1877,7 +1877,7 @@ All notable changes to zenjpeg are documented here. Earlier history
   seq/prog output × noisy + flat-chroma content, with four oracle layers
   (exact coefficient roundtrip, exact D4 Cayley composition, ±measured-envelope
   spatial placement via box upsampling, jpeg-decoder + zune-jpeg
-  cross-decoder conformance) (c453d299 follow-up).
+  cross-decoder conformance) (e25465e3 follow-up).
 - `tests/lossless_dispatch_parity.rs`: the integer-only lossless pipeline must
   be BYTE-identical across every archmage SIMD token permutation.
 - `lossless::tests::trim_sentinel_tests`: synthetic-coefficient oracle proving
@@ -1888,7 +1888,7 @@ All notable changes to zenjpeg are documented here. Earlier history
   loudly in tests instead of silently corrupting the stream.
 
 - **Four `quality_matrix` progressive tests were disabled for a bug that was
-  already fixed** (57a15d65). The 4:4:4 / 4:2:2 / 4:2:0 / 4:4:0 progressive tests
+  already fixed** (3ab019ab). The 4:4:4 / 4:2:2 / 4:2:0 / 4:4:0 progressive tests
   were `#[ignore]`d citing *"issue #23: progressive Q10 ~2.8% size excess vs C++
   jpegli"*. #23 was closed COMPLETED on 2026-04-15, but the ignores were never
   removed — so the tests sat dead for ~3 months. All four pass: Q10 progressive
@@ -1896,7 +1896,7 @@ All notable changes to zenjpeg are documented here. Earlier history
   i.e. the bytes buy quality. They now run by default. (`#[ignore]` is a test
   relaxation; it hid live coverage, not a live bug.) The sibling #78 (baseline
   4:2:0 Q10 ~2.0%) is genuinely still live and stays ignored.
-- **Truncation warnings no longer report `0 of 0` blocks** (#92, 57a15d65). Both
+- **Truncation warnings no longer report `0 of 0` blocks** (#92, 3ab019ab). Both
   top-level `TruncatedScan` emit sites hardcoded `blocks_decoded: 0,
   blocks_expected: 0`, contradicting the variant's own contract ("indicate how
   much data was recovered") — `0 of 0` reads as total loss while carrying no
@@ -1941,7 +1941,7 @@ All notable changes to zenjpeg are documented here. Earlier history
   `__picker-research` is a thin alias for `target-zq`. Tests:
   `zq_picker_one_shot_predicts_without_measuring`,
   `zq_picker_one_shot_differs_from_iterative_loop` (`tests/zq_target.rs`).
-- **`zenjpeg::decode::Unstoppable`** is now re-exported (#168, 57a15d65). `Stop`
+- **`zenjpeg::decode::Unstoppable`** is now re-exported (#168, 3ab019ab). `Stop`
   already was, but `Unstoppable` — the no-op token callers must actually pass to
   invoke a decoder — was reachable only via `zenjpeg::encoder`, forcing
   decode-only users to import from `encoder` to call a *decoder*. Additive.
@@ -1995,7 +1995,7 @@ All notable changes to zenjpeg are documented here. Earlier history
   `DistanceToLinearQuality` scaling, flat 0.5 zero-bias, AQ on the G channel,
   one shared optimized Huffman pair; baseline SOF0 and progressive SOF2 both
   supported. 8-bit RGB-family input layouts only. Decodes correctly in
-  zenjpeg, libjpeg-family, jpeg-decoder, and zune-jpeg. (f87c722f)
+  zenjpeg, libjpeg-family, jpeg-decoder, and zune-jpeg. (9c5fb061)
 
 ### Fixed
 
@@ -2013,7 +2013,7 @@ All notable changes to zenjpeg are documented here. Earlier history
   the B plane kept the previous strip's stale rows. Bottom-edge error on a
   vertical-stripe probe: XYB-Full 130×67 last-band/interior ratio 1.15 → 1.00.
   Locked frymire hashes unaffected (its bottom row is a uniform border).
-  Regression test: `tests/bundled/xyb_edge_padding.rs`. (0064e34a)
+  Regression test: `tests/bundled/xyb_edge_padding.rs`. (44777f1b)
 
 ### Fixed (caterr Pattern-B follow-up bugs)
 
@@ -2031,9 +2031,9 @@ All notable changes to zenjpeg are documented here. Earlier history
   `recompress::error::Error`, plus the delegating `crate::error::Error`) were
   rewritten to the new shape. Additive/non-breaking — `ErrorCategory` and its
   sub-enums are `#[non_exhaustive]`; no zenjpeg public variant renamed or
-  removed. (583b8003)
+  removed. (e5c11727)
 - Four categorization gaps closed during the rev-bump audit (all additive,
-  same commit 583b8003):
+  same commit e5c11727):
   - **Split `ErrorKind::UnsupportedFeature{feature}` by origin.** This single
     flat variant conflated genuine JPEG-bitstream feature gaps (arithmetic
     coding, DNL, 12-bit precision, non-standard block sizes — stays
@@ -2077,7 +2077,7 @@ All notable changes to zenjpeg are documented here. Earlier history
   (set-then-get to confirm accepted input). The raw value is now stored
   verbatim and echoed back by the getter; the 0..=2 tier clamp is applied
   only at point-of-use in `effective_config()`. Round-trip test extended to
-  cover out-of-tier inputs (99, -7). (d0c6366c)
+  cover out-of-tier inputs (99, -7). (2f90181d)
 - Error-category reclassifications in `crate::codec` and `crate::error`
   (additive — `ErrorKind`/`recompress::Error` are `#[non_exhaustive]`, no
   variant renamed or removed):
@@ -2103,7 +2103,7 @@ All notable changes to zenjpeg are documented here. Earlier history
     `UnsupportedPixelFormat`) instead of `UnsupportedFeature`.
   - One existing test (`codec::tests::effort_levels`) pinned the old clamped-
     echo behavior and was updated together with its fix, per commit message.
-  (d0c6366c)
+  (2f90181d)
 - `recompress::error::Error` no longer flattens the typed cause to a `String`
   before categorizing: `detect::ProbeError::{TooShort,Truncated}` now produce
   the new `Error::ProbeTruncated` (category `UnexpectedEof`) instead of
@@ -2111,12 +2111,12 @@ All notable changes to zenjpeg are documented here. Earlier history
   decode-for-scoring call site in `measure.rs` now capture the source error's
   real `zencodec::ErrorCategory` via the new `Error::ZenjpegCategorized`
   variant instead of collapsing every zenjpeg encode/decode failure to
-  `Internal`. (96553711)
+  `Internal`. (2b2663cf)
 - Stale rustdoc on `SweepBuilder::with_budget`: dropped "extra color modes"
   from the shed-ladder description (color mode + subsampling is a mandatory
   axis, never shed by the ladder) and documented that the budget is
   best-effort — `SweepPlan::over_budget` is reported rather than the mandatory
-  cross being silently dropped to fit. (866602c5)
+  cross being silently dropped to fit. (13acd93d)
 
 ### Changed
 - **zencodec trait impls now return the `At<zencodec::CodecError>` envelope
@@ -2233,7 +2233,7 @@ All notable changes to zenjpeg are documented here. Earlier history
   trace is the feature-gated `recompress::Error`, a plain enum; making it located
   would be a separate, isolated change.)
 - **BREAKING: `ErrorKind::Cancelled` now carries the `enough::StopReason`**
-  (`Cancelled(enough::StopReason)`, was a unit variant) (8a03cb65). The wrapped
+  (`Cancelled(enough::StopReason)`, was a unit variant) (20d864d4). The wrapped
   reason distinguishes an explicit cancel (`StopReason::Cancelled`) from a
   timeout (`StopReason::TimedOut`); `Display` delegates to it via
   `#[error("{0}")]`. `From<enough::StopReason>` for both `Error` and `ErrorKind`
@@ -2621,7 +2621,7 @@ All notable changes to zenjpeg are documented here. Earlier history
   default-features consumer in a build graph (e.g. the zenpng dev-dep
   chain) flipped the capability on via feature unification regardless
   of zenjpeg's flag, making the opt-in contract untestable (Coverage CI
-  red since c93bb62d) and environment-dependent.
+  red since fc1df7ba) and environment-dependent.
 
 ### Fixed
 - `container::xmp::parse_xmp` now parses hdrgm per-channel fields
@@ -2630,7 +2630,7 @@ All notable changes to zenjpeg are documented here. Earlier history
   `min = max = gamma = 0.0`, so `apply_gainmap` silently reconstructed
   HDR == SDR and `zencodec` validation rejected the params. Unparseable
   values now leave spec defaults intact instead of writing zeros.
-  Fixes #144. (689c5686)
+  Fixes #144. (a9c71449)
 
 ### Documentation
 - `docs/VARIANT_GENERATION.md`: added the wrapped-engine patterns (8–13)
@@ -2651,10 +2651,10 @@ All notable changes to zenjpeg are documented here. Earlier history
   `encode::ExpertConfig` overlay + `.expert()` are gone;
   `EncoderConfig::trellis()` is the single coefficient-opt entry
   (last-set-wins, no cross-clearing). `InternalParams::hybrid` →
-  `InternalParams::trellis`. (eaf6e4fc→f3a5255d)
+  `InternalParams::trellis`. (eaf6e4fc→ada52eea)
 - `encode::search` module renamed to `encode::expert`;
   `encode::search::ExpertConfig` → `encode::expert::ExpertConfig`
-  (re-exported as `encoder::ExpertConfig`). (676f9379)
+  (re-exported as `encoder::ExpertConfig`). (b66d525f)
 
 ### QUEUED BREAKING CHANGES (continued — knob discrimination wave)
 
@@ -2944,10 +2944,10 @@ All notable changes to zenjpeg are documented here. Earlier history
 - The `trellis` cargo feature is now an empty no-op: trellis code is
   always compiled and data-gated at runtime (default output unchanged,
   enforced by locked-hash tests). Existing `--features trellis`
-  invocations keep working. (da4d64ec)
+  invocations keep working. (02853daa)
 - `cargo update`: archmage/magetypes 0.9.23 → 0.9.26 (sibling
   zenpixels-convert 0.2.12 requirement); no SIMD rounding drift
-  (locked suites verified). (561e65e1)
+  (locked suites verified). (4f405945)
 
 ### Removed
 

@@ -48,7 +48,7 @@
 
 - `Matrix` is now `#[non_exhaustive]` — pattern matches outside the
   crate must include a wildcard `_ =>` arm. Future variant additions
-  will be non-breaking minor releases (746487a).
+  will be non-breaking minor releases (d69bf49).
 - New `Matrix::WebpEncoder` variant breaks exhaustive matches that
   predate this release. Released as a patch with prior 0.1.x versions
   yanked rather than a 0.2.0 minor — early-adopter compensation.
@@ -60,7 +60,7 @@
   for our PREC=15 i16 lanes). Use this when producing WebP files that
   need byte-identical Y to libwebp's WebP encoder. Limited-range only;
   `Range::Full` silently maps to canonical `Bt601 Full` because libwebp
-  itself uses `kRec601FullMatrix` for Full range. (746487a)
+  itself uses `kRec601FullMatrix` for Full range. (d69bf49)
 - `webp_encoder_matches_libwebp_kwebp_matrix` test pins the contract:
   zenyuv's PREC=15 Y matches libwebp's PREC=16 Y bytewise across all
   256 R=G=B inputs. Drift on any input means the variant has lost its
@@ -82,21 +82,21 @@
   Newton iteration on pre-seeded Cb/Cr without recomputing Y. Intended for
   callers that produce the initial chroma with a different averaging model
   (e.g., gamma-corrected downsampling) and want the L2 refinement on top
-  (c96c7eb).
+  (3d688ca).
 - Y refinement pass in the sharp-YUV pipeline, controlled by the new
   `SharpYuvConfig::refine_y` field (default: `true`). After chroma
   refinement, adjusts Y to compensate for the luma error introduced by 4:2:0
-  chroma subsampling, matching libwebp's `SharpYuvUpdateY` (bb04b84).
+  chroma subsampling, matching libwebp's `SharpYuvUpdateY` (e4cb3dd).
 
 ### Changed
 - `SharpYuvConfig` now derives `Clone`, `Copy`, and `PartialEq` so it can be
   embedded in downstream config structs (e.g., inside `Option<SharpYuvConfig>`
-  in zenwebp's `LossyConfig`) without manual plumbing (8c45031).
+  in zenwebp's `LossyConfig`) without manual plumbing (a7225b7).
 
 ### Fixed
 - Correct `y_offset` sign in the sharp YUV iteration. The offset was applied
   in the wrong direction, leaving a systematic luma bias in refined output
-  (1c9631a).
+  (fb341c4).
 
 ## 0.1.1 - 2026-04-15
 

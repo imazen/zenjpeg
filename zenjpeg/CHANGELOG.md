@@ -207,7 +207,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### QUEUED BREAKING CHANGES
 
-- Temporarily remove content-adaptive constructors/types, packed source-feature hooks, Zq variants/metrics, analyzer-seeded targeting, and the `target-zq`, `__picker-research`, `__zensim-research`, `recompress-iqa` features. Preserve the full integration at `to-revisit/zenanalyze` (`fc19be17`). Ordinary JPEG AQ and trellis remain; recompression uses its existing unmeasured one-shot path (`adcbc608`).
+- Temporarily remove content-adaptive constructors/types, packed source-feature hooks, Zq variants/metrics, analyzer-seeded targeting, and the `target-zq`, `__picker-research`, `__zensim-research`, `recompress-iqa` features. Preserve the full integration at `to-revisit/zenanalyze` (`66584ad1`). Ordinary JPEG AQ and trellis remain; recompression uses its existing unmeasured one-shot path (`2f82374a`).
 <!-- Breaking changes that will ship together in the next minor release.
      Until the next minor ships, keep adding here rather than releasing piecemeal. -->
 
@@ -215,16 +215,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cmyk_handling(CmykHandling)` with a non-exhaustive enum (`Passthrough`,
   `BadRgb`). `Passthrough` is the new default — CMYK/YCCK JPEGs emit raw
   4-channel CMYK bytes plus the embedded ICC profile, where previously the
-  default was naive (1-C)(1-K) CMYK→RGB conversion (ebb0e24f).
+  default was naive (1-C)(1-K) CMYK→RGB conversion (295e7fc3).
 - Raw CMYK output uses `zenpixels::PixelDescriptor::CMYK8` (ColorModel::Cmyk)
   rather than aliasing as RGBA8 layout. Callers inspecting the descriptor
-  now see a true CMYK pixel format (d7d56ac4).
+  now see a true CMYK pixel format (f8bac4ca).
 
 ### Added
 
 - `EncoderConfig::force_restart_markers(bool)` opt-in to emit RST markers in
   progressive mode. Default off — progressive suppresses RST markers because
-  they provide no benefit and cost ~10% in overhead (066a9206).
+  they provide no benefit and cost ~10% in overhead (5ddd8fc7).
 - Internal-params bundle (`InternalParams`, `ColorPath`) and
   `EncoderConfig::with_internal_params(params)` setter under the new
   `__expert` cargo feature. Mirrors `zenwebp::InternalParams` so external
@@ -243,8 +243,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   than a direct dep of `zenjpeg`.
 - `decoder::IdctMethod` and `decoder::DeblockMode` are now public re-exports
   so callers can actually use `DecodeConfig::idct_method()` and `.deblock()`
-  (67c96ea1).
-- `codec-corpus` upgraded to 1.1.0, now builds on wasm32 (bfce6e9d).
+  (89bb6b28).
+- `codec-corpus` upgraded to 1.1.0, now builds on wasm32 (b280e43d).
 
 ### Changed
 
@@ -252,11 +252,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and graphics-heavy content are ~10% smaller progressive; parallel decode
   is unaffected because progressive was never parallelizable. Use
   `force_restart_markers(true)` if you need RST markers for decoder-side
-  interop (de63e3cf via ad4d8086).
+  interop (c99bf81e via b0270db9).
 - AC refinement tokenization uses SIMD masks across v3/neon/wasm128/scalar
-  via magetypes, 13–36% faster progressive encode (ef70a81c).
+  via magetypes, 13–36% faster progressive encode (67ffdd8c).
 - JPEG marker detection uses SIMD `memchr` for the 0xFF scan, and baseline
-  JPEGs skip the entropy-section rescan (79851700, be0c14eb).
+  JPEGs skip the entropy-section rescan (8b69140a, 5343008d).
 - `zenpixels` workspace dep bumped 0.2.2 → 0.2.8 (required for CMYK8).
 
 ### Fixed
@@ -271,23 +271,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `push_decoder_native` silently returned BGRA for 4-component JPEGs even
   when `cmyk_handling == Passthrough`, because the streaming ScanlineReader
   has no raw-CMYK path. Now falls back to the buffered decoder for that
-  case and emits CMYK8 as expected (6befc230).
-- Commit `b05a3584` silently deleted 543 lines across PR #81 (CMYK raw
+  case and emits CMYK8 as expected (3cfb4acc).
+- Commit `761ba077` silently deleted 543 lines across PR #81 (CMYK raw
   output) and PR #83 (progressive no-restart) while claiming to fix only a
   test path. Both features are restored; main history rewritten to remove
   the ghost-revert, preserving the intended test path fix as a separate
-  one-line commit (8b06a354).
+  one-line commit (ef14c3dd).
 - Progressive encode path in `progressive.rs` SIMD refinement tokenization
-  (2cf3109c).
+  (0790bc50).
 - CI: i686 cross-compile corpus skip, macOS `quality_matrix` temp-file race,
-  rustfmt, and clippy `IccMatchTolerance` deprecated-allow (f483d115).
+  rustfmt, and clippy `IccMatchTolerance` deprecated-allow (410b1b84).
 
 ## [0.8.4] - 2026-04-10
 
 No user-visible changes. Test-harness-only re-release: `quality_matrix`
 integration test now falls back to the zenjpeg decoder when `zune-jpeg`
 (used as a cross-check reference) fails to decode some cjpegli 4:4:0
-output on macOS ARM (d8ec089b).
+output on macOS ARM (b98e05ef).
 
 ## [0.8.3] - 2026-04-10
 
@@ -298,34 +298,34 @@ output on macOS ARM (d8ec089b).
   frequency merge → cheap Huffman remap). 4.43× speedup on 4K Q85 4:2:0
   (36.4 ms → 8.2 ms) with −0.52% file size from integrated R-D
   optimization. Requires `parallel` feature, RGB8 input, baseline mode
-  (08eb5593, 2d846724).
+  (ea854b02, d2f5515b).
 - Fuzz infrastructure: curated seeds moved to `fuzz/seeds/`, bulk corpus
-  gitignored, cargo-fuzz targets in `fuzz/` (292e6fc8, 7f043aa4, ad627baf).
+  gitignored, cargo-fuzz targets in `fuzz/` (98b4eb30, 7f043aa4, c7127b5a).
 
 ### Changed
 
-- Bumped `zencodec` to 0.1.13 (2374af54).
+- Bumped `zencodec` to 0.1.13 (26ff91ae).
 - Fuzz differential harness upgraded `zune-jpeg` 0.4 → 0.5, restored
-  progressive coverage (04379c0d).
+  progressive coverage (b7a0d099).
 
 ### Fixed
 
-- Bounds-check progressive scanline buffer access (fixes #26, 8868898d).
-- Normalize zune output to RGB in `fuzz_differential` (fixes #27, 268d5a22).
+- Bounds-check progressive scanline buffer access (fixes #26, 3f958108).
+- Normalize zune output to RGB in `fuzz_differential` (fixes #27, 95350e31).
 - Skip progressive JPEGs in `fuzz_differential` to avoid zune-jpeg panic
-  (13ad7d3a).
-- Remove unimplemented dead-code SIMD functions (1ea24883).
+  (8e68c308).
+- Remove unimplemented dead-code SIMD functions (a189691b).
 - Clippy warnings across all-features build, `issue27` test, heaptrack
-  example, and check-cfg (c05935f1, 76870d2e).
+  example, and check-cfg (5d1e93ae, 39ac1a2d).
 - Mark `compare_scanline_vs_streaming_standard_444` as ignored pending
-  investigation (f34d7e8e).
+  investigation (8480362a).
 
 ## [0.8.2] - 2026-04-01
 
 ### Fixed
 
 - Use `calloc` for fused parallel RGB output allocation — single zeroed
-  allocation instead of `Vec::with_capacity` + fill loop (200233e3).
+  allocation instead of `Vec::with_capacity` + fill loop (c7974af1).
 
 ## [0.8.1] - 2026-04-01
 
@@ -334,11 +334,11 @@ output on macOS ARM (d8ec089b).
 - **UltraHDR ISO 21496-1 primary APP2 marker**: encoder now emits the
   version-only APP2 segment in the primary JPEG when ISO format is
   enabled, matching Adobe Photoshop and libultrahdr 0.4.0 canonical
-  output (4771b622).
+  output (4ff8c758).
 
 ### Fixed
 
-- **UltraHDR / gain map security hardening** (4771b622):
+- **UltraHDR / gain map security hardening** (4ff8c758):
   - Cap MPF entry count against actual data size (prevents OOM on
     crafted input with inflated `mp_entry_count`, max 256 images).
   - Guard `compute_gainmap_target` against zero primary dimensions.
