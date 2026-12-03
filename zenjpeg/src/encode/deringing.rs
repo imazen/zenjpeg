@@ -134,6 +134,9 @@ pub fn preprocess_deringing_f32(data: &mut [f32; DCT_BLOCK_SIZE], dc_quant: u16)
     // 3. Stay within DC headroom to avoid overflow
     let dc_limit = 2.0 * dc_quant as f32;
     let headroom = (MAX_SAMPLE * DCT_BLOCK_SIZE as f32 - sum) / max_sample_count as f32;
+    if !headroom.is_finite() || headroom <= 0.0 {
+        return;
+    }
     let max_overshoot: f32 = MAX_SAMPLE + 31.0_f32.min(dc_limit).min(headroom);
 
     // Process pixels in zigzag (natural) order
@@ -189,7 +192,9 @@ pub fn preprocess_deringing_f32(data: &mut [f32; DCT_BLOCK_SIZE], dc_quant: u16)
                 length,
             );
 
-            data[JPEG_NATURAL_ORDER[i] as usize] = interpolated.ceil().min(max_overshoot);
+            let idx = JPEG_NATURAL_ORDER[i] as usize;
+            let orig = data[idx];
+            data[idx] = interpolated.ceil().min(max_overshoot).max(orig);
             position += step;
         }
 
@@ -396,5 +401,56 @@ mod tests {
         // First row should have some overshoot
         let has_overshoot = block.rows[0].iter().any(|&v| v > MAX_SAMPLE);
         assert!(has_overshoot, "Block deringing should create overshoot");
+    }
+
+    #[test]
+    fn test_deringing_hdr_negative_headroom_no_corruption() {
+        // Out-of-range f32/HDR samples where sum > MAX_SAMPLE * 64 make DC
+        // headroom negative. Deringing must return early instead of clamping
+        // bright samples down below MAX_SAMPLE (or negative).
+        let mut data = [200.0f32; DCT_BLOCK_SIZE];
+        data[0] = 0.0; // leave one pixel below threshold so deringing runs
+        let original = data;
+
+        preprocess_deringing_f32(&mut data, 16);
+
+        assert_eq!(
+            data, original,
+            "Negative DC headroom must leave HDR block untouched"
+        );
+    }
+
+    #[test]
+    fn test_deringing_preserves_existing_overshoot_above_cap() {
+        // Low total sum (positive headroom) with a single HDR sample already
+        // above MAX_SAMPLE + 31 must not clip that HDR sample downward.
+        let mut data = [-100.0f32; DCT_BLOCK_SIZE];
+        data[JPEG_NATURAL_ORDER[10] as usize] = MAX_SAMPLE;
+        data[JPEG_NATURAL_ORDER[11] as usize] = 220.0;
+        data[JPEG_NATURAL_ORDER[12] as usize] = MAX_SAMPLE;
+
+        preprocess_deringing_f32(&mut data, 16);
+
+        assert_eq!(
+            data[JPEG_NATURAL_ORDER[11] as usize], 220.0,
+            "Existing sample above max_overshoot must not be clamped downward"
+        );
+        assert!(data[JPEG_NATURAL_ORDER[10] as usize] >= MAX_SAMPLE);
+        assert!(data[JPEG_NATURAL_ORDER[12] as usize] >= MAX_SAMPLE);
+    }
+
+    #[test]
+    fn test_deringing_non_finite_input_safe() {
+        let mut data = [MAX_SAMPLE; DCT_BLOCK_SIZE];
+        data[0] = 0.0;
+        data[5] = f32::NAN;
+        preprocess_deringing_f32(&mut data, 16);
+        assert_eq!(data[1], MAX_SAMPLE);
+
+        let mut inf_data = [MAX_SAMPLE; DCT_BLOCK_SIZE];
+        inf_data[0] = 0.0;
+        inf_data[5] = f32::INFINITY;
+        preprocess_deringing_f32(&mut inf_data, 16);
+        assert_eq!(inf_data[1], MAX_SAMPLE);
     }
 }

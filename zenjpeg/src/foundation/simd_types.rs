@@ -299,7 +299,8 @@ impl QuantTableSimd {
                 let threshold =
                     zero_bias.offset_rows[row][col] + zero_bias.mul_rows[row][col] * aq_strength;
                 if qval.abs() >= threshold {
-                    result[k + col] = fast_round_i32(qval) as i16;
+                    result[k + col] =
+                        fast_round_i32(qval).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
                 }
             }
         }
@@ -366,6 +367,8 @@ fn mage_quantize_block_zigzag(
 
     let aq_m = f32x8::splat_t(token, aq_strength);
     let zero_i32 = i32x8::zero_t(token);
+    let min_i16 = f32x8::splat_t(token, i16::MIN as f32);
+    let max_i16 = f32x8::splat_t(token, i16::MAX as f32);
     let mut result = [0i16; 64];
 
     for row in 0..8 {
@@ -378,7 +381,7 @@ fn mage_quantize_block_zigzag(
         let threshold = bias_mul_m.mul_add_relaxed(aq_m, offset_m);
         let abs_qval = qval.abs();
         let mask = abs_qval.simd_ge(threshold);
-        let rounded = qval.to_i32_round();
+        let rounded = qval.max(min_i16).min(max_i16).to_i32_round();
         let mask_i32 = mask.bitcast_to_i32();
         let blended = i32x8::blend(mask_i32, rounded, zero_i32);
 
@@ -415,6 +418,8 @@ fn mage_quantize_block(
 
     let aq_m = f32x8::splat_t(token, aq_strength);
     let zero_i32 = i32x8::zero_t(token);
+    let min_i16 = f32x8::splat_t(token, i16::MIN as f32);
+    let max_i16 = f32x8::splat_t(token, i16::MAX as f32);
     let mut result = [0i16; 64];
 
     for row in 0..8 {
@@ -427,7 +432,7 @@ fn mage_quantize_block(
         let threshold = bias_mul_m.mul_add_relaxed(aq_m, offset_m);
         let abs_qval = qval.abs();
         let mask = abs_qval.simd_ge(threshold);
-        let rounded = qval.to_i32_round();
+        let rounded = qval.max(min_i16).min(max_i16).to_i32_round();
         let mask_i32 = mask.bitcast_to_i32();
         let blended = i32x8::blend(mask_i32, rounded, zero_i32);
 
