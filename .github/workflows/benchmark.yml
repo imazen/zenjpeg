@@ -257,7 +257,7 @@ jobs:
           cat summary.md
 
       - name: Comment on PR
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const fs = require('fs');
