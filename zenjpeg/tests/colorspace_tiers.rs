@@ -156,7 +156,7 @@ fn extreme_chroma_reads_agree_on_every_tier() {
                         if *other != u8s[0] {
                             failures
                                 .lock()
-                                .unwrap()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
                                 .push(format!("{label}: read {i} differs from rgb8"));
                         }
                     }
@@ -170,7 +170,7 @@ fn extreme_chroma_reads_agree_on_every_tier() {
                                 v => (enc - v as f32).abs() <= 1.0,
                             };
                             if !ok {
-                                failures.lock().unwrap().push(format!(
+                                failures.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(format!(
                                     "{label}: pixel {px} channel {c}: u8 {} vs rgba_f32 {lin} ({enc:.2})",
                                     rgb[c]
                                 ));
@@ -181,21 +181,25 @@ fn extreme_chroma_reads_agree_on_every_tier() {
                 }
             }
         }
-        let mut first = first.lock().unwrap();
+        let mut first = first
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match first.as_ref() {
             None => *first = Some(all),
             Some(want) => {
                 if *want != all {
                     failures
                         .lock()
-                        .unwrap()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .push(format!("u8 reads at {perm} differ from the first tier"));
                 }
             }
         }
     });
     eprintln!("extreme chroma: {report}");
-    let failures = failures.into_inner().unwrap();
+    let failures = failures
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut seen = std::collections::BTreeSet::new();
     let failures: Vec<String> = failures
         .into_iter()

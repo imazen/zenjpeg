@@ -45,7 +45,11 @@ impl Stop for TestPulse {
 }
 impl Report for TestPulse {
     fn advance(&self, n: u64) {
-        self.trace.events.lock().unwrap().push((self.phase, n));
+        self.trace
+            .events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((self.phase, n));
         let report = self.trace.reports.fetch_add(1, Ordering::SeqCst) + 1;
         if report == self.trace.fire_at_report.load(Ordering::SeqCst) {
             self.trace.pending.store(1, Ordering::SeqCst);
@@ -54,7 +58,11 @@ impl Report for TestPulse {
 }
 impl Pulse for TestPulse {
     fn record_issue(&self, error: PlanError) {
-        self.trace.issues.lock().unwrap().push(error);
+        self.trace
+            .issues
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(error);
     }
     fn split(
         &self,
@@ -84,7 +92,7 @@ impl ChildPulse for TestPulse {
         self.trace
             .outcomes
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push((self.phase, outcome));
         if self.trace.finish_stop_phase.load(Ordering::SeqCst) == self.phase {
             self.trace.pending.store(1, Ordering::SeqCst);
@@ -110,7 +118,10 @@ fn token() -> (Arc<Trace>, TestPulse) {
     (trace.clone(), TestPulse { trace, phase: 0 })
 }
 fn assert_interrupted_outcomes(trace: &Trace) {
-    let outcomes = trace.outcomes.lock().unwrap();
+    let outcomes = trace
+        .outcomes
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     assert_eq!(outcomes.len(), 2, "{outcomes:?}");
     assert_eq!(outcomes[0].0, 1);
     assert_eq!(outcomes[1].0, 2);
@@ -137,7 +148,10 @@ fn progress_is_intermediate_and_pixels_match() {
             .decode_with_pulse(&data, Some(&pulse))
             .unwrap();
         assert_eq!(expected.pixels_u8(), actual.pixels_u8());
-        let events = trace.events.lock().unwrap();
+        let events = trace
+            .events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert!(
             events.iter().filter(|(phase, _)| *phase == 1).count() > 1,
             "{events:?}"
@@ -154,7 +168,10 @@ fn progress_is_intermediate_and_pixels_match() {
             events.iter().position(|(p, _)| *p == 1) < events.iter().position(|(p, _)| *p == 2)
         );
         assert_eq!(
-            *trace.outcomes.lock().unwrap(),
+            *trace
+                .outcomes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
             [(1, Outcome::Succeeded), (2, Outcome::Succeeded)]
         );
     }
@@ -207,7 +224,13 @@ fn unsupported_planning_still_reports_output_and_stops() {
     Decoder::new()
         .decode_with_pulse(&data, Some(&pulse))
         .unwrap();
-    assert_eq!(*trace.events.lock().unwrap(), [(0, 65)]);
+    assert_eq!(
+        *trace
+            .events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        [(0, 65)]
+    );
     let (trace, pulse) = token();
     trace.unsupported.store(1, Ordering::SeqCst);
     trace.fire_at_report.store(1, Ordering::SeqCst);
@@ -248,7 +271,13 @@ fn finish_errors_are_recorded_and_finish_can_request_stop() {
         Decoder::new()
             .decode_with_pulse(&data, Some(&pulse))
             .unwrap();
-        assert_eq!(*trace.issues.lock().unwrap(), [PlanError::Finished]);
+        assert_eq!(
+            *trace
+                .issues
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            [PlanError::Finished]
+        );
 
         let (trace, pulse) = token();
         trace.finish_stop_phase.store(phase, Ordering::SeqCst);
@@ -283,7 +312,10 @@ fn native_failure_is_not_replaced_by_stop_from_finish() {
         "finish must actually request a stop"
     );
     assert_eq!(
-        *trace.outcomes.lock().unwrap(),
+        *trace
+            .outcomes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
         [(1, Outcome::NotRun), (2, Outcome::NotRun)]
     );
 }
@@ -401,12 +433,18 @@ fn native_and_orientation_use_unpartitioned_pulse() {
         assert_eq!(expected.dimensions(), actual.dimensions());
         assert_eq!(expected.pixels_u8(), actual.pixels_u8());
         assert_eq!(expected.pixels_u16(), actual.pixels_u16());
-        assert!(trace.outcomes.lock().unwrap().is_empty());
+        assert!(
+            trace
+                .outcomes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+        );
         assert!(
             trace
                 .events
                 .lock()
-                .unwrap()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .iter()
                 .all(|(phase, _)| *phase == 0)
         );

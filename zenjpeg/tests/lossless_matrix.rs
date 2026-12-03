@@ -407,7 +407,9 @@ fn transform_matrix_structural_conformance() {
 fn record_oracle_stats(ctx: &str, max_d: u32, frac: f64) {
     use std::sync::Mutex;
     static WORST: Mutex<(u32, f64)> = Mutex::new((0, 0.0));
-    let mut worst = WORST.lock().unwrap();
+    let mut worst = WORST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if max_d > worst.0 || frac > worst.1 {
         worst.0 = worst.0.max(max_d);
         worst.1 = worst.1.max(frac);
