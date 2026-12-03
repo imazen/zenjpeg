@@ -1030,7 +1030,9 @@ pub fn generate_standard_jpeg_table_ex(
 #[must_use]
 pub fn quantize(coeff: f32, quant: u16) -> i16 {
     let q = quant as f32;
-    (coeff * 8.0 / q).round() as i16
+    (coeff * 8.0 / q)
+        .round()
+        .clamp(i16::MIN as f32, i16::MAX as f32) as i16
 }
 
 /// Dequantizes a coefficient.
@@ -1049,7 +1051,9 @@ pub fn quantize_block(
     let mut result = [0i16; DCT_BLOCK_SIZE];
     // DCT uses 1/64 scaling (matching C++), so multiply by 8/quant
     for k in 0..DCT_BLOCK_SIZE {
-        result[k] = (coeffs[k] * 8.0 / quant[k] as f32).round() as i16;
+        result[k] = (coeffs[k] * 8.0 / quant[k] as f32)
+            .round()
+            .clamp(i16::MIN as f32, i16::MAX as f32) as i16;
     }
     result
 }
@@ -1089,7 +1093,7 @@ pub fn quantize_block_with_zero_bias(
         let threshold = zero_bias.offset[k] + zero_bias.mul[k] * aq_strength;
 
         if qval.abs() >= threshold {
-            result[k] = qval.round() as i16;
+            result[k] = qval.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
         }
         // else result[k] stays 0
     }
@@ -1112,7 +1116,7 @@ pub fn quantize_block_with_zero_bias_simd(
         let qval = coeffs[k] * 8.0 / quant[k] as f32;
         let threshold = zero_bias.offset[k] + zero_bias.mul[k] * aq_strength;
         if qval.abs() >= threshold {
-            result[k] = qval.round() as i16;
+            result[k] = qval.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
         }
     }
     result

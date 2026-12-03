@@ -1979,8 +1979,8 @@ impl EncoderConfig {
             &quant.cb_zero_bias,
             &quant.cr_zero_bias,
             restart_mcu_rows,
-            true,
-            true,
+            self.deringing,
+            self.is_aq_enabled(),
         )?;
 
         let mut output = Vec::with_capacity(scan_data.len() + 1024);
@@ -2710,5 +2710,127 @@ mod tests {
             jpeg_with, jpeg_without,
             "Jpegli preset: AQ on vs off should produce different output"
         );
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn test_encode_bytes_parallel_honors_deringing_and_aq_flags() {
+        // Large enough for fused_parallel_encode (>= MIN_SEGMENTS restart segments)
+        let (w, h) = (512u32, 512u32);
+        let mut pixels = vec![255u8; (w * h * 3) as usize];
+        // Sharp black stripes on white background (strong deringing signal) +
+        // textured gradient region (strong AQ signal)
+        for y in 0..h {
+            for x in 0..w {
+                let idx = ((y * w + x) * 3) as usize;
+                if y < h / 2 {
+                    if (y % 16) < 4 {
+                        pixels[idx] = 0;
+                        pixels[idx + 1] = 0;
+                        pixels[idx + 2] = 0;
+                    }
+                } else {
+                    let v = ((x.wrapping_mul(17) ^ y.wrapping_mul(31)) & 0xFF) as u8;
+                    pixels[idx] = v;
+                    pixels[idx + 1] = v.wrapping_add(37);
+                    pixels[idx + 2] = v.wrapping_add(91);
+                }
+            }
+        }
+
+        let cfg_on = EncoderConfig::ycbcr(75, ChromaSubsampling::Quarter)
+            .progressive(false)
+            .restart_mcu_rows(2)
+            .deringing(true)
+            .aq_enabled(true);
+        let cfg_no_dering = EncoderConfig::ycbcr(75, ChromaSubsampling::Quarter)
+            .progressive(false)
+            .restart_mcu_rows(2)
+            .deringing(false)
+            .aq_enabled(true);
+        let cfg_no_aq = EncoderConfig::ycbcr(75, ChromaSubsampling::Quarter)
+            .progressive(false)
+            .restart_mcu_rows(2)
+            .deringing(true)
+            .aq_enabled(false);
+
+        let j_on = cfg_on.encode_bytes_parallel(&pixels, w, h).unwrap();
+        let j_no_dering = cfg_no_dering.encode_bytes_parallel(&pixels, w, h).unwrap();
+        let j_no_aq = cfg_no_aq.encode_bytes_parallel(&pixels, w, h).unwrap();
+
+        assert_ne!(
+            j_on, j_no_dering,
+            "encode_bytes_parallel must honor deringing(false)"
+        );
+        assert_ne!(
+            j_on, j_no_aq,
+            "encode_bytes_parallel must honor aq_enabled(false)"
+        );
+    }
+
+    #[test]
+    fn test_deringing_hdr_f32_and_q100_checkerboard_no_overflow() {
+        use crate::decode::Decoder;
+
+        // 1. Out-of-range HDR f32 (> 1.0) in both YCbCr and XYB with deringing on
+        let (w, h) = (32u32, 32u32);
+        let mut hdr = vec![2.5f32; (w * h * 3) as usize];
+        // Leave a dark stripe so deringing finds mixed blocks
+        for x in 0..w as usize {
+            hdr[x * 3] = 0.0;
+            hdr[x * 3 + 1] = 0.0;
+            hdr[x * 3 + 2] = 0.0;
+        }
+        let hdr_bytes: &[u8] = bytemuck::cast_slice(&hdr);
+
+        // YCbCr Reinhard-tone-maps linear 2.5 -> 2.5/3.5 -> sRGB ~220;
+        // XYB preserves > 1.0 luma (scaled_y * 255 > 255, triggering negative
+        // deringing DC headroom) and must decode to white (>= 250), never wrap dark.
+        for (cfg, min_luma) in [
+            (
+                EncoderConfig::ycbcr(90, ChromaSubsampling::None).deringing(true),
+                215u8,
+            ),
+            (
+                EncoderConfig::xyb(90, XybSubsampling::Full).deringing(true),
+                250u8,
+            ),
+        ] {
+            let jpeg = cfg
+                .encode_bytes(hdr_bytes, w, h, PixelLayout::RgbF32Linear)
+                .expect("HDR f32 encode with deringing");
+            let dec = Decoder::new()
+                .decode(&jpeg, enough::Unstoppable)
+                .expect("HDR f32 decode");
+            let px = dec.pixels_u8().unwrap();
+            let mid = ((16 * w + 16) * 3) as usize;
+            assert!(
+                px[mid] >= min_luma && px[mid + 1] >= min_luma && px[mid + 2] >= min_luma,
+                "HDR interior corrupted: {:?} (expected >= {min_luma})",
+                &px[mid..mid + 3]
+            );
+        }
+
+        // 2. Q=100 alternating 0/255 checkerboard with deringing enabled
+        let mut checker = vec![0u8; (w * h * 3) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let v = if (x + y) % 2 == 0 { 255 } else { 0 };
+                let i = ((y * w + x) * 3) as usize;
+                checker[i] = v;
+                checker[i + 1] = v;
+                checker[i + 2] = v;
+            }
+        }
+        let jpeg = EncoderConfig::ycbcr(100, ChromaSubsampling::None)
+            .deringing(true)
+            .progressive(false)
+            .encode_bytes(&checker, w, h, PixelLayout::Rgb8Srgb)
+            .expect("Q100 checkerboard encode");
+        let dec = Decoder::new()
+            .decode(&jpeg, enough::Unstoppable)
+            .expect("Q100 checkerboard decode");
+        assert_eq!(dec.width(), w);
+        assert_eq!(dec.height(), h);
     }
 }
