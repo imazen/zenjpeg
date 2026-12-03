@@ -1275,12 +1275,16 @@ impl YCbCrPlanarEncoder {
             let ch = self
                 .buffered_rows
                 .div_ceil(self.subsampling.v_factor() as usize);
-            self.inner.push_ycbcr_strip_f32_subsampled(
-                &self.y_buffer[..y_len],
-                &self.cb_buffer[..cw * ch],
-                &self.cr_buffer[..cw * ch],
-                self.buffered_rows,
-            )?;
+            let strip_planes = YCbCrPlanes {
+                y: &self.y_buffer[..y_len],
+                y_stride: self.width as usize,
+                cb: &self.cb_buffer[..cw * ch],
+                cb_stride: cw,
+                cr: &self.cr_buffer[..cw * ch],
+                cr_stride: cw,
+            };
+            self.inner
+                .push_ycbcr_strip_f32_subsampled(&strip_planes, self.buffered_rows)?;
         } else {
             self.inner.push_ycbcr_strip_f32(
                 &self.y_buffer[..y_len],
@@ -1404,20 +1408,30 @@ impl YCbCrPlanarEncoder {
             let n = (rows - src_row).min(self.strip_height - self.buffered_rows);
             let cs = (phase + src_row) / vf;
             let ce = (phase + src_row + n).div_ceil(vf);
-            // Keep packed complete strips on the direct path. Strided and
-            // partial input reuse the already allocated one-strip buffers.
-            if self.buffered_rows == 0
-                && contiguous
-                && (n == self.strip_height || n == self.height as usize - self.total_rows_pushed)
-            {
+            let complete_strip = self.buffered_rows == 0
+                && (n == self.strip_height || n == self.height as usize - self.total_rows_pushed);
+            // Subsampled complete strips read caller strides directly without
+            // copying; full-res complete strips take the direct path when packed.
+            if complete_strip && subsampled {
+                let strip_planes = YCbCrPlanes {
+                    y: &planes.y[src_row * planes.y_stride..],
+                    y_stride: planes.y_stride,
+                    cb: &planes.cb[cs * planes.cb_stride..],
+                    cb_stride: planes.cb_stride,
+                    cr: &planes.cr[cs * planes.cr_stride..],
+                    cr_stride: planes.cr_stride,
+                };
+                self.inner
+                    .push_ycbcr_strip_f32_subsampled(&strip_planes, n)?;
+                self.total_rows_pushed += n;
+                src_row += n;
+                continue;
+            }
+            if complete_strip && contiguous {
                 let y = &planes.y[src_row * width..(src_row + n) * width];
                 let cb = &planes.cb[cs * cw..ce * cw];
                 let cr = &planes.cr[cs * cw..ce * cw];
-                if subsampled {
-                    self.inner.push_ycbcr_strip_f32_subsampled(y, cb, cr, n)?;
-                } else {
-                    self.inner.push_ycbcr_strip_f32(y, cb, cr, n)?;
-                }
+                self.inner.push_ycbcr_strip_f32(y, cb, cr, n)?;
                 self.total_rows_pushed += n;
                 src_row += n;
                 continue;
@@ -2106,6 +2120,359 @@ mod tests {
         let jpeg = enc.finish().unwrap();
         assert!(!jpeg.is_empty());
         assert_eq!(&jpeg[0..2], &[0xFF, 0xD8]);
+    }
+
+    /// `src` (tight, `w` wide) at `stride`: garbage padding on every row but the
+    /// last, so the buffer is the exact minimum and padding read shows up.
+    fn with_padding(src: &[f32], w: usize, stride: usize) -> Vec<f32> {
+        let h = src.len() / w;
+        let mut out = vec![1.0e6f32; (h - 1) * stride + w];
+        for (row, line) in src.chunks_exact(w).enumerate() {
+            out[row * stride..row * stride + w].copy_from_slice(line);
+        }
+        out
+    }
+
+    fn ycbcr_sample(x: usize, y: usize, plane: usize) -> f32 {
+        let v = (x * 3 + y * 5 + (x * y) / 7 + plane * 37) % 251;
+        if plane == 0 {
+            v as f32
+        } else {
+            v as f32 - 128.0
+        }
+    }
+
+    fn ycbcr_plane(w: usize, h: usize, plane: usize) -> Vec<f32> {
+        (0..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .map(|(x, y)| ycbcr_sample(x, y, plane))
+            .collect()
+    }
+
+    const SUBSAMPLINGS: [ChromaSubsampling; 4] = [
+        ChromaSubsampling::None,
+        ChromaSubsampling::HalfHorizontal,
+        ChromaSubsampling::Quarter,
+        ChromaSubsampling::HalfVertical,
+    ];
+
+    fn chroma_dims(sub: ChromaSubsampling, w: usize, h: usize) -> (usize, usize) {
+        match sub {
+            ChromaSubsampling::None => (w, h),
+            ChromaSubsampling::HalfHorizontal => (w.div_ceil(2), h),
+            ChromaSubsampling::Quarter => (w.div_ceil(2), h.div_ceil(2)),
+            ChromaSubsampling::HalfVertical => (w, h.div_ceil(2)),
+        }
+    }
+
+    /// Encode through `push_subsampled`, feeding `chunk` luma rows per call.
+    fn encode_subsampled(
+        sub: ChromaSubsampling,
+        (w, h): (usize, usize),
+        planes: &crate::encode::YCbCrPlanes<'_>,
+        chunk: usize,
+    ) -> Vec<u8> {
+        let mut enc = EncoderConfig::ycbcr(85, sub)
+            .encode_from_ycbcr_planar(w as u32, h as u32)
+            .unwrap();
+        // Luma rows per chroma row: only even row offsets are pushed below.
+        let factor = if matches!(
+            sub,
+            ChromaSubsampling::Quarter | ChromaSubsampling::HalfVertical
+        ) {
+            2
+        } else {
+            1
+        };
+        let mut row = 0;
+        while row < h {
+            let rows = chunk.min(h - row);
+            let c_row = row / factor;
+            let part = crate::encode::YCbCrPlanes {
+                y: &planes.y[row * planes.y_stride..],
+                y_stride: planes.y_stride,
+                cb: &planes.cb[c_row * planes.cb_stride..],
+                cb_stride: planes.cb_stride,
+                cr: &planes.cr[c_row * planes.cr_stride..],
+                cr_stride: planes.cr_stride,
+            };
+            enc.push_subsampled(&part, rows, Unstoppable).unwrap();
+            row += rows;
+        }
+        enc.finish().unwrap()
+    }
+
+    #[test]
+    fn test_push_subsampled_strided_is_byte_identical_to_tight() {
+        for sub in SUBSAMPLINGS {
+            for (w, h) in [(16usize, 16usize), (33, 27), (64, 48), (65, 67), (17, 8)] {
+                let (cw, ch) = chroma_dims(sub, w, h);
+                let (y, cb, cr) = (
+                    ycbcr_plane(w, h, 0),
+                    ycbcr_plane(cw, ch, 1),
+                    ycbcr_plane(cw, ch, 2),
+                );
+                let tight = crate::encode::YCbCrPlanes {
+                    y: &y,
+                    y_stride: w,
+                    cb: &cb,
+                    cb_stride: cw,
+                    cr: &cr,
+                    cr_stride: cw,
+                };
+                let baseline = encode_subsampled(sub, (w, h), &tight, h);
+                assert!(!baseline.is_empty());
+
+                let (ys, cbs, crs) = (w + 7, cw + 3, cw + 11);
+                let (py, pcb, pcr) = (
+                    with_padding(&y, w, ys),
+                    with_padding(&cb, cw, cbs),
+                    with_padding(&cr, cw, crs),
+                );
+                let strided = crate::encode::YCbCrPlanes {
+                    y: &py,
+                    y_stride: ys,
+                    cb: &pcb,
+                    cb_stride: cbs,
+                    cr: &pcr,
+                    cr_stride: crs,
+                };
+                let label = format!("{sub:?} {w}x{h}");
+                assert!(
+                    baseline == encode_subsampled(sub, (w, h), &strided, h),
+                    "{label} strided one-shot"
+                );
+                // Streaming strips (16 luma rows keeps 2x2 chroma blocks whole)
+                // against one-shot, tight and strided.
+                assert!(
+                    baseline == encode_subsampled(sub, (w, h), &tight, 16),
+                    "{label} tight strips"
+                );
+                assert!(
+                    baseline == encode_subsampled(sub, (w, h), &strided, 16),
+                    "{label} strided strips"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_push_subsampled_rejects_bad_geometry_before_encoding() {
+        use crate::error::ErrorKind;
+        let (w, h) = (33usize, 27usize);
+        let sub = ChromaSubsampling::Quarter;
+        let (cw, ch) = chroma_dims(sub, w, h);
+        let (y, cb, cr) = (
+            with_padding(&ycbcr_plane(w, h, 0), w, w + 7),
+            with_padding(&ycbcr_plane(cw, ch, 1), cw, cw + 3),
+            with_padding(&ycbcr_plane(cw, ch, 2), cw, cw + 11),
+        );
+        let good = crate::encode::YCbCrPlanes {
+            y: &y,
+            y_stride: w + 7,
+            cb: &cb,
+            cb_stride: cw + 3,
+            cr: &cr,
+            cr_stride: cw + 11,
+        };
+        let try_push = |planes: crate::encode::YCbCrPlanes<'_>| {
+            EncoderConfig::ycbcr(85, sub)
+                .encode_from_ycbcr_planar(w as u32, h as u32)
+                .unwrap()
+                .push_subsampled(&planes, h, Unstoppable)
+        };
+        try_push(good).unwrap();
+        for bad in [
+            crate::encode::YCbCrPlanes {
+                y_stride: w - 1,
+                ..good
+            },
+            crate::encode::YCbCrPlanes {
+                cb_stride: cw - 1,
+                ..good
+            },
+            crate::encode::YCbCrPlanes {
+                cr_stride: cw - 1,
+                ..good
+            },
+        ] {
+            let e = try_push(bad).unwrap_err();
+            assert!(
+                matches!(e.kind(), ErrorKind::StrideTooSmall { .. }),
+                "{e:?}"
+            );
+        }
+        for bad in [
+            crate::encode::YCbCrPlanes {
+                y: &y[..y.len() - 1],
+                ..good
+            },
+            crate::encode::YCbCrPlanes {
+                cb: &cb[..cb.len() - 1],
+                ..good
+            },
+            crate::encode::YCbCrPlanes {
+                cr: &cr[..cr.len() - 1],
+                ..good
+            },
+        ] {
+            let e = try_push(bad).unwrap_err();
+            assert!(
+                matches!(e.kind(), ErrorKind::InvalidBufferSize { .. }),
+                "{e:?}"
+            );
+        }
+
+        // Offset arithmetic that overflows is rejected cleanly before encoding.
+        let overflow_err = try_push(crate::encode::YCbCrPlanes {
+            y_stride: usize::MAX,
+            ..good
+        })
+        .unwrap_err();
+        assert!(
+            matches!(overflow_err.kind(), ErrorKind::InvalidConfig(_)),
+            "{overflow_err:?}"
+        );
+    }
+
+    #[test]
+    fn test_push_subsampled_partial_strided_matches_whole_tight() {
+        let (w, h) = (33usize, 27usize);
+        let sub = ChromaSubsampling::Quarter;
+        let (cw, ch) = chroma_dims(sub, w, h);
+        let (y, cb, cr) = (
+            ycbcr_plane(w, h, 0),
+            ycbcr_plane(cw, ch, 1),
+            ycbcr_plane(cw, ch, 2),
+        );
+        let tight = {
+            let mut enc = EncoderConfig::ycbcr(85, sub)
+                .encode_from_ycbcr_planar(w as u32, h as u32)
+                .unwrap();
+            let planes = crate::encode::YCbCrPlanes {
+                y: &y,
+                y_stride: w,
+                cb: &cb,
+                cb_stride: cw,
+                cr: &cr,
+                cr_stride: cw,
+            };
+            enc.push_subsampled(&planes, h, Unstoppable).unwrap();
+            enc.finish().unwrap()
+        };
+        // Push 3 rows (partial strip, buffered) then remaining 24 rows (strided).
+        let pad = |src: &[f32], rw: usize, rh: usize, stride: usize, sentinel: f32| {
+            let mut out = vec![sentinel; rh * stride];
+            for r in 0..rh {
+                out[r * stride..r * stride + rw].copy_from_slice(&src[r * rw..(r + 1) * rw]);
+            }
+            out
+        };
+        let (ys, cs) = (w + 7, cw + 5);
+        let (sy, scb, scr) = (
+            pad(&y, w, h, ys, 999.0),
+            pad(&cb, cw, ch, cs, -999.0),
+            pad(&cr, cw, ch, cs, 777.0),
+        );
+        let chunked = {
+            let mut enc = EncoderConfig::ycbcr(85, sub)
+                .encode_from_ycbcr_planar(w as u32, h as u32)
+                .unwrap();
+            let p1 = crate::encode::YCbCrPlanes {
+                y: &sy,
+                y_stride: ys,
+                cb: &scb,
+                cb_stride: cs,
+                cr: &scr,
+                cr_stride: cs,
+            };
+            enc.push_subsampled(&p1, 3, Unstoppable).unwrap();
+            // Row 3 is odd (phase 1), so chroma starts at row 3/2 = 1.
+            let p2 = crate::encode::YCbCrPlanes {
+                y: &sy[3 * ys..],
+                y_stride: ys,
+                cb: &scb[cs..],
+                cb_stride: cs,
+                cr: &scr[cs..],
+                cr_stride: cs,
+            };
+            enc.push_subsampled(&p2, h - 3, Unstoppable).unwrap();
+            enc.finish().unwrap()
+        };
+        assert_eq!(chunked, tight);
+    }
+
+    #[test]
+    fn test_push_subsampled_of_no_rows_changes_nothing() {
+        let (w, h) = (33usize, 27usize);
+        let sub = ChromaSubsampling::Quarter;
+        let (cw, ch) = chroma_dims(sub, w, h);
+        let (y, cb, cr) = (
+            ycbcr_plane(w, h, 0),
+            ycbcr_plane(cw, ch, 1),
+            ycbcr_plane(cw, ch, 2),
+        );
+        let planes = crate::encode::YCbCrPlanes {
+            y: &y,
+            y_stride: w,
+            cb: &cb,
+            cb_stride: cw,
+            cr: &cr,
+            cr_stride: cw,
+        };
+        let empty = crate::encode::YCbCrPlanes {
+            y: &[],
+            y_stride: w,
+            cb: &[],
+            cb_stride: cw,
+            cr: &[],
+            cr_stride: cw,
+        };
+        let mut encoder = EncoderConfig::ycbcr(85, sub)
+            .encode_from_ycbcr_planar(w as u32, h as u32)
+            .unwrap();
+        encoder.push_subsampled(&empty, 0, Unstoppable).unwrap();
+        encoder.push_subsampled(&planes, h, Unstoppable).unwrap();
+        assert!(encoder.finish().unwrap() == encode_subsampled(sub, (w, h), &planes, h));
+    }
+
+    #[test]
+    fn test_push_rejects_a_stride_below_the_width() {
+        use crate::error::ErrorKind;
+        let (w, h) = (16usize, 16usize);
+        let plane = ycbcr_plane(w, h, 0);
+        let good = crate::encode::YCbCrPlanes {
+            y: &plane,
+            y_stride: w,
+            cb: &plane,
+            cb_stride: w,
+            cr: &plane,
+            cr_stride: w,
+        };
+        for bad in [
+            crate::encode::YCbCrPlanes {
+                y_stride: w - 1,
+                ..good
+            },
+            crate::encode::YCbCrPlanes {
+                cb_stride: w - 1,
+                ..good
+            },
+            crate::encode::YCbCrPlanes {
+                cr_stride: w - 1,
+                ..good
+            },
+        ] {
+            let e = EncoderConfig::ycbcr(85, ChromaSubsampling::None)
+                .encode_from_ycbcr_planar(w as u32, h as u32)
+                .unwrap()
+                .push(&bad, h, Unstoppable)
+                .unwrap_err();
+            assert!(
+                matches!(e.kind(), ErrorKind::StrideTooSmall { .. }),
+                "{e:?}"
+            );
+        }
     }
 
     #[test]

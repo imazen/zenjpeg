@@ -154,6 +154,8 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 - Replicate strip chroma at the stride and resolution consumed by DCT, including fused/gamma-aware bottom edges, pre-sampled right/bottom edges and standard even-height 420/440 tails. Repair separate fused-parallel chroma storage, bottom rows and padded AQ geometry (`c4ca511e`). [Qualification](benchmarks/encode_strip_padding_2026-11-10.md).
 
+- `YCbCrPlanarEncoder::push_subsampled` reads strided complete strips in place without copying them into contiguous scratch buffers; output is byte-identical to tightly packed planes. A stride below the width on `push_subsampled` or `push` returns `StrideTooSmall`.
+
 - Show that progressive diagnostics encodes always optimize Huffman tables, and preserve the sequential choice (`db4de0fb`).
 
 - Controlled decoding now returns final owned details through `take_details`,
