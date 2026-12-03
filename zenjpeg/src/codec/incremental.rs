@@ -717,7 +717,7 @@ impl JpegIncrementalDecoder {
                 let y = self.buffered_y;
                 {
                     let mut dst = sink
-                        .provide_next_buffer(RowStrip::new(y, width, rows), format)
+                        .provide_next_buffer(RowStrip::new(y, width, rows), &format)
                         .map_err(StepError::Sink)?;
                     for r in 0..rows {
                         let src_row = view.row(y + r);
@@ -758,7 +758,7 @@ impl JpegIncrementalDecoder {
             let start = self.pending_offset_rows * stride;
             {
                 let mut dst = sink
-                    .provide_next_buffer(RowStrip::new(self.pending_y, width, rows), format)
+                    .provide_next_buffer(RowStrip::new(self.pending_y, width, rows), &format)
                     .map_err(StepError::Sink)?;
                 for r in 0..rows as usize {
                     dst.row_mut(r as u32).copy_from_slice(

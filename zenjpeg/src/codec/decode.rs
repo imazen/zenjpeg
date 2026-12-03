@@ -907,7 +907,7 @@ fn push_decoder_native<'a>(
         let mut dst = sink
             .provide_next_buffer(
                 zencodec::decode::RowStrip::new(y, width as u32, batch_max as u32),
-                descriptor.clone(),
+                &descriptor,
             )
             .map_err(wrap)?;
         let dst_stride = dst.stride_bytes();
@@ -1065,7 +1065,7 @@ fn push_decoder_direct<'a>(
     };
 
     let mut dst = sink
-        .provide_next_buffer(zencodec::decode::RowStrip::new(0, w, h), descriptor.clone())
+        .provide_next_buffer(zencodec::decode::RowStrip::new(0, w, h), &descriptor)
         .map_err(wrap)?;
     let dst_stride = dst.stride_bytes();
     let dst_bytes = dst.as_strided_bytes_mut();
@@ -1170,10 +1170,7 @@ fn push_decoder_via_full_decode<'a>(
     while y < h {
         let rows = cap.min(h - y);
         let mut dst = sink
-            .provide_next_buffer(
-                zencodec::decode::RowStrip::new(y, w, rows),
-                descriptor.clone(),
-            )
+            .provide_next_buffer(zencodec::decode::RowStrip::new(y, w, rows), &descriptor)
             .map_err(wrap)?;
         for row in 0..rows {
             dst.row_mut(row).copy_from_slice(pixels.row(y + row));

@@ -39,13 +39,13 @@ impl DecodeRowSink for BoundedSink {
     fn provide_next_buffer(
         &mut self,
         strip: zencodec::decode::RowStrip,
-        spec: PixelFormat,
+        spec: &PixelFormat,
     ) -> Result<PixelViewMut<'_>, SinkError> {
         let (y, width, height) = (strip.y, strip.width, strip.height);
         assert!(height <= self.cap);
         assert_eq!(self.next, y);
         self.next += height;
-        assert_eq!(self.spec.as_ref(), Some(&spec));
+        assert_eq!(self.spec.as_ref(), Some(spec));
         let start = self.stride * y as usize;
         let end = start + self.stride * height as usize;
         Ok(PixelViewMut::new_with_format_cow(
@@ -53,7 +53,7 @@ impl DecodeRowSink for BoundedSink {
             width,
             height,
             self.stride,
-            zenpixels::FormatCow::from_owned(spec),
+            zenpixels::FormatCow::from_owned(spec.clone()),
         )?)
     }
 }

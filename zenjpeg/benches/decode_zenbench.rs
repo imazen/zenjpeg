@@ -725,7 +725,7 @@ impl DecodeRowSink for ReuseSink {
     fn provide_next_buffer(
         &mut self,
         strip: zencodec::decode::RowStrip,
-        descriptor: PixelFormat,
+        descriptor: &PixelFormat,
     ) -> Result<PixelViewMut<'_>, SinkError> {
         let (width, height) = (strip.width, strip.height);
         let bpp = descriptor.layout().bytes_per_pixel();
@@ -739,7 +739,7 @@ impl DecodeRowSink for ReuseSink {
             width,
             height,
             stride,
-            zenpixels::FormatCow::from_owned(descriptor),
+            zenpixels::FormatCow::from_owned(descriptor.clone()),
         )
         .expect("buffer sized correctly"))
     }
