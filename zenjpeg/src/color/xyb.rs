@@ -1036,8 +1036,10 @@ pub fn srgb_to_xyb_batch(input: &[[u8; 3]], output: &mut [[f32; 3]]) {
 //   4. Inverse opsin:      linear_rgb = INV_OPSIN * (opsin - bias)
 //   5. Linear → sRGB OETF
 //
-// Steps 1-4 use f32x8. RGB8 uses IMI's binary32 quartic transfer and
-// nearest-even packing. Float output uses the f64 rational transfer.
+// Steps 1-4 use f32x8 with separate multiply/add for cross-ISA bit-identity.
+// Step 5 uses the f64 rational transfer (`linear_to_srgb_v8`) for BOTH RGB8
+// and SrgbF32 so u8 and f32 XYB decodes agree with zero 1-bit divergence,
+// while RGB8 packs through vectorized `store_rgb_u8` (nearest-even).
 
 /// Inverse opsin absorbance matrix (3x3 row-major), from
 /// `xyb_to_linear_rgb`. Inverse of `XYB_OPSIN_ABSORBANCE_MATRIX`.
@@ -1115,70 +1117,31 @@ where
     GenericF32x8::blend(linear.simd_eq(linear), result, linear)
 }
 
-/// IEC sRGB transfer in RGB8 code units, from IMI's u8_dsqrt_d4
-/// (e628b9d5e7960ddbbc8a34f7cb7c4e834af3ebf9). Keep separate multiply/add
-/// operations and the evaluation order so all SIMD tiers quantize alike.
+/// Convert linear RGB f32x8 channels to sRGB RGB8 code units (`[0.0, 255.0]`),
+/// using the canonical `linear_to_srgb_v8` transfer shared with `SrgbF32` so
+/// RGB8 and float XYB decodes never disagree by 1 code. NaN maps to 0.
 #[inline(always)]
-fn srgb8_power_codes<T: magetypes::simd::backends::F32x8Convert>(
-    token: T,
-    rgb: [GenericF32x8<T>; 3],
-) -> [GenericF32x8<T>; 3] {
-    let (r, g, b) = (
-        clip_linear(token, rgb[0]),
-        clip_linear(token, rgb[1]),
-        clip_linear(token, rgb[2]),
-    );
-    // Schedule independent roots from all three channels together.
-    let (sr, sg, sb) = (r.sqrt(), g.sqrt(), b.sqrt());
-    let (tr, tg, tb) = (sr.sqrt(), sg.sqrt(), sb.sqrt());
-    [
-        srgb8_power_channel(token, r, sr, tr),
-        srgb8_power_channel(token, g, sg, tg),
-        srgb8_power_channel(token, b, sb, tb),
-    ]
-}
-
-#[inline(always)]
-fn clip_linear<T: magetypes::simd::backends::F32x8Convert>(
-    token: T,
-    v: GenericF32x8<T>,
-) -> GenericF32x8<T> {
+fn srgb8_codes<T>(token: T, rgb: [GenericF32x8<T>; 3]) -> [GenericF32x8<T>; 3]
+where
+    T: magetypes::simd::backends::F32x8Convert + magetypes::simd::backends::F64x4Backend,
+{
     let zero = GenericF32x8::splat_t(token, 0.0);
-    let one = GenericF32x8::splat_t(token, 1.0);
-    GenericF32x8::blend(v.simd_eq(v), v.max(zero).min(one), zero)
-}
-
-#[inline(always)]
-fn srgb8_power_channel<T: magetypes::simd::backends::F32x8Convert>(
-    token: T,
-    a: GenericF32x8<T>,
-    s: GenericF32x8<T>,
-    t: GenericF32x8<T>,
-) -> GenericF32x8<T> {
-    // Named inline helpers keep vector operations in the caller's feature
-    // context. Outlined array adapters and closures can lose those features.
-    let c0 = GenericF32x8::splat_t(token, -16.476_618);
-    let c1 = GenericF32x8::splat_t(token, 50.019_123);
-    let c2 = GenericF32x8::splat_t(token, 286.274);
-    let c3 = GenericF32x8::splat_t(token, -85.544_365);
-    let c4 = GenericF32x8::splat_t(token, 20.736_712);
-    let toe = GenericF32x8::splat_t(token, 0.003_130_8);
-    let slope = GenericF32x8::splat_t(token, 3294.6);
-    let p01 = c0 + c1 * t;
-    let p23 = c2 + c3 * t;
-    let gamma = (p01 + p23 * s) + c4 * a;
-    GenericF32x8::blend(a.simd_lt(toe), a * slope, gamma)
+    let scale = GenericF32x8::splat_t(token, 255.0);
+    let conv = |c: GenericF32x8<T>| {
+        let s = linear_to_srgb_v8(token, c);
+        GenericF32x8::blend(s.simd_eq(s), s, zero) * scale
+    };
+    [conv(rgb[0]), conv(rgb[1]), conv(rgb[2])]
 }
 
 /// Core SIMD kernel: 8 lanes of scaled-XYB planes → linear RGB f32x8.
 ///
 /// Inputs are the raw IDCT output values (before the +128 level shift).
 /// Output is linear RGB, unclamped — caller clamps or feeds into OETF.
+/// Uses separate multiply and add operations so AVX2, NEON, WASM128, and
+/// scalar agree bit-for-bit, and RGB8 and SrgbF32 see identical linear RGB.
 #[inline(always)]
-fn scaled_xyb_planes_to_linear_rgb_v8<
-    T: magetypes::simd::backends::F32x8Convert,
-    const RGB8: bool,
->(
+fn scaled_xyb_planes_to_linear_rgb_v8<T: magetypes::simd::backends::F32x8Convert>(
     token: T,
     p0: GenericF32x8<T>,
     p1: GenericF32x8<T>,
@@ -1237,21 +1200,9 @@ fn scaled_xyb_planes_to_linear_rgb_v8<
     let m21 = f32x8::<T>::splat_t(token, inv[7]);
     let m22 = f32x8::<T>::splat_t(token, inv[8]);
 
-    let r = if RGB8 {
-        m00 * opsin_r + (m01 * opsin_g + m02 * opsin_b)
-    } else {
-        m00.mul_add_relaxed(opsin_r, m01.mul_add_relaxed(opsin_g, m02 * opsin_b))
-    };
-    let g = if RGB8 {
-        m10 * opsin_r + (m11 * opsin_g + m12 * opsin_b)
-    } else {
-        m10.mul_add_relaxed(opsin_r, m11.mul_add_relaxed(opsin_g, m12 * opsin_b))
-    };
-    let b_out = if RGB8 {
-        m20 * opsin_r + (m21 * opsin_g + m22 * opsin_b)
-    } else {
-        m20.mul_add_relaxed(opsin_r, m21.mul_add_relaxed(opsin_g, m22 * opsin_b))
-    };
+    let r = m00 * opsin_r + (m01 * opsin_g + m02 * opsin_b);
+    let g = m10 * opsin_r + (m11 * opsin_g + m12 * opsin_b);
+    let b_out = m20 * opsin_r + (m21 * opsin_g + m22 * opsin_b);
 
     (r, g, b_out)
 }
@@ -1302,13 +1253,12 @@ fn xyb_planes_to_srgb_u8_impl(
 }
 
 #[inline(always)]
-fn xyb_rgb8_block<T: magetypes::simd::backends::F32x8Convert>(
-    token: T,
-    [x, y, b]: [GenericF32x8<T>; 3],
-    out: &mut [u8; 24],
-) {
-    let (r, g, b) = scaled_xyb_planes_to_linear_rgb_v8::<_, true>(token, x, y, b);
-    let [r, g, b] = srgb8_power_codes(token, [r, g, b]);
+fn xyb_rgb8_block<T>(token: T, [x, y, b]: [GenericF32x8<T>; 3], out: &mut [u8; 24])
+where
+    T: magetypes::simd::backends::F32x8Convert + magetypes::simd::backends::F64x4Backend,
+{
+    let (r, g, b) = scaled_xyb_planes_to_linear_rgb_v8(token, x, y, b);
+    let [r, g, b] = srgb8_codes(token, [r, g, b]);
     GenericF32x8::store_rgb_u8(r, g, b, out);
 }
 
@@ -1352,7 +1302,7 @@ fn xyb_planes_to_srgb_f32_impl(
         let p1 = f32x8::load_t(token, plane1[base..].first_chunk::<8>().unwrap());
         let p2 = f32x8::load_t(token, plane2[base..].first_chunk::<8>().unwrap());
 
-        let (r, g, b) = scaled_xyb_planes_to_linear_rgb_v8::<_, false>(token, p0, p1, p2);
+        let (r, g, b) = scaled_xyb_planes_to_linear_rgb_v8(token, p0, p1, p2);
         let r_arr = linear_to_srgb_v8(token, r).to_array();
         let g_arr = linear_to_srgb_v8(token, g).to_array();
         let b_arr = linear_to_srgb_v8(token, b).to_array();
@@ -1364,18 +1314,22 @@ fn xyb_planes_to_srgb_f32_impl(
         }
     }
 
-    // Scalar remainder.
-    for i in (chunks * 8)..num_pixels {
-        let (x, y, b) = unscale_xyb(
-            (plane0[i] + 128.0) / 255.0,
-            (plane1[i] + 128.0) / 255.0,
-            (plane2[i] + 128.0) / 255.0,
-        );
-        let (lr, lg, lb) = xyb_to_linear_rgb(x, y, b);
-        let idx = i * 3;
-        rgb[idx] = linear_to_srgb(lr.clamp(0.0, 1.0));
-        rgb[idx + 1] = linear_to_srgb(lg.clamp(0.0, 1.0));
-        rgb[idx + 2] = linear_to_srgb(lb.clamp(0.0, 1.0));
+    // Tail uses the same inverse and transfer so partial rows match full vectors.
+    let tail_start = chunks * 8;
+    if tail_start < num_pixels {
+        let p0 = f32x8::load_padded_t(token, &plane0[tail_start..], 0.0);
+        let p1 = f32x8::load_padded_t(token, &plane1[tail_start..], 0.0);
+        let p2 = f32x8::load_padded_t(token, &plane2[tail_start..], 0.0);
+        let (r, g, b) = scaled_xyb_planes_to_linear_rgb_v8(token, p0, p1, p2);
+        let r_arr = linear_to_srgb_v8(token, r).to_array();
+        let g_arr = linear_to_srgb_v8(token, g).to_array();
+        let b_arr = linear_to_srgb_v8(token, b).to_array();
+        for j in 0..(num_pixels - tail_start) {
+            let idx = (tail_start + j) * 3;
+            rgb[idx] = r_arr[j];
+            rgb[idx + 1] = g_arr[j];
+            rgb[idx + 2] = b_arr[j];
+        }
     }
 }
 
@@ -1401,7 +1355,7 @@ mod tests {
     fn check_rgb8_transfer(token: Token, values: &[f32]) {
         for chunk in values.as_chunks::<8>().0 {
             let input = GenericF32x8::load_t(token, chunk);
-            let [r, g, b] = srgb8_power_codes(token, [input; 3]);
+            let [r, g, b] = srgb8_codes(token, [input; 3]);
             let mut output = [0; 24];
             GenericF32x8::store_rgb_u8(r, g, b, &mut output);
             for ((&linear, code), pixel) in chunk
@@ -1453,7 +1407,7 @@ mod tests {
         let plane = SRGB_TO_LINEAR_LUT;
         let token = ScalarToken::summon().unwrap();
         for (i, chunk) in plane.as_chunks::<8>().0.iter().enumerate() {
-            let [r, g, b] = srgb8_power_codes(token, [GenericF32x8::load_t(token, chunk); 3]);
+            let [r, g, b] = srgb8_codes(token, [GenericF32x8::load_t(token, chunk); 3]);
             let mut output = [0; 24];
             GenericF32x8::store_rgb_u8(r, g, b, &mut output);
             for (j, pixel) in output.as_chunks::<3>().0.iter().enumerate() {
@@ -1519,7 +1473,7 @@ mod tests {
             let [p0, p1, p2] = &planes;
             let mut expectedf = vec![0.0f32; len * 3];
             for i in (0..len / 8 * 8).step_by(8) {
-                let (r, g, b) = scaled_xyb_planes_to_linear_rgb_v8::<_, false>(
+                let (r, g, b) = scaled_xyb_planes_to_linear_rgb_v8(
                     token,
                     GenericF32x8::load_t(token, p0[i..].first_chunk().unwrap()),
                     GenericF32x8::load_t(token, p1[i..].first_chunk().unwrap()),
@@ -1533,15 +1487,20 @@ mod tests {
                     }
                 }
             }
-            for i in len / 8 * 8..len {
-                let (x, y, b) = unscale_xyb(
-                    (p0[i] + 128.0) / 255.0,
-                    (p1[i] + 128.0) / 255.0,
-                    (p2[i] + 128.0) / 255.0,
+            let tail_start = len / 8 * 8;
+            if tail_start < len {
+                let (r, g, b) = scaled_xyb_planes_to_linear_rgb_v8(
+                    token,
+                    GenericF32x8::load_padded_t(token, &p0[tail_start..], 0.0),
+                    GenericF32x8::load_padded_t(token, &p1[tail_start..], 0.0),
+                    GenericF32x8::load_padded_t(token, &p2[tail_start..], 0.0),
                 );
-                let (r, g, b) = xyb_to_linear_rgb(x, y, b);
-                for (c, v) in [r, g, b].into_iter().enumerate() {
-                    expectedf[i * 3 + c] = linear_to_srgb(v.clamp(0.0, 1.0));
+                let channels = [r.to_array(), g.to_array(), b.to_array()];
+                for j in 0..(len - tail_start) {
+                    for c in 0..3 {
+                        let v = channels[c][j];
+                        expectedf[(tail_start + j) * 3 + c] = linear_to_srgb(v.clamp(0.0, 1.0));
+                    }
                 }
             }
             let mut actualf = vec![0.0f32; len * 3];
