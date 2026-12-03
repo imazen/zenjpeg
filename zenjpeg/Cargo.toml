@@ -77,8 +77,8 @@ magetypes = { workspace = true }
 safe_unaligned_simd = { workspace = true }
 # WASM console logging for debugging browser-specific issues
 web-sys = { version = "0.3", features = ["console"], optional = true }
-# Container/MPF types shared with UltraHDR (unconditional — no new transitive deps)
-ultrahdr-core = { workspace = true }
+# UltraHDR gain-map math (optional — container/MPF/XMP live in zenjpeg/zenmeta)
+ultrahdr-core = { workspace = true, optional = true }
 # Half-precision float (f16) — used for UltraHDR HDR pixel decoding
 half = { workspace = true, optional = true }
 # Tone-mapping curves wired into encode_ultrahdr_luma. Optional, gated behind
@@ -258,6 +258,7 @@ __wasm-simd = []
 # made it default-off; ReconstructHdr's `wants_f16` output path needs it).
 ultrahdr = [
     "metadata",
+    "dep:ultrahdr-core",
     "ultrahdr-core/std",
     "ultrahdr-core/tonemap",
     "ultrahdr-core/f16",
