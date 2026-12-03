@@ -63,10 +63,9 @@ use crate::error::{Error, Result};
 use crate::types::Dimensions;
 
 #[cfg(feature = "ultrahdr")]
-use ultrahdr_core::{
-    ColorPrimaries as ColorGamut, GainMapMetadata,
-    gainmap::{RowDecoder, StreamDecoder},
-};
+use zenpixels::GainMapMetadata;
+#[cfg(feature = "ultrahdr")]
+use zenpixels_convert::gainmap::{GainMapApplier, GainMapApplyConfig, GainMapLayer};
 
 // ============================================================================
 // Configuration Types
@@ -272,16 +271,27 @@ pub struct UltraHdrReader<'a> {
     gainmap_range: Option<(usize, usize)>,
 }
 
+/// Ring buffer capacity (in gain-map rows) for streaming gain-map decode.
+#[cfg(feature = "ultrahdr")]
+const STREAMING_GM_RING_ROWS: usize = 16;
+
 /// Internal state for HDR reconstruction.
 #[cfg(feature = "ultrahdr")]
 enum HdrDecoderState<'a> {
-    /// Full gain map in memory, row-based reconstruction
-    RowDecoder(Box<RowDecoder>),
-    /// Streaming gain map with parallel decode
-    StreamDecoder {
-        decoder: Box<StreamDecoder>,
+    /// Full gain map in memory, row-based reconstruction via `GainMapApplier`.
+    Full {
+        applier: Box<GainMapApplier>,
+        gainmap: zenpixels::PixelBuf,
+    },
+    /// Streaming gain map with a fixed 16-row ring buffer.
+    Streaming {
+        applier: Box<GainMapApplier>,
         gainmap_reader: Box<ScanlineReader<'a>>,
+        gainmap_width: u32,
+        gainmap_height: u32,
         gainmap_channels: u8,
+        ring_rows: Vec<u8>,
+        ring_next_row: u32,
     },
 }
 
@@ -343,31 +353,65 @@ impl<'a> UltraHdrReader<'a> {
         let xmp_channels = crate::container::iso21496_from_gainmap_jpeg(gainmap_data)
             .is_none_or(|record| record.is_err())
             .then(|| !metadata.channels().is_multichannel());
+        let width = self.base_reader.width();
+        let height = self.base_reader.height();
+        let make_gm_desc = |channels: u8| -> Result<zenpixels::PixelFormat> {
+            let layout = if channels == 3 {
+                zenpixels::SampleLayout::RGB8
+            } else {
+                zenpixels::SampleLayout::GRAY8
+            };
+            zenpixels::PixelFormat::new(
+                layout,
+                zenpixels::ColorSpace::Untagged {
+                    total_channels: channels,
+                    alpha: zenpixels::AlphaMode::None,
+                },
+            )
+            .map_err(|e| Error::decode_error(alloc::format!("{e}")))
+        };
+        let make_applier =
+            |gm_w: u32, gm_h: u32, gm_desc: zenpixels::PixelFormat| -> Result<GainMapApplier> {
+                let dst_format = zenpixels::PixelFormat::RGBAF32_LINEAR
+                    .with_diffuse_white(zenpixels::DiffuseWhite::BT2408);
+                let policy = zenpixels_convert::ConvertPolicy::working_linear()
+                    .with_gamut(zenpixels_convert::GamutPolicy::PreserveExtended)
+                    .with_accelerators(zenpixels_convert::Accelerators::ALL.with_gainmap());
+                let config = GainMapApplyConfig::from_display_boost_linear(
+                    self.config.display_boost.max(1.0),
+                )
+                .with_policy(policy)
+                .with_destination_format(dst_format);
+                GainMapApplier::new(
+                    GainMapLayer::new(zenpixels::PixelFormat::RGB8_SRGB, width, height),
+                    GainMapLayer::new(gm_desc, gm_w, gm_h),
+                    *metadata,
+                    None,
+                    &config,
+                )
+                .map_err(|e| Error::decode_error(e.to_string()))
+            };
+
         match self.config.memory_strategy {
             GainMapMemory::Full => {
                 // Decode gain map fully
                 let gainmap = crate::ultrahdr::decode_gainmap_jpeg(gainmap_data, xmp_channels)?;
-
-                let width = self.base_reader.width();
-                let height = self.base_reader.height();
-
-                let row_decoder = RowDecoder::new(
-                    gainmap,
-                    *metadata,
-                    width,
-                    height,
-                    self.config.display_boost,
-                    ColorGamut::Bt709,
+                let gm_desc = make_gm_desc(gainmap.channels)?;
+                let applier = make_applier(gainmap.width, gainmap.height, gm_desc.clone())?;
+                let gm_buf = zenpixels::PixelBuf::from_bytes(
+                    gainmap.data,
+                    gainmap.width,
+                    gainmap.height,
+                    gm_desc,
                 )
-                .map_err(|e| Error::decode_error(e.to_string()))?;
+                .map_err(|_| Error::internal("gain-map pixel buffer creation failed"))?;
 
-                self.hdr_state = Some(HdrDecoderState::RowDecoder(Box::new(row_decoder)));
+                self.hdr_state = Some(HdrDecoderState::Full {
+                    applier: Box::new(applier),
+                    gainmap: gm_buf,
+                });
             }
             GainMapMemory::Streaming => {
-                // Create streaming decoder
-                // For streaming mode, we need to decode the gainmap JPEG in parallel
-                // This is more complex - we create a second ScanlineReader for the gainmap
-
                 // Get gainmap dimensions by reading its header
                 let gm_info = crate::decode::Decoder::new()
                     .read_info(gainmap_data)
@@ -388,20 +432,8 @@ impl<'a> UltraHdrReader<'a> {
                     }
                 };
 
-                let sdr_width = self.base_reader.width();
-                let sdr_height = self.base_reader.height();
-
-                let stream_decoder = StreamDecoder::new(
-                    *metadata,
-                    sdr_width,
-                    sdr_height,
-                    gm_width,
-                    gm_height,
-                    gm_channels,
-                    self.config.display_boost,
-                    ColorGamut::Bt709,
-                )
-                .map_err(|e| Error::decode_error(e.to_string()))?;
+                let gm_desc = make_gm_desc(gm_channels)?;
+                let applier = make_applier(gm_width, gm_height, gm_desc)?;
 
                 // Create a scanline reader for the gainmap
                 // Borrows directly from original data (zero-copy, no self-referential struct)
@@ -411,10 +443,23 @@ impl<'a> UltraHdrReader<'a> {
                         Error::decode_error(format!("Failed to create gainmap reader: {}", e))
                     })?;
 
-                self.hdr_state = Some(HdrDecoderState::StreamDecoder {
-                    decoder: Box::new(stream_decoder),
+                let gm_stride = (gm_width as usize)
+                    .checked_mul(usize::from(gm_channels))
+                    .ok_or_else(|| Error::decode_error("gain-map stride overflow".to_string()))?;
+                let ring_bytes = gm_stride
+                    .checked_mul(STREAMING_GM_RING_ROWS)
+                    .ok_or_else(|| Error::decode_error("gain-map ring overflow".to_string()))?;
+                let ring_rows =
+                    crate::foundation::alloc::try_alloc_vec(ring_bytes, "gain-map ring buffer")?;
+
+                self.hdr_state = Some(HdrDecoderState::Streaming {
+                    applier: Box::new(applier),
                     gainmap_reader: Box::new(gm_reader),
+                    gainmap_width: gm_width,
+                    gainmap_height: gm_height,
                     gainmap_channels: gm_channels,
+                    ring_rows,
+                    ring_next_row: 0,
                 });
             }
         }
@@ -518,6 +563,7 @@ impl<'a> UltraHdrReader<'a> {
         };
 
         // First decode SDR rows
+        let start_row = self.current_row() as u32;
         let width = self.base_reader.width() as usize;
         let sdr_stride = width * 3;
         let mut sdr_buf = vec![0u8; sdr_stride * rows];
@@ -529,7 +575,12 @@ impl<'a> UltraHdrReader<'a> {
         }
 
         // Apply HDR reconstruction
-        self.apply_hdr_reconstruction(&sdr_buf[..sdr_stride * actual_rows], actual_rows, output)?;
+        self.apply_hdr_reconstruction(
+            start_row,
+            &sdr_buf[..sdr_stride * actual_rows],
+            actual_rows,
+            output,
+        )?;
 
         Ok(actual_rows)
     }
@@ -552,6 +603,7 @@ impl<'a> UltraHdrReader<'a> {
             ));
         };
 
+        let start_row = self.current_row() as u32;
         let width = self.base_reader.width() as usize;
         let sdr_stride = width * 3;
 
@@ -564,7 +616,12 @@ impl<'a> UltraHdrReader<'a> {
         }
 
         // Apply HDR reconstruction using the SDR data
-        self.apply_hdr_reconstruction(&sdr_out[..sdr_stride * actual_rows], actual_rows, hdr_out)?;
+        self.apply_hdr_reconstruction(
+            start_row,
+            &sdr_out[..sdr_stride * actual_rows],
+            actual_rows,
+            hdr_out,
+        )?;
 
         Ok(actual_rows)
     }
@@ -598,10 +655,11 @@ impl<'a> UltraHdrReader<'a> {
 
     /// Apply HDR reconstruction to SDR data.
     ///
-    /// Converts sRGB u8 input to linear f32, feeds to the gain map decoder,
-    /// and writes linear f32 RGBA output.
+    /// Feeds RGB8 sRGB rows directly into `GainMapApplier`, writing linear f32
+    /// RGBA output in place without intermediate float buffers.
     fn apply_hdr_reconstruction(
         &mut self,
+        start_row: u32,
         sdr_data: &[u8],
         rows: usize,
         hdr_output: &mut [f32],
@@ -612,60 +670,79 @@ impl<'a> UltraHdrReader<'a> {
             return Ok(());
         };
 
-        // Convert sRGB u8 to linear f32 RGB for the streaming API
         let width = self.base_reader.width() as usize;
-        let sdr_linear = srgb_u8_to_linear_f32(sdr_data, width, rows);
+        let height = self.base_reader.height();
+        let sdr_stride = width * 3;
+        let hdr_stride_floats = width * 4;
 
         match hdr_state {
-            HdrDecoderState::RowDecoder(decoder) => {
-                let hdr_floats = decoder
-                    .process_rows(&sdr_linear, rows as u32)
-                    .map_err(|e| Error::decode_error(e.to_string()))?;
-
-                // Copy linear f32 RGBA output
-                let copy_len = hdr_output.len().min(hdr_floats.len());
-                hdr_output[..copy_len].copy_from_slice(&hdr_floats[..copy_len]);
-            }
-            HdrDecoderState::StreamDecoder {
-                decoder,
-                gainmap_reader,
-                gainmap_channels,
-            } => {
-                // Feed gain map rows until we can process the SDR batch
-                while !decoder.can_process(rows as u32) {
-                    // Read gain map row
-                    let gm_width = gainmap_reader.width() as usize;
-                    let gm_stride = gm_width * usize::from(*gainmap_channels);
-                    let mut gm_row =
-                        crate::foundation::alloc::try_alloc_vec(gm_stride, "gain-map row")?;
-                    let gm_ref = imgref::ImgRefMut::new(&mut gm_row, gm_stride, 1);
-                    let gm_rows_read = if *gainmap_channels == 1 {
-                        gainmap_reader.read_rows_gray8(gm_ref)?
-                    } else {
-                        gainmap_reader.read_rows_rgb8(gm_ref)?
-                    };
-
-                    if gm_rows_read == 0 {
-                        break;
-                    }
-
-                    // Push to decoder
-                    decoder
-                        .push_gainmap_row(&gm_row)
+            HdrDecoderState::Full { applier, gainmap } => {
+                let gm_view = gainmap.as_view();
+                for r in 0..rows {
+                    let y = start_row + r as u32;
+                    let base_row = &sdr_data[r * sdr_stride..(r + 1) * sdr_stride];
+                    let dst_floats =
+                        &mut hdr_output[r * hdr_stride_floats..(r + 1) * hdr_stride_floats];
+                    let dst_bytes: &mut [u8] = bytemuck::cast_slice_mut(dst_floats);
+                    applier
+                        .apply_row(y, base_row, &gm_view, dst_bytes)
                         .map_err(|e| Error::decode_error(e.to_string()))?;
                 }
+            }
+            HdrDecoderState::Streaming {
+                applier,
+                gainmap_reader,
+                gainmap_width,
+                gainmap_height,
+                gainmap_channels,
+                ring_rows,
+                ring_next_row,
+            } => {
+                let gm_stride = (*gainmap_width as usize) * usize::from(*gainmap_channels);
+                let gm_h = *gainmap_height;
+                for r in 0..rows {
+                    let y = start_row + r as u32;
+                    // Bilinear resampling for output row `y` reads gain-map rows
+                    // up to ceil((y + 0.5) * gm_h / height - 0.5); add +1 margin
+                    // (clamped to gm_h - 1) so all needed rows are in the ring.
+                    let max_gy = ((((y as f64 + 0.5) * gm_h as f64 / height.max(1) as f64 - 0.5)
+                        .ceil()
+                        .max(0.0) as u32)
+                        + 1)
+                    .min(gm_h.saturating_sub(1));
+                    while *ring_next_row <= max_gy && *ring_next_row < gm_h {
+                        let slot = (*ring_next_row as usize) % STREAMING_GM_RING_ROWS;
+                        let dst_slice = &mut ring_rows[slot * gm_stride..(slot + 1) * gm_stride];
+                        let gm_ref = imgref::ImgRefMut::new(dst_slice, gm_stride, 1);
+                        let gm_rows_read = if *gainmap_channels == 1 {
+                            gainmap_reader.read_rows_gray8(gm_ref)?
+                        } else {
+                            gainmap_reader.read_rows_rgb8(gm_ref)?
+                        };
+                        if gm_rows_read == 0 {
+                            break;
+                        }
+                        *ring_next_row += 1;
+                    }
 
-                // Process SDR rows
-                if decoder.can_process(rows as u32) {
-                    let hdr_floats = decoder
-                        .process_sdr_rows(&sdr_linear, rows as u32)
+                    let base_row = &sdr_data[r * sdr_stride..(r + 1) * sdr_stride];
+                    let dst_floats =
+                        &mut hdr_output[r * hdr_stride_floats..(r + 1) * hdr_stride_floats];
+                    let dst_bytes: &mut [u8] = bytemuck::cast_slice_mut(dst_floats);
+                    let ring_ref: &[u8] = ring_rows;
+                    let available = *ring_next_row;
+                    applier
+                        .apply_row_with_provider(
+                            y,
+                            base_row,
+                            |gy| {
+                                let clamped = gy.min(available.saturating_sub(1));
+                                let slot = (clamped as usize) % STREAMING_GM_RING_ROWS;
+                                Ok(&ring_ref[slot * gm_stride..(slot + 1) * gm_stride])
+                            },
+                            dst_bytes,
+                        )
                         .map_err(|e| Error::decode_error(e.to_string()))?;
-
-                    let copy_len = hdr_output.len().min(hdr_floats.len());
-                    hdr_output[..copy_len].copy_from_slice(&hdr_floats[..copy_len]);
-                } else {
-                    // Not enough gain map data buffered - fall back to SDR
-                    self.sdr_to_linear_fallback(sdr_data, rows, hdr_output);
                 }
             }
         }
@@ -733,26 +810,10 @@ impl<'a> UltraHdrReader<'a> {
 // Helper Functions
 // ============================================================================
 
-/// Use the same sRGB EOTF as full-frame gain-map reconstruction.
+/// Use the exact IEC 61966-2-1 sRGB u8→linear LUT matching `zenpixels-convert`.
 #[inline]
 fn srgb_to_linear(srgb: u8) -> f32 {
-    linear_srgb::default::srgb_to_linear(f32::from(srgb) / 255.0)
-}
-
-/// Convert a buffer of sRGB RGB8 pixels to linear f32 RGB.
-///
-/// Input: packed RGB8 (`[R, G, B, R, G, B, ...]`), 3 bytes per pixel.
-/// Output: packed linear f32 RGB (`[R, G, B, R, G, B, ...]`), 3 floats per pixel.
-#[cfg(feature = "ultrahdr")]
-fn srgb_u8_to_linear_f32(srgb_data: &[u8], width: usize, rows: usize) -> Vec<f32> {
-    let pixel_count = width * rows;
-    let mut linear = Vec::with_capacity(pixel_count * 3);
-    for pixel in srgb_data[..pixel_count * 3].as_chunks::<3>().0 {
-        linear.push(srgb_to_linear(pixel[0]));
-        linear.push(srgb_to_linear(pixel[1]));
-        linear.push(srgb_to_linear(pixel[2]));
-    }
-    linear
+    linear_srgb::default::srgb_u8_to_linear(srgb)
 }
 
 // ============================================================================

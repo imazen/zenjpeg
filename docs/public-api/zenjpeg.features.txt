@@ -552,7 +552,7 @@ pub fn ultrahdr::UltraHdrReader<'a>::dimensions(&self) -> decoder::Dimensions
 pub fn ultrahdr::UltraHdrReader<'a>::gainmap_jpeg(&self) -> core::option::Option<&'a [u8]>
 pub fn ultrahdr::UltraHdrReader<'a>::is_finished(&self) -> bool
 pub fn ultrahdr::UltraHdrReader<'a>::is_ultrahdr(&self) -> bool
-pub fn ultrahdr::UltraHdrReader<'a>::metadata(&self) -> core::option::Option<&ultrahdr_core::types::GainMapMetadata>
+pub fn ultrahdr::UltraHdrReader<'a>::metadata(&self) -> core::option::Option<&zenpixels::color::GainMapMetadata>
 pub fn ultrahdr::UltraHdrReader<'a>::read_rows(&mut self, usize, core::option::Option<&mut [u8]>, core::option::Option<&mut [f32]>, core::option::Option<&mut [u8]>) -> encoder::Result<usize>
 pub fn ultrahdr::UltraHdrReader<'a>::take_extras(&mut self) -> core::option::Option<decoder::DecodedExtras>
 pub fn ultrahdr::UltraHdrReader<'a>::take_gainmap_data(&mut self) -> core::option::Option<alloc::vec::Vec<u8>>

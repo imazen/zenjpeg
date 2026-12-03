@@ -13,7 +13,7 @@ use enough::Unstoppable;
 use ultrahdr_core::{
     ColorPrimaries, GainMap, GainMapMetadata, PixelBuffer, PixelFormat, TransferFunction,
     color::tonemap::AdaptiveTonemapper,
-    gainmap::{HdrOutputFormat, RowDecoder, apply_gainmap},
+    gainmap::{HdrOutputFormat, RowDecoder},
     pixel_buffer_from_vec,
 };
 
@@ -286,6 +286,82 @@ pub fn decode_ultrahdr(bytes: &[u8]) -> Result<PixelBuffer> {
 ///
 /// Returns an error if the input isn't an Ultra HDR image (no gain map
 /// or metadata).
+/// Single-rounded linear display boost for full reconstruction at the gain
+/// map's encoded alternate headroom (`2^alternate_hdr_headroom`, clamped to
+/// ≥ 1.0). Matches ISO 21496-1 without depending on `ultrahdr-core`.
+#[inline]
+#[must_use]
+pub(crate) fn full_reconstruction_boost(metadata: &GainMapMetadata) -> f32 {
+    let stops = metadata.alternate_hdr_headroom().to_f64();
+    let boost = (if stops <= 0.0 { 1.0 } else { stops.exp2() }) as f32;
+    if boost > 1.0 { boost } else { 1.0 }
+}
+
+/// Apply an ISO 21496-1 / Ultra HDR gain map using `zenpixels-convert::gainmap`.
+///
+/// Handles SIMD gain-map resampling + reconstruction, optional target pixel
+/// format / primaries conversion, orientation baking, and cooperative
+/// cancellation in a single pipeline without calling `ultrahdr-core`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_gain_map_to_buf(
+    base: &PixelBuffer,
+    gm_data: &[u8],
+    gm_width: u32,
+    gm_height: u32,
+    gm_channels: u8,
+    metadata: &GainMapMetadata,
+    target_headroom: Option<f32>,
+    destination_format: Option<zenpixels::PixelFormat>,
+    orientation: zenpixels::Orientation,
+    stop: &dyn enough::Stop,
+) -> Result<PixelBuffer> {
+    let gm_layout = if gm_channels == 3 {
+        zenpixels::SampleLayout::RGB8
+    } else {
+        zenpixels::SampleLayout::GRAY8
+    };
+    let gm_desc = zenpixels::PixelFormat::new(
+        gm_layout,
+        zenpixels::ColorSpace::Untagged {
+            total_channels: gm_channels,
+            alpha: zenpixels::AlphaMode::None,
+        },
+    )
+    .map_err(|error| Error::decode_error(alloc::format!("{error}")))?;
+    let gm_stride = (gm_width as usize)
+        .checked_mul(usize::from(gm_channels))
+        .ok_or_else(|| Error::decode_error("gain-map stride overflow".to_string()))?;
+    let gm_view = zenpixels::PixelView::new(gm_data, gm_width, gm_height, gm_stride, &gm_desc)
+        .map_err(|error| Error::decode_error(alloc::format!("gain-map view: {error}")))?;
+    let dual =
+        zenpixels::DualLayerHdrView::new(base.as_view(), gm_view, *metadata, None, orientation)
+            .map_err(|error| Error::decode_error(alloc::format!("dual-layer HDR view: {error}")))?;
+
+    let policy = zenpixels_convert::ConvertPolicy::working_linear()
+        .with_gamut(zenpixels_convert::GamutPolicy::PreserveExtended)
+        .with_accelerators(zenpixels_convert::Accelerators::ALL.with_gainmap());
+    let mut config = match target_headroom {
+        Some(boost) => zenpixels_convert::gainmap::GainMapApplyConfig::from_display_boost_linear(
+            boost.max(1.0),
+        ),
+        None => zenpixels_convert::gainmap::GainMapApplyConfig::alternate_rendition(),
+    }
+    .with_orientation(zenpixels_convert::gainmap::GainMapOrientation::Bake)
+    .with_policy(policy);
+    if let Some(dst) = destination_format {
+        config = config.with_destination_format(dst);
+    }
+
+    let pulse = how_far::StopOnly::borrowed(stop);
+    zenpixels_convert::gainmap::apply_gain_map_with(&dual, &config, Some(&pulse)).map_err(|e| {
+        if let Some(reason) = how_far::AsStopReason::as_stop_reason(e.error()) {
+            Error::from(reason)
+        } else {
+            Error::icc_error(alloc::format!("gain-map apply failed: {e}"))
+        }
+    })
+}
+
 pub fn decode_ultrahdr_hdr(
     bytes: &[u8],
     display_boost: f32,
@@ -303,15 +379,59 @@ pub fn decode_ultrahdr_hdr(
         .ok_or_else(|| Error::decode_error("not an Ultra HDR image".to_string()))??;
 
     let sdr = decode_result_to_pixel_buffer(decoded)?;
-    apply_gainmap(
+    let sdr = if sdr.format().layout() == PixelFormat::GRAY8 {
+        let gray = sdr.as_view();
+        let mut rgba = Vec::with_capacity(sdr.width() as usize * sdr.height() as usize * 4);
+        for y in 0..sdr.height() {
+            for &v in gray.row(y) {
+                rgba.extend_from_slice(&[v, v, v, 0xFF]);
+            }
+        }
+        PixelBuffer::from_bytes(
+            rgba,
+            sdr.width(),
+            sdr.height(),
+            zenpixels::PixelFormat::RGBA8_SRGB,
+        )
+        .map_err(|_| Error::internal("grayscale base RGBA8 expansion failed"))?
+    } else {
+        sdr
+    };
+    let primaries = match sdr.format().color() {
+        zenpixels::ColorSpace::Rgb { primaries, .. } => *primaries,
+        _ => ColorPrimaries::Bt709,
+    };
+    let destination_format = match format {
+        HdrOutputFormat::LinearFloat => None,
+        HdrOutputFormat::LinearF16 => Some(
+            zenpixels::PixelFormat::RGBAF16_LINEAR
+                .with_primaries(primaries)
+                .map_err(|e| Error::icc_error(alloc::format!("{e}")))?
+                .with_diffuse_white(zenpixels::DiffuseWhite::BT2408),
+        ),
+        HdrOutputFormat::Srgb8 => Some(
+            zenpixels::PixelFormat::RGBA8_SRGB
+                .with_primaries(primaries)
+                .map_err(|e| Error::icc_error(alloc::format!("{e}")))?,
+        ),
+        other => {
+            return Err(Error::unsupported_feature(
+                alloc::format!("unsupported HdrOutputFormat: {other:?}").leak(),
+            ));
+        }
+    };
+    apply_gain_map_to_buf(
         &sdr,
-        &gainmap,
+        &gainmap.data,
+        gainmap.width,
+        gainmap.height,
+        gainmap.channels,
         &metadata,
-        display_boost,
-        format,
-        Unstoppable,
+        Some(display_boost),
+        destination_format,
+        zenpixels::Orientation::Identity,
+        &Unstoppable,
     )
-    .map_err(ultrahdr_to_zenjpeg_error)
 }
 
 /// Convert a [`crate::decode::DecodeResult`] to a `PixelBuffer`, preserving

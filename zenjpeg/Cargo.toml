@@ -79,8 +79,6 @@ safe_unaligned_simd = { workspace = true }
 web-sys = { version = "0.3", features = ["console"], optional = true }
 # UltraHDR gain-map math (optional — container/MPF/XMP live in zenjpeg/zenmeta)
 ultrahdr-core = { workspace = true, optional = true }
-# Half-precision float (f16) — used for UltraHDR HDR pixel decoding
-half = { workspace = true, optional = true }
 # Tone-mapping curves wired into encode_ultrahdr_luma. Optional, gated behind
 # the `ultrahdr` feature so the dep is only pulled when HDR encoding is used.
 zentone = { workspace = true, optional = true }
@@ -262,10 +260,10 @@ ultrahdr = [
     "ultrahdr-core/std",
     "ultrahdr-core/tonemap",
     "ultrahdr-core/f16",
-    "dep:half",
     "dep:zentone",
-    # Content light level comes from the reconstructed samples.
+    # Gain-map reconstruction, content light level, and HDR transfers.
     "dep:zenpixels-convert",
+    "zenpixels-convert/gainmap",
     "zenpixels-convert/hdr-transfers",
     # ICC recognition may identify metadata without permitting matrix/TRC substitution.
     "zenpixels-convert/cms-moxcms",
@@ -283,7 +281,13 @@ ultrahdr = [
 # `fast-transpose` unlocks zenpixels-convert's AVX2 / NEON orientation
 # kernels, which the decoder's auto-orient permute delegates to (#150); it
 # adds no dependency (archmage + magetypes are already mandatory here).
-zencodec = ["dep:zenpixels-convert", "zenpixels-convert/icc-db", "zenpixels-convert/fast-transpose", "zenpixels-convert/cms-moxcms"]
+zencodec = [
+    "dep:zenpixels-convert",
+    "zenpixels-convert/gainmap",
+    "zenpixels-convert/icc-db",
+    "zenpixels-convert/fast-transpose",
+    "zenpixels-convert/cms-moxcms",
+]
 
 # One-shot JPEG→JPEG recompression with calibrated routing and no metric runtime.
 recompress = ["metadata"]
