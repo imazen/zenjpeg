@@ -728,7 +728,7 @@ impl DecodeRowSink for ReuseSink {
         descriptor: PixelFormat,
     ) -> Result<PixelViewMut<'_>, SinkError> {
         let (width, height) = (strip.width, strip.height);
-        let bpp = descriptor.layout.bytes_per_pixel();
+        let bpp = descriptor.layout().bytes_per_pixel();
         let stride = width as usize * bpp;
         let needed = height as usize * stride;
         if self.buf.len() < needed {

@@ -171,7 +171,15 @@ fn pre_subsampled_padding_coordinate_oracle() {
                     let cr: Vec<f32> = (0..cw * ch)
                         .map(|i| ((i * 37 + 11) % 173) as f32 - 83.0)
                         .collect();
-                    p.process_strip_ycbcr_f32_subsampled(&y, &cb, &cr, prefix * sh)
+                    let planes = crate::encode::YCbCrPlanes {
+                        y: &y,
+                        y_stride: w,
+                        cb: &cb,
+                        cb_stride: cw,
+                        cr: &cr,
+                        cr_stride: cw,
+                    };
+                    p.process_strip_ycbcr_f32_subsampled(&planes, prefix * sh)
                         .unwrap();
                     for (name, actual, stride, rows, visible, vw, vh) in [
                         ("Y", &p.y_strip, p.layout.padded_width, sh, &y, w, h),
@@ -475,8 +483,15 @@ fn pre_subsampled_horizontal_witness() {
         DownsamplingMethod::Box,
     );
     poison(&mut p);
-    p.process_strip_ycbcr_f32_subsampled(&[0.; 144], &[20.; 40], &[-10.; 40], 0)
-        .unwrap();
+    let planes = crate::encode::YCbCrPlanes {
+        y: &[0.; 144],
+        y_stride: 9,
+        cb: &[20.; 40],
+        cb_stride: 5,
+        cr: &[-10.; 40],
+        cr_stride: 5,
+    };
+    p.process_strip_ycbcr_f32_subsampled(&planes, 0).unwrap();
     assert_plane(
         &p.cb_down,
         p.layout.padded_c_width,

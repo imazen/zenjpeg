@@ -262,7 +262,7 @@ fn main() {
     };
 
     // Set up zensim and optional checksum manager
-    let zensim = Zensim::new(ZensimProfile::latest_preview());
+    let zensim = Zensim::new(ZensimProfile::latest());
 
     let mgr = if !args.no_checksums {
         std::fs::create_dir_all(&args.checksums_dir).ok();
