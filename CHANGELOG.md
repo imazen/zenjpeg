@@ -1,5 +1,7 @@
 # Changelog
 
+[![commits since latest release](https://img.shields.io/github/commits-since/imazen/zenjpeg/latest?style=flat-square)](https://github.com/imazen/zenjpeg/releases)
+
 All notable changes to zenjpeg are documented here. Earlier history
 (pre-2026-06) lives in `git log` and `docs/TUNING_HISTORY.md`.
 

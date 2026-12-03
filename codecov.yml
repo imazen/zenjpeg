@@ -72,3 +72,5 @@ parsers:
       loop: true
       macro: false
       method: false
+
+comment: false
