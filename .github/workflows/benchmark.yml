@@ -218,7 +218,7 @@ jobs:
           benchmark-data-dir-path: dev/bench/${{ matrix.arch }}
 
       - name: Upload benchmark artifacts
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: benchmark-${{ matrix.arch }}
           path: |

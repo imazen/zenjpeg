@@ -385,7 +385,7 @@ jobs:
 
       - name: Upload failing JPEGs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: zune-fail-${{ matrix.os }}-${{ github.sha }}
           path: /tmp/zune_fail_*.jpg
