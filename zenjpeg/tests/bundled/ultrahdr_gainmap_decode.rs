@@ -1436,7 +1436,7 @@ fn iso_mono_samples_use_three_records_and_preserve_zero_weight_base() {
         let encoded = f32::from(code) / 255.0;
         ((encoded + 0.055) / 1.055).powf(2.4)
     });
-    let zero = codes.map(|code| linear_srgb::default::srgb_to_linear(f32::from(code) / 255.0));
+    let zero = codes.map(linear_srgb::default::srgb_u8_to_linear);
     let native = |boost| decode_ultrahdr_hdr(&jpeg, boost, HdrOutputFormat::LinearFloat).unwrap();
     let sdr = native(1.0);
     let hdr = native(4.0);

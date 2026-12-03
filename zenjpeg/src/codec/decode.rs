@@ -1833,7 +1833,6 @@ impl JpegDecoder<'_> {
         stop: &dyn enough::Stop,
     ) -> Result<Option<DecodeOutput>, Error> {
         use crate::ultrahdr::UltraHdrExtras;
-        use ultrahdr_core::gainmap::{HdrOutputFormat, apply_gainmap};
 
         /// SDR reference white (cd/m²) — 1.0 in the linear output maps here.
         const SDR_WHITE_NITS: f32 = 203.0;
@@ -1936,67 +1935,48 @@ impl JpegDecoder<'_> {
             .preferred
             .iter()
             .any(|d| d.layout().sample() == zenpixels::SampleType::F16);
-        let format = if wants_f16 {
-            HdrOutputFormat::LinearF16
-        } else {
-            HdrOutputFormat::LinearFloat
-        };
-
-        // `None` = full reconstruction at the gain map's encoded maximum,
-        // via the canonical rounding route shared across adapters (heic#20 —
-        // the previous `exp2` of the f32-cast stops double-rounded and could
-        // land 1 ULP from the heic adapter's boost for identical params).
-        let capacity_max = ultrahdr_core::full_reconstruction_boost(&metadata);
-        let display_boost = target_headroom.unwrap_or(capacity_max).max(1.0);
-
-        let hdr =
-            apply_gainmap(&sdr, &gainmap, &metadata, display_boost, format, stop).map_err(|e| {
-                match e.error() {
-                    ultrahdr_core::Error::Stopped(reason) => Error::from(*reason),
-                    _ => Error::icc_error(alloc::format!("gain-map apply failed: {e}")),
-                }
-            })?;
-        drop(sdr);
-        let hdr = if let Some(target) = self.config.inner.correct_color {
+        let target_primaries = self.config.inner.correct_color.map(|target| {
             use crate::color::icc::TargetColorSpace;
-            let primaries = match target {
+            match target {
                 TargetColorSpace::Srgb => zenpixels::Primaries::Bt709,
                 TargetColorSpace::DisplayP3 => zenpixels::Primaries::DisplayP3,
                 TargetColorSpace::Rec2020 => zenpixels::Primaries::Bt2020,
-            };
-            let descriptor = hdr
-                .format()
-                .clone()
-                .with_primaries(primaries)
-                .map_err(|error| Error::icc_error(alloc::format!("{error}")))?;
-            if &descriptor == hdr.format() {
-                hdr
-            } else {
-                let converter = zenpixels_convert::RowPlan::build(
-                    hdr.format().clone(),
-                    descriptor.clone(),
-                    &zenpixels_convert::ConvertPolicy::default()
-                        .with_gamut(zenpixels_convert::GamutPolicy::PreserveExtended),
-                    None,
-                )
-                .map_err(crate::ultrahdr::ultrahdr_to_zenjpeg_error)?;
-                let mut output = PixelBuf::new(w, h, descriptor)
-                    .map_err(|_| Error::internal("HDR color output allocation failed"))?;
-                let src = hdr.as_view();
-                let mut dst = output.as_view_mut();
-                for row in 0..h {
-                    stop.check()?;
-                    converter
-                        .convert_row_at(row, src.row(row), dst.row_mut(row), w)
-                        .map_err(crate::ultrahdr::ultrahdr_to_zenjpeg_error)?;
-                }
-                output
             }
+        });
+        let output_primaries = target_primaries.unwrap_or(primaries);
+        let destination_format = if wants_f16 || output_primaries != primaries {
+            let base_fmt = if wants_f16 {
+                zenpixels::PixelFormat::RGBAF16_LINEAR
+            } else {
+                zenpixels::PixelFormat::RGBAF32_LINEAR
+            };
+            Some(
+                base_fmt
+                    .with_primaries(output_primaries)
+                    .map_err(|error| Error::icc_error(alloc::format!("{error}")))?
+                    .with_diffuse_white(zenpixels::DiffuseWhite::BT2408),
+            )
         } else {
-            hdr
+            None
         };
-        // Bake orientation only after reconstructing in stored coordinates.
-        let hdr = orient_reconstructed_hdr(hdr, lossless_to_orientation(base_transform))?;
+
+        // `None` = full reconstruction at the gain map's encoded maximum,
+        // via the canonical rounding route shared across adapters (heic#20).
+        let capacity_max = crate::ultrahdr::full_reconstruction_boost(&metadata);
+
+        let hdr = crate::ultrahdr::apply_gain_map_to_buf(
+            &sdr,
+            &gainmap.data,
+            gainmap.width,
+            gainmap.height,
+            gainmap.channels,
+            &metadata,
+            target_headroom,
+            destination_format,
+            lossless_to_orientation(base_transform),
+            stop,
+        )?;
+        drop(sdr);
 
         let mut info = ImageInfo::new(hdr.width(), hdr.height(), ImageFormat::Jpeg);
         info = populate_info_from_jpeg_extras(info, &extras, self.orientation);
@@ -2065,9 +2045,8 @@ fn reconstructed_max_rgb(
             let row = view
                 .row_as::<zenpixels::F16Sample>(y)
                 .map_err(buffer_error())?;
-            let to_f32 = |s: zenpixels::F16Sample| half::f16::from_bits(s.to_bits()).to_f32();
             for &[r, g, b, _] in row.as_chunks::<4>().0 {
-                measure(to_f32(r), to_f32(g), to_f32(b));
+                measure(r.to_f32(), g.to_f32(), b.to_f32());
             }
         } else {
             let row = view.row_as::<f32>(y).map_err(buffer_error())?;
@@ -2082,68 +2061,6 @@ fn reconstructed_max_rgb(
         (f64::from(max) * scale + 0.5) as u16,
         (sum / len * scale + 0.5) as u16,
     ))
-}
-
-/// Permute the current packed HDR raster, then re-describe the same storage.
-#[cfg(feature = "ultrahdr")]
-fn orient_reconstructed_hdr(
-    mut image: PixelBuf,
-    orientation: zencodec::Orientation,
-) -> Result<PixelBuf, Error> {
-    if orientation == zencodec::Orientation::Identity {
-        return Ok(image);
-    }
-    let (w, h) = (image.width(), image.height());
-    let (ow, oh) = orientation.output_dimensions(w, h);
-    let bpp = image.format().layout().bytes_per_pixel();
-    let pixels = w as usize * h as usize;
-    let mut view = image.as_view_mut();
-    let Some(bytes) = view.as_contiguous_bytes_mut() else {
-        return zenpixels_convert::apply_orientation(&image.as_view(), orientation)
-            .map_err(crate::ultrahdr::ultrahdr_to_zenjpeg_error);
-    };
-    let next = |i: usize| {
-        let (x, y) = orientation
-            .map_pixel_coordinates(((i % w as usize) as u32, (i / w as usize) as u32), (w, h));
-        y as usize * ow as usize + x as usize
-    };
-    let swap = |bytes: &mut [u8], a: usize, b: usize| {
-        for j in 0..bpp {
-            bytes.swap(a * bpp + j, b * bpp + j);
-        }
-    };
-    if orientation.inverse() == orientation && (w == h || !orientation.swaps_axes()) {
-        for i in 0..pixels {
-            let other = next(i);
-            if i < other {
-                swap(bytes, i, other);
-            }
-        }
-    } else {
-        let mut seen: Vec<u8> =
-            crate::foundation::alloc::try_alloc_vec(pixels.div_ceil(8), "JPEG HDR orientation")?;
-        for start in 0..pixels {
-            let mut i = start;
-            while seen[i / 8] & (1 << (i % 8)) == 0 {
-                seen[i / 8] |= 1 << (i % 8);
-                i = next(i);
-                if i == start {
-                    break;
-                }
-                swap(bytes, start, i);
-            }
-        }
-    }
-
-    let mut parts = image.into_parts();
-    parts.width = ow;
-    parts.height = oh;
-    parts.stride_bytes = ow as usize * bpp;
-    let oriented = PixelBuf::from_parts(parts).map_err(crate::color::icc::pixel_buffer_error(
-        pixels * bpp,
-        "JPEG HDR orientation",
-    ))?;
-    Ok(oriented)
 }
 
 /// Map the decoder's lossless transform to the equivalent `Orientation`
@@ -2169,23 +2086,26 @@ fn lossless_to_orientation(t: crate::lossless::LosslessTransform) -> zencodec::O
 /// sampling (#151). No-op for `LosslessTransform::None`.
 #[cfg(feature = "ultrahdr")]
 fn orient_gain_map(
-    mut gm: ultrahdr_core::GainMap,
+    mut data: Vec<u8>,
+    mut width: u32,
+    mut height: u32,
+    channels: u8,
     transform: crate::lossless::LosslessTransform,
-) -> ultrahdr_core::GainMap {
+) -> (Vec<u8>, u32, u32, u8) {
     if transform == crate::lossless::LosslessTransform::None {
-        return gm;
+        return (data, width, height, channels);
     }
-    gm.data = crate::decode::transform_interleaved(
-        &gm.data,
-        gm.width as usize,
-        gm.height as usize,
-        usize::from(gm.channels),
+    data = crate::decode::transform_interleaved(
+        &data,
+        width as usize,
+        height as usize,
+        usize::from(channels),
         transform,
     );
     if transform.swaps_dimensions() {
-        core::mem::swap(&mut gm.width, &mut gm.height);
+        core::mem::swap(&mut width, &mut height);
     }
-    gm
+    (data, width, height, channels)
 }
 
 /// Decode the Ultra HDR gain-map components for `GainMapRender::Components`.
@@ -2209,9 +2129,16 @@ fn decode_gain_map_components(
     else {
         return Ok(None);
     };
-    let gainmap = orient_gain_map(gainmap?, base_transform);
+    let gainmap = gainmap?;
+    let (data, width, height, channels) = orient_gain_map(
+        gainmap.data,
+        gainmap.width,
+        gainmap.height,
+        gainmap.channels,
+        base_transform,
+    );
 
-    let layout = if gainmap.channels == 3 {
+    let layout = if channels == 3 {
         zenpixels::SampleLayout::RGB8
     } else {
         zenpixels::SampleLayout::GRAY8
@@ -2219,19 +2146,14 @@ fn decode_gain_map_components(
     let desc = ZenPixelFormat::new(
         layout,
         zenpixels::ColorSpace::Untagged {
-            total_channels: gainmap.channels,
+            total_channels: channels,
             alpha: zenpixels::AlphaMode::None,
         },
     )
     .map_err(|error| Error::decode_error(alloc::format!("{error}")))?;
-    let pixels = PixelBuf::from_bytes(gainmap.data, gainmap.width, gainmap.height, desc)
+    let pixels = PixelBuf::from_bytes(data, width, height, desc)
         .map_err(|_| Error::internal("gain-map pixel buffer creation failed"))?;
-    let gm_info = zencodec::gainmap::GainMapInfo::new(
-        metadata,
-        gainmap.width,
-        gainmap.height,
-        gainmap.channels,
-    );
+    let gm_info = zencodec::gainmap::GainMapInfo::new(metadata, width, height, channels);
     zencodec::decode::DecodedGainMap::try_new(pixels, gm_info)
         .map(Some)
         .map_err(|err| Error::decode_error(alloc::format!("gain-map components: {err}")))

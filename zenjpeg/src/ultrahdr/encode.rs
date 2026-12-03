@@ -422,17 +422,17 @@ fn extract_hdr_row_rgba_linear(hdr: &PixelBuffer, y: u32, out: &mut [f32]) {
             PixelFormat::RGBAF16 => {
                 let i = row_off + x * 8;
                 (
-                    half::f16::from_le_bytes([data[i], data[i + 1]]).to_f32(),
-                    half::f16::from_le_bytes([data[i + 2], data[i + 3]]).to_f32(),
-                    half::f16::from_le_bytes([data[i + 4], data[i + 5]]).to_f32(),
+                    zenpixels::F16Sample::from_le_bytes([data[i], data[i + 1]]).to_f32(),
+                    zenpixels::F16Sample::from_le_bytes([data[i + 2], data[i + 3]]).to_f32(),
+                    zenpixels::F16Sample::from_le_bytes([data[i + 4], data[i + 5]]).to_f32(),
                 )
             }
             PixelFormat::RGBF16 => {
                 let i = row_off + x * 6;
                 (
-                    half::f16::from_le_bytes([data[i], data[i + 1]]).to_f32(),
-                    half::f16::from_le_bytes([data[i + 2], data[i + 3]]).to_f32(),
-                    half::f16::from_le_bytes([data[i + 4], data[i + 5]]).to_f32(),
+                    zenpixels::F16Sample::from_le_bytes([data[i], data[i + 1]]).to_f32(),
+                    zenpixels::F16Sample::from_le_bytes([data[i + 2], data[i + 3]]).to_f32(),
+                    zenpixels::F16Sample::from_le_bytes([data[i + 4], data[i + 5]]).to_f32(),
                 )
             }
             PixelFormat::GRAY8 => {

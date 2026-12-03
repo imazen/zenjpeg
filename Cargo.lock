@@ -3387,7 +3387,6 @@ dependencies = [
  "fast-ssim2",
  "garb",
  "getrandom 0.3.4",
- "half",
  "how-far",
  "how-far-along",
  "how-far-really",
