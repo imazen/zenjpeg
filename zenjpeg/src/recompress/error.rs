@@ -67,7 +67,7 @@ pub enum Error {
 // survives instead of collapsing to `Internal`.
 impl From<crate::encoder::Error> for Error {
     fn from(e: crate::encoder::Error) -> Self {
-        use zencodec::CategorizedError;
+        use zencodec::errors::CategorizedError;
         let category = e.category();
         Error::ZenjpegCategorized {
             message: format!("{e}"),
@@ -84,15 +84,16 @@ impl From<crate::encoder::Error> for Error {
 /// recompress pipeline, not attributable to the caller's request.
 /// `ZenjpegCategorized` avoids that by carrying the category captured before
 /// flattening (see its `From<crate::encoder::Error>` construction site).
-impl zencodec::CategorizedError for Error {
+impl zencodec::errors::CategorizedError for Error {
     fn codec_name(&self) -> Option<&'static str> {
         Some("zenjpeg")
     }
 
     fn category(&self) -> zencodec::ErrorCategory {
-        use zencodec::{
-            ErrorCategory as C, ImageError as Img, InternalKind as Int, InvalidKind as Inv,
-            RequestError as Req, UnsupportedImageKind as UImg,
+        use zencodec::ErrorCategory as C;
+        use zencodec::errors::{
+            ImageError as Img, InternalKind as Int, InvalidKind as Inv, RequestError as Req,
+            UnsupportedImageKind as UImg,
         };
         match self {
             // Caller asked for a target outside [0, 100].
@@ -117,11 +118,12 @@ impl zencodec::CategorizedError for Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zencodec::{CategorizedError, ErrorCategory as C};
+    use zencodec::ErrorCategory as C;
+    use zencodec::errors::CategorizedError;
 
     #[test]
     fn category_mapping() {
-        use zencodec::{
+        use zencodec::errors::{
             ImageError as Img, InternalKind as Int, InvalidKind as Inv, RequestError as Req,
             UnsupportedImageKind as UImg,
         };
@@ -169,7 +171,7 @@ mod tests {
     /// `Internal` (the bug this variant fixes).
     #[test]
     fn from_encoder_error_preserves_category() {
-        use zencodec::ImageError as Img;
+        use zencodec::errors::ImageError as Img;
         let encoder_err = crate::error::Error::invalid_jpeg_data("bad SOI");
         let recompress_err: Error = encoder_err.into();
         assert_eq!(recompress_err.category(), C::Image(Img::Malformed));

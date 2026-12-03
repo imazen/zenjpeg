@@ -635,7 +635,7 @@ fn app2_icc_fpxr_mpf_iso() {
     assert_eq!(identify_one(0xE2, b"ICC_PROFILE\0\x01"), ItemKind::Unknown);
     assert_eq!(identify_one(0xE2, b"FPXR\0\x00\x01"), ItemKind::Fpxr);
     assert_eq!(identify_one(0xE2, b"MPF\0MM\0*"), ItemKind::Mpf(b"MM\0*"));
-    let mut iso = zencodec::ISO_21496_1_URN.to_vec();
+    let mut iso = zenmeta::gainmap::ISO_21496_1_URN.to_vec();
     iso.extend_from_slice(&[0, 0]);
     assert_eq!(
         identify_one(0xE2, &iso),

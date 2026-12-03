@@ -16,7 +16,7 @@
 
 use super::super::idct::inverse_dct_8x8;
 use super::super::idct_int::{idct_int_auto, idct_int_libjpeg};
-use super::super::upsample::{upsample_libjpeg_f32, upsample_nearest_f32};
+use super::super::upsample::{upsample_libjpeg_f32_into_stopped, upsample_nearest_f32_stopped};
 use crate::color::planes::{Layout8, relayout_u8};
 use crate::color::{
     cmyk_planes_to_cmyk_u8, cmyk_planes_to_rgb_u8, gray_f32_to_gray_f32, gray_f32_to_gray_u8,
@@ -37,6 +37,49 @@ use crate::types::PixelFormat;
 use enough::Stop;
 
 use super::{CompInfo, JpegParser};
+
+/// Maximum pixels processed per cooperative cancellation check in full-frame
+/// conversion, relayout, and copy loops.
+const STOP_PIXEL_BATCH: usize = 16_384;
+
+/// Relayout packed 8-bit pixels in bounded batches, checking `stop` before each batch.
+fn relayout_u8_stopped(
+    src: &[u8],
+    source: Layout8,
+    dst: &mut [u8],
+    target: Layout8,
+    stop: &dyn Stop,
+) -> Result<()> {
+    let sbpp = source.bytes_per_pixel();
+    let tbpp = target.bytes_per_pixel();
+    let npixels = src.len() / sbpp;
+    let mut off = 0;
+    while off < npixels {
+        stop.check()?;
+        let end = (off + STOP_PIXEL_BATCH).min(npixels);
+        relayout_u8(
+            &src[off * sbpp..end * sbpp],
+            source,
+            &mut dst[off * tbpp..end * tbpp],
+            target,
+        );
+        off = end;
+    }
+    Ok(())
+}
+
+/// Copy raw pixel bytes into a destination slice in bounded batches, checking `stop` before each.
+fn copy_u8_stopped(src: &[u8], dst: &mut [u8], stop: &dyn Stop) -> Result<usize> {
+    let out = dst
+        .get_mut(..src.len())
+        .ok_or_else(|| Error::internal("dst too small"))?;
+    const BYTE_BATCH: usize = STOP_PIXEL_BATCH * 4;
+    for (s, d) in src.chunks(BYTE_BATCH).zip(out.chunks_mut(BYTE_BATCH)) {
+        stop.check()?;
+        d.copy_from_slice(s);
+    }
+    Ok(src.len())
+}
 
 /// Returns true for formats that decode via the RGB u8 fast paths
 /// (i16 IDCT → direct u8 output), then optionally reformat.
@@ -344,6 +387,7 @@ impl<'a> JpegParser<'a> {
         max_h_samp: u8,
         max_v_samp: u8,
         chroma_upsampling: super::super::ChromaUpsampling,
+        stop: &dyn Stop,
     ) -> Result<Vec<Vec<f32>>> {
         let width = self.width as usize;
         let height = self.height as usize;
@@ -351,6 +395,7 @@ impl<'a> JpegParser<'a> {
         let mut planes_f32 = Vec::with_capacity(comp_infos.len());
 
         for (comp_idx, info) in comp_infos.iter().enumerate() {
+            stop.check()?;
             let plane = if info.h_samp < max_h_samp as usize || info.v_samp < max_v_samp as usize {
                 let scale_x = max_h_samp as usize / info.h_samp;
                 let scale_y = max_v_samp as usize / info.v_samp;
@@ -378,6 +423,9 @@ impl<'a> JpegParser<'a> {
                     // Right-edge column replication over real content rows.
                     if pad_right {
                         for row in 0..real_h {
+                            if row & 31 == 0 {
+                                stop.check()?;
+                            }
                             let row_start = row * cw;
                             let last = comp_plane[row_start + real_w - 1];
                             for x in real_w..cw {
@@ -396,6 +444,9 @@ impl<'a> JpegParser<'a> {
                         let (before_dst, dst_slab) = comp_plane.split_at_mut(real_h * cw);
                         let src_row = &before_dst[src_start..src_end];
                         for row_idx in 0..(info.comp_height - real_h) {
+                            if row_idx & 31 == 0 {
+                                stop.check()?;
+                            }
                             let dst_start = row_idx * cw;
                             dst_slab[dst_start..dst_start + cw].copy_from_slice(src_row);
                         }
@@ -405,24 +456,14 @@ impl<'a> JpegParser<'a> {
                 let comp_plane: &[f32] = &comp_planes_f32[comp_idx];
 
                 match chroma_upsampling {
-                    super::super::ChromaUpsampling::Triangle => upsample_libjpeg_f32(
-                        comp_plane,
-                        info.comp_width,
-                        info.comp_height,
-                        width,
-                        height,
-                        scale_x,
-                        scale_y,
-                    ),
-                    super::super::ChromaUpsampling::NearestNeighbor => {
-                        // Full-image upsampled f32 plane → default fallible.
+                    super::super::ChromaUpsampling::Triangle => {
                         let mut upsampled = try_alloc_zeroed_f32_pref(
                             self.alloc_pref,
                             true,
                             output_size,
-                            "f32 nearest upsample plane",
+                            "f32 libjpeg upsample plane",
                         )?;
-                        upsample_nearest_f32(
+                        upsample_libjpeg_f32_into_stopped(
                             comp_plane,
                             info.comp_width,
                             info.comp_height,
@@ -431,7 +472,29 @@ impl<'a> JpegParser<'a> {
                             height,
                             scale_x,
                             scale_y,
-                        );
+                            stop,
+                        )?;
+                        upsampled
+                    }
+                    super::super::ChromaUpsampling::NearestNeighbor => {
+                        // Full-image upsampled f32 plane → default fallible.
+                        let mut upsampled = try_alloc_zeroed_f32_pref(
+                            self.alloc_pref,
+                            true,
+                            output_size,
+                            "f32 nearest upsample plane",
+                        )?;
+                        upsample_nearest_f32_stopped(
+                            comp_plane,
+                            info.comp_width,
+                            info.comp_height,
+                            &mut upsampled,
+                            width,
+                            height,
+                            scale_x,
+                            scale_y,
+                            stop,
+                        )?;
                         upsampled
                     }
                 }
@@ -442,6 +505,9 @@ impl<'a> JpegParser<'a> {
                 let mut plane = core::mem::take(&mut comp_planes_f32[comp_idx]);
                 if info.comp_width != width {
                     for py in 0..height {
+                        if py & 31 == 0 {
+                            stop.check()?;
+                        }
                         let src = py * info.comp_width;
                         plane.copy_within(src..src + width, py * width);
                     }
@@ -484,8 +550,9 @@ impl<'a> JpegParser<'a> {
         format: PixelFormat,
         chroma_upsampling: super::super::ChromaUpsampling,
         output_target: super::super::OutputTarget,
-        _stop: &impl Stop,
+        stop: &impl Stop,
     ) -> Result<Vec<u8>> {
+        stop.check()?;
         let dequant_bias = output_target.uses_dequant_bias();
         let width = self.width as usize;
         let height = self.height as usize;
@@ -498,7 +565,13 @@ impl<'a> JpegParser<'a> {
                 .single_pass_target(format)
                 .ok_or_else(|| Error::unsupported_feature("unsupported color conversion"))?;
             if let Some((buf, source)) = self.take_single_pass(dequant_bias) {
-                return self.relayout_owned(buf, source, target, checked_size_2d(width, height)?);
+                return self.relayout_owned(
+                    buf,
+                    source,
+                    target,
+                    checked_size_2d(width, height)?,
+                    stop,
+                );
             }
         }
 
@@ -530,7 +603,7 @@ impl<'a> JpegParser<'a> {
                 plan.output_len()?,
                 "pixel output buffer",
             )?;
-            self.fast_integer_into(&plan, &mut out)?;
+            self.fast_integer_into(&plan, &mut out, stop)?;
             return Ok(out);
         }
 
@@ -555,6 +628,7 @@ impl<'a> JpegParser<'a> {
             mcu_rows,
             is_xyb,
             dequant_bias,
+            stop,
         )?;
 
         // Upsample and convert to output format
@@ -564,9 +638,10 @@ impl<'a> JpegParser<'a> {
             max_h_samp,
             max_v_samp,
             chroma_upsampling,
+            stop,
         )?;
 
-        self.dispatch_planes_to_output_u8(format, &planes_f32, width, height)
+        self.dispatch_planes_to_output_u8(format, &planes_f32, width, height, stop)
     }
 
     /// Run the per-MCU-row IDCT loop for `to_pixels`, populating `comp_planes_f32`.
@@ -586,8 +661,10 @@ impl<'a> JpegParser<'a> {
         mcu_rows: usize,
         is_xyb: bool,
         dequant_bias: bool,
+        stop: &dyn Stop,
     ) -> Result<()> {
         for imcu_row in 0..mcu_rows {
+            stop.check()?;
             for comp_idx in 0..num_components {
                 let info = &comp_infos[comp_idx];
                 let quant = self.quant_tables[info.quant_idx]
@@ -723,6 +800,7 @@ impl<'a> JpegParser<'a> {
         source: Layout8,
         target: Layout8,
         npixels: usize,
+        stop: &dyn Stop,
     ) -> Result<Vec<u8>> {
         let have = checked_size_2d(npixels, source.bytes_per_pixel())?;
         if buf.len() < have {
@@ -732,7 +810,10 @@ impl<'a> JpegParser<'a> {
             return Ok(buf);
         }
         if (source, target) == (Layout8::Rgb, Layout8::Bgr) {
-            rgb_u8_swap_rb_inplace(&mut buf[..have]);
+            for chunk in buf[..have].chunks_mut(STOP_PIXEL_BATCH * 3) {
+                stop.check()?;
+                rgb_u8_swap_rb_inplace(chunk);
+            }
             return Ok(buf);
         }
         let mut out = try_alloc_zeroed_pref(
@@ -741,7 +822,7 @@ impl<'a> JpegParser<'a> {
             checked_size_2d(npixels, target.bytes_per_pixel())?,
             "pixel relayout",
         )?;
-        relayout_u8(&buf[..have], source, &mut out, target);
+        relayout_u8_stopped(&buf[..have], source, &mut out, target, stop)?;
         Ok(out)
     }
 
@@ -773,6 +854,7 @@ impl<'a> JpegParser<'a> {
         planes_f32: &[Vec<f32>],
         width: usize,
         height: usize,
+        stop: &dyn Stop,
     ) -> Result<Vec<u8>> {
         let output_size = checked_size_2d(width, height)?;
         match (self.num_components, format) {
@@ -783,7 +865,11 @@ impl<'a> JpegParser<'a> {
                     output_size,
                     "grayscale u8 output",
                 )?;
-                gray_f32_to_gray_u8(&planes_f32[0], &mut output);
+                for off in (0..output_size).step_by(STOP_PIXEL_BATCH) {
+                    stop.check()?;
+                    let end = (off + STOP_PIXEL_BATCH).min(output_size);
+                    gray_f32_to_gray_u8(&planes_f32[0][off..end], &mut output[off..end]);
+                }
                 Ok(output)
             }
             (1, f) if is_rgb_family_u8(f) => {
@@ -791,8 +877,12 @@ impl<'a> JpegParser<'a> {
                     checked_size_2d(width, height).and_then(|s| checked_size_2d(s, 3))?;
                 let mut rgb =
                     try_alloc_zeroed_pref(self.alloc_pref, true, rgb_size, "gray->RGB u8 output")?;
-                gray_f32_to_rgb_u8(&planes_f32[0], &mut rgb);
-                self.relayout_owned(rgb, Layout8::Rgb, rgb_family_layout(f)?, output_size)
+                for off in (0..output_size).step_by(STOP_PIXEL_BATCH) {
+                    stop.check()?;
+                    let end = (off + STOP_PIXEL_BATCH).min(output_size);
+                    gray_f32_to_rgb_u8(&planes_f32[0][off..end], &mut rgb[off * 3..end * 3]);
+                }
+                self.relayout_owned(rgb, Layout8::Rgb, rgb_family_layout(f)?, output_size, stop)
             }
             (3, PixelFormat::Gray) => {
                 if self.color_model == ColorModel::YCbCr {
@@ -802,22 +892,28 @@ impl<'a> JpegParser<'a> {
                         output_size,
                         "grayscale u8 output",
                     )?;
-                    gray_f32_to_gray_u8(&planes_f32[0], &mut output);
+                    for off in (0..output_size).step_by(STOP_PIXEL_BATCH) {
+                        stop.check()?;
+                        let end = (off + STOP_PIXEL_BATCH).min(output_size);
+                        gray_f32_to_gray_u8(&planes_f32[0][off..end], &mut output[off..end]);
+                    }
                     Ok(output)
                 } else {
-                    let rgb = self.three_chan_planes_to_rgb_u8(planes_f32, output_size)?;
-                    self.relayout_owned(rgb, Layout8::Rgb, Layout8::Gray, output_size)
+                    let rgb = self.three_chan_planes_to_rgb_u8(planes_f32, output_size, stop)?;
+                    self.relayout_owned(rgb, Layout8::Rgb, Layout8::Gray, output_size, stop)
                 }
             }
             (3, f) if is_rgb_family_u8(f) => {
-                let rgb = self.three_chan_planes_to_rgb_u8(planes_f32, output_size)?;
-                self.relayout_owned(rgb, Layout8::Rgb, rgb_family_layout(f)?, output_size)
+                let rgb = self.three_chan_planes_to_rgb_u8(planes_f32, output_size, stop)?;
+                self.relayout_owned(rgb, Layout8::Rgb, rgb_family_layout(f)?, output_size, stop)
             }
             (4, f) if is_rgb_family_u8(f) => {
-                let rgb = self.four_chan_planes_to_rgb_u8(planes_f32, width, height)?;
-                self.relayout_owned(rgb, Layout8::Rgb, rgb_family_layout(f)?, output_size)
+                let rgb = self.four_chan_planes_to_rgb_u8(planes_f32, width, height, stop)?;
+                self.relayout_owned(rgb, Layout8::Rgb, rgb_family_layout(f)?, output_size, stop)
             }
-            (4, PixelFormat::Cmyk) => self.four_chan_planes_to_cmyk_u8(planes_f32, width, height),
+            (4, PixelFormat::Cmyk) => {
+                self.four_chan_planes_to_cmyk_u8(planes_f32, width, height, stop)
+            }
             _ => Err(Error::unsupported_feature("unsupported color conversion")),
         }
     }
@@ -827,6 +923,7 @@ impl<'a> JpegParser<'a> {
         &self,
         planes_f32: &[Vec<f32>],
         output_size: usize,
+        stop: &dyn Stop,
     ) -> Result<Vec<u8>> {
         let rgb_size = checked_size_2d(output_size, 3)?;
         let mut rgb =
@@ -835,20 +932,46 @@ impl<'a> JpegParser<'a> {
         match self.color_model {
             // Run the inverse XYB → sRGB transform in-decoder (no CMS
             // required). Output is visibly-correct sRGB.
-            ColorModel::Xyb => crate::color::xyb::xyb_planes_to_srgb_u8_simd(c0, c1, c2, &mut rgb),
-            // Level-shift from [-128..127] to [0..255] and interleave.
-            ColorModel::Rgb => {
-                for (px, ((&r, &g), &b)) in rgb
-                    .as_chunks_mut::<3>()
-                    .0
-                    .iter_mut()
-                    .zip(c0.iter().zip(c1).zip(c2))
-                {
-                    let q = |v: f32| (v + 128.0).round().clamp(0.0, 255.0) as u8;
-                    px.copy_from_slice(&[q(r), q(g), q(b)]);
+            ColorModel::Xyb => {
+                for off in (0..output_size).step_by(STOP_PIXEL_BATCH) {
+                    stop.check()?;
+                    let end = (off + STOP_PIXEL_BATCH).min(output_size);
+                    crate::color::xyb::xyb_planes_to_srgb_u8_simd(
+                        &c0[off..end],
+                        &c1[off..end],
+                        &c2[off..end],
+                        &mut rgb[off * 3..end * 3],
+                    );
                 }
             }
-            ColorModel::YCbCr => ycbcr_planes_f32_to_rgb_u8(c0, c1, c2, &mut rgb),
+            // Level-shift from [-128..127] to [0..255] and interleave.
+            ColorModel::Rgb => {
+                for off in (0..output_size).step_by(STOP_PIXEL_BATCH) {
+                    stop.check()?;
+                    let end = (off + STOP_PIXEL_BATCH).min(output_size);
+                    for (px, ((&r, &g), &b)) in rgb[off * 3..end * 3]
+                        .as_chunks_mut::<3>()
+                        .0
+                        .iter_mut()
+                        .zip(c0[off..end].iter().zip(&c1[off..end]).zip(&c2[off..end]))
+                    {
+                        let q = |v: f32| (v + 128.0).round().clamp(0.0, 255.0) as u8;
+                        px.copy_from_slice(&[q(r), q(g), q(b)]);
+                    }
+                }
+            }
+            ColorModel::YCbCr => {
+                for off in (0..output_size).step_by(STOP_PIXEL_BATCH) {
+                    stop.check()?;
+                    let end = (off + STOP_PIXEL_BATCH).min(output_size);
+                    ycbcr_planes_f32_to_rgb_u8(
+                        &c0[off..end],
+                        &c1[off..end],
+                        &c2[off..end],
+                        &mut rgb[off * 3..end * 3],
+                    );
+                }
+            }
             // Not three-plane models: a new model must say how its planes
             // convert here rather than decode as YCbCr.
             ColorModel::Gray | ColorModel::Cmyk | ColorModel::Ycck | ColorModel::Unknown => {
@@ -869,19 +992,25 @@ impl<'a> JpegParser<'a> {
         planes_f32: &[Vec<f32>],
         width: usize,
         height: usize,
+        stop: &dyn Stop,
     ) -> Result<Vec<u8>> {
-        let rgb_size = checked_size_2d(width, height).and_then(|s| checked_size_2d(s, 3))?;
+        let output_size = checked_size_2d(width, height)?;
+        let rgb_size = checked_size_2d(output_size, 3)?;
         let mut rgb =
             try_alloc_zeroed_pref(self.alloc_pref, true, rgb_size, "CMYK/YCCK->RGB u8 output")?;
         match self.color_model {
             ColorModel::Ycck => {
-                ycck_planes_to_rgb_u8(
-                    &planes_f32[0],
-                    &planes_f32[1],
-                    &planes_f32[2],
-                    &planes_f32[3],
-                    &mut rgb,
-                );
+                for off in (0..output_size).step_by(STOP_PIXEL_BATCH) {
+                    stop.check()?;
+                    let end = (off + STOP_PIXEL_BATCH).min(output_size);
+                    ycck_planes_to_rgb_u8(
+                        &planes_f32[0][off..end],
+                        &planes_f32[1][off..end],
+                        &planes_f32[2][off..end],
+                        &planes_f32[3][off..end],
+                        &mut rgb[off * 3..end * 3],
+                    );
+                }
             }
             ColorModel::Gray
             | ColorModel::YCbCr
@@ -893,13 +1022,17 @@ impl<'a> JpegParser<'a> {
                 ));
             }
             ColorModel::Cmyk => {
-                cmyk_planes_to_rgb_u8(
-                    &planes_f32[0],
-                    &planes_f32[1],
-                    &planes_f32[2],
-                    &planes_f32[3],
-                    &mut rgb,
-                );
+                for off in (0..output_size).step_by(STOP_PIXEL_BATCH) {
+                    stop.check()?;
+                    let end = (off + STOP_PIXEL_BATCH).min(output_size);
+                    cmyk_planes_to_rgb_u8(
+                        &planes_f32[0][off..end],
+                        &planes_f32[1][off..end],
+                        &planes_f32[2][off..end],
+                        &planes_f32[3][off..end],
+                        &mut rgb[off * 3..end * 3],
+                    );
+                }
             }
         }
         Ok(rgb)
@@ -911,19 +1044,25 @@ impl<'a> JpegParser<'a> {
         planes_f32: &[Vec<f32>],
         width: usize,
         height: usize,
+        stop: &dyn Stop,
     ) -> Result<Vec<u8>> {
-        let cmyk_size = checked_size_2d(width, height).and_then(|s| checked_size_2d(s, 4))?;
+        let output_size = checked_size_2d(width, height)?;
+        let cmyk_size = checked_size_2d(output_size, 4)?;
         let mut cmyk_out =
             try_alloc_zeroed_pref(self.alloc_pref, true, cmyk_size, "CMYK u8 output")?;
         match self.color_model {
             ColorModel::Ycck => {
-                ycck_planes_to_cmyk_u8(
-                    &planes_f32[0],
-                    &planes_f32[1],
-                    &planes_f32[2],
-                    &planes_f32[3],
-                    &mut cmyk_out,
-                );
+                for off in (0..output_size).step_by(STOP_PIXEL_BATCH) {
+                    stop.check()?;
+                    let end = (off + STOP_PIXEL_BATCH).min(output_size);
+                    ycck_planes_to_cmyk_u8(
+                        &planes_f32[0][off..end],
+                        &planes_f32[1][off..end],
+                        &planes_f32[2][off..end],
+                        &planes_f32[3][off..end],
+                        &mut cmyk_out[off * 4..end * 4],
+                    );
+                }
             }
             ColorModel::Gray
             | ColorModel::YCbCr
@@ -935,13 +1074,17 @@ impl<'a> JpegParser<'a> {
                 ));
             }
             ColorModel::Cmyk => {
-                cmyk_planes_to_cmyk_u8(
-                    &planes_f32[0],
-                    &planes_f32[1],
-                    &planes_f32[2],
-                    &planes_f32[3],
-                    &mut cmyk_out,
-                );
+                for off in (0..output_size).step_by(STOP_PIXEL_BATCH) {
+                    stop.check()?;
+                    let end = (off + STOP_PIXEL_BATCH).min(output_size);
+                    cmyk_planes_to_cmyk_u8(
+                        &planes_f32[0][off..end],
+                        &planes_f32[1][off..end],
+                        &planes_f32[2][off..end],
+                        &planes_f32[3][off..end],
+                        &mut cmyk_out[off * 4..end * 4],
+                    );
+                }
             }
         }
         Ok(cmyk_out)
@@ -961,14 +1104,45 @@ impl<'a> JpegParser<'a> {
         stop: &impl Stop,
         dst: &mut [u8],
     ) -> Result<usize> {
+        let row_bytes = checked_size_2d(self.width as usize, format.bytes_per_pixel())?;
+        self.write_pixels_into_strided(
+            format,
+            chroma_upsampling,
+            output_target,
+            stop,
+            dst,
+            row_bytes,
+        )
+    }
+
+    /// Write decoded pixels directly into `dst` with row stride `dst_stride >= row_bytes`.
+    ///
+    /// Padding bytes past `width * bpp` on each row are left untouched. Returns
+    /// the total packed pixel byte count (`width * height * bpp`).
+    pub(in crate::decode) fn write_pixels_into_strided(
+        &mut self,
+        format: PixelFormat,
+        chroma_upsampling: super::super::ChromaUpsampling,
+        output_target: super::super::OutputTarget,
+        stop: &impl Stop,
+        dst: &mut [u8],
+        dst_stride: usize,
+    ) -> Result<usize> {
+        stop.check()?;
         let dequant_bias = output_target.uses_dequant_bias();
         let width = self.width as usize;
         let height = self.height as usize;
-        let copy = |px: &[u8], dst: &mut [u8]| -> Result<usize> {
-            dst.get_mut(..px.len())
-                .ok_or_else(|| Error::internal("dst too small"))?
-                .copy_from_slice(px);
-            Ok(px.len())
+
+        let strided_len = |row_bytes: usize| -> Result<usize> {
+            if dst_stride < row_bytes {
+                return Err(Error::stride_too_small(width as u32, dst_stride));
+            }
+            if height == 0 {
+                return Ok(0);
+            }
+            checked_size_2d(height - 1, dst_stride)?
+                .checked_add(row_bytes)
+                .ok_or_else(|| Error::size_overflow("strided output buffer"))
         };
 
         // A single-pass result is relaid straight into `dst`, with no frame
@@ -981,20 +1155,42 @@ impl<'a> JpegParser<'a> {
                 .take_single_pass(dequant_bias)
                 .ok_or_else(|| Error::internal("single-pass result vanished"))?;
             let npixels = checked_size_2d(width, height)?;
+            let src_row_bytes = checked_size_2d(width, source.bytes_per_pixel())?;
+            let dst_row_bytes = checked_size_2d(width, target.bytes_per_pixel())?;
             let have = checked_size_2d(npixels, source.bytes_per_pixel())?;
             let need = checked_size_2d(npixels, target.bytes_per_pixel())?;
             let src = buf
                 .get(..have)
                 .ok_or_else(|| Error::internal("single-pass result smaller than the frame"))?;
-            let out = dst
-                .get_mut(..need)
-                .ok_or_else(|| Error::internal("dst too small"))?;
-            relayout_u8(src, source, out, target);
+            if dst_stride == dst_row_bytes {
+                let out = dst
+                    .get_mut(..need)
+                    .ok_or_else(|| Error::internal("dst too small"))?;
+                relayout_u8_stopped(src, source, out, target, stop)?;
+            } else {
+                let total = strided_len(dst_row_bytes)?;
+                let out = dst
+                    .get_mut(..total)
+                    .ok_or_else(|| Error::internal("dst too small"))?;
+                for y in 0..height {
+                    if y & 31 == 0 {
+                        stop.check()?;
+                    }
+                    let s = y * src_row_bytes;
+                    let d = y * dst_stride;
+                    relayout_u8(
+                        &src[s..s + src_row_bytes],
+                        source,
+                        &mut out[d..d + dst_row_bytes],
+                        target,
+                    );
+                }
+            }
             return Ok(need);
         }
 
         if !dequant_bias && let Some(plan) = self.fast_integer_plan(format, chroma_upsampling)? {
-            self.fast_integer_into(&plan, dst)?;
+            self.fast_integer_into_strided(&plan, dst, dst_stride, stop)?;
             return plan.output_len();
         }
 
@@ -1012,19 +1208,57 @@ impl<'a> JpegParser<'a> {
             .filter(|t| *t != Layout8::Gray || base.1 == Layout8::Gray);
         let Some(target) = target else {
             let pixels = self.to_pixels(format, chroma_upsampling, output_target, stop)?;
-            return copy(&pixels, dst);
+            let row_bytes = checked_size_2d(width, format.bytes_per_pixel())?;
+            if dst_stride == row_bytes {
+                return copy_u8_stopped(&pixels, dst, stop);
+            }
+            let total = strided_len(row_bytes)?;
+            let out = dst
+                .get_mut(..total)
+                .ok_or_else(|| Error::internal("dst too small"))?;
+            for y in 0..height {
+                if y & 31 == 0 {
+                    stop.check()?;
+                }
+                let s = y * row_bytes;
+                let d = y * dst_stride;
+                out[d..d + row_bytes].copy_from_slice(&pixels[s..s + row_bytes]);
+            }
+            return Ok(pixels.len());
         };
         let pixels = self.to_pixels(base.0, chroma_upsampling, output_target, stop)?;
         let npixels = checked_size_2d(width, height)?;
+        let src_row_bytes = checked_size_2d(width, base.1.bytes_per_pixel())?;
+        let dst_row_bytes = checked_size_2d(width, target.bytes_per_pixel())?;
         let have = checked_size_2d(npixels, base.1.bytes_per_pixel())?;
         let need = checked_size_2d(npixels, target.bytes_per_pixel())?;
         let src = pixels
             .get(..have)
             .ok_or_else(|| Error::internal("decoded frame smaller than the image"))?;
-        let out = dst
-            .get_mut(..need)
-            .ok_or_else(|| Error::internal("dst too small"))?;
-        relayout_u8(src, base.1, out, target);
+        if dst_stride == dst_row_bytes {
+            let out = dst
+                .get_mut(..need)
+                .ok_or_else(|| Error::internal("dst too small"))?;
+            relayout_u8_stopped(src, base.1, out, target, stop)?;
+        } else {
+            let total = strided_len(dst_row_bytes)?;
+            let out = dst
+                .get_mut(..total)
+                .ok_or_else(|| Error::internal("dst too small"))?;
+            for y in 0..height {
+                if y & 31 == 0 {
+                    stop.check()?;
+                }
+                let s = y * src_row_bytes;
+                let d = y * dst_stride;
+                relayout_u8(
+                    &src[s..s + src_row_bytes],
+                    base.1,
+                    &mut out[d..d + dst_row_bytes],
+                    target,
+                );
+            }
+        }
         Ok(need)
     }
 
@@ -1033,13 +1267,13 @@ impl<'a> JpegParser<'a> {
         &self,
         format: PixelFormat,
         chroma_upsampling: super::super::ChromaUpsampling,
-        _stop: &impl Stop,
+        stop: &impl Stop,
     ) -> Result<Vec<f32>> {
         self.to_pixels_f32_inner(
             format,
             chroma_upsampling,
             super::super::DeblockMode::Off,
-            _stop,
+            stop,
         )
     }
 
@@ -1052,9 +1286,9 @@ impl<'a> JpegParser<'a> {
         format: PixelFormat,
         chroma_upsampling: super::super::ChromaUpsampling,
         deblock_mode: super::super::DeblockMode,
-        _stop: &impl Stop,
+        stop: &impl Stop,
     ) -> Result<Vec<f32>> {
-        self.to_pixels_f32_inner(format, chroma_upsampling, deblock_mode, _stop)
+        self.to_pixels_f32_inner(format, chroma_upsampling, deblock_mode, stop)
     }
 
     fn to_pixels_f32_inner(
@@ -1062,8 +1296,9 @@ impl<'a> JpegParser<'a> {
         format: PixelFormat,
         chroma_upsampling: super::super::ChromaUpsampling,
         deblock_mode: super::super::DeblockMode,
-        _stop: &impl Stop,
+        stop: &impl Stop,
     ) -> Result<Vec<f32>> {
+        stop.check()?;
         if self.coeffs.is_empty() {
             return Err(Error::internal("no decoded data"));
         }
@@ -1082,6 +1317,7 @@ impl<'a> JpegParser<'a> {
 
         // Process MCU row by MCU row
         for imcu_row in 0..mcu_rows {
+            stop.check()?;
             for comp_idx in 0..num_components {
                 let info = &comp_infos[comp_idx];
                 let quant = self.quant_tables[info.quant_idx]
@@ -1143,6 +1379,7 @@ impl<'a> JpegParser<'a> {
         // Apply deblocking to component planes (between IDCT and upsampling).
         // Deblocking operates in [0, 255] pixel domain, so we level-shift
         // the centered IDCT output (+128), filter, then shift back (-128).
+        stop.check()?;
         self.apply_deblock_to_planes(&mut comp_planes_f32, &comp_infos, deblock_mode)?;
 
         // Upsample and convert to output format
@@ -1152,7 +1389,9 @@ impl<'a> JpegParser<'a> {
             max_h_samp,
             max_v_samp,
             chroma_upsampling,
+            stop,
         )?;
+        stop.check()?;
 
         let width = self.width as usize;
         let height = self.height as usize;
@@ -1166,7 +1405,11 @@ impl<'a> JpegParser<'a> {
                     output_size,
                     "gray f32 output",
                 )?;
-                gray_f32_to_gray_f32(&planes_f32[0], &mut output);
+                for off in (0..output_size).step_by(STOP_PIXEL_BATCH) {
+                    stop.check()?;
+                    let end = (off + STOP_PIXEL_BATCH).min(output_size);
+                    gray_f32_to_gray_f32(&planes_f32[0][off..end], &mut output[off..end]);
+                }
                 Ok(output)
             }
             (1, PixelFormat::Rgb) => {
@@ -1178,7 +1421,11 @@ impl<'a> JpegParser<'a> {
                     rgb_size,
                     "gray->RGB f32 output",
                 )?;
-                gray_f32_to_rgb_f32(&planes_f32[0], &mut rgb);
+                for off in (0..output_size).step_by(STOP_PIXEL_BATCH) {
+                    stop.check()?;
+                    let end = (off + STOP_PIXEL_BATCH).min(output_size);
+                    gray_f32_to_rgb_f32(&planes_f32[0][off..end], &mut rgb[off * 3..end * 3]);
+                }
                 Ok(rgb)
             }
             (3, PixelFormat::Gray) => {
@@ -1189,17 +1436,30 @@ impl<'a> JpegParser<'a> {
                     "gray f32 output",
                 )?;
                 if self.color_model == ColorModel::YCbCr {
-                    gray_f32_to_gray_f32(&planes_f32[0], &mut output);
+                    for off in (0..output_size).step_by(STOP_PIXEL_BATCH) {
+                        stop.check()?;
+                        let end = (off + STOP_PIXEL_BATCH).min(output_size);
+                        gray_f32_to_gray_f32(&planes_f32[0][off..end], &mut output[off..end]);
+                    }
                 } else {
                     use crate::foundation::consts::{YCBCR_B_TO_Y, YCBCR_G_TO_Y, YCBCR_R_TO_Y};
-                    let rgb = self.three_chan_planes_to_rgb_f32(&planes_f32, output_size)?;
-                    for (o, &[r, g, b]) in output.iter_mut().zip(rgb.as_chunks::<3>().0) {
-                        *o = YCBCR_R_TO_Y * r + YCBCR_G_TO_Y * g + YCBCR_B_TO_Y * b;
+                    let rgb = self.three_chan_planes_to_rgb_f32(&planes_f32, output_size, stop)?;
+                    for off in (0..output_size).step_by(STOP_PIXEL_BATCH) {
+                        stop.check()?;
+                        let end = (off + STOP_PIXEL_BATCH).min(output_size);
+                        for (o, &[r, g, b]) in output[off..end]
+                            .iter_mut()
+                            .zip(rgb[off * 3..end * 3].as_chunks::<3>().0)
+                        {
+                            *o = YCBCR_R_TO_Y * r + YCBCR_G_TO_Y * g + YCBCR_B_TO_Y * b;
+                        }
                     }
                 }
                 Ok(output)
             }
-            (3, PixelFormat::Rgb) => self.three_chan_planes_to_rgb_f32(&planes_f32, output_size),
+            (3, PixelFormat::Rgb) => {
+                self.three_chan_planes_to_rgb_f32(&planes_f32, output_size, stop)
+            }
             _ => Err(Error::unsupported_feature("unsupported color conversion")),
         }
     }
@@ -1209,6 +1469,7 @@ impl<'a> JpegParser<'a> {
         &self,
         planes_f32: &[Vec<f32>],
         output_size: usize,
+        stop: &dyn Stop,
     ) -> Result<Vec<f32>> {
         let rgb_size = checked_size_2d(output_size, 3)?;
         let mut rgb =
@@ -1218,23 +1479,49 @@ impl<'a> JpegParser<'a> {
         match self.color_model {
             // The inverse XYB → sRGB transform in-decoder (no CMS
             // required): sRGB gamma-encoded f32.
-            ColorModel::Xyb => crate::color::xyb::xyb_planes_to_srgb_f32_simd(c0, c1, c2, &mut rgb),
-            // Level-shift and normalize to [0.0, 1.0].
-            ColorModel::Rgb => {
-                for (px, ((&r, &g), &b)) in rgb
-                    .as_chunks_mut::<3>()
-                    .0
-                    .iter_mut()
-                    .zip(c0.iter().zip(c1).zip(c2))
-                {
-                    px.copy_from_slice(&[
-                        (r + 128.0) / 255.0,
-                        (g + 128.0) / 255.0,
-                        (b + 128.0) / 255.0,
-                    ]);
+            ColorModel::Xyb => {
+                for off in (0..output_size).step_by(STOP_PIXEL_BATCH) {
+                    stop.check()?;
+                    let end = (off + STOP_PIXEL_BATCH).min(output_size);
+                    crate::color::xyb::xyb_planes_to_srgb_f32_simd(
+                        &c0[off..end],
+                        &c1[off..end],
+                        &c2[off..end],
+                        &mut rgb[off * 3..end * 3],
+                    );
                 }
             }
-            ColorModel::YCbCr => ycbcr_planes_f32_to_rgb_f32(c0, c1, c2, &mut rgb),
+            // Level-shift and normalize to [0.0, 1.0].
+            ColorModel::Rgb => {
+                for off in (0..output_size).step_by(STOP_PIXEL_BATCH) {
+                    stop.check()?;
+                    let end = (off + STOP_PIXEL_BATCH).min(output_size);
+                    for (px, ((&r, &g), &b)) in rgb[off * 3..end * 3]
+                        .as_chunks_mut::<3>()
+                        .0
+                        .iter_mut()
+                        .zip(c0[off..end].iter().zip(&c1[off..end]).zip(&c2[off..end]))
+                    {
+                        px.copy_from_slice(&[
+                            (r + 128.0) / 255.0,
+                            (g + 128.0) / 255.0,
+                            (b + 128.0) / 255.0,
+                        ]);
+                    }
+                }
+            }
+            ColorModel::YCbCr => {
+                for off in (0..output_size).step_by(STOP_PIXEL_BATCH) {
+                    stop.check()?;
+                    let end = (off + STOP_PIXEL_BATCH).min(output_size);
+                    ycbcr_planes_f32_to_rgb_f32(
+                        &c0[off..end],
+                        &c1[off..end],
+                        &c2[off..end],
+                        &mut rgb[off * 3..end * 3],
+                    );
+                }
+            }
             ColorModel::Gray | ColorModel::Cmyk | ColorModel::Ycck | ColorModel::Unknown => {
                 return Err(Error::unsupported_feature(
                     "three-plane RGB conversion of a frame that is not YCbCr, RGB or XYB",
@@ -1253,7 +1540,9 @@ impl<'a> JpegParser<'a> {
     pub(in crate::decode) fn to_ycbcr_planes_f32(
         &self,
         chroma_upsampling: super::super::ChromaUpsampling,
+        stop: &dyn Stop,
     ) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>)> {
+        stop.check()?;
         if self.coeffs.is_empty() {
             return Err(Error::internal("no decoded data"));
         }
@@ -1277,6 +1566,7 @@ impl<'a> JpegParser<'a> {
 
         // Process MCU row by MCU row
         for imcu_row in 0..mcu_rows {
+            stop.check()?;
             for comp_idx in 0..num_components {
                 let info = &comp_infos[comp_idx];
                 let quant = self.quant_tables[info.quant_idx]
@@ -1341,7 +1631,9 @@ impl<'a> JpegParser<'a> {
             max_h_samp,
             max_v_samp,
             chroma_upsampling,
+            stop,
         )?;
+        stop.check()?;
 
         let (mut y, mut cb, mut cr) = (
             core::mem::take(&mut planes_f32[0]),

@@ -566,7 +566,10 @@ fn standard_xmp(extras: &DecodedExtras) -> Option<&str> {
 /// probe is the best available signal.
 #[cfg(feature = "metadata")]
 fn xmp_signals_gain_map(xmp: &str) -> bool {
-    crate::container::xmp::parse_xmp(xmp).is_ok()
+    matches!(
+        crate::container::xmp::parse_xmp(xmp),
+        Ok(_) | Err(crate::container::xmp::XmpError::ParametersAbsent)
+    )
 }
 
 #[cfg(not(feature = "metadata"))]

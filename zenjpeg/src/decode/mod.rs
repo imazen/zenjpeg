@@ -55,7 +55,7 @@ mod extras;
 mod fused_parallel;
 mod image;
 mod native;
-mod parser;
+pub(crate) mod parser;
 mod pipeline;
 mod pool;
 mod precision;
@@ -462,7 +462,7 @@ impl DecodeConfig {
     ///
     /// Exceeding the cap returns
     /// [`ErrorKind::ResourceLimitExceeded`](crate::error::ErrorKind) with
-    /// [`zencodec::LimitKind::Memory`].
+    /// [`zencodec::errors::LimitKind::Memory`].
     #[must_use]
     pub fn max_memory(mut self, bytes: u64) -> Self {
         self.max_memory = bytes;
@@ -737,7 +737,7 @@ impl DecodeConfig {
     // `CodecDefault`.
     #[cfg_attr(not(feature = "zencodec"), allow(dead_code))]
     #[must_use]
-    pub(crate) fn alloc_pref(mut self, pref: zencodec::AllocPreference) -> Self {
+    pub(crate) fn alloc_pref(mut self, pref: zencodec::resources::AllocPreference) -> Self {
         self.alloc_pref = pref;
         self
     }
@@ -880,7 +880,7 @@ impl DecodeConfig {
             // this is not a whole-operation peak-memory certificate.
             if self.max_memory != 0 && retained > self.max_memory {
                 return Err(Error::resource_limit_exceeded(
-                    zencodec::LimitKind::Memory,
+                    zencodec::errors::LimitKind::Memory,
                     retained,
                     self.max_memory,
                 ));
@@ -1249,6 +1249,27 @@ impl DecodeConfig {
     /// two-phase move of the owned Vec) intentionally stays per-variant; the
     /// remaining structural unification is tracked with the CoeffSource
     /// decision (docs/DECODER_UNIFICATION_PLAN.md).
+    /// Whether `parser`'s parsed frame header can safely run through the
+    /// single-scan MCU-row incremental streaming path (`decode_mcu_row_slice`)
+    /// with 0-bit parity against one-shot decode.
+    ///
+    /// Note: `plan.interleaved` is NOT checked here because in chunked input
+    /// `read_header()` may finish at SOF before SOS arrives (causing the SOF
+    /// forward peek to see `None`). Callers verify `scan_data.interleaved`
+    /// once `parser.into_scan_data()` has parsed the actual SOS marker.
+    #[cfg(feature = "zencodec")]
+    pub(crate) fn can_stream_incremental(parser: &parser::JpegParser<'_>) -> bool {
+        if parser.height == 0
+            || parser.precision != 8
+            || !matches!(parser.mode, JpegMode::Baseline)
+            || !matches!(parser.num_components, 1 | 3)
+            || parser.color_model == color_model::ColorModel::Xyb
+        {
+            return false;
+        }
+        parser.plan().strip()
+    }
+
     fn classify_scanline_route(parser: &parser::JpegParser<'_>) -> Result<ScanlineRoute> {
         if parser.height == 0 {
             return Err(Error::unsupported_feature(
@@ -2050,7 +2071,7 @@ impl DecodeConfig {
     }
 
     /// Resolves and applies the user's crop region to a scanline reader.
-    fn apply_crop(
+    pub(crate) fn apply_crop(
         &self,
         reader: &mut ScanlineReader<'_>,
         img_w: u32,
@@ -2815,7 +2836,7 @@ impl DecodeConfig {
                 format,
                 self.chroma_upsampling,
                 self.output_target,
-                &Unstoppable,
+                &stop,
                 dst,
             );
         }
@@ -2840,6 +2861,7 @@ impl DecodeConfig {
         data: &[u8],
         format: PixelFormat,
         dst: &mut [u8],
+        dst_stride: usize,
         stop: &dyn Stop,
         num_components: u8,
     ) -> Result<usize> {
@@ -2861,7 +2883,7 @@ impl DecodeConfig {
             self.strictness,
             self.alloc_pref,
         )?;
-        parser.read_header()?;
+        parser.read_header_with_stop(stop)?;
         parser.chroma_upsampling = self.chroma_upsampling;
         parser.apply_idct_method(self.effective_idct_method());
         parser.num_threads = self.num_threads;
@@ -2871,12 +2893,13 @@ impl DecodeConfig {
         }
         parser.streaming_output_format = Some(format);
         parser.decode(&stop)?;
-        parser.write_pixels_into(
+        parser.write_pixels_into_strided(
             format,
             self.chroma_upsampling,
             self.output_target,
-            &Unstoppable,
+            &stop,
             dst,
+            dst_stride,
         )
     }
 
@@ -3311,7 +3334,7 @@ impl DecodeConfig {
         }
 
         // Get the YCbCr planes directly
-        let (y, cb, cr) = parser.to_ycbcr_planes_f32(self.chroma_upsampling)?;
+        let (y, cb, cr) = parser.to_ycbcr_planes_f32(self.chroma_upsampling, stop)?;
 
         // Pass through ICC profile if present
         let icc_profile = parser.icc_profile.clone();

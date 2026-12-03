@@ -51,7 +51,7 @@ fn fused_gainmap_metadata_declares_config_grid_and_roundtrips_peak() {
         data,
         width,
         height,
-        UhdrPixelFormat::RgbaF32,
+        UhdrPixelFormat::RGBAF32,
         UhdrColorGamut::Bt709,
         UhdrColorTransfer::Linear,
     )
@@ -77,23 +77,24 @@ fn fused_gainmap_metadata_declares_config_grid_and_roundtrips_peak() {
         .expect("ultrahdr metadata parses");
     let grid_min = (config.min_boost as f64).log2();
     let grid_max = (config.max_boost as f64).log2();
-    for (i, ch) in metadata.channels.iter().enumerate() {
+    for i in 0..3 {
+        let ch = metadata.channel(i);
+        let ch_min = ch.min_gain_stops().to_f64();
+        let ch_max = ch.max_gain_stops().to_f64();
         assert!(
-            (ch.min - grid_min).abs() < 1e-3,
-            "channel {i}: declared min {} != config grid min {grid_min}",
-            ch.min
+            (ch_min - grid_min).abs() < 1e-3,
+            "channel {i}: declared min {ch_min} != config grid min {grid_min}"
         );
         assert!(
-            (ch.max - grid_max).abs() < 1e-3,
-            "channel {i}: declared max {} != config grid max {grid_max}",
-            ch.max
+            (ch_max - grid_max).abs() < 1e-3,
+            "channel {i}: declared max {ch_max} != config grid max {grid_max}"
         );
     }
     // Headroom keeps the grid top when the content stays inside the grid.
+    let alt_headroom = metadata.alternate_hdr_headroom().to_f64();
     assert!(
-        metadata.alternate_hdr_headroom >= (config.alternate_hdr_headroom as f64).log2() - 1e-3,
-        "alternate headroom {} narrower than config {}",
-        metadata.alternate_hdr_headroom,
+        alt_headroom >= (config.alternate_hdr_headroom as f64).log2() - 1e-3,
+        "alternate headroom {alt_headroom} narrower than config {}",
         (config.alternate_hdr_headroom as f64).log2()
     );
 
@@ -106,7 +107,7 @@ fn fused_gainmap_metadata_declares_config_grid_and_roundtrips_peak() {
     .expect("decode_ultrahdr_hdr should succeed");
     assert_eq!(hdr_back.width(), width);
     assert_eq!(hdr_back.height(), height);
-    let slice = hdr_back.as_slice();
+    let slice = hdr_back.as_view();
     let mut peak = 0.0f32;
     for y in 0..height {
         let row = slice.row(y);
@@ -120,6 +121,6 @@ fn fused_gainmap_metadata_declares_config_grid_and_roundtrips_peak() {
         rel < 0.10,
         "reconstructed peak {peak} vs encoded {PEAK} (rel err {rel:.3}); \
          metadata channel max {} — under-boost means the declared range is not the quantization grid",
-        metadata.channels[0].max
+        metadata.channel(0).max_gain_stops().to_f64()
     );
 }

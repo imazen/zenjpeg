@@ -3,10 +3,13 @@
 
 use img_parts::{ImageEXIF, ImageICC};
 use std::{io::Cursor, sync::Arc};
-use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
-use zencodec::{Metadata, MetadataPolicy, UnsupportedOperation};
+use zencodec::color::{CicpEmission, ColorEmitFields};
+use zencodec::encode::{
+    EncodeDeclaration, EncodeJob, EncodePolicy, Encoder, EncoderConfig, RowEncoder,
+};
+use zencodec::{ColorEmitPolicy, IccRetention, Metadata, MetadataPolicy, UnsupportedOperation};
 use zenjpeg::{JpegDecoderConfig, JpegEncoderConfig};
-use zenpixels::{ColorContext, ColorProfileSource, PixelDescriptor, PixelSlice};
+use zenpixels::{AlphaMode, ColorSpace, PixelFormat, PixelView, RenderingIntent};
 use zenpixels_convert::icc_profiles::ADOBE_RGB;
 
 fn record() -> Metadata {
@@ -16,16 +19,19 @@ fn record() -> Metadata {
         .with_xmp(b"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>".as_slice())
         .with_icc(ADOBE_RGB)
 }
-fn pixels(data: &[u8]) -> PixelSlice<'_> {
-    let (p, t) = ColorProfileSource::Icc(ADOBE_RGB).resolve().unwrap();
-    let desc = PixelDescriptor::RGB8_SRGB
-        .with_primaries(p)
-        .with_transfer(t);
-    PixelSlice::new(data, 16, 17, 48, desc)
+fn pixels(data: &[u8]) -> PixelView<'_> {
+    let desc = PixelFormat::new(
+        zenpixels::SampleLayout::RGB8,
+        ColorSpace::Icc {
+            profile: Arc::from(ADOBE_RGB),
+            color_channels: 3,
+            alpha: AlphaMode::None,
+            intent: RenderingIntent::RelativeColorimetric,
+        },
+    )
+    .unwrap();
+    PixelView::new_with_format_cow(data, 16, 17, 48, zenpixels::FormatCow::from_owned(desc))
         .unwrap()
-        .with_color_context(Arc::new(ColorContext::from_icc(Arc::<[u8]>::from(
-            ADOBE_RGB,
-        ))))
 }
 fn assert_retained(bytes: &[u8], expected: &Metadata) {
     let info = JpegDecoderConfig::new().probe_full_metadata(bytes).unwrap();
@@ -63,8 +69,7 @@ fn independent_samples(bytes: &[u8]) -> Vec<u8> {
 fn checked_record_is_in_real_one_shot_stream_and_dyn_outputs() {
     let data: Vec<u8> = (0..16 * 17 * 3).map(|i| (i * 71) as u8).collect();
     let record = record();
-    #[allow(deprecated)]
-    let expected = record.filtered(&MetadataPolicy::PreserveExact);
+    let expected = zenmeta::metadata::filter(&record, &MetadataPolicy::PreserveExact);
     for progressive in [false, true] {
         let config = JpegEncoderConfig::new()
             .with_progressive(progressive)
@@ -79,11 +84,15 @@ fn checked_record_is_in_real_one_shot_stream_and_dyn_outputs() {
         let legacy = config
             .clone()
             .job()
-            .with_metadata_policy(record.clone(), MetadataPolicy::PreserveExact)
-            .with_policy(
+            .with_unfiltered_metadata(zenmeta::metadata::filter(
+                &record,
+                &MetadataPolicy::PreserveExact,
+            ))
+            .try_with_policy(
                 zencodec::encode::EncodePolicy::none()
                     .with_color(zencodec::ColorEmitPolicy::Verbatim),
             )
+            .unwrap()
             .encoder()
             .unwrap()
             .encode(pixels(&data))
@@ -96,11 +105,11 @@ fn checked_record_is_in_real_one_shot_stream_and_dyn_outputs() {
             expected_samples,
             "checked one-shot vs legacy Verbatim"
         );
-        let mut encoder = job().encoder().unwrap();
         let px = pixels(&data);
-        encoder.begin(16, 17, px.descriptor()).unwrap();
+        let decl = EncodeDeclaration::new(16, 17, px.format().clone());
+        let mut encoder = job().row_encoder(&decl).unwrap();
         for y in 0..17 {
-            encoder.push_rows(px.sub_rows(y, 1)).unwrap();
+            encoder.push_rows(px.sub_rows(y, 1).unwrap()).unwrap();
         }
         let streamed = encoder.finish().unwrap();
         assert_retained(streamed.data(), &expected);
@@ -151,8 +160,7 @@ fn unsupported_hdr_is_atomic_and_checked_clear_replaces_old_record() {
             Some(&UnsupportedOperation::MetadataRetention)
         );
     }
-    #[allow(deprecated)]
-    let expected = original.filtered(&MetadataPolicy::PreserveExact);
+    let expected = zenmeta::metadata::filter(&original, &MetadataPolicy::PreserveExact);
     let output = job
         .clone()
         .encoder()
@@ -162,7 +170,7 @@ fn unsupported_hdr_is_atomic_and_checked_clear_replaces_old_record() {
     assert_retained(output.data(), &expected);
     job.try_set_metadata_policy(Metadata::none(), MetadataPolicy::PreserveExact)
         .unwrap();
-    let plain = PixelSlice::new(&data, 16, 17, 48, PixelDescriptor::RGB8_SRGB).unwrap();
+    let plain = PixelView::new(&data, 16, 17, 48, &zenpixels::formats::RGB8_SRGB).unwrap();
     let output = job.encoder().unwrap().encode(plain).unwrap();
     let info = JpegDecoderConfig::new()
         .probe_full_metadata(output.data())
@@ -172,9 +180,7 @@ fn unsupported_hdr_is_atomic_and_checked_clear_replaces_old_record() {
     assert!(info.metadata().icc_profile.is_none());
 }
 #[test]
-#[allow(deprecated)]
 fn later_legacy_setters_cannot_discard_checked_requirements() {
-    use zencodec::encode::EncodePolicy;
     let data = vec![12; 16 * 17 * 3];
     let make = || {
         JpegEncoderConfig::new()
@@ -182,24 +188,33 @@ fn later_legacy_setters_cannot_discard_checked_requirements() {
             .try_with_metadata_policy(record(), MetadataPolicy::PreserveExact)
             .unwrap()
     };
-    assert!(make().with_metadata(Metadata::none()).encoder().is_err());
-    for policy in [
-        EncodePolicy::none().with_embed_exif(false),
-        EncodePolicy::none().with_embed_xmp(false),
-        EncodePolicy::none().with_embed_icc(false),
-    ] {
-        let mut encoder = make().with_policy(policy).encoder().unwrap();
-        assert!(encoder.begin(16, 17, pixels(&data).descriptor()).is_err());
-        assert!(encoder.pending_output().is_empty());
-        assert!(
-            make()
-                .with_policy(policy)
-                .encoder()
-                .unwrap()
-                .encode(pixels(&data))
-                .is_err()
-        );
-    }
+    assert!(
+        make()
+            .with_unfiltered_metadata(Metadata::none())
+            .encoder()
+            .is_err()
+    );
+    let drop_icc = EncodePolicy::none().with_color(ColorEmitPolicy::Custom(ColorEmitFields::new(
+        IccRetention::Drop,
+        CicpEmission::WhereValidCarrier,
+    )));
+    let decl = EncodeDeclaration::new(16, 17, pixels(&data).format().clone());
+    assert!(
+        make()
+            .try_with_policy(drop_icc)
+            .unwrap()
+            .row_encoder(&decl)
+            .is_err()
+    );
+    assert!(
+        make()
+            .try_with_policy(drop_icc)
+            .unwrap()
+            .encoder()
+            .unwrap()
+            .encode(pixels(&data))
+            .is_err()
+    );
 }
 #[test]
 fn unsupported_opaque_payloads_are_rejected_before_mutation() {
@@ -223,14 +238,13 @@ fn unsupported_opaque_payloads_are_rejected_before_mutation() {
 #[test]
 fn checked_requests_forward_ordinary_and_send_and_refuse_hdr() {
     use zencodec::ContentLightLevel;
-    use zencodec::operation::EncodeRequest;
+    use zencodec::operation::EncodeOptions;
     use zencodec::{CodecSet, ImageFormat};
     let data = vec![23; 16 * 17 * 3];
     let metadata = record();
-    #[allow(deprecated)]
-    let expected = metadata.filtered(&MetadataPolicy::PreserveExact);
-    let request = EncodeRequest::new(ImageFormat::Jpeg)
-        .with_metadata_policy(metadata, MetadataPolicy::PreserveExact);
+    let expected = zenmeta::metadata::filter(&metadata, &MetadataPolicy::PreserveExact);
+    let request = EncodeOptions::new(ImageFormat::Jpeg)
+        .require_metadata_policy(metadata, MetadataPolicy::PreserveExact);
     let ordinary = CodecSet::new().with_encoder(JpegEncoderConfig::new());
     let job = request.prepare(&ordinary).unwrap().remove(0).into_job();
     let output = job.into_encoder().unwrap().encode(pixels(&data)).unwrap();
@@ -239,7 +253,7 @@ fn checked_requests_forward_ordinary_and_send_and_refuse_hdr() {
     let job = request.prepare_send(&send).unwrap().remove(0).into_job();
     let output = job.into_encoder().unwrap().encode(pixels(&data)).unwrap();
     assert_retained(output.data(), &expected);
-    let hdr = EncodeRequest::new(ImageFormat::Jpeg).with_metadata_policy(
+    let hdr = EncodeOptions::new(ImageFormat::Jpeg).require_metadata_policy(
         Metadata::none().with_content_light_level(ContentLightLevel::new(1200, 500)),
         MetadataPolicy::PreserveExact,
     );
@@ -248,24 +262,25 @@ fn checked_requests_forward_ordinary_and_send_and_refuse_hdr() {
 }
 
 #[test]
-#[allow(deprecated)]
 fn later_dynamic_replacement_and_policy_conflict_refuse_before_output() {
-    use zencodec::encode::EncodePolicy;
     use zencodec::{CodecSet, ImageFormat};
     let registry = CodecSet::new().with_send_encoder(JpegEncoderConfig::new());
     let mut job = registry.encode_job(ImageFormat::Jpeg).unwrap();
     job.try_set_metadata_policy(record(), MetadataPolicy::PreserveExact)
         .unwrap();
-    job.set_metadata(Metadata::none());
+    job.set_unfiltered_metadata(Metadata::none());
     assert!(job.into_encoder().is_err());
     let mut job = registry.encode_job(ImageFormat::Jpeg).unwrap();
     job.try_set_metadata_policy(record(), MetadataPolicy::PreserveExact)
         .unwrap();
-    job.set_policy(EncodePolicy::none().with_embed_xmp(false));
-    let mut encoder = job.into_encoder().unwrap();
+    let drop_icc = EncodePolicy::none().with_color(ColorEmitPolicy::Custom(ColorEmitFields::new(
+        IccRetention::Drop,
+        CicpEmission::WhereValidCarrier,
+    )));
+    job.try_set_policy(drop_icc).unwrap();
     let data = vec![0; 16 * 17 * 3];
-    assert!(encoder.begin(16, 17, pixels(&data).descriptor()).is_err());
-    assert!(encoder.pending_output().is_empty());
+    let decl = EncodeDeclaration::new(16, 17, pixels(&data).format().clone());
+    assert!(job.into_row_encoder(&decl).is_err());
 }
 
 #[test]
@@ -286,13 +301,12 @@ fn prepared_segments_cannot_sneak_past_checked_clear() {
 }
 
 #[test]
-fn checked_exif_xmp_reach_pull_and_srgba_paths() {
+fn checked_exif_xmp_reach_row_and_srgba_paths() {
     let exif = [b'I', b'I', 42, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let metadata = Metadata::none()
         .with_exif(exif.as_slice())
         .with_xmp(b"<fixture/>".as_slice());
-    #[allow(deprecated)]
-    let expected = metadata.filtered(&MetadataPolicy::PreserveExact);
+    let expected = zenmeta::metadata::filter(&metadata, &MetadataPolicy::PreserveExact);
     let job = || {
         JpegEncoderConfig::new()
             .job()
@@ -300,71 +314,58 @@ fn checked_exif_xmp_reach_pull_and_srgba_paths() {
             .unwrap()
     };
     let raw = vec![42u8; 16 * 17 * 3];
-    let pulled = job()
-        .with_canvas_size(16, 17)
-        .encoder()
-        .unwrap()
-        .encode_from(&mut |y, mut out: zenpixels::PixelSliceMut<'_>| {
-            for row in 0..out.rows() {
-                let offset = (y + row) as usize * 48;
-                out.row_mut(row).copy_from_slice(&raw[offset..offset + 48]);
-            }
-            out.rows() as usize
-        })
-        .unwrap();
-    assert_retained(pulled.data(), &expected);
+    let decl = EncodeDeclaration::new(16, 17, PixelFormat::RGB8_SRGB);
+    let mut row_enc = job().row_encoder(&decl).unwrap();
+    let full = PixelView::new(&raw, 16, 17, 48, &zenpixels::formats::RGB8_SRGB).unwrap();
+    row_enc.push_rows(full.sub_rows(0, 9).unwrap()).unwrap();
+    row_enc.push_rows(full.sub_rows(9, 8).unwrap()).unwrap();
+    let row_out = row_enc.finish().unwrap();
+    assert_retained(row_out.data(), &expected);
     let mut rgba = vec![64u8; 16 * 17 * 4];
-    let output = job()
-        .encoder()
-        .unwrap()
-        .encode_srgba8(&mut rgba, true, 16, 17, 16)
-        .unwrap();
+    let rgba_view =
+        zenpixels::PixelViewMut::new(&mut rgba, 16, 17, 16 * 4, &zenpixels::formats::RGBA8_SRGB)
+            .unwrap();
+    let output = job().encoder().unwrap().encode_in_place(rgba_view).unwrap();
     assert_retained(output.data(), &expected);
 }
 
 #[test]
-#[allow(deprecated)]
-fn conflicts_refuse_plan_and_pull_before_source_access() {
-    use zencodec::encode::{EncodeDeclaration, EncodePolicy};
+fn conflicts_refuse_plan_and_row_encoder_before_source_access() {
+    let drop_icc = EncodePolicy::none().with_color(ColorEmitPolicy::Custom(ColorEmitFields::new(
+        IccRetention::Drop,
+        CicpEmission::WhereValidCarrier,
+    )));
     let job = JpegEncoderConfig::new()
         .job()
         .try_with_metadata_policy(record(), MetadataPolicy::PreserveExact)
         .unwrap()
-        .with_policy(EncodePolicy::none().with_embed_xmp(false));
-    let desc = pixels(&vec![0; 16 * 17 * 3]).descriptor();
-    assert!(
-        job.plan_encode(&EncodeDeclaration::new(16, 17, desc))
-            .is_err()
-    );
-    let mut called = false;
-    let result = job
-        .with_canvas_size(16, 17)
-        .encoder()
-        .unwrap()
-        .encode_from(&mut |_, _| {
-            called = true;
-            0
-        });
-    assert!(result.is_err());
-    assert!(!called);
+        .try_with_policy(drop_icc)
+        .unwrap();
+    let desc = pixels(&vec![0; 16 * 17 * 3]).format().clone();
+    let decl = EncodeDeclaration::new(16, 17, desc);
+    assert!(job.plan_encode(&decl).is_err());
+    assert!(job.row_encoder(&decl).is_err());
 }
 
 #[test]
 fn later_conflicting_color_declaration_refuses_before_header() {
-    use zencodec::encode::EncodeDeclaration;
     use zenpixels_convert::icc_profiles::DISPLAY_P3_V4;
     let job = JpegEncoderConfig::new()
         .with_huffman(false)
         .job()
         .try_with_metadata_policy(record(), MetadataPolicy::PreserveExact)
         .unwrap();
-    let conflicting = ColorContext::from_icc(Arc::<[u8]>::from(DISPLAY_P3_V4));
-    let declaration =
-        EncodeDeclaration::new(16, 17, PixelDescriptor::RGB8_SRGB).with_color(&conflicting);
+    let conflicting = ColorSpace::Icc {
+        profile: Arc::from(DISPLAY_P3_V4),
+        color_channels: 3,
+        alpha: AlphaMode::None,
+        intent: RenderingIntent::RelativeColorimetric,
+    };
+    let declaration = EncodeDeclaration::new(16, 17, PixelFormat::RGB8_SRGB)
+        .with_color(conflicting)
+        .unwrap();
     assert!(job.plan_encode(&declaration).is_err());
-    let mut encoder = job.encoder().unwrap();
-    assert!(encoder.begin_declared(&declaration).is_err());
-    assert!(encoder.pending_output().is_empty());
+    assert!(job.row_encoder(&declaration).is_err());
 }
 
 #[test]
@@ -384,24 +385,18 @@ fn exif_without_required_orientation_tag_is_refused() {
 }
 
 #[test]
-#[allow(deprecated)]
 fn required_srgb_icc_is_verbatim_by_default_but_explicit_drop_refuses() {
-    use zencodec::encode::EncodePolicy;
-    use zencodec::{CicpEmission, ColorEmitFields, ColorEmitPolicy, IccRetention};
     let sample = include_bytes!("images/ultrahdr_sample.jpg");
     let input = img_parts::jpeg::Jpeg::from_bytes(sample.as_slice().to_vec().into()).unwrap();
     let icc = input.icc_profile().expect("fixture contains the sRGB ICC");
     assert_eq!(
-        ColorProfileSource::Icc(&icc).resolve(),
-        Some((
-            zenpixels::ColorPrimaries::Bt709,
-            zenpixels::TransferFunction::Srgb
-        ))
+        zenpixels::icc::IccIdentification::from_icc(&icc).map(|id| (id.primaries(), id.transfer())),
+        Some((zenpixels::Primaries::Bt709, zenpixels::Transfer::Srgb))
     );
     let meta = Metadata::none().with_icc(icc.as_ref());
-    let expected = meta.filtered(&MetadataPolicy::PreserveExact);
+    let expected = zenmeta::metadata::filter(&meta, &MetadataPolicy::PreserveExact);
     let data = vec![51u8; 16 * 17 * 3];
-    let px = || PixelSlice::new(&data, 16, 17, 48, PixelDescriptor::RGB8_SRGB).unwrap();
+    let px = || PixelView::new(&data, 16, 17, 48, &zenpixels::formats::RGB8_SRGB).unwrap();
     let job = || {
         JpegEncoderConfig::new()
             .with_huffman(false)
@@ -412,8 +407,12 @@ fn required_srgb_icc_is_verbatim_by_default_but_explicit_drop_refuses() {
     let legacy = JpegEncoderConfig::new()
         .with_huffman(false)
         .job()
-        .with_metadata_policy(meta.clone(), MetadataPolicy::PreserveExact)
-        .with_policy(EncodePolicy::none().with_color(ColorEmitPolicy::Verbatim))
+        .with_unfiltered_metadata(zenmeta::metadata::filter(
+            &meta,
+            &MetadataPolicy::PreserveExact,
+        ))
+        .try_with_policy(EncodePolicy::none().with_color(ColorEmitPolicy::Verbatim))
+        .unwrap()
         .encoder()
         .unwrap()
         .encode(px())
@@ -426,8 +425,8 @@ fn required_srgb_icc_is_verbatim_by_default_but_explicit_drop_refuses() {
         expected_samples,
         "sRGB checked one-shot vs legacy Verbatim"
     );
-    let mut encoder = job().encoder().unwrap();
-    encoder.begin(16, 17, PixelDescriptor::RGB8_SRGB).unwrap();
+    let decl = EncodeDeclaration::new(16, 17, PixelFormat::RGB8_SRGB);
+    let mut encoder = job().row_encoder(&decl).unwrap();
     encoder.push_rows(px()).unwrap();
     let streamed = encoder.finish().unwrap();
     assert_retained(streamed.data(), &expected);
@@ -441,12 +440,17 @@ fn required_srgb_icc_is_verbatim_by_default_but_explicit_drop_refuses() {
         CicpEmission::WhereValidCarrier,
     ));
     let conflicting = EncodePolicy::none().with_color(drop_icc);
-    let mut encoder = job().with_policy(conflicting).encoder().unwrap();
-    assert!(encoder.begin(16, 17, PixelDescriptor::RGB8_SRGB).is_err());
-    assert!(encoder.pending_output().is_empty());
     assert!(
         job()
-            .with_policy(conflicting)
+            .try_with_policy(conflicting)
+            .unwrap()
+            .row_encoder(&decl)
+            .is_err()
+    );
+    assert!(
+        job()
+            .try_with_policy(conflicting)
+            .unwrap()
             .encoder()
             .unwrap()
             .encode(px())
@@ -455,9 +459,7 @@ fn required_srgb_icc_is_verbatim_by_default_but_explicit_drop_refuses() {
 }
 
 #[test]
-#[allow(deprecated)]
 fn required_field_only_orientation_cannot_be_discarded_later() {
-    use zencodec::encode::EncodePolicy;
     let job = JpegEncoderConfig::new()
         .with_huffman(false)
         .job()
@@ -466,8 +468,8 @@ fn required_field_only_orientation_cannot_be_discarded_later() {
             MetadataPolicy::PreserveExact,
         )
         .unwrap()
-        .with_policy(EncodePolicy::none().with_embed_exif(false));
-    let mut encoder = job.encoder().unwrap();
-    assert!(encoder.begin(16, 17, PixelDescriptor::RGB8_SRGB).is_err());
-    assert!(encoder.pending_output().is_empty());
+        .with_unfiltered_metadata(Metadata::none());
+    let decl = EncodeDeclaration::new(16, 17, PixelFormat::RGB8_SRGB);
+    assert!(job.clone().row_encoder(&decl).is_err());
+    assert!(job.encoder().is_err());
 }

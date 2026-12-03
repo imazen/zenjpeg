@@ -80,7 +80,7 @@ pub fn filter_for_gain_map(jpeg: &[u8], policy: &MetadataPolicy) -> Result<Vec<u
                 return Ok(out);
             }
             MarkerKind::App(1) if span.payload.starts_with(b"Exif\0\0") => {
-                let orientation = zencodec::exif::Exif::parse(span.payload)
+                let orientation = zenmeta::exif::Exif::parse(span.payload)
                     .ok_or(Error::InvalidExif)?
                     .orientation()
                     .unwrap_or_default();
@@ -163,7 +163,7 @@ mod tests {
     }
     #[test]
     fn orientation_survives_exif_pruning_and_discard_refuses() {
-        let mut exif = zencodec::exif::Exif::new(zencodec::exif::TextEncoding::Ascii);
+        let mut exif = zenmeta::exif::Exif::new(zenmeta::exif::TextEncoding::Ascii);
         exif.set_orientation(zencodec::Orientation::Rotate90);
         exif.set_artist("PRIVATE");
         let bytes = zenmeta::exif::serialize(&exif);
@@ -178,13 +178,13 @@ mod tests {
             .find(|s| s.kind == MarkerKind::App(1))
             .unwrap();
         assert_eq!(
-            zencodec::exif::Exif::parse(exif.payload)
+            zenmeta::exif::Exif::parse(exif.payload)
                 .unwrap()
                 .orientation(),
             Some(zencodec::Orientation::Rotate90)
         );
         assert!(!output.windows(7).any(|w| w == b"PRIVATE"));
-        let policy = MetadataPolicy::Custom(zencodec::MetadataFields::DISCARD_ALL);
+        let policy = MetadataPolicy::Custom(zencodec::advanced::MetadataFields::DISCARD_ALL);
         assert_eq!(
             filter_for_gain_map(&input, &policy),
             Err(Error::DropOrientation)

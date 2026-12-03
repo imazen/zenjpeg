@@ -9,30 +9,26 @@ use std::borrow::Cow;
 
 use zencodec::decode::{Decode, DecodeJob, DecoderConfig};
 use zencodec::encode::{EncodeJob, EncodePolicy, Encoder, EncoderConfig};
-use zencodec::{
-    At, CodecError, ErrorCategory, Metadata, MetadataPolicy, Orientation, OrientationHint,
-    PolicyKind,
-};
+use zencodec::{At, CodecError, Metadata, MetadataPolicy, Orientation, OrientationHint};
 use zenjpeg::{JpegDecoderConfig, JpegEncoderConfig};
-use zenpixels::{PixelDescriptor, PixelSlice};
+use zenpixels::PixelView;
 
 const W: u32 = 24;
 const H: u32 = 16;
 
-#[allow(deprecated)] // Exercises the legacy metadata setter.
 fn encode(meta: Metadata, policy: Option<EncodePolicy>) -> Result<Vec<u8>, At<CodecError>> {
     let data: Vec<u8> = (0..W * H * 3).map(|i| (i * 13 % 251) as u8).collect();
-    let pixels = PixelSlice::new(&data, W, H, W as usize * 3, PixelDescriptor::RGB8_SRGB).unwrap();
-    let mut job = JpegEncoderConfig::new()
-        .job()
-        .with_metadata_policy(meta, MetadataPolicy::PreserveExact);
+    let pixels =
+        PixelView::new(&data, W, H, W as usize * 3, &zenpixels::formats::RGB8_SRGB).unwrap();
+    let mut job =
+        JpegEncoderConfig::new()
+            .job()
+            .with_unfiltered_metadata(zenmeta::metadata::filter(
+                &meta,
+                &MetadataPolicy::PreserveExact,
+            ));
     if let Some(policy) = policy {
-        // zenjpeg's checked setter qualifies colour only; EXIF embedding is
-        // still configured through the legacy setter.
-        #[allow(deprecated)]
-        {
-            job = job.with_policy(policy);
-        }
+        job = job.try_with_policy(policy).unwrap();
     }
     Ok(job.encoder()?.encode(pixels)?.into_vec())
 }
@@ -83,19 +79,41 @@ fn identity_without_exif_writes_no_exif() {
 }
 
 #[test]
-fn a_policy_forbidding_exif_refuses_an_orientation_it_would_drop() {
-    let no_exif = EncodePolicy::none().with_embed_exif(false);
-    let error = encode(
-        Metadata::none().with_orientation(Orientation::Rotate90),
-        Some(no_exif),
-    )
-    .unwrap_err();
-    assert_eq!(
-        error.error().category(),
-        ErrorCategory::Policy(PolicyKind::Encode),
-        "{error:?}"
-    );
-    // Identity needs no carrier, so the same policy still encodes.
-    let jpeg = encode(Metadata::none(), Some(no_exif)).unwrap();
-    assert_eq!(exif_orientation(&jpeg), None);
+fn metadata_policy_controls_field_only_orientation_retention() {
+    // Checked PreserveExact retains field-only orientation as minimal EXIF.
+    let data: Vec<u8> = (0..W * H * 3).map(|i| (i * 13 % 251) as u8).collect();
+    let pixels =
+        PixelView::new(&data, W, H, W as usize * 3, &zenpixels::formats::RGB8_SRGB).unwrap();
+    let kept = JpegEncoderConfig::new()
+        .job()
+        .try_with_metadata_policy(
+            Metadata::none().with_orientation(Orientation::Rotate90),
+            MetadataPolicy::PreserveExact,
+        )
+        .unwrap()
+        .encoder()
+        .unwrap()
+        .encode(pixels.clone())
+        .unwrap()
+        .into_vec();
+    assert_eq!(exif_orientation(&kept), Some(6));
+    assert_eq!(stored_orientation(&kept), Orientation::Rotate90);
+
+    // Stripping EXIF orientation via MetadataPolicy drops the tag cleanly.
+    let mut fields = MetadataPolicy::ColorAndRotation.fields();
+    fields.exif.orientation = zencodec::exif::Retention::Discard;
+    let stripped = JpegEncoderConfig::new()
+        .job()
+        .try_with_metadata_policy(
+            Metadata::none().with_orientation(Orientation::Rotate90),
+            MetadataPolicy::Custom(fields),
+        )
+        .unwrap()
+        .encoder()
+        .unwrap()
+        .encode(pixels.clone())
+        .unwrap()
+        .into_vec();
+    assert_eq!(exif_orientation(&stripped), None);
+    assert_eq!(stored_orientation(&stripped), Orientation::Identity);
 }

@@ -102,7 +102,6 @@ pub struct InverseCoeffs {
     pub uv_offset: f32,
     /// 15-bit fixed-point versions for integer kernels.
     #[allow(dead_code)]
-    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     pub y_coeff_i: i32,
     #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     pub cr_to_r_i: i32,

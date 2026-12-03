@@ -511,7 +511,7 @@ pub fn is_ultrahdr(data: &[u8]) -> bool {
     for span in iter(data) {
         match span.kind {
             MarkerKind::App(2)
-                if span.payload.starts_with(zencodec::ISO_21496_1_URN)
+                if span.payload.starts_with(zenmeta::gainmap::ISO_21496_1_URN)
                     || span.payload.starts_with(super::mpf::MPF_IDENTIFIER) =>
             {
                 return true;
@@ -641,11 +641,11 @@ fn handle_app2(probe: &mut ContainerProbe, span: &MarkerSpan<'_>, wants: Wants) 
         return;
     }
 
-    if payload.starts_with(zencodec::ISO_21496_1_URN)
+    if payload.starts_with(zenmeta::gainmap::ISO_21496_1_URN)
         && wants.contains(Wants::ISO_GAINMAP)
         && probe.iso_gainmap.is_none()
     {
-        let start = (span.offset + 2 + 2 + zencodec::ISO_21496_1_URN.len()) as u32;
+        let start = (span.offset + 2 + 2 + zenmeta::gainmap::ISO_21496_1_URN.len()) as u32;
         let end = (span.offset + span.length) as u32;
         probe.iso_gainmap = Some(start..end);
     }
@@ -695,7 +695,7 @@ mod tests {
     /// (after the URN). Test convenience.
     fn iso_app2(payload: &[u8]) -> Vec<u8> {
         let mut v = Vec::new();
-        append_app_segment(&mut v, 2, zencodec::ISO_21496_1_URN, payload);
+        append_app_segment(&mut v, 2, zenmeta::gainmap::ISO_21496_1_URN, payload);
         v
     }
 

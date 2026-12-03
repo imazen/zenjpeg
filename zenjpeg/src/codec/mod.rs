@@ -45,6 +45,7 @@
 
 mod decode;
 mod encode;
+mod incremental;
 mod info;
 #[cfg(feature = "inventory")]
 mod inventory;
@@ -54,7 +55,8 @@ mod streaming;
 mod tests;
 
 pub use decode::{CmykHandling, JpegDecodeJob, JpegDecoder, JpegDecoderConfig};
-pub use encode::{JpegEncodeJob, JpegEncoder, JpegEncoderConfig};
+pub use encode::{JpegEncodeJob, JpegEncoder, JpegEncoderConfig, JpegRowEncoder};
+pub use incremental::JpegIncrementalDecoder;
 pub use streaming::JpegStreamingDecoder;
 
 /// Alias for backwards compatibility within the `zencodec` feature gate.

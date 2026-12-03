@@ -229,7 +229,7 @@ pub enum ErrorKind {
     /// JPEG file at all, as opposed to a JPEG that starts correctly but has
     /// corrupted/malformed structure further in
     /// ([`InvalidJpegData`](Self::InvalidJpegData)). Distinguishing this case
-    /// lets [`category()`](zencodec::CategorizedError::category) report
+    /// lets [`category()`](zencodec::errors::CategorizedError::category) report
     /// `ErrorCategory::Image(ImageError::Unsupported(UnsupportedImageKind::Type))`
     /// instead of `Malformed` — mirrors
     /// [`crate::detect::ProbeError::NotJpeg`], which makes the same
@@ -295,13 +295,13 @@ pub enum ErrorKind {
     /// A configured [`ResourceLimits`](zencodec::ResourceLimits) cap was
     /// hit — as opposed to an actual allocation failure
     /// ([`AllocationFailed`](Self::AllocationFailed)). Carries the zencodec
-    /// [`LimitKind`](zencodec::LimitKind) so [`category()`](
-    /// zencodec::CategorizedError::category) reports
+    /// [`LimitKind`](zencodec::errors::LimitKind) so [`category()`](
+    /// zencodec::errors::CategorizedError::category) reports
     /// `ErrorCategory::Resource(ResourceError::Limits(kind))` for whichever
     /// cap (memory, output bytes, input bytes, …) was configured and exceeded.
     #[error("resource limit exceeded ({kind:?}): {actual} exceeds configured limit of {limit}")]
     ResourceLimitExceeded {
-        kind: zencodec::LimitKind,
+        kind: zencodec::errors::LimitKind,
         actual: u64,
         limit: u64,
     },
@@ -326,7 +326,7 @@ pub enum ErrorKind {
     #[error("invalid state: {reason}")]
     InvalidState { reason: &'static str },
     /// Pixel-format negotiation on the decode side found no acceptable
-    /// [`zenpixels::PixelDescriptor`] channel-type/layout combination.
+    /// [`zenpixels::PixelFormat`] channel-type/layout combination.
     /// Distinct from [`UnsupportedPixelFormat`](Self::UnsupportedPixelFormat)
     /// (which carries a [`crate::types::PixelFormat`]) because the decode
     /// push path negotiates raw `(ChannelType, ChannelLayout)` pairs that
@@ -473,6 +473,13 @@ impl Error {
     #[inline]
     pub fn inner(&self) -> &At<ErrorKind> {
         &self.0
+    }
+
+    /// Returns true if this is a truncated data error.
+    #[cfg(feature = "zencodec")]
+    #[inline]
+    pub(crate) fn is_truncated(&self) -> bool {
+        matches!(self.kind(), ErrorKind::TruncatedData { .. })
     }
 
     /// Consume and return the inner `At<ErrorKind>`.
@@ -684,7 +691,11 @@ impl Error {
     /// …) — distinct from an actual allocation failure
     /// ([`Error::allocation_failed`]).
     #[track_caller]
-    pub fn resource_limit_exceeded(kind: zencodec::LimitKind, actual: u64, limit: u64) -> Self {
+    pub fn resource_limit_exceeded(
+        kind: zencodec::errors::LimitKind,
+        actual: u64,
+        limit: u64,
+    ) -> Self {
         Self::new(ErrorKind::ResourceLimitExceeded {
             kind,
             actual,
@@ -892,7 +903,7 @@ impl From<crate::foundation::aligned_alloc::AllocError> for Error {
 // ============================================================================
 
 /// Call sites for [`ErrorKind::UnsupportedFeature`] fall into two origins that
-/// [`category()`](zencodec::CategorizedError::category) must not conflate
+/// [`category()`](zencodec::errors::CategorizedError::category) must not conflate
 /// (caterr Pattern-B follow-up, finding #1): a genuine gap in this codec's
 /// JPEG *bitstream* support (arithmetic coding, DNL, extended precision,
 /// non-standard block sizes, …) is `Image`-origin — a different codec build
@@ -956,26 +967,23 @@ fn unsupported_feature_is_request_origin(feature: &str) -> bool {
 /// Map each [`ErrorKind`] variant to exactly one [`zencodec::ErrorCategory`].
 ///
 /// This is the codec-agnostic routing axis: a consumer (an HTTP layer, a retry
-/// policy, a logger) reads [`category()`](zencodec::CategorizedError::category)
+/// policy, a logger) reads [`category()`](zencodec::errors::CategorizedError::category)
 /// without naming any zenjpeg type. The match is exhaustive — `ErrorKind` is
 /// `#[non_exhaustive]` to *callers*, but within this crate a new variant must be
 /// categorized here or the build fails, so the mapping stays total.
-impl zencodec::CategorizedError for ErrorKind {
+impl zencodec::errors::CategorizedError for ErrorKind {
     fn codec_name(&self) -> Option<&'static str> {
         Some("zenjpeg")
     }
 
     fn category(&self) -> zencodec::ErrorCategory {
         use zencodec::ErrorCategory as C;
-        use zencodec::ImageError as Img;
-        use zencodec::InternalKind as Int;
-        use zencodec::InvalidKind as Inv;
-        use zencodec::LimitKind as L;
-        use zencodec::PolicyKind as Pol;
-        use zencodec::RequestError as Req;
-        use zencodec::ResourceError as Res;
-        use zencodec::UnsupportedImageKind as UImg;
         use zencodec::UnsupportedOperation as Op;
+        use zencodec::errors::{
+            ImageError as Img, InternalKind as Int, InvalidKind as Inv, LimitKind as L,
+            PolicyKind as Pol, RequestError as Req, ResourceError as Res,
+            UnsupportedImageKind as UImg,
+        };
         match self {
             // === Caller-supplied parameters / configuration ===
             // Dimensions (zero or out of range), the colour-format combo, and the
@@ -1034,7 +1042,7 @@ impl zencodec::CategorizedError for ErrorKind {
             Self::ImageTooLarge { .. } => C::Resource(Res::Limits(L::Pixels)),
 
             // === I/O / output-sink failure ===
-            Self::IoError { .. } => C::Io(zencodec::CodecIoKind::opaque()),
+            Self::IoError { .. } => C::Io(zencodec::errors::CodecIoKind::opaque()),
 
             // === Colour management required ===
             // The sole erroring ICC path is "an ICC must be synthesized for the
@@ -1110,7 +1118,7 @@ impl zencodec::CategorizedError for ErrorKind {
 /// The public [`Error`] newtype delegates to its [`ErrorKind`]. Consumers holding
 /// an `At<ErrorKind>` (via [`Error::into_inner`]) get the same classification for
 /// free through zencodec's blanket `impl CategorizedError for At<E>`.
-impl zencodec::CategorizedError for Error {
+impl zencodec::errors::CategorizedError for Error {
     fn codec_name(&self) -> Option<&'static str> {
         Some("zenjpeg")
     }
@@ -1126,7 +1134,7 @@ impl zencodec::CategorizedError for Error {
 //
 // zenjpeg's zencodec trait impls (`crate::codec`) use the shared envelope
 // `At<zencodec::CodecError>` as their `type Error`, so a generic consumer
-// recovers the [`category`](zencodec::CategorizedError::category) **and** the
+// recovers the [`category`](zencodec::errors::CategorizedError::category) **and** the
 // codec name through `Dyn*` dispatch — where the concrete error is erased to a
 // boxed `dyn Error` (zencodec's `BoxedError`) and only the envelope is
 // recoverable (via `CodecErrorExt::codec_error`). The native [`Error`] /
@@ -1311,7 +1319,7 @@ mod tests {
 
     #[test]
     fn categorized_error_codec_name() {
-        use zencodec::CategorizedError;
+        use zencodec::errors::CategorizedError;
         let err = Error::invalid_jpeg_data("bad SOI");
         assert_eq!(err.codec_name(), Some("zenjpeg"));
         assert_eq!(err.kind().codec_name(), Some("zenjpeg"));
@@ -1320,10 +1328,12 @@ mod tests {
     #[test]
     fn categorized_error_category_mapping() {
         use enough::StopReason;
-        use zencodec::{
-            CategorizedError, ErrorCategory as C, ImageError as Img, InternalKind as Int,
-            InvalidKind as Inv, LimitKind, PolicyKind as Pol, RequestError as Req,
-            ResourceError as Res, UnsupportedImageKind as UImg, UnsupportedOperation as Op,
+        use zencodec::ErrorCategory as C;
+        use zencodec::UnsupportedOperation as Op;
+        use zencodec::errors::{
+            CategorizedError, ImageError as Img, InternalKind as Int, InvalidKind as Inv,
+            LimitKind, PolicyKind as Pol, RequestError as Req, ResourceError as Res,
+            UnsupportedImageKind as UImg,
         };
 
         // Spot-check every branch of the mapping, including the delegating arms.
@@ -1393,7 +1403,7 @@ mod tests {
             // I/O.
             (
                 Error::io_error("disk".into()),
-                C::Io(zencodec::CodecIoKind::opaque()),
+                C::Io(zencodec::errors::CodecIoKind::opaque()),
             ),
             // Colour management.
             (
@@ -1446,7 +1456,7 @@ mod tests {
             (Error::internal("invariant"), C::Internal(Int::Bug)),
             // Taxonomy refinements (caterr Pattern-B follow-up).
             (
-                Error::resource_limit_exceeded(zencodec::LimitKind::Memory, 100, 50),
+                Error::resource_limit_exceeded(zencodec::errors::LimitKind::Memory, 100, 50),
                 C::Resource(Res::Limits(LimitKind::Memory)),
             ),
             (
