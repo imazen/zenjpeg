@@ -1111,7 +1111,7 @@ mod api_tests {
             fn provide_next_buffer(
                 &mut self,
                 strip: RowStrip,
-                format: ZenPixelFormat,
+                format: &ZenPixelFormat,
             ) -> Result<PixelViewMut<'_>, SinkError> {
                 let start = strip.y as usize * self.stride;
                 let end = start + strip.height as usize * self.stride;
@@ -1120,7 +1120,7 @@ mod api_tests {
                     self.width,
                     strip.height,
                     self.stride,
-                    zenpixels::FormatCow::from_owned(format),
+                    zenpixels::FormatCow::from_owned(format.clone()),
                 )
                 .map_err(|e| Box::new(e) as SinkError)
             }
@@ -1669,7 +1669,7 @@ mod push_decode_stride_tests {
         fn provide_next_buffer(
             &mut self,
             strip: zencodec::decode::RowStrip,
-            descriptor: ZenPixelFormat,
+            descriptor: &ZenPixelFormat,
         ) -> Result<zenpixels::PixelViewMut<'_>, SinkError> {
             let (y, width, height) = (strip.y, strip.width, strip.height);
             let row_start = y as usize * self.stride;
@@ -1685,7 +1685,7 @@ mod push_decode_stride_tests {
                 width,
                 height,
                 self.stride,
-                zenpixels::FormatCow::from_owned(descriptor),
+                zenpixels::FormatCow::from_owned(descriptor.clone()),
             )
             .map_err(|e| -> SinkError { format!("{e}").into() })
         }
@@ -2032,7 +2032,7 @@ mod incremental_decode_tests {
         fn provide_next_buffer(
             &mut self,
             strip: RowStrip,
-            format: ZenPixelFormat,
+            format: &ZenPixelFormat,
         ) -> Result<PixelViewMut<'_>, SinkError> {
             let bpp = format.layout().bytes_per_pixel();
             let row_bytes = self.width as usize * bpp;
@@ -2493,7 +2493,7 @@ mod incremental_decode_tests {
             fn provide_next_buffer(
                 &mut self,
                 _: RowStrip,
-                _: ZenPixelFormat,
+                _: &ZenPixelFormat,
             ) -> Result<PixelViewMut<'_>, SinkError> {
                 Err(SinkError::from("synthetic sink failure"))
             }
@@ -2937,7 +2937,7 @@ mod incremental_decode_tests {
             fn provide_next_buffer(
                 &mut self,
                 _: RowStrip,
-                _: ZenPixelFormat,
+                _: &ZenPixelFormat,
             ) -> Result<PixelViewMut<'_>, SinkError> {
                 unreachable!("should cancel before delivering HDR rows")
             }

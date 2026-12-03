@@ -377,7 +377,7 @@ impl zencodec::decode::DecodeRowSink for CollectSink {
     fn provide_next_buffer(
         &mut self,
         strip: zencodec::decode::RowStrip,
-        descriptor: zenpixels::PixelFormat,
+        descriptor: &zenpixels::PixelFormat,
     ) -> Result<zenpixels::PixelViewMut<'_>, zencodec::decode::SinkError> {
         let (y, width, height) = (strip.y, strip.width, strip.height);
         let start = y as usize * self.stride;
@@ -387,7 +387,7 @@ impl zencodec::decode::DecodeRowSink for CollectSink {
             width,
             height,
             self.stride,
-            zenpixels::FormatCow::from_owned(descriptor),
+            zenpixels::FormatCow::from_owned(descriptor.clone()),
         )
         .map_err(|e| -> zencodec::decode::SinkError { e.to_string().into() })
     }

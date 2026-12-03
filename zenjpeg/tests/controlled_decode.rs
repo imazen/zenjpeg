@@ -89,7 +89,7 @@ impl DecodeRowSink for Sink {
     fn provide_next_buffer(
         &mut self,
         strip: RowStrip,
-        d: PixelFormat,
+        d: &PixelFormat,
     ) -> Result<PixelViewMut<'_>, SinkError> {
         self.effects += 1;
         self.output.provide_next_buffer(strip, d)

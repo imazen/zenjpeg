@@ -97,7 +97,7 @@ impl DecodeRowSink for Sink {
     fn provide_next_buffer(
         &mut self,
         strip: zencodec::decode::RowStrip,
-        descriptor: PixelFormat,
+        descriptor: &PixelFormat,
     ) -> Result<PixelViewMut<'_>, SinkError> {
         let (y, width, height) = (strip.y, strip.width, strip.height);
         // The stride must be a whole number of pixels for the view.
@@ -115,7 +115,7 @@ impl DecodeRowSink for Sink {
             width,
             height,
             stride * 2,
-            zenpixels::FormatCow::from_owned(descriptor),
+            zenpixels::FormatCow::from_owned(descriptor.clone()),
         )
         .unwrap())
     }
