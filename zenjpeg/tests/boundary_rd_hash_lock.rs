@@ -42,7 +42,7 @@ fn encode(rgb: &[u8], w: u32, h: u32, cfg: EncoderConfig) -> Vec<u8> {
     let decoded = zenjpeg::decoder::Decoder::new()
         .decode(&jpeg, Unstoppable)
         .expect("hashed stream must decode");
-    assert_eq!((decoded.width, decoded.height), (w, h));
+    assert_eq!((decoded.width(), decoded.height()), (w, h));
     jpeg
 }
 

@@ -1009,16 +1009,22 @@ pub fn load_png_bytes(data: &[u8]) -> Result<RgbImage, PngLoadError> {
     let height = info.height as usize;
     let pixels: Vec<RGB8> = match info.color_type {
         png::ColorType::Rgb => raw
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|c| RGB8::new(c[0], c[1], c[2]))
             .collect(),
         png::ColorType::Rgba => raw
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|c| RGB8::new(c[0], c[1], c[2]))
             .collect(),
         png::ColorType::Grayscale => raw.iter().map(|&g| RGB8::new(g, g, g)).collect(),
         png::ColorType::GrayscaleAlpha => raw
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| RGB8::new(c[0], c[0], c[0]))
             .collect(),
         other => return Err(PngLoadError::UnsupportedColorType(format!("{other:?}"))),

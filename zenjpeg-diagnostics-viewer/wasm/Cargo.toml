@@ -30,14 +30,14 @@ default = ["console_error_panic_hook"]
 
 # Match the current main source pins in the parent and fuzz workspaces.
 [patch.crates-io]
-zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "7fa068834f8074c2630a352b25f355f7c90751f8" }
-zencodec = { git = "https://github.com/imazen/zencodec", rev = "5d4f6c473404c09c95f404543f8a16a1e3cb8477" }
-zenmeta = { git = "https://github.com/imazen/zencodec", rev = "5d4f6c473404c09c95f404543f8a16a1e3cb8477" }
-ultrahdr-core = { git = "https://github.com/imazen/ultrahdr", rev = "b50a0bf9e1b7ed1d43aba1c4feb21f62e516718c" }
+zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "08f3753ff9a776c84a38269a6b750316946c6d14" }
+zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "08f3753ff9a776c84a38269a6b750316946c6d14" }
+zencodec = { git = "https://github.com/imazen/zencodec", rev = "b4de0a6c45f5bd117415eb8713969b103561b05b" }
+zenmeta = { git = "https://github.com/imazen/zencodec", rev = "b4de0a6c45f5bd117415eb8713969b103561b05b" }
+ultrahdr-core = { git = "https://github.com/imazen/ultrahdr", rev = "78cfd831ee8a27645413e4a775b059974a8be217" }
 
 garb = { git = "https://github.com/imazen/garb", rev = "457ff8b9153e9d675a39dc098052b2ffeb6206fa" }
 linear-srgb = { git = "https://github.com/imazen/linear-srgb", rev = "2782cc6a2dbd4efaed95b6650f5f04a677be509e" }
-zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "7fa068834f8074c2630a352b25f355f7c90751f8" }
 
 [package.metadata.wasm-pack.profile.release]
 wasm-opt = false

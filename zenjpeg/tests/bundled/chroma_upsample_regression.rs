@@ -57,8 +57,8 @@ fn encode_420(pixels: &[u8], width: u32, height: u32, quality: f32) -> Vec<u8> {
 fn decode_zenjpeg_fancy(jpeg: &[u8]) -> (Vec<u8>, usize, usize) {
     let decoder = Decoder::new(); // Triangle is default
     let img = decoder.decode(jpeg, Unstoppable).expect("decode");
-    let w = img.width as usize;
-    let h = img.height as usize;
+    let w = img.width() as usize;
+    let h = img.height() as usize;
     (img.into_pixels_u8().unwrap(), w, h)
 }
 
@@ -89,8 +89,8 @@ fn decode_zenjpeg_libjpeg_compat(jpeg: &[u8]) -> (Vec<u8>, usize, usize) {
     use zenjpeg::decode::ChromaUpsampling;
     let decoder = Decoder::new().chroma_upsampling(ChromaUpsampling::Triangle);
     let img = decoder.decode(jpeg, Unstoppable).expect("decode");
-    let w = img.width as usize;
-    let h = img.height as usize;
+    let w = img.width() as usize;
+    let h = img.height() as usize;
     (img.into_pixels_u8().unwrap(), w, h)
 }
 

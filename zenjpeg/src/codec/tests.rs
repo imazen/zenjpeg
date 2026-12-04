@@ -2061,7 +2061,7 @@ mod incremental_decode_tests {
             for x in 0..w {
                 out.push(Rgb {
                     r: ((x * 7 + y * 3) & 0xFF) as u8,
-                    g: ((x * 5 ^ y * 11) & 0xFF) as u8,
+                    g: (((x * 5) ^ (y * 11)) & 0xFF) as u8,
                     b: ((x * 13 + y * 17) & 0xFF) as u8,
                 });
             }

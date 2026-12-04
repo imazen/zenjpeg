@@ -1367,13 +1367,13 @@ fn test_ffi_encoding_works() {
         .decode(&jpeg[..], enough::Unstoppable)
         .expect("Failed to decode FFI-encoded JPEG");
 
-    assert_eq!(decoded.width, width);
-    assert_eq!(decoded.height, height);
+    assert_eq!(decoded.width(), width);
+    assert_eq!(decoded.height(), height);
 
     println!(
         "✓ FFI encoding produced valid {} byte JPEG (decoded to {}x{})",
         jpeg.len(),
-        decoded.width,
-        decoded.height
+        decoded.width(),
+        decoded.height()
     );
 }

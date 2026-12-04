@@ -1688,7 +1688,7 @@ mod tests {
     #[test]
     fn compute_tier_orders_cost() {
         let cheap = EncoderConfig::ycbcr(85, ChromaSubsampling::Quarter)
-            .optimization(super::encoder_types::OptimizationPreset::ZenBaseline)
+            .optimization(crate::encode::OptimizationPreset::ZenBaseline)
             .aq_enabled(false);
         let pricey = EncoderConfig::ycbcr(85, ChromaSubsampling::Quarter)
             .trellis(TrellisConfig::default())

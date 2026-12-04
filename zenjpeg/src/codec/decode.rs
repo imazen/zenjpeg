@@ -96,7 +96,6 @@ pub enum CmykHandling {
 
 impl JpegDecoderConfig {
     /// Create a default decoder config.
-    #[must_use]
     pub fn new() -> Self {
         Self {
             inner: crate::decode::DecodeConfig::new(),
@@ -120,7 +119,6 @@ impl JpegDecoderConfig {
     ///
     /// Delegates to [`DecodeConfig::deblock()`](crate::decoder::DecodeConfig::deblock).
     /// See [`DeblockMode`](crate::decoder::DeblockMode) for available modes.
-    #[must_use]
     pub fn with_deblock(mut self, mode: crate::decode::DeblockMode) -> Self {
         self.inner = self.inner.deblock(mode);
         self
@@ -129,7 +127,6 @@ impl JpegDecoderConfig {
     /// Select how to handle CMYK/YCCK 4-component JPEGs. See [`CmykHandling`].
     ///
     /// Has no effect on non-CMYK input (grayscale, YCbCr).
-    #[must_use]
     pub fn with_cmyk_handling(mut self, handling: CmykHandling) -> Self {
         self.cmyk_handling = handling;
         self

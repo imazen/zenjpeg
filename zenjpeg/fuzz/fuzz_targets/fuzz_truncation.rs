@@ -57,8 +57,8 @@ fuzz_target!(|data: &[u8]| {
             // Dimensions come from the header, never from how much scan
             // data survived.
             if let Ok(info) = Decoder::new().max_pixels(MAX_PX).read_info(&data[..len]) {
-                assert_eq!(img.width(), info.dimensions.width);
-                assert_eq!(img.height(), info.dimensions.height);
+                assert_eq!(img.width(), info.dimensions().width);
+                assert_eq!(img.height(), info.dimensions().height);
             }
             if first_ok.is_none() {
                 first_ok = Some(len);

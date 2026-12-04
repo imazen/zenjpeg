@@ -36,14 +36,14 @@ fuzz_target!(|data: &[u8]| {
             };
             // Dimensions must match exactly
             assert_eq!(
-                zenjpeg_img.width, zune_img.width,
+                zenjpeg_img.width(), zune_img.width,
                 "Width mismatch: zenjpeg={} zune={}",
-                zenjpeg_img.width, zune_img.width
+                zenjpeg_img.width(), zune_img.width
             );
             assert_eq!(
-                zenjpeg_img.height, zune_img.height,
+                zenjpeg_img.height(), zune_img.height,
                 "Height mismatch: zenjpeg={} zune={}",
-                zenjpeg_img.height, zune_img.height
+                zenjpeg_img.height(), zune_img.height
             );
 
             let clean_stream = Decoder::new()
@@ -58,7 +58,7 @@ fuzz_target!(|data: &[u8]| {
             // Normalize zune output to RGB so we can compare with zenjpeg's RGB output.
             // zune-jpeg returns grayscale as 1 byte/pixel for grayscale JPEGs even when
             // RGB is requested via DecoderOptions, so we expand it here.
-            let pixel_count = (zenjpeg_img.width as usize) * (zenjpeg_img.height as usize);
+            let pixel_count = (zenjpeg_img.width() as usize) * (zenjpeg_img.height() as usize);
             let zune_rgb: Vec<u8> = if zune_img.data.len() == pixel_count {
                 // Grayscale → expand each Y to (Y, Y, Y)
                 zune_img.data.iter().flat_map(|&y| [y, y, y]).collect()

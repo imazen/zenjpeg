@@ -74,7 +74,6 @@ struct Overrides {
 
 impl JpegEncoderConfig {
     /// Create a default YCbCr 4:2:0 config at quality 85.
-    #[must_use]
     pub fn new() -> Self {
         Self {
             inner: EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter),
@@ -85,7 +84,6 @@ impl JpegEncoderConfig {
     }
 
     /// Create a YCbCr config with quality and subsampling.
-    #[must_use]
     pub fn ycbcr(quality: f32, subsampling: ChromaSubsampling) -> Self {
         Self {
             inner: EncoderConfig::ycbcr(quality, subsampling),
@@ -96,7 +94,6 @@ impl JpegEncoderConfig {
     }
 
     /// Create a grayscale config with quality.
-    #[must_use]
     pub fn grayscale(quality: f32) -> Self {
         Self {
             inner: EncoderConfig::grayscale(quality),
@@ -154,7 +151,6 @@ impl JpegEncoderConfig {
 
     /// Enable progressive JPEG encoding. Overrides the scan mode the
     /// effort level would choose.
-    #[must_use]
     pub fn with_progressive(mut self, enable: bool) -> Self {
         self.inner = self.inner.progressive(enable);
         self.overrides.progressive = Some(enable);
@@ -174,7 +170,6 @@ impl JpegEncoderConfig {
     /// [`OutputTiming::streaming`](zencodec::encode::OutputTiming::streaming)
     /// and the header and each MCU row become available through
     /// `pending_output` as rows are pushed.
-    #[must_use]
     pub fn with_huffman(
         mut self,
         strategy: impl Into<crate::encode::encoder_types::HuffmanStrategy>,
@@ -186,7 +181,6 @@ impl JpegEncoderConfig {
     }
 
     /// Enable SharpYUV chroma downsampling (better edges, slower).
-    #[must_use]
     pub fn with_sharp_yuv(mut self, enable: bool) -> Self {
         self.inner = self.inner.sharp_yuv(enable);
         self
@@ -194,14 +188,12 @@ impl JpegEncoderConfig {
 
     /// Set YCbCr chroma subsampling mode, preserving all other settings
     /// (quality, SharpYUV, progressive, Huffman strategy, deringing, etc.).
-    #[must_use]
     pub fn with_subsampling(mut self, subsampling: ChromaSubsampling) -> Self {
         self.inner.set_ycbcr_subsampling(subsampling);
         self
     }
 
     /// Set encoding quality using calibrated perceptual scale.
-    #[must_use]
     pub fn with_calibrated_quality(mut self, quality: f32) -> Self {
         let q = quality.clamp(0.0, 100.0);
         self.quality = q;

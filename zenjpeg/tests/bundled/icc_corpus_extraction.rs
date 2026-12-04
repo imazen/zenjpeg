@@ -81,7 +81,7 @@ fn test_file(path: &Path) -> ExtractionResult {
     let mid = {
         let decoder = zenjpeg::decoder::Decoder::new();
         match decoder.read_info(&data) {
-            Ok(info) => Ok(info.icc_profile().as_ref().map(|v| v.len())),
+            Ok(info) => Ok(info.icc_profile().map(|v| v.len())),
             Err(e) => Err(format!("{e}")),
         }
     };
@@ -280,7 +280,7 @@ mod known_profiles {
                 info.icc_profile().is_some(),
                 "{name}: read_info returned no ICC profile (but extract found {icc_len} bytes)"
             );
-            let mid_len = info.icc_profile().as_ref().unwrap().len();
+            let mid_len = info.icc_profile().unwrap().len();
             assert_eq!(
                 icc_len, mid_len,
                 "{name}: size mismatch extract={icc_len} vs read_info={mid_len}"

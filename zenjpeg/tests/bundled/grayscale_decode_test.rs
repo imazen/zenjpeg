@@ -153,7 +153,7 @@ fn test_ultrahdr_gainmap_extraction() {
         "Primary image: {}x{}, format: {:?}",
         decoded.width(),
         decoded.height(),
-        decoded.format
+        decoded.format()
     );
 
     let extras = decoded.extras().expect("UltraHDR should have extras");
