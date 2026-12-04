@@ -110,8 +110,8 @@ fn process_file(path: &Path) -> DecodeResult {
                 DecodeResult::NonJpegDecoded(format!(
                     "{} ({}x{}, {} bytes)",
                     short_path(path),
-                    decoded.width,
-                    decoded.height,
+                    decoded.width(),
+                    decoded.height(),
                     data.len()
                 ))
             }

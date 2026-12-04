@@ -9,20 +9,14 @@
 //! adaptive quantization, optional XYB color space, and other perceptual
 //! optimizations.
 //!
-//! ## Feature Requirements
+//! Both encoding (`zenjpeg::encoder`) and decoding (`zenjpeg::decoder`) are
+//! enabled by default.
 //!
-//! > **Important:** The decoder requires a feature flag. Add to `Cargo.toml`:
-//! > ```toml
-//! > [dependencies]
-//! > zenjpeg = { version = "0.6", features = ["decoder"] }
-//! > ```
-//!
-//! **Available features:**
-//! - `decoder` - Enable JPEG decoding (required for `zenjpeg::decoder` module)
-//! - `parallel` - Multi-threaded encoding via rayon
-
+//! **Optional features:**
+//! - `parallel` - Multi-threaded encoding/decoding via rayon
 //! - `moxcms` - ICC color management via moxcms (pure Rust)
 //! - `ultrahdr` - UltraHDR gain map support
+//! - `zencodec` - Unified `zencodec` trait adapters
 //!
 //! See [Feature Flags](#feature-flags) section below for details.
 //!
@@ -338,19 +332,8 @@ pub mod target_quality;
 mod codec;
 #[cfg(feature = "zencodec")]
 pub use codec::{
-    CmykHandling,
-    JpegDecodeJob,
-    JpegDecoder,
-    JpegDecoderConfig,
-    // Backwards compat aliases
-    JpegDecoding,
-    JpegEncodeJob,
-    JpegEncoder,
-    JpegEncoderConfig,
-    JpegEncoding,
-    JpegIncrementalDecoder,
-    JpegRowEncoder,
-    JpegStreamingDecoder,
+    CmykHandling, JpegDecodeJob, JpegDecoder, JpegDecoderConfig, JpegEncodeJob, JpegEncoder,
+    JpegEncoderConfig, JpegIncrementalDecoder, JpegRowEncoder, JpegStreamingDecoder,
 };
 
 // zennode pipeline node definitions (EncodeJpeg, DecodeJpeg)

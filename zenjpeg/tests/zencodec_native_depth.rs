@@ -471,7 +471,7 @@ fn deep_raw_cmyk_leaves_as_f32_unless_cmyk8_is_named() {
 fn deep_cmyk_converted_to_rgb_keeps_its_depth() {
     let data = seed("16-p12-c4-sof30-mode0-s1");
     let output = JpegDecoderConfig::new()
-        .cmyk_handling(CmykHandling::BadRgb)
+        .with_cmyk_handling(CmykHandling::BadRgb)
         .job()
         .decoder(Cow::Borrowed(&data), &[])
         .unwrap()

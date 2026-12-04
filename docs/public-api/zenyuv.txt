@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenyuv.txt 67 lines (supported surface) | zenyuv.features.txt 0 added (features: std) | zenyuv.internal.txt 6 lines (6 hidden + 0 excluded-feature)
+# files: zenyuv.txt 69 lines (supported surface) | zenyuv.features.txt 0 added (features: std) | zenyuv.internal.txt 6 lines (6 hidden + 0 excluded-feature)
 
 ## summary
 #
@@ -17,7 +17,7 @@
 #   inherent methods                           18
 #   struct fields                              17
 #   enum variants                              12
-#   trait roster entries (type × trait)        21
+#   trait roster entries (type × trait)        23
 #   auto-trait-complete types                   6
 #
 # per-module pub lines:
@@ -29,12 +29,12 @@
 
 pub mod zenyuv
 pub mod context
-pub fn context::YuvContext::encode_420_f32(&mut self, imgref::ImgRef<'_, u8>, imgref::ImgRefMut<'_, f32>, imgref::ImgRefMut<'_, f32>, imgref::ImgRefMut<'_, f32>) -> core::result::Result<(), YuvError>
-pub fn context::YuvContext::encode_420_u8(&mut self, imgref::ImgRef<'_, u8>, imgref::ImgRefMut<'_, u8>, imgref::ImgRefMut<'_, u8>, imgref::ImgRefMut<'_, u8>) -> core::result::Result<(), YuvError>
-pub fn context::YuvContext::encode_420_y_only_u8(&mut self, imgref::ImgRef<'_, u8>, imgref::ImgRefMut<'_, u8>) -> core::result::Result<(), YuvError>
-pub fn context::YuvContext::encode_444_u8(&mut self, imgref::ImgRef<'_, u8>, imgref::ImgRefMut<'_, u8>, imgref::ImgRefMut<'_, u8>, imgref::ImgRefMut<'_, u8>) -> core::result::Result<(), YuvError>
-pub fn context::YuvContext::encode_sharp_420_f32(&mut self, imgref::ImgRef<'_, u8>, imgref::ImgRefMut<'_, f32>, imgref::ImgRefMut<'_, f32>, imgref::ImgRefMut<'_, f32>, &sharp::SharpYuvConfig) -> core::result::Result<(), YuvError>
-pub fn context::YuvContext::encode_sharp_420_u8(&mut self, imgref::ImgRef<'_, u8>, imgref::ImgRefMut<'_, u8>, imgref::ImgRefMut<'_, u8>, imgref::ImgRefMut<'_, u8>, &sharp::SharpYuvConfig) -> core::result::Result<(), YuvError>
+pub fn context::YuvContext::encode_420_f32(&mut self, imgref::ImgRef<'_, u8>, imgref::ImgRefMut<'_, f32>, imgref::ImgRefMut<'_, f32>, imgref::ImgRefMut<'_, f32>) -> core::result::Result<(), whereat::at::At<YuvError>>
+pub fn context::YuvContext::encode_420_u8(&mut self, imgref::ImgRef<'_, u8>, imgref::ImgRefMut<'_, u8>, imgref::ImgRefMut<'_, u8>, imgref::ImgRefMut<'_, u8>) -> core::result::Result<(), whereat::at::At<YuvError>>
+pub fn context::YuvContext::encode_420_y_only_u8(&mut self, imgref::ImgRef<'_, u8>, imgref::ImgRefMut<'_, u8>) -> core::result::Result<(), whereat::at::At<YuvError>>
+pub fn context::YuvContext::encode_444_u8(&mut self, imgref::ImgRef<'_, u8>, imgref::ImgRefMut<'_, u8>, imgref::ImgRefMut<'_, u8>, imgref::ImgRefMut<'_, u8>) -> core::result::Result<(), whereat::at::At<YuvError>>
+pub fn context::YuvContext::encode_sharp_420_f32(&mut self, imgref::ImgRef<'_, u8>, imgref::ImgRefMut<'_, f32>, imgref::ImgRefMut<'_, f32>, imgref::ImgRefMut<'_, f32>, &sharp::SharpYuvConfig) -> core::result::Result<(), whereat::at::At<YuvError>>
+pub fn context::YuvContext::encode_sharp_420_u8(&mut self, imgref::ImgRef<'_, u8>, imgref::ImgRefMut<'_, u8>, imgref::ImgRefMut<'_, u8>, imgref::ImgRefMut<'_, u8>, &sharp::SharpYuvConfig) -> core::result::Result<(), whereat::at::At<YuvError>>
 pub fn context::YuvContext::new(Range, Matrix) -> Self
 pub fn context::YuvContext::with_max_pixels(self, u64) -> Self
 pub mod sharp
@@ -80,22 +80,24 @@ pub SharpYuvConfig::convergence_threshold: f32
 pub SharpYuvConfig::max_iterations: u32
 pub SharpYuvConfig::refine_y: bool
 pub struct YuvContext [also: context]
-pub fn context::YuvContext::encode_420_f32(&mut self, imgref::ImgRef<'_, u8>, imgref::ImgRefMut<'_, f32>, imgref::ImgRefMut<'_, f32>, imgref::ImgRefMut<'_, f32>) -> core::result::Result<(), YuvError>
-pub fn context::YuvContext::encode_420_u8(&mut self, imgref::ImgRef<'_, u8>, imgref::ImgRefMut<'_, u8>, imgref::ImgRefMut<'_, u8>, imgref::ImgRefMut<'_, u8>) -> core::result::Result<(), YuvError>
-pub fn context::YuvContext::encode_420_y_only_u8(&mut self, imgref::ImgRef<'_, u8>, imgref::ImgRefMut<'_, u8>) -> core::result::Result<(), YuvError>
-pub fn context::YuvContext::encode_444_u8(&mut self, imgref::ImgRef<'_, u8>, imgref::ImgRefMut<'_, u8>, imgref::ImgRefMut<'_, u8>, imgref::ImgRefMut<'_, u8>) -> core::result::Result<(), YuvError>
-pub fn context::YuvContext::encode_sharp_420_f32(&mut self, imgref::ImgRef<'_, u8>, imgref::ImgRefMut<'_, f32>, imgref::ImgRefMut<'_, f32>, imgref::ImgRefMut<'_, f32>, &sharp::SharpYuvConfig) -> core::result::Result<(), YuvError>
-pub fn context::YuvContext::encode_sharp_420_u8(&mut self, imgref::ImgRef<'_, u8>, imgref::ImgRefMut<'_, u8>, imgref::ImgRefMut<'_, u8>, imgref::ImgRefMut<'_, u8>, &sharp::SharpYuvConfig) -> core::result::Result<(), YuvError>
+pub fn context::YuvContext::encode_420_f32(&mut self, imgref::ImgRef<'_, u8>, imgref::ImgRefMut<'_, f32>, imgref::ImgRefMut<'_, f32>, imgref::ImgRefMut<'_, f32>) -> core::result::Result<(), whereat::at::At<YuvError>>
+pub fn context::YuvContext::encode_420_u8(&mut self, imgref::ImgRef<'_, u8>, imgref::ImgRefMut<'_, u8>, imgref::ImgRefMut<'_, u8>, imgref::ImgRefMut<'_, u8>) -> core::result::Result<(), whereat::at::At<YuvError>>
+pub fn context::YuvContext::encode_420_y_only_u8(&mut self, imgref::ImgRef<'_, u8>, imgref::ImgRefMut<'_, u8>) -> core::result::Result<(), whereat::at::At<YuvError>>
+pub fn context::YuvContext::encode_444_u8(&mut self, imgref::ImgRef<'_, u8>, imgref::ImgRefMut<'_, u8>, imgref::ImgRefMut<'_, u8>, imgref::ImgRefMut<'_, u8>) -> core::result::Result<(), whereat::at::At<YuvError>>
+pub fn context::YuvContext::encode_sharp_420_f32(&mut self, imgref::ImgRef<'_, u8>, imgref::ImgRefMut<'_, f32>, imgref::ImgRefMut<'_, f32>, imgref::ImgRefMut<'_, f32>, &sharp::SharpYuvConfig) -> core::result::Result<(), whereat::at::At<YuvError>>
+pub fn context::YuvContext::encode_sharp_420_u8(&mut self, imgref::ImgRef<'_, u8>, imgref::ImgRefMut<'_, u8>, imgref::ImgRefMut<'_, u8>, imgref::ImgRefMut<'_, u8>, &sharp::SharpYuvConfig) -> core::result::Result<(), whereat::at::At<YuvError>>
 pub fn context::YuvContext::new(Range, Matrix) -> Self
 pub fn context::YuvContext::with_max_pixels(self, u64) -> Self
 pub const DEFAULT_MAX_PIXELS: u64 [also: context]
 
-## trait impls (4 types)
+## trait impls (6 types)
 
 Matrix: Clone, Copy, Debug, Eq, PartialEq
 Range: Clone, Copy, Debug, Eq, PartialEq
 YuvError: Clone, Debug, Display, Eq, Error, PartialEq
+context::YuvContext: Debug
 sharp::SharpYuvConfig: Clone, Copy, Debug, Default, PartialEq
+sharp::SharpYuvWorkspace: Debug
 
 ## auto traits
 

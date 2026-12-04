@@ -133,7 +133,7 @@ fn main() {
     let mut rgba = Vec::new();
     if mode == "into-rgba" {
         let info = Decoder::new().read_info(&data).expect("read_info");
-        rgba = vec![1u8; info.dimensions.width as usize * info.dimensions.height as usize * 4];
+        rgba = vec![1u8; info.dimensions().width as usize * info.dimensions().height as usize * 4];
         black_box(&mut rgba);
     }
 
@@ -186,8 +186,8 @@ fn main() {
         "into-rgba" => {
             let info = Decoder::new().read_info(&data).expect("read_info");
             let (w, h) = (
-                info.dimensions.width as usize,
-                info.dimensions.height as usize,
+                info.dimensions().width as usize,
+                info.dimensions().height as usize,
             );
             // Optional thread count (default 1); 0 lets a `parallel` build
             // take the fused path on a `dri` file.

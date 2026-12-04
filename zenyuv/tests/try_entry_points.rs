@@ -131,7 +131,7 @@ impl Entry {
             Entry::E420F32 | Entry::Sharp420F32 => [yf, cbf, crf],
             _ => [y8, cb8, cr8].map(|p| p.into_iter().map(f32::from).collect()),
         };
-        (r, planes)
+        (r.map_err(|e| e.decompose().0), planes)
     }
 
     /// FNV-1a over the output planes' f32 bits, from the panicking form this entry
@@ -252,8 +252,8 @@ fn the_pixel_limit_is_enforced() {
         )
         .unwrap_err();
     assert_eq!(
-        err,
-        YuvError::TooManyPixels {
+        err.error(),
+        &YuvError::TooManyPixels {
             pixels: 120_020_000,
             max: DEFAULT_MAX_PIXELS
         }
@@ -272,7 +272,8 @@ fn sizes_that_overflow_are_refused() {
             ImgRefMut::new(&mut [][..], w, h),
             ImgRefMut::new(&mut [][..], w, h),
             ImgRefMut::new(&mut [][..], w, h),
-        ),
+        )
+        .map_err(|e| e.decompose().0),
         Err(YuvError::Overflow)
     );
     assert_eq!(
@@ -281,7 +282,8 @@ fn sizes_that_overflow_are_refused() {
             ImgRefMut::new_stride(&mut [][..], w, h, usize::MAX),
             ImgRefMut::new(&mut [][..], w, h),
             ImgRefMut::new(&mut [][..], w, h),
-        ),
+        )
+        .map_err(|e| e.decompose().0),
         Err(YuvError::Overflow)
     );
 }
@@ -306,4 +308,15 @@ fn errors_display_their_cause() {
     assert_eq!(e.to_string(), "cb buffer holds 3 elements, needs 4");
     let e: &dyn core::error::Error = &YuvError::OutOfMemory;
     assert_eq!(e.to_string(), "scratch allocation failed");
+}
+
+#[test]
+fn debug_impls_for_context_and_workspace() {
+    let c = ctx();
+    let dbg = format!("{c:?}");
+    assert!(dbg.contains("YuvContext"), "got: {dbg}");
+
+    let ws = zenyuv::sharp::SharpYuvWorkspace::new(32);
+    let ws_dbg = format!("{ws:?}");
+    assert!(ws_dbg.contains("SharpYuvWorkspace"), "got: {ws_dbg}");
 }

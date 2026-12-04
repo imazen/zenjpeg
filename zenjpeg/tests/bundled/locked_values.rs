@@ -218,7 +218,7 @@ fn assert_decodes(jpeg: &[u8], width: u32, height: u32, ctx: &str) {
         .decode(jpeg, enough::Unstoppable)
         .unwrap_or_else(|e| panic!("{ctx}: locked stream does not decode: {e}"));
     assert_eq!(
-        (decoded.width, decoded.height),
+        (decoded.width(), decoded.height()),
         (width, height),
         "{ctx}: decoded dimensions"
     );

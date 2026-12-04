@@ -22,7 +22,7 @@ use super::extras::{DecodedExtras, PreserveConfig};
 /// # Examples
 ///
 /// ```
-/// use zenjpeg::decode::{DecodeConfig, OrientationHint};
+/// use zenjpeg::decoder::{DecodeConfig, OrientationHint};
 /// use zenpixels::Orientation;
 ///
 /// // Auto-correct EXIF orientation (default)
@@ -250,9 +250,9 @@ impl IdctMethod {
 /// | `Boundary4Tap` | H.264-style pixel-domain filter | All quality levels |
 /// | `Knusperli` | DCT-domain boundary correction | Low quality (Q5-Q30) |
 ///
-/// `Auto` uses [`detect::content::recommend_deblock()`](crate::detect::content::recommend_deblock)
-/// to pick the optimal strategy based on content type (photo vs screenshot),
-/// encoder family, and quality level. Screenshots are skipped at Q10+ because
+/// `Auto` analyzes the JPEG's quantization tables and content characteristics
+/// (photo vs screenshot, encoder family, and quality level) to pick the
+/// optimal deblocking strategy. Screenshots are skipped at Q10+ because
 /// deblocking harms synthetic content.
 ///
 /// # Performance and decode paths
@@ -267,7 +267,7 @@ impl IdctMethod {
 /// # Example
 ///
 /// ```rust,ignore
-/// use zenjpeg::decode::{Decoder, DeblockMode};
+/// use zenjpeg::decoder::{Decoder, DeblockMode};
 ///
 /// let result = Decoder::new()
 ///     .deblock(DeblockMode::Auto)
@@ -373,7 +373,7 @@ pub enum ParallelStrategy {
 /// | Arith spectral/mag overflow | Invalid | JWRN_ARITH_BAD_CODE (EOS) | Error | EndOfScan | EndOfScan | EndOfScan |
 /// | AC index overflow | Invalid | ERREXIT (fatal) | Error | Error | Treat as EOB | Treat as EOB |
 /// | Invalid Huffman mid-scan | Invalid | ERREXIT (fatal) | Error | Error | Treat as EOB | Treat as EOB |
-/// | Zero quant value in DQT | Invalid | ERREXIT (fatal) | Error | Error | Error | Clamp to 1 |
+/// | Zero quant value in DQT | Invalid | ERREXIT (fatal) | Error | Clamp to 1 | Clamp to 1 | Clamp to 1 |
 /// | Malformed segment length | Invalid | ERREXIT (fatal) | Error | Error | Error | Skip segment |
 /// | RST marker mismatch | Invalid | jpeg_resync_to_restart | Error | Error | Error | Accept any RST |
 /// | Bad DQT/DHT structure | Invalid | ERREXIT (fatal) | Error | Error | Error | Error |
@@ -387,6 +387,7 @@ pub enum ParallelStrategy {
 /// section K.3 standard tables. This is specifically for MJPEG/AVI1 compatibility.
 /// Balanced matches this behavior. Only Strict rejects missing DHT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Strictness {
     /// Fail on any spec violation, truncation, or recoverable error.
     ///
@@ -811,15 +812,54 @@ pub enum GainMapHandling {
 
 /// Decoded gain map from an UltraHDR image.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct GainMapResult {
     /// Raw gain map JPEG bytes.
-    pub jpeg: Vec<u8>,
+    pub(crate) jpeg: Vec<u8>,
     /// Decoded gain map pixels (RGB u8). Only present if [`GainMapHandling::Decode`].
-    pub pixels: Option<Vec<u8>>,
+    pub(crate) pixels: Option<Vec<u8>>,
     /// Gain map width in pixels.
-    pub width: u32,
+    pub(crate) width: u32,
     /// Gain map height in pixels.
-    pub height: u32,
+    pub(crate) height: u32,
+}
+
+impl GainMapResult {
+    /// Raw gain map JPEG bytes.
+    #[must_use]
+    pub fn jpeg(&self) -> &[u8] {
+        &self.jpeg
+    }
+
+    /// Consume and return the raw gain map JPEG bytes.
+    #[must_use]
+    pub fn into_jpeg(self) -> Vec<u8> {
+        self.jpeg
+    }
+
+    /// Decoded gain map pixels (RGB u8), when decoded via [`GainMapHandling::Decode`].
+    #[must_use]
+    pub fn pixels(&self) -> Option<&[u8]> {
+        self.pixels.as_deref()
+    }
+
+    /// Consume and return the decoded gain map pixels (RGB u8), if present.
+    #[must_use]
+    pub fn into_pixels(self) -> Option<Vec<u8>> {
+        self.pixels
+    }
+
+    /// Gain map width in pixels.
+    #[must_use]
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Gain map height in pixels.
+    #[must_use]
+    pub fn height(&self) -> u32 {
+        self.height
+    }
 }
 
 // ============================================================================
@@ -841,7 +881,7 @@ pub struct GainMapResult {
 /// # Example
 ///
 /// ```rust,ignore
-/// use zenjpeg::decode::{Decoder, CropRegion};
+/// use zenjpeg::decoder::{Decoder, CropRegion};
 ///
 /// // Crop a 100x100 region starting at (50, 50)
 /// let result = Decoder::new()
@@ -851,6 +891,7 @@ pub struct GainMapResult {
 /// assert_eq!(result.height(), 100);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum CropRegion {
     /// Crop specified in pixel coordinates.
     Pixels {
@@ -1005,21 +1046,22 @@ pub(crate) struct ResolvedCrop {
 /// let pixels: &[f32] = result.pixels_f32().unwrap();
 /// ```
 #[derive(Clone)]
+#[must_use]
 pub struct DecodeConfig {
     /// Output pixel format (None = use source format)
-    pub output_format: Option<crate::types::PixelFormat>,
+    pub(crate) output_format: Option<crate::types::PixelFormat>,
     /// Output target controlling precision, transfer function, and IDCT variant.
-    pub output_target: OutputTarget,
+    pub(crate) output_target: OutputTarget,
     /// How to handle UltraHDR gain maps.
-    pub gain_map: GainMapHandling,
+    pub(crate) gain_map: GainMapHandling,
     /// Chroma upsampling method for subsampled images
-    pub chroma_upsampling: ChromaUpsampling,
+    pub(crate) chroma_upsampling: ChromaUpsampling,
     /// Convert embedded ICC color profile to a target color space.
     ///
     /// When `Some(target)`, the decoder applies the embedded ICC profile
     /// to convert pixel data to the specified color space. When `None`
     /// (default), no color conversion is performed.
-    pub correct_color: Option<TargetColorSpace>,
+    pub(crate) correct_color: Option<TargetColorSpace>,
     /// Maximum pixels allowed (for DoS protection).
     /// Default is 120 megapixels (admits common ~108 MP camera photos). Set to 0 for unlimited.
     /// Use `max_pixels()` method to set.
@@ -1029,10 +1071,10 @@ pub struct DecodeConfig {
     /// Use `max_memory()` method to set.
     pub(crate) max_memory: u64,
     /// What metadata and secondary images to preserve during decode.
-    pub preserve: PreserveConfig,
+    pub(crate) preserve: PreserveConfig,
     /// How to handle recoverable errors (truncation, minor spec violations).
     /// Default is [`Strictness::Balanced`].
-    pub strictness: Strictness,
+    pub(crate) strictness: Strictness,
     /// Whether to automatically correct EXIF orientation during decode.
     ///
     /// When enabled, the decoder reads the EXIF orientation tag and applies
@@ -1155,13 +1197,18 @@ impl Default for DecodeConfig {
 /// the output target at compile time.
 ///
 /// ```rust,ignore
+/// use zenjpeg::decoder::DecodedPixels;
+///
 /// let result = decoder.decode(&jpeg_data, Unstoppable)?;
 /// match result.pixels() {
 ///     DecodedPixels::U8(data) => process_u8(data),
+///     DecodedPixels::U16(data) => process_u16(data),
 ///     DecodedPixels::F32(data) => process_f32(data),
+///     _ => {}
 /// }
 /// ```
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub enum DecodedPixels<'a> {
     /// 8-bit pixel data (from [`OutputTarget::Srgb8`]).
     U8(&'a [u8]),
@@ -1175,6 +1222,7 @@ pub enum DecodedPixels<'a> {
 ///
 /// Returned by [`DecodeResult::into_pixels()`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum OwnedDecodedPixels {
     /// 8-bit pixel data.
     U8(Vec<u8>),
@@ -1197,18 +1245,18 @@ pub enum OwnedDecodedPixels {
 #[non_exhaustive]
 pub struct DecodeResult {
     /// Image width in pixels.
-    pub width: u32,
+    pub(crate) width: u32,
     /// Image height in pixels.
-    pub height: u32,
+    pub(crate) height: u32,
     /// Pixel format of the decoded data.
-    pub format: crate::types::PixelFormat,
+    pub(crate) format: crate::types::PixelFormat,
     output_target: OutputTarget,
     pixels_u8: Option<Vec<u8>>,
     pixels_f32: Option<Vec<f32>>,
     pixels_u16: Option<Vec<u16>>,
     sample_precision: u8,
     /// Gain map from UltraHDR images. `None` for regular JPEGs or Discard mode.
-    pub gain_map: Option<GainMapResult>,
+    pub(crate) gain_map: Option<GainMapResult>,
     pub(crate) extras: Option<DecodedExtras>,
     pub(crate) warnings: Vec<DecodeWarning>,
 }
@@ -1438,17 +1486,23 @@ impl DecodeResult {
         self.pixels_u8
     }
 
+    /// Takes ownership of native-range u16 pixel data (from [`OutputTarget::Native16`]).
+    #[must_use]
+    pub fn into_pixels_u16(self) -> Option<Vec<u16>> {
+        self.pixels_u16
+    }
+
     /// Takes ownership of f32 pixel data.
     #[must_use]
     pub fn into_pixels_f32(self) -> Option<Vec<f32>> {
         self.pixels_f32
     }
 
-    /// Returns the decoded pixel data as a `DecodedPixels` enum.
+    /// Returns the decoded pixel data as a [`DecodedPixels`] enum.
     ///
     /// This is the preferred way to access pixels when you don't know the
     /// output target at compile time. The variant tells you whether the data
-    /// is u8 or f32.
+    /// is `U8`, native-range `U16` (check [`Self::sample_precision()`]), or `F32`.
     ///
     /// # Panics
     ///
@@ -1515,6 +1569,18 @@ impl DecodeResult {
         self.extras.take()
     }
 
+    /// Gain map from UltraHDR images, when preserved or decoded.
+    #[must_use]
+    pub fn gain_map(&self) -> Option<&GainMapResult> {
+        self.gain_map.as_ref()
+    }
+
+    /// Take ownership of the decoded/preserved gain map.
+    #[must_use]
+    pub fn take_gain_map(&mut self) -> Option<GainMapResult> {
+        self.gain_map.take()
+    }
+
     /// Warnings collected during decode.
     #[must_use]
     pub fn warnings(&self) -> &[DecodeWarning] {
@@ -1570,50 +1636,6 @@ impl DecodeResult {
             self.format,
             self.extras,
         )
-    }
-}
-
-// ============================================================================
-// DecodeInfo — returned by decode_into_*
-// ============================================================================
-
-/// Metadata returned by `DecodeConfig::decode_into_u8` and
-/// `DecodeConfig::decode_into_f32`.
-///
-/// Contains everything except pixel data (which was written to the caller's buffer).
-#[derive(Debug, Clone)]
-pub struct DecodeInfo {
-    /// Image width in pixels.
-    pub width: u32,
-    /// Image height in pixels.
-    pub height: u32,
-    /// Pixel format of the decoded data.
-    pub format: crate::types::PixelFormat,
-    /// Number of bytes (u8) or floats (f32) written to the output buffer.
-    pub bytes_written: usize,
-    /// Gain map from UltraHDR images.
-    pub gain_map: Option<GainMapResult>,
-    pub(crate) extras: Option<DecodedExtras>,
-    pub(crate) warnings: Vec<DecodeWarning>,
-}
-
-impl DecodeInfo {
-    /// Access preserved extras.
-    #[must_use]
-    pub fn extras(&self) -> Option<&DecodedExtras> {
-        self.extras.as_ref()
-    }
-
-    /// Take ownership of preserved extras.
-    #[must_use]
-    pub fn take_extras(&mut self) -> Option<DecodedExtras> {
-        self.extras.take()
-    }
-
-    /// Warnings collected during decode.
-    #[must_use]
-    pub fn warnings(&self) -> &[DecodeWarning] {
-        &self.warnings
     }
 }
 
@@ -1766,31 +1788,106 @@ fn crop_interleaved<T: Copy>(
 
 /// Information about a decoded JPEG.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct JpegInfo {
     /// Image dimensions
-    pub dimensions: Dimensions,
+    pub(crate) dimensions: Dimensions,
     /// Color space
-    pub color_space: crate::types::ColorSpace,
+    pub(crate) color_space: crate::types::ColorSpace,
     /// Sample precision (8 or 12 for DCT; 2–16 for predictive lossless).
-    pub precision: u8,
+    pub(crate) precision: u8,
     /// Number of components
-    pub num_components: u8,
+    pub(crate) num_components: u8,
     /// Encoding mode
-    pub mode: crate::types::JpegMode,
+    pub(crate) mode: crate::types::JpegMode,
     /// Chroma subsampling mode
-    pub subsampling: crate::types::Subsampling,
+    pub(crate) subsampling: crate::types::Subsampling,
     /// Whether an ICC profile is embedded
-    pub has_icc_profile: bool,
+    pub(crate) has_icc_profile: bool,
     /// Whether the ICC profile is an XYB profile
-    pub is_xyb: bool,
+    pub(crate) is_xyb: bool,
     /// ICC color profile (if embedded). Extracted during header parsing.
-    pub icc_profile: Option<Vec<u8>>,
+    pub(crate) icc_profile: Option<Vec<u8>>,
     /// EXIF metadata (raw bytes for external parsing). Extracted during header parsing.
-    pub exif: Option<Vec<u8>>,
+    pub(crate) exif: Option<Vec<u8>>,
     /// XMP metadata string. Extracted during header parsing.
-    pub xmp: Option<String>,
+    pub(crate) xmp: Option<String>,
     /// JFIF density info (resolution/DPI). Extracted during header parsing.
-    pub jfif: Option<crate::encode::extras::JfifInfo>,
+    pub(crate) jfif: Option<crate::encode::extras::JfifInfo>,
+}
+
+impl JpegInfo {
+    /// Image dimensions in pixels.
+    #[must_use]
+    pub fn dimensions(&self) -> Dimensions {
+        self.dimensions
+    }
+
+    /// Decoded color space.
+    #[must_use]
+    pub fn color_space(&self) -> crate::types::ColorSpace {
+        self.color_space
+    }
+
+    /// Sample precision (8 or 12 for DCT; 2–16 for predictive lossless).
+    #[must_use]
+    pub fn precision(&self) -> u8 {
+        self.precision
+    }
+
+    /// Number of color components.
+    #[must_use]
+    pub fn num_components(&self) -> u8 {
+        self.num_components
+    }
+
+    /// Encoding mode (baseline, progressive, etc.).
+    #[must_use]
+    pub fn mode(&self) -> crate::types::JpegMode {
+        self.mode
+    }
+
+    /// Chroma subsampling mode.
+    #[must_use]
+    pub fn subsampling(&self) -> crate::types::Subsampling {
+        self.subsampling
+    }
+
+    /// Whether an ICC profile is embedded (independent of whether payload bytes were retained).
+    #[must_use]
+    pub fn has_icc_profile(&self) -> bool {
+        self.has_icc_profile
+    }
+
+    /// Whether the embedded ICC profile is an XYB profile.
+    #[must_use]
+    pub fn is_xyb(&self) -> bool {
+        self.is_xyb
+    }
+
+    /// Embedded ICC color profile bytes, if present and retained.
+    #[must_use]
+    pub fn icc_profile(&self) -> Option<&[u8]> {
+        self.icc_profile.as_deref()
+    }
+
+    /// Raw EXIF APP1 payload bytes, if present and retained.
+    #[must_use]
+    pub fn exif(&self) -> Option<&[u8]> {
+        self.exif.as_deref()
+    }
+
+    /// XMP metadata string, if present and retained.
+    #[must_use]
+    pub fn xmp(&self) -> Option<&str> {
+        self.xmp.as_deref()
+    }
+
+    /// JFIF density info (resolution/DPI), if present.
+    #[must_use]
+    pub fn jfif(&self) -> Option<&crate::encode::extras::JfifInfo> {
+        self.jfif.as_ref()
+    }
 }
 
 #[cfg(test)]

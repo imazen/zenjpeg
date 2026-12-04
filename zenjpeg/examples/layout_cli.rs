@@ -140,11 +140,11 @@ fn main() {
 
     eprintln!(
         "Input:  {}x{} {:?} {:?} {:?} ({} bytes)",
-        info.dimensions.width,
-        info.dimensions.height,
-        info.mode,
-        info.subsampling,
-        info.color_space,
+        info.dimensions().width,
+        info.dimensions().height,
+        info.mode(),
+        info.subsampling(),
+        info.color_space(),
         jpeg_data.len(),
     );
 

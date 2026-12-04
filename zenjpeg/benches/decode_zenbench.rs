@@ -904,7 +904,10 @@ fn bench_rgb_vs_ycbcr(suite: &mut Suite) {
         let ycbcr = encode(EncoderConfig::ycbcr(85, ChromaSubsampling::None));
         let ycbcr_as_rgb = relabel_rgb(&ycbcr);
         assert_eq!(
-            Decoder::new().read_info(&ycbcr_as_rgb).unwrap().color_space,
+            Decoder::new()
+                .read_info(&ycbcr_as_rgb)
+                .unwrap()
+                .color_space(),
             zenjpeg::decode::ColorSpace::Rgb,
             "relabelled file must decode as RGB"
         );

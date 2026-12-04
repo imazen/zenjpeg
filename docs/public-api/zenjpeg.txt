@@ -6,21 +6,21 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjpeg.txt 1836 lines (supported surface) | zenjpeg.features.txt 684 added (features: boundary-rd,controlled-decode,extended-jpeg,extended-metadata,inventory,layout,metadata,metadata-rewrite,moxcms,parallel,recompress,recompress-expert,ultrahdr,web-sys,zencodec) | zenjpeg.internal.txt 3661 lines (1033 hidden + 7164 excluded-feature)
+# files: zenjpeg.txt 2009 lines (supported surface) | zenjpeg.features.txt 682 added (features: boundary-rd,controlled-decode,extended-jpeg,extended-metadata,inventory,layout,metadata,metadata-rewrite,moxcms,parallel,recompress,recompress-expert,ultrahdr,web-sys,zencodec) | zenjpeg.internal.txt 3592 lines (1033 hidden + 7208 excluded-feature)
 
 ## summary
 #
 #   pub modules                                20
-#   pub types (struct/enum/trait/alias)       159
+#   pub types (struct/enum/trait/alias)       175
 #   pub consts/statics                        107
 #   pub macros                                  2
 #   free functions                             68
-#   inherent methods                          522
-#   struct fields                             423
-#   enum variants                             443
+#   inherent methods                          633
+#   struct fields                             432
+#   enum variants                             464
 #   re-exports                                  2
-#   trait roster entries (type × trait)       558
-#   auto-trait-complete types                 116
+#   trait roster entries (type × trait)       614
+#   auto-trait-complete types                 132
 #   auto-trait exceptions                      14
 #
 # per-module pub lines:
@@ -28,15 +28,15 @@
 #   blur                              1
 #   container                       297
 #   deblock                          16
-#   decoder                         578
+#   decoder                         618
 #   detect                          145
-#   encoder                         547
+#   encoder                         664
 #   heuristics                       24
 #   lossless                         43
 #   profile                           7
 #   target_quality                   18
 
-## items (1688 lines)
+## items (1845 lines)
 
 pub mod zenjpeg
 pub mod blur
@@ -333,7 +333,7 @@ pub decoder::ColorSpace::YCbCr = 3
 pub decoder::ColorSpace::Ycck = 5
 pub const fn decoder::ColorSpace::default_subsampling(self) -> bool
 pub const fn decoder::ColorSpace::num_components(self) -> usize
-pub enum decoder::CropRegion
+#[non_exhaustive] pub enum decoder::CropRegion
 pub decoder::CropRegion::Percent
 pub decoder::CropRegion::Percent::height: f32
 pub decoder::CropRegion::Percent::width: f32
@@ -374,6 +374,10 @@ pub decoder::DecodeWarning::TruncatedScan::blocks_decoded: u32
 pub decoder::DecodeWarning::TruncatedScan::blocks_expected: u32
 pub decoder::DecodeWarning::ZeroQuantValue
 pub decoder::DecodeWarning::ZeroQuantValue::table_idx: u8
+#[non_exhaustive] pub enum decoder::DecodedPixels<'a>
+pub decoder::DecodedPixels::F32(&'a [f32])
+pub decoder::DecodedPixels::U16(&'a [u16])
+pub decoder::DecodedPixels::U8(&'a [u8])
 #[repr(u8)] pub enum decoder::DensityUnits
 pub decoder::DensityUnits::None = 0
 pub decoder::DensityUnits::PixelsPerCm = 2
@@ -496,6 +500,11 @@ pub decoder::MpfImageType::Panorama
 pub decoder::MpfImageType::Undefined
 pub fn container::types::MpImageType::from_type_code(u32) -> Self
 pub fn container::types::MpImageType::type_code(self) -> u32
+#[non_exhaustive] pub enum decoder::OrientationHint
+pub decoder::OrientationHint::Correct
+pub decoder::OrientationHint::CorrectAndTransform(zenpixels::orientation::Orientation)
+pub decoder::OrientationHint::ExactTransform(zenpixels::orientation::Orientation)
+pub decoder::OrientationHint::Preserve
 #[non_exhaustive] pub enum decoder::OutputTarget
 pub decoder::OutputTarget::LinearF32
 pub decoder::OutputTarget::LinearF32Precise
@@ -506,6 +515,16 @@ pub decoder::OutputTarget::SrgbF32Precise
 pub fn decoder::OutputTarget::is_f32(self) -> bool
 pub fn decoder::OutputTarget::is_linear(self) -> bool
 pub fn decoder::OutputTarget::is_precise(self) -> bool
+#[non_exhaustive] pub enum decoder::OwnedDecodedPixels
+pub decoder::OwnedDecodedPixels::F32(alloc::vec::Vec<f32>)
+pub decoder::OwnedDecodedPixels::U16(alloc::vec::Vec<u16>)
+pub decoder::OwnedDecodedPixels::U8(alloc::vec::Vec<u8>)
+#[non_exhaustive] pub enum decoder::ParallelStrategy
+pub decoder::ParallelStrategy::Auto
+pub decoder::ParallelStrategy::FixedStride(usize)
+pub decoder::ParallelStrategy::Grouped
+pub decoder::ParallelStrategy::Grouped::groups_per_thread: usize
+pub decoder::ParallelStrategy::PerSegment
 #[non_exhaustive] pub enum decoder::PixelFormat
 pub decoder::PixelFormat::Bgr
 pub decoder::PixelFormat::Bgra
@@ -567,7 +586,7 @@ pub decoder::SegmentType::XmpExtended
 pub enum decoder::StandardProfile
 pub decoder::StandardProfile::DisplayP3
 pub decoder::StandardProfile::SrgbIec61966
-pub enum decoder::Strictness
+#[non_exhaustive] pub enum decoder::Strictness
 pub decoder::Strictness::Balanced
 pub decoder::Strictness::Lenient
 pub decoder::Strictness::Permissive
@@ -592,14 +611,26 @@ pub decoder::Cmyk16::c: u16
 pub decoder::Cmyk16::k: u16
 pub decoder::Cmyk16::m: u16
 pub decoder::Cmyk16::y: u16
+pub struct decoder::CoefficientComparison
+pub decoder::CoefficientComparison::diff_by_position: [u64; 64]
+pub decoder::CoefficientComparison::differing_blocks: usize
+pub decoder::CoefficientComparison::max_diff: i16
+pub decoder::CoefficientComparison::total_blocks: usize
+pub decoder::CoefficientComparison::total_diff_coeffs: usize
+pub fn decoder::CoefficientComparison::dc_diff_pct(&self) -> f64
+pub fn decoder::CoefficientComparison::diff_block_pct(&self) -> f64
+pub struct decoder::ComponentCoefficients
+pub decoder::ComponentCoefficients::blocks_high: usize
+pub decoder::ComponentCoefficients::blocks_wide: usize
+pub decoder::ComponentCoefficients::coeffs: alloc::vec::Vec<i16>
+pub decoder::ComponentCoefficients::h_samp: u8
+pub decoder::ComponentCoefficients::id: u8
+pub decoder::ComponentCoefficients::quant_table_idx: u8
+pub decoder::ComponentCoefficients::v_samp: u8
+pub fn decoder::ComponentCoefficients::block(&self, usize) -> &[i16]
+pub fn decoder::ComponentCoefficients::block_at(&self, usize, usize) -> &[i16]
+pub fn decoder::ComponentCoefficients::num_blocks(&self) -> usize
 pub struct decoder::DecodeConfig
-pub decoder::DecodeConfig::chroma_upsampling: decoder::ChromaUpsampling
-pub decoder::DecodeConfig::correct_color: core::option::Option<decoder::TargetColorSpace>
-pub decoder::DecodeConfig::gain_map: decoder::GainMapHandling
-pub decoder::DecodeConfig::output_format: core::option::Option<decoder::PixelFormat>
-pub decoder::DecodeConfig::output_target: decoder::OutputTarget
-pub decoder::DecodeConfig::preserve: decoder::PreserveConfig
-pub decoder::DecodeConfig::strictness: decoder::Strictness
 pub fn decoder::DecodeConfig::auto_orient(self, bool) -> Self
 pub fn decoder::DecodeConfig::chroma_upsampling(self, decoder::ChromaUpsampling) -> Self
 pub fn decoder::DecodeConfig::crop(self, decoder::CropRegion) -> Self
@@ -607,7 +638,7 @@ pub fn decoder::DecodeConfig::deblock(self, decoder::DeblockMode) -> Self
 pub fn decoder::DecodeConfig::decode(&self, &[u8], impl enough::Stop) -> encoder::Result<decoder::DecodeResult>
 pub fn decoder::DecodeConfig::decode_coefficients(&self, &[u8], impl enough::Stop) -> encoder::Result<decoder::DecodedCoefficients>
 pub fn decoder::DecodeConfig::decode_coefficients_with_extras(&self, &[u8], impl enough::Stop) -> encoder::Result<(decoder::DecodedCoefficients, core::option::Option<decoder::DecodedExtras>)>
-pub fn decoder::DecodeConfig::decode_coefficients_with_jbrd_metadata(&self, &[u8], impl enough::Stop) -> encoder::Result<(decoder::DecodedCoefficients, decode::image::JbrdMetadata)>
+pub fn decoder::DecodeConfig::decode_coefficients_with_jbrd_metadata(&self, &[u8], impl enough::Stop) -> encoder::Result<(decoder::DecodedCoefficients, decoder::JbrdMetadata)>
 pub fn decoder::DecodeConfig::decode_into(&self, &[u8], decoder::PixelFormat, &mut [u8], impl enough::Stop) -> encoder::Result<usize>
 pub fn decoder::DecodeConfig::decode_rows<F>(&self, &[u8], decoder::PixelFormat, F, impl enough::Stop) -> encoder::Result<decoder::ScanlineInfo> where F: core::ops::function::FnMut(decoder::RowSlice<'_>) -> encoder::Result<()>
 pub fn decoder::DecodeConfig::decode_rows_f32<F>(&self, &[u8], decoder::PixelFormat, F, impl enough::Stop) -> encoder::Result<decoder::ScanlineInfo> where F: core::ops::function::FnMut(decoder::RowSliceF32<'_>) -> encoder::Result<()>
@@ -616,8 +647,14 @@ pub fn decoder::DecodeConfig::decode_with_pulse(&self, &[u8], core::option::Opti
 pub fn decoder::DecodeConfig::dequant_bias(self, bool) -> Self
 pub fn decoder::DecodeConfig::estimate_memory_usage(&self, u32, u32) -> usize
 pub fn decoder::DecodeConfig::gain_map(self, decoder::GainMapHandling) -> Self
+pub fn decoder::DecodeConfig::get_chroma_upsampling(&self) -> decoder::ChromaUpsampling
+pub fn decoder::DecodeConfig::get_gain_map(&self) -> decoder::GainMapHandling
 pub fn decoder::DecodeConfig::get_max_memory(&self) -> u64
 pub fn decoder::DecodeConfig::get_max_pixels(&self) -> u64
+pub fn decoder::DecodeConfig::get_output_format(&self) -> core::option::Option<decoder::PixelFormat>
+pub fn decoder::DecodeConfig::get_output_target(&self) -> decoder::OutputTarget
+pub fn decoder::DecodeConfig::get_preserve(&self) -> &decoder::PreserveConfig
+pub fn decoder::DecodeConfig::get_strictness(&self) -> decoder::Strictness
 pub fn decoder::DecodeConfig::idct_method(self, decoder::IdctMethod) -> Self
 pub fn decoder::DecodeConfig::lenient(self) -> Self
 pub fn decoder::DecodeConfig::limits(self, encoder::Limits) -> Self
@@ -625,10 +662,10 @@ pub fn decoder::DecodeConfig::max_memory(self, u64) -> Self
 pub fn decoder::DecodeConfig::max_pixels(self, u64) -> Self
 pub fn decoder::DecodeConfig::new() -> Self
 pub fn decoder::DecodeConfig::num_threads(self, usize) -> Self
-pub fn decoder::DecodeConfig::orientation(self, decode::config::OrientationHint) -> Self
-pub fn decoder::DecodeConfig::output_format(self, decoder::PixelFormat) -> Self
+pub fn decoder::DecodeConfig::orientation(self, decoder::OrientationHint) -> Self
+pub fn decoder::DecodeConfig::output_format(self, impl core::convert::Into<core::option::Option<decoder::PixelFormat>>) -> Self
 pub fn decoder::DecodeConfig::output_target(self, decoder::OutputTarget) -> Self
-pub fn decoder::DecodeConfig::parallel_strategy(self, decode::config::ParallelStrategy) -> Self
+pub fn decoder::DecodeConfig::parallel_strategy(self, decoder::ParallelStrategy) -> Self
 pub fn decoder::DecodeConfig::permissive(self) -> Self
 pub fn decoder::DecodeConfig::preserve(self, decoder::PreserveConfig) -> Self
 pub fn decoder::DecodeConfig::preserve_all_metadata(self) -> Self
@@ -641,15 +678,6 @@ pub fn decoder::DecodeConfig::scanline_reader_with_pulse<'a>(&self, &'a [u8], co
 pub fn decoder::DecodeConfig::strict(self) -> Self
 pub fn decoder::DecodeConfig::strictness(self, decoder::Strictness) -> Self
 pub fn decoder::DecodeConfig::transform(self, lossless::LosslessTransform) -> Self
-pub struct decoder::DecodeInfo
-pub decoder::DecodeInfo::bytes_written: usize
-pub decoder::DecodeInfo::format: decoder::PixelFormat
-pub decoder::DecodeInfo::gain_map: core::option::Option<decoder::GainMapResult>
-pub decoder::DecodeInfo::height: u32
-pub decoder::DecodeInfo::width: u32
-pub fn decoder::DecodeInfo::extras(&self) -> core::option::Option<&decoder::DecodedExtras>
-pub fn decoder::DecodeInfo::take_extras(&mut self) -> core::option::Option<decoder::DecodedExtras>
-pub fn decoder::DecodeInfo::warnings(&self) -> &[decoder::DecodeWarning]
 pub struct decoder::DecodePool
 pub fn decoder::DecodePool::active_count(&self) -> usize
 pub fn decoder::DecodePool::new() -> Self
@@ -660,38 +688,37 @@ pub fn decoder::DecodeRequest<'a, S>::pool(self, &'a decoder::DecodePool) -> Sel
 pub fn decoder::DecodeRequest<'a, S>::scanline_reader(self) -> encoder::Result<decoder::ScanlineReader<'a>>
 pub fn decoder::DecodeRequest<'a, S>::stop<S2: enough::Stop>(self, S2) -> decoder::DecodeRequest<'a, S2>
 #[non_exhaustive] pub struct decoder::DecodeResult
-pub decoder::DecodeResult::format: decoder::PixelFormat
-pub decoder::DecodeResult::gain_map: core::option::Option<decoder::GainMapResult>
-pub decoder::DecodeResult::height: u32
-pub decoder::DecodeResult::width: u32
 pub fn decoder::DecodeResult::bytes_per_pixel(&self) -> usize
 pub fn decoder::DecodeResult::dimensions(&self) -> (u32, u32)
 pub fn decoder::DecodeResult::extras(&self) -> core::option::Option<&decoder::DecodedExtras>
 pub fn decoder::DecodeResult::format(&self) -> decoder::PixelFormat
+pub fn decoder::DecodeResult::gain_map(&self) -> core::option::Option<&decoder::GainMapResult>
 pub fn decoder::DecodeResult::has_warnings(&self) -> bool
 pub fn decoder::DecodeResult::height(&self) -> u32
 pub fn decoder::DecodeResult::into_parts(self) -> (core::option::Option<alloc::vec::Vec<u8>>, core::option::Option<alloc::vec::Vec<f32>>, u32, u32, decoder::PixelFormat, core::option::Option<decoder::DecodedExtras>)
-pub fn decoder::DecodeResult::into_pixels(self) -> decode::config::OwnedDecodedPixels
+pub fn decoder::DecodeResult::into_pixels(self) -> decoder::OwnedDecodedPixels
 pub fn decoder::DecodeResult::into_pixels_f32(self) -> core::option::Option<alloc::vec::Vec<f32>>
+pub fn decoder::DecodeResult::into_pixels_u16(self) -> core::option::Option<alloc::vec::Vec<u16>>
 pub fn decoder::DecodeResult::into_pixels_u8(self) -> core::option::Option<alloc::vec::Vec<u8>>
 pub fn decoder::DecodeResult::output_target(&self) -> decoder::OutputTarget
-pub fn decoder::DecodeResult::pixels(&self) -> decode::config::DecodedPixels<'_>
+pub fn decoder::DecodeResult::pixels(&self) -> decoder::DecodedPixels<'_>
 pub fn decoder::DecodeResult::pixels_f32(&self) -> core::option::Option<&[f32]>
 pub fn decoder::DecodeResult::pixels_u16(&self) -> core::option::Option<&[u16]>
 pub fn decoder::DecodeResult::pixels_u8(&self) -> core::option::Option<&[u8]>
 pub fn decoder::DecodeResult::sample_precision(&self) -> u8
 pub fn decoder::DecodeResult::stride(&self) -> usize
 pub fn decoder::DecodeResult::take_extras(&mut self) -> core::option::Option<decoder::DecodedExtras>
+pub fn decoder::DecodeResult::take_gain_map(&mut self) -> core::option::Option<decoder::GainMapResult>
 pub fn decoder::DecodeResult::to_u16(&self) -> core::option::Option<alloc::vec::Vec<u16>>
 pub fn decoder::DecodeResult::warnings(&self) -> &[decoder::DecodeWarning]
 pub fn decoder::DecodeResult::width(&self) -> u32
 pub struct decoder::DecodedCoefficients
-pub decoder::DecodedCoefficients::components: alloc::vec::Vec<decode::image::ComponentCoefficients>
+pub decoder::DecodedCoefficients::components: alloc::vec::Vec<decoder::ComponentCoefficients>
 pub decoder::DecodedCoefficients::height: u32
 pub decoder::DecodedCoefficients::quant_tables: alloc::vec::Vec<core::option::Option<[u16; 64]>>
 pub decoder::DecodedCoefficients::sample_precision: u8
 pub decoder::DecodedCoefficients::width: u32
-pub fn decoder::DecodedCoefficients::compare(&self, &decoder::DecodedCoefficients) -> decode::image::CoefficientComparison
+pub fn decoder::DecodedCoefficients::compare(&self, &decoder::DecodedCoefficients) -> decoder::CoefficientComparison
 pub fn decoder::DecodedCoefficients::huffman_tables(&self) -> core::option::Option<&encoder::HuffmanTableSet>
 pub fn decoder::DecodedCoefficients::num_components(&self) -> usize
 pub struct decoder::DecodedExtras
@@ -717,8 +744,8 @@ pub fn decoder::DecodedExtras::secondary_images(&self) -> &[decoder::PreservedMp
 pub fn decoder::DecodedExtras::segments(&self) -> &[decoder::PreservedSegment]
 pub fn decoder::DecodedExtras::segments_by_marker(&self, u8) -> impl core::iter::traits::iterator::Iterator<Item = &decoder::PreservedSegment>
 pub fn decoder::DecodedExtras::segments_by_type(&self, decoder::SegmentType) -> impl core::iter::traits::iterator::Iterator<Item = &decoder::PreservedSegment>
-pub fn decoder::DecodedExtras::to_encoder_segments(&self) -> encode::extras::EncoderSegments
-pub fn decoder::DecodedExtras::to_encoder_segments_filtered<F>(&self, F) -> encode::extras::EncoderSegments where F: core::ops::function::Fn(&decoder::PreservedSegment) -> bool
+pub fn decoder::DecodedExtras::to_encoder_segments(&self) -> encoder::EncoderSegments
+pub fn decoder::DecodedExtras::to_encoder_segments_filtered<F>(&self, F) -> encoder::EncoderSegments where F: core::ops::function::Fn(&decoder::PreservedSegment) -> bool
 pub fn decoder::DecodedExtras::to_raw_segments(&self) -> alloc::vec::Vec<(u8, alloc::vec::Vec<u8>)>
 pub fn decoder::DecodedExtras::xmp(&self) -> core::option::Option<&str>
 pub fn decoder::DecodedExtras::extract_depth_map(&self, core::option::Option<&[u8]>) -> core::option::Option<decoder::DepthMapData>
@@ -781,7 +808,7 @@ pub const fn decoder::Dimensions::height_in_blocks(self) -> u32
 pub const fn decoder::Dimensions::new(u32, u32) -> Self
 pub const fn decoder::Dimensions::num_pixels(self) -> u64
 pub const fn decoder::Dimensions::width_in_blocks(self) -> u32
-pub struct decoder::Error(pub whereat::at::At<encoder::ErrorKind>) [also: encoder]
+#[non_exhaustive] pub struct decoder::Error(_) [also: encoder]
 pub fn encoder::Error::allocation_failed(usize, &'static str) -> Self
 pub fn encoder::Error::at(self) -> Self
 pub fn encoder::Error::cancelled() -> Self
@@ -826,30 +853,43 @@ pub decoder::GDepthMetadata::format: decoder::GDepthFormat
 pub decoder::GDepthMetadata::measure_type: decoder::GDepthMeasureType
 pub decoder::GDepthMetadata::near: f32
 pub decoder::GDepthMetadata::units: decoder::GDepthUnits
-pub struct decoder::GainMapResult
-pub decoder::GainMapResult::height: u32
-pub decoder::GainMapResult::jpeg: alloc::vec::Vec<u8>
-pub decoder::GainMapResult::pixels: core::option::Option<alloc::vec::Vec<u8>>
-pub decoder::GainMapResult::width: u32
+#[non_exhaustive] pub struct decoder::GainMapResult
+pub fn decoder::GainMapResult::height(&self) -> u32
+pub fn decoder::GainMapResult::into_jpeg(self) -> alloc::vec::Vec<u8>
+pub fn decoder::GainMapResult::into_pixels(self) -> core::option::Option<alloc::vec::Vec<u8>>
+pub fn decoder::GainMapResult::jpeg(&self) -> &[u8]
+pub fn decoder::GainMapResult::pixels(&self) -> core::option::Option<&[u8]>
+pub fn decoder::GainMapResult::width(&self) -> u32
+#[non_exhaustive] pub struct decoder::JbrdMetadata
+pub decoder::JbrdMetadata::has_zero_padding_bit: bool
+pub decoder::JbrdMetadata::padding_bits: alloc::vec::Vec<u8>
+pub decoder::JbrdMetadata::scans: alloc::vec::Vec<decoder::JbrdScanInfo>
+#[non_exhaustive] pub struct decoder::JbrdScanInfo
+pub decoder::JbrdScanInfo::ah: u8
+pub decoder::JbrdScanInfo::al: u8
+pub decoder::JbrdScanInfo::extra_zero_runs: alloc::vec::Vec<(u32, u32)>
+pub decoder::JbrdScanInfo::reset_points: alloc::vec::Vec<u32>
+pub decoder::JbrdScanInfo::se: u8
+pub decoder::JbrdScanInfo::ss: u8
 pub struct decoder::JfifInfo
 pub decoder::JfifInfo::density_units: decoder::DensityUnits
 pub decoder::JfifInfo::version_major: u8
 pub decoder::JfifInfo::version_minor: u8
 pub decoder::JfifInfo::x_density: u16
 pub decoder::JfifInfo::y_density: u16
-pub struct decoder::JpegInfo
-pub decoder::JpegInfo::color_space: decoder::ColorSpace
-pub decoder::JpegInfo::dimensions: decoder::Dimensions
-pub decoder::JpegInfo::exif: core::option::Option<alloc::vec::Vec<u8>>
-pub decoder::JpegInfo::has_icc_profile: bool
-pub decoder::JpegInfo::icc_profile: core::option::Option<alloc::vec::Vec<u8>>
-pub decoder::JpegInfo::is_xyb: bool
-pub decoder::JpegInfo::jfif: core::option::Option<decoder::JfifInfo>
-pub decoder::JpegInfo::mode: decoder::JpegMode
-pub decoder::JpegInfo::num_components: u8
-pub decoder::JpegInfo::precision: u8
-pub decoder::JpegInfo::subsampling: decoder::Subsampling
-pub decoder::JpegInfo::xmp: core::option::Option<alloc::string::String>
+#[non_exhaustive] pub struct decoder::JpegInfo
+pub fn decoder::JpegInfo::color_space(&self) -> decoder::ColorSpace
+pub fn decoder::JpegInfo::dimensions(&self) -> decoder::Dimensions
+pub fn decoder::JpegInfo::exif(&self) -> core::option::Option<&[u8]>
+pub fn decoder::JpegInfo::has_icc_profile(&self) -> bool
+pub fn decoder::JpegInfo::icc_profile(&self) -> core::option::Option<&[u8]>
+pub fn decoder::JpegInfo::is_xyb(&self) -> bool
+pub fn decoder::JpegInfo::jfif(&self) -> core::option::Option<&decoder::JfifInfo>
+pub fn decoder::JpegInfo::mode(&self) -> decoder::JpegMode
+pub fn decoder::JpegInfo::num_components(&self) -> u8
+pub fn decoder::JpegInfo::precision(&self) -> u8
+pub fn decoder::JpegInfo::subsampling(&self) -> decoder::Subsampling
+pub fn decoder::JpegInfo::xmp(&self) -> core::option::Option<&str>
 pub struct decoder::Limits [also: encoder]
 pub decoder::Limits::max_memory: core::option::Option<u64>
 pub decoder::Limits::max_output: core::option::Option<u64>
@@ -1240,8 +1280,8 @@ pub encoder::OptimizationPreset::ZenProgressive
 pub fn encoder::OptimizationPreset::all() -> impl core::iter::traits::iterator::Iterator<Item = Self>
 pub const fn encoder::OptimizationPreset::is_progressive(self) -> bool
 pub const fn encoder::OptimizationPreset::name(self) -> &'static str
-pub const fn encoder::OptimizationPreset::quant_table_source(self) -> encode::encoder_types::QuantTableSource
-pub const fn encoder::OptimizationPreset::scan_strategy(self) -> encode::encoder_types::ScanStrategy
+pub const fn encoder::OptimizationPreset::quant_table_source(self) -> encoder::QuantTableSource
+pub const fn encoder::OptimizationPreset::scan_strategy(self) -> encoder::ScanStrategy
 pub const fn encoder::OptimizationPreset::uses_aq(self) -> bool
 pub const fn encoder::OptimizationPreset::uses_trellis(self) -> bool
 #[repr(u16)] pub enum encoder::Orientation
@@ -1278,7 +1318,7 @@ pub encoder::ProgressiveScanMode::ProgressiveSearch
 pub encoder::ProgressiveScanMode::Smallest
 pub encoder::ProgressiveScanMode::SmallestSearch
 pub const fn encoder::ProgressiveScanMode::is_progressive(self) -> bool
-pub const fn encoder::ProgressiveScanMode::scan_strategy(self) -> encode::encoder_types::ScanStrategy
+pub const fn encoder::ProgressiveScanMode::scan_strategy(self) -> encoder::ScanStrategy
 #[non_exhaustive] pub enum encoder::Quality
 pub encoder::Quality::ApproxButteraugli(f32)
 pub encoder::Quality::ApproxJpegli(f32)
@@ -1288,7 +1328,7 @@ pub fn encoder::Quality::for_mozjpeg_tables(&self) -> u8
 pub fn encoder::Quality::to_distance(&self) -> f32
 pub fn encoder::Quality::to_internal(&self) -> f32
 #[non_exhaustive] pub enum encoder::QuantTableConfig
-pub encoder::QuantTableConfig::Custom(alloc::boxed::Box<encode::tuning::EncodingTables>)
+pub encoder::QuantTableConfig::Custom(alloc::boxed::Box<encoder::EncodingTables>)
 pub encoder::QuantTableConfig::GlassaLowBpp
 pub encoder::QuantTableConfig::Jpegli
 pub encoder::QuantTableConfig::Jpegli::chroma_distance_scales: [f32; 2]
@@ -1305,7 +1345,7 @@ pub fn encoder::QuantTableConfig::chroma_distance_scales(&self) -> core::option:
 pub fn encoder::QuantTableConfig::chroma_quality(&self) -> core::option::Option<u8>
 pub const fn encoder::QuantTableConfig::is_zen(&self) -> bool
 pub const fn encoder::QuantTableConfig::jpegli_chroma_scale(f32) -> Self
-pub const fn encoder::QuantTableConfig::quant_source(&self) -> encode::encoder_types::QuantTableSource
+pub const fn encoder::QuantTableConfig::quant_source(&self) -> encoder::QuantTableSource
 pub const fn encoder::QuantTableConfig::separate_chroma_tables(&self) -> bool
 pub const fn encoder::QuantTableConfig::zen_chroma_scale(f32) -> Self
 #[non_exhaustive] pub enum encoder::QuantTablePreset
@@ -1319,6 +1359,21 @@ pub encoder::QuantTablePreset::PsnrHvsM
 pub encoder::QuantTablePreset::Robidoux
 pub encoder::QuantTablePreset::Watson
 pub const encoder::QuantTablePreset::ImageMagick: Self
+#[non_exhaustive] pub enum encoder::QuantTableSource
+pub encoder::QuantTableSource::Jpegli
+pub encoder::QuantTableSource::MozjpegDefault
+pub enum encoder::ScalingParams
+pub encoder::ScalingParams::Exact
+pub encoder::ScalingParams::Scaled
+pub encoder::ScalingParams::Scaled::frequency_exponents: alloc::boxed::Box<[f32; 64]>
+pub encoder::ScalingParams::Scaled::global_scale: f32
+pub fn encoder::ScalingParams::default_xyb() -> Self
+pub fn encoder::ScalingParams::default_ycbcr() -> Self
+pub fn encoder::ScalingParams::exact() -> Self
+#[non_exhaustive] pub enum encoder::ScanStrategy
+pub encoder::ScanStrategy::Default
+pub encoder::ScanStrategy::Mozjpeg
+pub encoder::ScanStrategy::Search
 #[non_exhaustive] pub enum encoder::SofMarker
 pub encoder::SofMarker::Baseline
 pub encoder::SofMarker::Extended
@@ -1357,7 +1412,7 @@ pub fn encoder::BytesEncoder::encode_stats(&self) -> &encoder::EncodeStats
 pub fn encoder::BytesEncoder::finish(self) -> encoder::Result<alloc::vec::Vec<u8>>
 pub fn encoder::BytesEncoder::finish_into(self, &mut alloc::vec::Vec<u8>) -> encoder::Result<()>
 pub fn encoder::BytesEncoder::finish_to<W: core::io::write::Write>(self, W) -> encoder::Result<W>
-pub fn encoder::BytesEncoder::finish_with_huffman_frequencies(self) -> encoder::Result<(alloc::vec::Vec<u8>, core::option::Option<alloc::boxed::Box<encode::blocks::HuffmanSymbolFrequencies>>)>
+pub fn encoder::BytesEncoder::finish_with_huffman_frequencies(self) -> encoder::Result<(alloc::vec::Vec<u8>, core::option::Option<alloc::boxed::Box<encoder::HuffmanSymbolFrequencies>>)>
 pub fn encoder::BytesEncoder::height(&self) -> u32
 pub fn encoder::BytesEncoder::layout(&self) -> encoder::PixelLayout
 pub fn encoder::BytesEncoder::push(&mut self, &[u8], usize, usize, impl enough::Stop) -> encoder::Result<()>
@@ -1396,7 +1451,7 @@ pub fn encoder::EncodeRequest<'a>::exif(self, impl core::convert::Into<encoder::
 pub fn encoder::EncodeRequest<'a>::icc_profile(self, &'a [u8]) -> Self
 pub fn encoder::EncodeRequest<'a>::icc_profile_owned(self, alloc::vec::Vec<u8>) -> Self
 pub fn encoder::EncodeRequest<'a>::limits(self, encoder::Limits) -> Self
-pub fn encoder::EncodeRequest<'a>::segments(self, encode::extras::EncoderSegments) -> Self
+pub fn encoder::EncodeRequest<'a>::segments(self, encoder::EncoderSegments) -> Self
 pub fn encoder::EncodeRequest<'a>::stop(self, &'a dyn enough::Stop) -> Self
 pub fn encoder::EncodeRequest<'a>::xmp(self, &'a [u8]) -> Self
 pub fn encoder::EncodeRequest<'a>::xmp_owned(self, alloc::vec::Vec<u8>) -> Self
@@ -1447,7 +1502,7 @@ pub fn encoder::EncoderConfig::get_color_mode(&self) -> encoder::ColorMode
 pub fn encoder::EncoderConfig::get_quality(&self) -> encoder::Quality
 pub fn encoder::EncoderConfig::get_quant_table_config(&self) -> &encoder::QuantTableConfig
 pub fn encoder::EncoderConfig::get_scan_mode(&self) -> encoder::ProgressiveScanMode
-pub fn encoder::EncoderConfig::get_segments(&self) -> core::option::Option<&encode::extras::EncoderSegments>
+pub fn encoder::EncoderConfig::get_segments(&self) -> core::option::Option<&encoder::EncoderSegments>
 pub fn encoder::EncoderConfig::get_tiny_file_mode(&self) -> encoder::TinyFileMode
 pub fn encoder::EncoderConfig::get_trellis(&self) -> core::option::Option<&encoder::TrellisConfig>
 pub fn encoder::EncoderConfig::grayscale(impl core::convert::Into<encoder::Quality>) -> Self
@@ -1460,7 +1515,7 @@ pub fn encoder::EncoderConfig::is_separate_chroma_tables(&self) -> bool
 pub fn encoder::EncoderConfig::pre_blur(self, f32) -> Self
 pub fn encoder::EncoderConfig::progressive(self, impl core::convert::Into<encoder::ProgressiveScanMode>) -> Self
 pub fn encoder::EncoderConfig::quality(self, impl core::convert::Into<encoder::Quality>) -> Self
-pub fn encoder::EncoderConfig::quant_source(self, encode::encoder_types::QuantTableSource) -> Self
+pub fn encoder::EncoderConfig::quant_source(self, encoder::QuantTableSource) -> Self
 pub fn encoder::EncoderConfig::quant_table_config(self, encoder::QuantTableConfig) -> Self
 pub fn encoder::EncoderConfig::record_history(self, alloc::vec::Vec<detect::record::EncodeEntry>) -> Self
 pub fn encoder::EncoderConfig::request(&self) -> encoder::EncodeRequest<'_>
@@ -1468,14 +1523,79 @@ pub fn encoder::EncoderConfig::restart_mcu_rows(self, u16) -> Self
 pub fn encoder::EncoderConfig::rgb(impl core::convert::Into<encoder::Quality>) -> Self
 pub fn encoder::EncoderConfig::separate_chroma_tables(self, bool) -> Self
 pub fn encoder::EncoderConfig::sharp_yuv(self, bool) -> Self
-pub fn encoder::EncoderConfig::tables(self, alloc::boxed::Box<encode::tuning::EncodingTables>) -> Self
+pub fn encoder::EncoderConfig::tables(self, alloc::boxed::Box<encoder::EncodingTables>) -> Self
 pub fn encoder::EncoderConfig::tiny_file_mode(self, encoder::TinyFileMode) -> Self
 pub fn encoder::EncoderConfig::trellis(self, encoder::TrellisConfig) -> Self
 pub fn encoder::EncoderConfig::validate(&self) -> encoder::Result<()>
-pub fn encoder::EncoderConfig::with_segments(self, encode::extras::EncoderSegments) -> Self
+pub fn encoder::EncoderConfig::with_segments(self, encoder::EncoderSegments) -> Self
 pub fn encoder::EncoderConfig::xyb(impl core::convert::Into<encoder::Quality>, encoder::XybSubsampling) -> Self
 pub fn encoder::EncoderConfig::ycbcr(impl core::convert::Into<encoder::Quality>, encoder::ChromaSubsampling) -> Self
 pub fn encoder::EncoderConfig::resolve_plan(&self, u32, u32) -> encoder::EncodePlan
+pub struct encoder::EncoderSegment
+pub encoder::EncoderSegment::data: alloc::vec::Vec<u8>
+pub encoder::EncoderSegment::marker: u8
+pub encoder::EncoderSegment::segment_type: decoder::SegmentType
+pub struct encoder::EncoderSegments
+pub fn encoder::EncoderSegments::add(self, u8, alloc::vec::Vec<u8>, decoder::SegmentType) -> Self
+pub fn encoder::EncoderSegments::add_comment(self, &str) -> Self
+pub fn encoder::EncoderSegments::add_depth_map(self, alloc::vec::Vec<u8>) -> Self
+pub fn encoder::EncoderSegments::add_gainmap(self, alloc::vec::Vec<u8>) -> Self
+pub fn encoder::EncoderSegments::add_mpf_image(self, alloc::vec::Vec<u8>, container::types::MpImageType) -> Self
+pub fn encoder::EncoderSegments::add_mpf_image_mut(&mut self, alloc::vec::Vec<u8>, container::types::MpImageType) -> &mut Self
+pub fn encoder::EncoderSegments::add_mut(&mut self, u8, alloc::vec::Vec<u8>, decoder::SegmentType) -> &mut Self
+pub fn encoder::EncoderSegments::add_raw(self, u8, alloc::vec::Vec<u8>) -> Self
+pub fn encoder::EncoderSegments::add_raw_mut(&mut self, u8, alloc::vec::Vec<u8>) -> &mut Self
+pub fn encoder::EncoderSegments::clear(self) -> Self
+pub fn encoder::EncoderSegments::clear_mpf_images(self) -> Self
+pub fn encoder::EncoderSegments::clear_segments(self) -> Self
+pub fn encoder::EncoderSegments::get(&self, decoder::SegmentType) -> core::option::Option<&[u8]>
+pub fn encoder::EncoderSegments::get_all(&self, decoder::SegmentType) -> alloc::vec::Vec<&[u8]>
+pub fn encoder::EncoderSegments::has(&self, decoder::SegmentType) -> bool
+pub fn encoder::EncoderSegments::has_mpf_images(&self) -> bool
+pub fn encoder::EncoderSegments::is_empty(&self) -> bool
+pub fn encoder::EncoderSegments::merge(self, &encoder::EncoderSegments) -> Self
+pub fn encoder::EncoderSegments::modify_xmp<F: core::ops::function::FnOnce(&str) -> alloc::string::String>(self, F) -> Self
+pub fn encoder::EncoderSegments::mpf_images(&self) -> &[encoder::MpfImage]
+pub fn encoder::EncoderSegments::new() -> Self
+pub fn encoder::EncoderSegments::remove(self, decoder::SegmentType) -> Self
+pub fn encoder::EncoderSegments::remove_icc(self) -> Self
+pub fn encoder::EncoderSegments::remove_mpf_images(self, container::types::MpImageType) -> Self
+pub fn encoder::EncoderSegments::remove_mut(&mut self, decoder::SegmentType) -> &mut Self
+pub fn encoder::EncoderSegments::remove_where<F: core::ops::function::Fn(&encoder::EncoderSegment) -> bool>(self, F) -> Self
+pub fn encoder::EncoderSegments::replace(self, u8, alloc::vec::Vec<u8>, decoder::SegmentType) -> Self
+pub fn encoder::EncoderSegments::retain(self, &[decoder::SegmentType]) -> Self
+pub fn encoder::EncoderSegments::segments(&self) -> &[encoder::EncoderSegment]
+pub fn encoder::EncoderSegments::segments_of_type(&self, decoder::SegmentType) -> impl core::iter::traits::iterator::Iterator<Item = &encoder::EncoderSegment>
+pub fn encoder::EncoderSegments::set_exif(self, alloc::vec::Vec<u8>) -> Self
+pub fn encoder::EncoderSegments::set_exif_mut(&mut self, alloc::vec::Vec<u8>) -> &mut Self
+pub fn encoder::EncoderSegments::set_icc(self, alloc::vec::Vec<u8>) -> Self
+pub fn encoder::EncoderSegments::set_iptc(self, alloc::vec::Vec<u8>) -> Self
+pub fn encoder::EncoderSegments::set_jfif(self, decoder::JfifInfo) -> Self
+pub fn encoder::EncoderSegments::set_printer_dpi(self, u16) -> Self
+pub fn encoder::EncoderSegments::set_xmp(self, &str) -> Self
+pub struct encoder::EncodingTables
+pub encoder::EncodingTables::quant: encoder::PerComponent<[f32; 64]>
+pub encoder::EncodingTables::scaling: encoder::ScalingParams
+pub encoder::EncodingTables::zero_bias_mul: encoder::PerComponent<[f32; 64]>
+pub encoder::EncodingTables::zero_bias_offset_ac: [f32; 3]
+pub encoder::EncodingTables::zero_bias_offset_dc: [f32; 3]
+pub fn encoder::EncodingTables::blend(&self, &Self, f32) -> Self
+pub fn encoder::EncodingTables::blend_zero_bias_mul(&mut self, &encoder::PerComponent<[f32; 64]>, f32)
+pub fn encoder::EncodingTables::default_xyb() -> Self
+pub fn encoder::EncodingTables::default_ycbcr() -> Self
+pub fn encoder::EncodingTables::generate_quant_table(&self, usize, f32, bool) -> types::QuantTable
+pub fn encoder::EncodingTables::generate_quant_tables(&self, [f32; 3], bool) -> (types::QuantTable, types::QuantTable, types::QuantTable)
+pub fn encoder::EncodingTables::generate_zero_bias_all(&self) -> (quant::ZeroBiasParams, quant::ZeroBiasParams, quant::ZeroBiasParams)
+pub fn encoder::EncodingTables::generate_zero_bias_params(&self, usize) -> quant::ZeroBiasParams
+pub fn encoder::EncodingTables::is_exact(&self) -> bool
+pub fn encoder::EncodingTables::perturb_mul(&mut self, usize, usize, f32)
+pub fn encoder::EncodingTables::perturb_quant(&mut self, usize, usize, f32)
+pub fn encoder::EncodingTables::scale_mul(&mut self, usize, usize, f32)
+pub fn encoder::EncodingTables::scale_quant(&mut self, usize, usize, f32)
+pub fn encoder::EncodingTables::xyb_hq_zero_bias_mul() -> encoder::PerComponent<[f32; 64]>
+pub fn encoder::EncodingTables::xyb_lq_zero_bias_mul() -> encoder::PerComponent<[f32; 64]>
+pub fn encoder::EncodingTables::ycbcr_hq_zero_bias_mul() -> encoder::PerComponent<[f32; 64]>
+pub fn encoder::EncodingTables::ycbcr_lq_zero_bias_mul() -> encoder::PerComponent<[f32; 64]>
 pub fn encoder::Error::allocation_failed(usize, &'static str) -> Self
 pub fn encoder::Error::at(self) -> Self
 pub fn encoder::Error::cancelled() -> Self
@@ -1530,22 +1650,30 @@ pub encoder::ExpertConfig::deringing: bool
 pub encoder::ExpertConfig::downsampling_method: encoder::DownsamplingMethod
 pub encoder::ExpertConfig::quality: encoder::Quality
 pub encoder::ExpertConfig::scan_mode: encoder::ProgressiveScanMode
-pub encoder::ExpertConfig::tables: encode::tuning::EncodingTables
+pub encoder::ExpertConfig::tables: encoder::EncodingTables
 pub encoder::ExpertConfig::trellis_dc_enabled: bool
 pub encoder::ExpertConfig::trellis_delta_dc_weight: f32
 pub encoder::ExpertConfig::trellis_enabled: bool
 pub encoder::ExpertConfig::trellis_lambda_log_scale1: f32
 pub encoder::ExpertConfig::trellis_lambda_log_scale2: f32
 pub encoder::ExpertConfig::trellis_speed_mode: encoder::TrellisSpeedMode
-pub encoder::ExpertConfig::zero_bias_hq: encode::tuning::PerComponent<[f32; 64]>
+pub encoder::ExpertConfig::zero_bias_hq: encoder::PerComponent<[f32; 64]>
 pub encoder::ExpertConfig::zero_bias_hq_distance: f32
-pub encoder::ExpertConfig::zero_bias_lq: encode::tuning::PerComponent<[f32; 64]>
+pub encoder::ExpertConfig::zero_bias_lq: encoder::PerComponent<[f32; 64]>
 pub encoder::ExpertConfig::zero_bias_lq_distance: f32
 pub fn encoder::ExpertConfig::blend_zero_bias(&mut self)
 pub fn encoder::ExpertConfig::default_ycbcr(impl core::convert::Into<encoder::Quality>) -> Self
 pub fn encoder::ExpertConfig::from_preset(encoder::OptimizationPreset, impl core::convert::Into<encoder::Quality>) -> Self
 pub fn encoder::ExpertConfig::to_encoder_config(&self, encoder::ColorMode) -> encoder::EncoderConfig
 pub fn encoder::ExpertConfig::uses_quality_scaling(&self) -> bool
+pub struct encoder::HuffmanSymbolFrequencies
+pub encoder::HuffmanSymbolFrequencies::ac_chroma: huffman::optimize::frequency::FrequencyCounter
+pub encoder::HuffmanSymbolFrequencies::ac_luma: huffman::optimize::frequency::FrequencyCounter
+pub encoder::HuffmanSymbolFrequencies::dc_chroma: huffman::optimize::frequency::FrequencyCounter
+pub encoder::HuffmanSymbolFrequencies::dc_luma: huffman::optimize::frequency::FrequencyCounter
+pub fn encoder::HuffmanSymbolFrequencies::add(&mut self, &encoder::HuffmanSymbolFrequencies)
+pub fn encoder::HuffmanSymbolFrequencies::generate_tables(&self) -> encoder::Result<encoder::HuffmanTableSet>
+pub fn encoder::HuffmanSymbolFrequencies::generate_tables_with_method(&self, encoder::HuffmanMethod) -> encoder::Result<encoder::HuffmanTableSet>
 pub struct encoder::HuffmanTableSet
 pub encoder::HuffmanTableSet::ac_chroma: huffman::optimize::frequency::OptimizedTable
 pub encoder::HuffmanTableSet::ac_luma: huffman::optimize::frequency::OptimizedTable
@@ -1564,9 +1692,38 @@ pub fn encoder::Limits::max_output(self, u64) -> Self
 pub fn encoder::Limits::max_pixels(self, u64) -> Self
 pub struct encoder::MozjpegTables
 pub fn encoder::MozjpegTables::chrominance_base(encoder::QuantTablePreset) -> &'static [u16; 64]
-pub fn encoder::MozjpegTables::generate(u8, encoder::QuantTablePreset) -> alloc::boxed::Box<encode::tuning::EncodingTables>
-pub fn encoder::MozjpegTables::generate_ex(u8, encoder::QuantTablePreset, bool) -> alloc::boxed::Box<encode::tuning::EncodingTables>
+pub fn encoder::MozjpegTables::generate(u8, encoder::QuantTablePreset) -> alloc::boxed::Box<encoder::EncodingTables>
+pub fn encoder::MozjpegTables::generate_ex(u8, encoder::QuantTablePreset, bool) -> alloc::boxed::Box<encoder::EncodingTables>
 pub fn encoder::MozjpegTables::luminance_base(encoder::QuantTablePreset) -> &'static [u16; 64]
+pub struct encoder::MpfImage
+pub encoder::MpfImage::data: alloc::vec::Vec<u8>
+pub encoder::MpfImage::image_type: container::types::MpImageType
+pub struct encoder::PerComponent<T>
+pub encoder::PerComponent::c0: T
+pub encoder::PerComponent::c1: T
+pub encoder::PerComponent::c2: T
+pub fn encoder::PerComponent<[f32; 64]>::blend(&self, &Self, f32) -> Self
+pub fn encoder::PerComponent<[f32; 64]>::scale_all(&mut self, f32)
+pub fn encoder::PerComponent<[f32; 64]>::scale_coeff(&mut self, usize, usize, f32)
+pub fn encoder::PerComponent<[f32; 64]>::scale_component(&mut self, usize, f32)
+pub fn encoder::PerComponent<[T; 64]>::coeff(&self, usize, usize) -> T
+pub fn encoder::PerComponent<[T; 64]>::set_coeff(&mut self, usize, usize, T)
+pub fn encoder::PerComponent<T>::b(&self) -> &T
+pub fn encoder::PerComponent<T>::b_mut(&mut self) -> &mut T
+pub fn encoder::PerComponent<T>::luma(&self) -> &T
+pub fn encoder::PerComponent<T>::luma_mut(&mut self) -> &mut T
+pub fn encoder::PerComponent<T>::x(&self) -> &T
+pub fn encoder::PerComponent<T>::x_mut(&mut self) -> &mut T
+pub fn encoder::PerComponent<T>::cb(&self) -> &T
+pub fn encoder::PerComponent<T>::cb_mut(&mut self) -> &mut T
+pub fn encoder::PerComponent<T>::cr(&self) -> &T
+pub fn encoder::PerComponent<T>::cr_mut(&mut self) -> &mut T
+pub fn encoder::PerComponent<T>::y(&self) -> &T
+pub fn encoder::PerComponent<T>::y_mut(&mut self) -> &mut T
+pub fn encoder::PerComponent<T>::get(&self, usize) -> &T
+pub fn encoder::PerComponent<T>::get_mut(&mut self, usize) -> &mut T
+pub fn encoder::PerComponent<T>::map<U, F: core::ops::function::Fn(&T) -> U>(&self, F) -> encoder::PerComponent<U>
+pub fn encoder::PerComponent<T>::new(T, T, T) -> Self
 pub struct encoder::RgbEncoder<P: encoder::Pixel>
 pub fn encoder::RgbEncoder<P>::encode_stats(&self) -> &encoder::EncodeStats
 pub fn encoder::RgbEncoder<P>::finish(self) -> encoder::Result<alloc::vec::Vec<u8>>
@@ -1727,7 +1884,7 @@ pub fn target_quality::search_target<E, Err>(f64, &target_quality::TargetOptions
 pub macro profile_block!
 pub macro profile_scope!
 
-## trait impls (133 types)
+## trait impls (149 types)
 
 container::marker::MarkerIter<'a>: Iterator
 container::marker::MarkerKind: Clone, Copy, Debug, Eq, PartialEq
@@ -1748,11 +1905,12 @@ decoder::AdobeColorTransform: Clone, Copy, Debug, Default, Eq, PartialEq
 decoder::AdobeInfo: Clone, Debug, Default
 decoder::ChromaUpsampling: Clone, Copy, Debug, Default, Eq, PartialEq
 decoder::Cmyk16: Clone, Copy, Debug, Default, Eq, PartialEq
+decoder::CoefficientComparison: Clone, Debug
 decoder::ColorSpace: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
+decoder::ComponentCoefficients: Clone, Debug
 decoder::CropRegion: Clone, Copy, Debug, PartialEq
 decoder::DeblockMode: Clone, Copy, Debug, Default, Eq, PartialEq
 decoder::DecodeConfig: Clone, Debug, Default
-decoder::DecodeInfo: Clone, Debug
 decoder::DecodePool: Debug, Default
 decoder::DecodeResult: Clone, Debug
 decoder::DecodeWarning: Clone, Debug, Display, Eq, PartialEq
@@ -1760,6 +1918,7 @@ decoder::DecodedCoefficients: Clone, Debug
 decoder::DecodedExtras: Clone, Debug
 decoder::DecodedImage: Clone, Debug
 decoder::DecodedImageF32: Clone, Debug
+decoder::DecodedPixels<'a>: Clone, Copy, Debug
 decoder::DecodedYCbCr: Clone, Debug
 decoder::DensityUnits: Clone, Copy, Debug, Default, Eq, PartialEq
 decoder::DepthMapData: Clone, Debug
@@ -1773,12 +1932,17 @@ decoder::GainMapHandling: Clone, Copy, Debug, Default, Eq, PartialEq
 decoder::GainMapResult: Clone, Debug
 decoder::IccPreserve: Clone, Copy, Debug, Default, Eq, PartialEq
 decoder::IdctMethod: Clone, Copy, Debug, Default, Eq, PartialEq
+decoder::JbrdMetadata: Clone, Debug, Default
+decoder::JbrdScanInfo: Clone, Debug, Default
 decoder::JfifInfo: Clone, Debug, Default
 decoder::JpegInfo: Clone, Debug
 decoder::JpegMode: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
 decoder::MpfDirectory: Clone, Debug
 decoder::MpfEntry: Clone, Debug
+decoder::OrientationHint: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
 decoder::OutputTarget: Clone, Copy, Debug, Default, Eq, PartialEq
+decoder::OwnedDecodedPixels: Clone, Debug
+decoder::ParallelStrategy: Clone, Copy, Debug, Default, Eq, PartialEq
 decoder::PixelFormat: Clone, Copy, Debug, Default, Eq, From<encoder::PixelLayout>, Hash, PartialEq
 decoder::PreserveConfig: Clone, Debug, Default
 decoder::PreservedMpfImage: Clone, Debug
@@ -1814,6 +1978,9 @@ encoder::DownsamplingMethod: Clone, Copy, Debug, Default, Eq, PartialEq
 encoder::EncodePlan: Clone, Debug, Display
 encoder::EncodeStats: Clone, Debug, Default
 encoder::EncoderConfig: Clone, Debug
+encoder::EncoderSegment: Clone, Debug
+encoder::EncoderSegments: Clone, Debug, Default
+encoder::EncodingTables: Clone, Debug, PartialEq
 encoder::Error: Debug, Display, Error, From<core::io::error::Error>, From<encoder::ErrorKind>, From<enough::reason::StopReason>, From<whereat::at::At<encoder::ErrorKind>>, From<zencodec::capabilities::UnsupportedOperation>, From<zencodec::limits::LimitExceeded>, PartialEq, zencodec::error::CategorizedError
 encoder::ErrorKind: Clone, Debug, Display, Error, From<enough::reason::StopReason>, PartialEq, zencodec::error::CategorizedError
 encoder::Exif: Clone, Debug, From<encoder::ExifFields>
@@ -1821,15 +1988,21 @@ encoder::ExifFields: Clone, Debug, Default
 encoder::ExpertConfig: Clone, Debug
 encoder::HuffmanMethod: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
 encoder::HuffmanStrategy: Clone, Debug, Default, From<bool>, From<encoder::HuffmanTableSet>
+encoder::HuffmanSymbolFrequencies: Clone, Debug
 encoder::HuffmanTableSet: Clone, Debug
 encoder::Limits: Clone, Copy, Debug, Default, Eq, PartialEq
+encoder::MpfImage: Clone, Debug
 encoder::OptimizationPreset: Clone, Copy, Debug, Display, Eq, Hash, PartialEq
 encoder::Orientation: Clone, Copy, Debug, Default, Eq, PartialEq
+encoder::PerComponent<T>: Clone, Debug, PartialEq
 encoder::PixelLayout: Clone, Copy, Debug, Eq, From<decoder::PixelFormat>, PartialEq
 encoder::ProgressiveScanMode: Clone, Copy, Debug, Default, Eq, From<bool>, PartialEq
 encoder::Quality: Clone, Copy, Debug, Default, From<f32>, From<i32>, From<u8>, PartialEq
 encoder::QuantTableConfig: Clone, Debug, Default, PartialEq
 encoder::QuantTablePreset: Clone, Copy, Debug, Default, Eq, PartialEq
+encoder::QuantTableSource: Clone, Copy, Debug, Default, Eq, PartialEq
+encoder::ScalingParams: Clone, Debug, PartialEq
+encoder::ScanStrategy: Clone, Copy, Debug, Default, Eq, PartialEq
 encoder::SofMarker: Clone, Copy, Debug, Eq, PartialEq
 encoder::TinyFileMode: Clone, Copy, Debug, Default, Eq, PartialEq
 encoder::TrellisConfig: Clone, Copy, Debug, Default, PartialEq
@@ -1865,9 +2038,8 @@ whereat::at::At<zencodec::error::CodecError>: From<encoder::Error>, From<encoder
 
 ## auto traits
 
-116 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+132 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 decoder::DecodeConfig: !RefUnwindSafe !UnwindSafe
-decoder::DecodeInfo: !Freeze
 decoder::DecodePool: !Freeze
 decoder::DecodeRequest<'a, S>: !Freeze !RefUnwindSafe !Unpin !UnwindSafe
 decoder::DecodeResult: !Freeze
@@ -1878,5 +2050,6 @@ decoder::ScanlineReader<'a>: !RefUnwindSafe !UnwindSafe
 encoder::BytesEncoder: !RefUnwindSafe !Sync !UnwindSafe
 encoder::EncodeRequest<'a>: !RefUnwindSafe !UnwindSafe
 encoder::Error: !RefUnwindSafe !UnwindSafe
+encoder::PerComponent<T>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
 encoder::RgbEncoder<P>: !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
 encoder::YCbCrPlanarEncoder: !RefUnwindSafe !Sync !UnwindSafe

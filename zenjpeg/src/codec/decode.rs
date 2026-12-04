@@ -49,8 +49,9 @@ static JPEG_DECODE_CAPS: DecodeCapabilities = {
 
 /// JPEG decoder configuration implementing [`zencodec::decode::DecoderConfig`].
 ///
-/// Wraps [`crate::decode::DecodeConfig`] with the zencodec trait interface.
+/// Wraps [`crate::decoder::DecodeConfig`] with the zencodec trait interface.
 #[derive(Clone, Debug)]
+#[must_use]
 pub struct JpegDecoderConfig {
     pub(super) inner: crate::decode::DecodeConfig,
     #[allow(dead_code)]
@@ -104,41 +105,23 @@ impl JpegDecoderConfig {
         }
     }
 
-    /// Create a decode job by consuming this config.
-    ///
-    /// This is equivalent to [`DecoderConfig::job`](zencodec::decode::DecoderConfig::job) but available
-    /// without importing the trait.
-    #[must_use]
-    pub fn job_static(self) -> JpegDecodeJob {
-        JpegDecodeJob {
-            config: self,
-            stop: None,
-            limits: ResourceLimits::none(),
-            crop_hint: None,
-            orientation: zencodec::OrientationHint::default(),
-            policy: None,
-            gain_map_render: zencodec::gainmap::GainMapRender::default(),
-            cached_header: None,
-        }
-    }
-
-    /// Access the underlying [`DecodeConfig`](crate::decode::DecodeConfig).
+    /// Access the underlying [`DecodeConfig`](crate::decoder::DecodeConfig).
     #[must_use]
     pub fn inner(&self) -> &crate::decode::DecodeConfig {
         &self.inner
     }
 
-    /// Mutable access to the underlying [`DecodeConfig`](crate::decode::DecodeConfig).
+    /// Mutable access to the underlying [`DecodeConfig`](crate::decoder::DecodeConfig).
     pub fn inner_mut(&mut self) -> &mut crate::decode::DecodeConfig {
         &mut self.inner
     }
 
     /// Enable post-decode deblocking to reduce JPEG block artifacts.
     ///
-    /// Delegates to [`DecodeConfig::deblock()`](crate::decode::DecodeConfig::deblock).
-    /// See [`DeblockMode`](crate::decode::DeblockMode) for available modes.
+    /// Delegates to [`DecodeConfig::deblock()`](crate::decoder::DecodeConfig::deblock).
+    /// See [`DeblockMode`](crate::decoder::DeblockMode) for available modes.
     #[must_use]
-    pub fn deblock(mut self, mode: crate::decode::DeblockMode) -> Self {
+    pub fn with_deblock(mut self, mode: crate::decode::DeblockMode) -> Self {
         self.inner = self.inner.deblock(mode);
         self
     }
@@ -147,14 +130,14 @@ impl JpegDecoderConfig {
     ///
     /// Has no effect on non-CMYK input (grayscale, YCbCr).
     #[must_use]
-    pub fn cmyk_handling(mut self, handling: CmykHandling) -> Self {
+    pub fn with_cmyk_handling(mut self, handling: CmykHandling) -> Self {
         self.cmyk_handling = handling;
         self
     }
 
     /// Returns the configured [`CmykHandling`] strategy.
     #[must_use]
-    pub fn is_cmyk_handling(&self) -> CmykHandling {
+    pub fn cmyk_handling(&self) -> CmykHandling {
         self.cmyk_handling
     }
 
@@ -298,6 +281,21 @@ pub struct JpegDecodeJob {
     cached_header: Option<crate::decode::JpegInfo>,
 }
 
+impl core::fmt::Debug for JpegDecodeJob {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("JpegDecodeJob")
+            .field("config", &self.config)
+            .field("has_pulse", &self.stop.is_some())
+            .field("limits", &self.limits)
+            .field("crop_hint", &self.crop_hint)
+            .field("orientation", &self.orientation)
+            .field("policy", &self.policy)
+            .field("gain_map_render", &self.gain_map_render)
+            .field("has_cached_header", &self.cached_header.is_some())
+            .finish()
+    }
+}
+
 impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
     type Error = At<CodecError>;
     type Dec = JpegDecoder<'a>;
@@ -417,18 +415,23 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
     }
 
     fn probe(&self, data: &[u8]) -> Result<ImageInfo, Self::Error> {
-        {
-            // Check input size limits
-            self.check_input_size(data)?;
-            let info = read_job_info(&self.limit_adjusted_inner(), data, self.policy.as_ref())?;
-            #[cfg_attr(not(feature = "metadata"), allow(unused_mut))]
-            let mut image_info = to_image_info(&info);
-            #[cfg(feature = "metadata")]
-            if let Ok(probe) = crate::detect::probe(data) {
-                image_info = image_info.with_source_encoding_details(probe);
-            }
-            Ok(image_info)
+        use enough::Stop as _;
+        if let Some(stop) = &self.stop {
+            stop.check().map_err(Error::from)?;
         }
+        // Check input size limits
+        self.check_input_size(data)?;
+        let info = read_job_info(&self.limit_adjusted_inner(), data, self.policy.as_ref())?;
+        if let Some(stop) = &self.stop {
+            stop.check().map_err(Error::from)?;
+        }
+        #[cfg_attr(not(feature = "metadata"), allow(unused_mut))]
+        let mut image_info = to_image_info(&info);
+        #[cfg(feature = "metadata")]
+        if let Ok(probe) = crate::detect::probe(data) {
+            image_info = image_info.with_source_encoding_details(probe);
+        }
+        Ok(image_info)
     }
 
     fn probe_full(&self, data: &[u8]) -> Result<ImageInfo, Self::Error> {
@@ -457,31 +460,36 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
     }
 
     fn output_info(&self, data: &[u8]) -> Result<OutputInfo, Self::Error> {
-        {
-            self.check_input_size(data)?;
-            let info = read_job_info(&self.limit_adjusted_inner(), data, self.policy.as_ref())?;
-            let native_format =
-                decode_descriptor(&[], &info, self.config.inner.correct_color.as_ref())?;
-            let mut w = info.dimensions.width;
-            let mut h = info.dimensions.height;
-
-            let mut out = OutputInfo::full_decode(w, h, native_format.clone());
-
-            let will_orient = will_auto_orient(self.orientation);
-            if will_orient && let Some(orient_val) = crate::decode::find_exif_orientation(data) {
-                let orient = zencodec::Orientation::from_exif(orient_val).unwrap_or_default();
-                if orient.swaps_axes() {
-                    core::mem::swap(&mut w, &mut h);
-                }
-                out = OutputInfo::full_decode(w, h, native_format).with_orientation_applied(orient);
-            }
-
-            if let Some((x, y, cw, ch)) = self.crop_hint {
-                out = out.with_crop_applied([x, y, cw, ch]);
-            }
-
-            Ok(out)
+        use enough::Stop as _;
+        if let Some(stop) = &self.stop {
+            stop.check().map_err(Error::from)?;
         }
+        self.check_input_size(data)?;
+        let info = read_job_info(&self.limit_adjusted_inner(), data, self.policy.as_ref())?;
+        if let Some(stop) = &self.stop {
+            stop.check().map_err(Error::from)?;
+        }
+        let native_format =
+            decode_descriptor(&[], &info, self.config.inner.correct_color.as_ref())?;
+        let mut w = info.dimensions.width;
+        let mut h = info.dimensions.height;
+
+        let mut out = OutputInfo::full_decode(w, h, native_format.clone());
+
+        let will_orient = will_auto_orient(self.orientation);
+        if will_orient && let Some(orient_val) = crate::decode::find_exif_orientation(data) {
+            let orient = zencodec::Orientation::from_exif(orient_val).unwrap_or_default();
+            if orient.swaps_axes() {
+                core::mem::swap(&mut w, &mut h);
+            }
+            out = OutputInfo::full_decode(w, h, native_format).with_orientation_applied(orient);
+        }
+
+        if let Some((x, y, cw, ch)) = self.crop_hint {
+            out = out.with_crop_applied([x, y, cw, ch]);
+        }
+
+        Ok(out)
     }
 
     fn decoder(
@@ -1466,6 +1474,22 @@ pub struct JpegDecoder<'a> {
     gain_map_render: zencodec::gainmap::GainMapRender,
     data: Cow<'a, [u8]>,
     preferred: Vec<ZenPixelFormat>,
+}
+
+impl core::fmt::Debug for JpegDecoder<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("JpegDecoder")
+            .field("config", &self.config)
+            .field("has_pulse", &self.stop.is_some())
+            .field("limits", &self.limits)
+            .field("crop_hint", &self.crop_hint)
+            .field("orientation", &self.orientation)
+            .field("policy", &self.policy)
+            .field("gain_map_render", &self.gain_map_render)
+            .field("data_len", &self.data.len())
+            .field("preferred", &self.preferred)
+            .finish()
+    }
 }
 
 impl zencodec::decode::Decode for JpegDecoder<'_> {

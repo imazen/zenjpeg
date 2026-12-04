@@ -17,7 +17,7 @@ imgref = { workspace = true }
 archmage = { workspace = true }
 magetypes = { workspace = true }
 safe_unaligned_simd = { workspace = true }
-linear-srgb = { workspace = true }
+whereat = { workspace = true }
 libm = "0.2"
 
 [dev-dependencies]

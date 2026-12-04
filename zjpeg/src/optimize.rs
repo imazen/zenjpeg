@@ -150,10 +150,10 @@ fn optimize_inner(
     let mut decoder = DecodeConfig::new().preserve(PreserveConfig::all());
     if decode_to_f32 {
         // LinearF32 for correct encoder input (encoder expects linear for f32 paths)
-        decoder.output_target = OutputTarget::LinearF32;
+        decoder = decoder.output_target(OutputTarget::LinearF32);
     }
     // ICC profile: preserve by default. Only convert when --apply-icc is specified.
-    decoder.correct_color = args.apply_icc.map(|t| convert_icc_target(t));
+    decoder = decoder.correct_color(args.apply_icc.map(|t| convert_icc_target(t)));
     // `DecodeConfig` auto-orients by default; without `--auto-orient` the
     // pixels must stay as stored (the EXIF tag is kept).
     decoder = decoder.auto_orient(args.auto_orient);

@@ -44,18 +44,18 @@ fn test_issue27_progressive_dc_point_transform_al1() {
         .decode(CRASH_JPEG, Unstoppable)
         .expect("decode failed");
 
-    assert_eq!(result.width, 8);
-    assert_eq!(result.height, 8);
+    assert_eq!(result.width(), 8);
+    assert_eq!(result.height(), 8);
 
     let pixels = result.pixels_u8().expect("should have u8 pixels");
-    eprintln!("Format: {:?}", result.format);
+    eprintln!("Format: {:?}", result.format());
     eprintln!("Pixel data length: {}", pixels.len());
 
     // Print actual pixel values for debugging
-    let bpp = match result.format {
+    let bpp = match result.format() {
         PixelFormat::Rgb => 3,
         PixelFormat::Gray => 1,
-        _ => panic!("unexpected format {:?}", result.format),
+        _ => panic!("unexpected format {:?}", result.format()),
     };
 
     for y in 0..8 {

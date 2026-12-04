@@ -43,8 +43,8 @@ fn test_s440_progressive_roundtrip() {
         .decode(&encoded, Unstoppable)
         .expect("decode should succeed");
 
-    assert_eq!(decoded.width, width);
-    assert_eq!(decoded.height, height);
+    assert_eq!(decoded.width(), width);
+    assert_eq!(decoded.height(), height);
 }
 
 /// Test all subsampling modes with progressive encoding
@@ -77,8 +77,8 @@ fn test_all_subsampling_progressive() {
         let decoder = Decoder::new().output_format(PixelFormat::Rgb);
         match decoder.decode(&encoded, Unstoppable) {
             Ok(img) => {
-                assert_eq!(img.width, width, "{} width mismatch", name);
-                assert_eq!(img.height, height, "{} height mismatch", name);
+                assert_eq!(img.width(), width, "{} width mismatch", name);
+                assert_eq!(img.height(), height, "{} height mismatch", name);
                 eprintln!("{} Progressive: OK ({} bytes)", name, encoded.len());
             }
             Err(e) => panic!("{} decode failed: {:?}", name, e),
@@ -121,8 +121,8 @@ fn test_progressive_subsampling_various_sizes() {
                 .decode(&encoded, Unstoppable)
                 .unwrap_or_else(|e| panic!("{}x{} {} decode failed: {:?}", width, height, name, e));
 
-            assert_eq!(decoded.width as usize, width);
-            assert_eq!(decoded.height as usize, height);
+            assert_eq!(decoded.width() as usize, width);
+            assert_eq!(decoded.height() as usize, height);
         }
     }
     eprintln!("All size × subsampling combinations passed");

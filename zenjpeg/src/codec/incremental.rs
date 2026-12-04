@@ -30,7 +30,7 @@ use super::info::{decode_descriptor, to_image_info};
 /// directly from incoming chunks when configured with [`ChromaUpsampling::NearestNeighbor`],
 /// preserved orientation, and standard 8-bit output. Progressive, arithmetic, non-interleaved,
 /// 12-bit, CMYK, XYB, auto-oriented, cropped, gain-map, and fancy-upsampled decodes buffer
-/// within effective resource limits and execute the exact one-shot [`JpegDecodeJob`] decoder
+/// within effective resource limits and execute the exact one-shot [`super::JpegDecodeJob`] decoder
 /// at EOF, delivering strips directly from the decoded buffer without a second full-frame copy.
 pub struct JpegIncrementalDecoder {
     config: JpegDecoderConfig,

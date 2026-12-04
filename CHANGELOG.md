@@ -13,6 +13,12 @@ All notable changes to zenjpeg are documented here. Earlier history
   `zenmeta` split and Stage C2-light/C4 `RowEncoder` / `with_fidelity`).
   Gain-map XMP writing returns a typed error when the parameters cannot be
   represented.
+- Pre-release public API polish:
+  - `Error` is now an opaque `#[non_exhaustive]` newtype (inner `At<ErrorKind>` field is private; use `.kind()`, `.into_kind()`, `.at()`, `.into_at()`).
+  - `DecodeConfig`, `DecodeResult`, `GainMapResult`, and `JpegInfo` fields are now private with getters (`DecodeConfig::get_*`, `DecodeResult::{width,height,format,gain_map,take_gain_map,into_pixels_u16}`, `GainMapResult::{jpeg,into_jpeg,pixels,into_pixels,width,height}`, `JpegInfo::*`) and `#[non_exhaustive]`. `DecodeConfig::output_format` now accepts `impl Into<Option<PixelFormat>>`.
+  - Removed dead `DecodeInfo`, unused `JpegEncoding`/`JpegDecoding` aliases, and `JpegDecoderConfig::job_static`; renamed `JpegDecoderConfig::deblock` → `with_deblock`, `cmyk_handling(self, ...)` → `with_cmyk_handling`, and `is_cmyk_handling(&self)` → `cmyk_handling(&self)`.
+  - Re-exported `decoder::{OrientationHint, ParallelStrategy, DecodedPixels, OwnedDecodedPixels, JbrdMetadata}` and `encoder::{EncoderSegments, EncodingTables}`; added `#[non_exhaustive]` on `Strictness`, `CropRegion`, `DecodedPixels`, `OwnedDecodedPixels`; added `#[must_use]` on `DecodeConfig`, `JpegEncoderConfig`, `JpegDecoderConfig`; added `Debug` impls on `JpegEncodeJob`, `JpegDecodeJob`, `JpegEncoder`, `JpegDecoder`.
+  - Fixed `JpegEncoderConfig::with_subsampling` wiping other configured settings, made `EncoderConfig::progressive()` / `huffman()` order-independent, fixed `auto_optimize(false)` to clear trellis while `auto_optimize(true)` preserves explicit Huffman strategy, and wired cancellation checks into `JpegDecodeJob::probe` and `output_info`.
 
 ### Performance
 

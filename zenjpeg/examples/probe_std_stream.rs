@@ -39,7 +39,7 @@ fn main() {
         std::fs::write(format!("{out_dir}/frymire-std-q{q}.jpg"), &jpeg).unwrap();
         // Also decode with our own decoder
         match zenjpeg::decoder::Decoder::new().decode(&jpeg, Unstoppable) {
-            Ok(r) => println!("q{q}: zen decode OK {}x{}", r.width, r.height),
+            Ok(r) => println!("q{q}: zen decode OK {}x{}", r.width(), r.height()),
             Err(e) => println!("q{q}: zen decode ERR {e}"),
         }
     }

@@ -314,7 +314,7 @@ fn malformed_component_frames_and_reads_are_errors() {
         let lossless = precision == 16;
         let jpeg = fixture(10, precision, lossless);
         let config = Decoder::new();
-        assert_eq!(config.read_info(&jpeg).unwrap().num_components, 10);
+        assert_eq!(config.read_info(&jpeg).unwrap().num_components(), 10);
         assert!(config.decode(&jpeg, Unstoppable).is_err());
         assert!(
             config

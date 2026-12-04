@@ -208,14 +208,17 @@ fn run_push_decode(data: &[u8]) {
 /// `fuzz_read_info` — header-only parse, with the target's own invariants.
 fn run_read_info(data: &[u8]) {
     if let Ok(info) = Decoder::new().read_info(data) {
-        assert!(info.dimensions.width > 0, "width should be positive");
-        assert!(info.dimensions.height > 0, "height should be positive");
-        assert!(info.num_components > 0, "num_components should be positive");
-        assert!(info.num_components <= 4, "num_components should be <= 4");
+        assert!(info.dimensions().width > 0, "width should be positive");
+        assert!(info.dimensions().height > 0, "height should be positive");
         assert!(
-            info.precision == 8 || info.precision == 12,
+            info.num_components() > 0,
+            "num_components should be positive"
+        );
+        assert!(info.num_components() <= 4, "num_components should be <= 4");
+        assert!(
+            info.precision() == 8 || info.precision() == 12,
             "precision should be 8 or 12, got {}",
-            info.precision
+            info.precision()
         );
     }
 }
@@ -261,8 +264,8 @@ fn run_truncation(data: &[u8]) {
                 .max_pixels(TRUNCATION_MAX_PX)
                 .read_info(&data[..len])
             {
-                assert_eq!(img.width(), info.dimensions.width);
-                assert_eq!(img.height(), info.dimensions.height);
+                assert_eq!(img.width(), info.dimensions().width);
+                assert_eq!(img.height(), info.dimensions().height);
             }
             if first_ok.is_none() {
                 first_ok = Some(len);

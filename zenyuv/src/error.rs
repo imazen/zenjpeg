@@ -1,11 +1,11 @@
-//! Errors from the fallible `YuvContext::try_*` entry points.
+//! Errors returned by [`crate::YuvContext`] `encode_*` conversions.
 
 use core::fmt;
 
-/// Why a [`crate::YuvContext`] `try_*` conversion refused its input.
+/// Why a [`crate::YuvContext`] `encode_*` conversion refused its input or failed to allocate scratch.
 ///
-/// The infallible methods panic on the same inputs; the `try_*` methods
-/// check them first, so nothing is written or allocated on refusal.
+/// Validation runs before any output pixel is written or scratch memory is
+/// grown, so nothing is modified on refusal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum YuvError {

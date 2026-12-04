@@ -866,9 +866,9 @@ fn the_first_extracted_undefined_entry_is_the_gain_map() {
             .gain_map(GainMapHandling::PreserveRaw)
             .decode(&d, enough::Unstoppable)
             .unwrap()
-            .gain_map
+            .take_gain_map()
             .unwrap();
-        assert_eq!(extracted.jpeg, gm);
+        assert_eq!(extracted.jpeg(), gm.as_slice());
     }
     let early_strict = DecodeConfig::new()
         .strict()

@@ -498,6 +498,10 @@ pub struct EncoderConfig {
     /// which activates the optimizations (shared Huffman tables etc.) when
     /// the image pixel count falls below the heuristic's threshold.
     pub(crate) tiny_file_mode: TinyFileMode,
+    /// Whether the caller explicitly chose a Huffman strategy via `.huffman(...)`.
+    /// Prevents subsequent `.progressive(true)` / `.auto_optimize(true)` calls
+    /// from silently overwriting an explicit `HuffmanStrategy::Fixed` or custom table.
+    pub(crate) explicit_huffman: bool,
     /// Boundary-continuity refinement mode (issue #91 / PR #102).
     ///
     /// Only present when the crate is built with `--features boundary-rd`.
@@ -713,6 +717,7 @@ impl EncoderConfig {
             #[cfg(feature = "metadata")]
             record_history: Vec::new(),
             tiny_file_mode: TinyFileMode::Auto,
+            explicit_huffman: false,
             #[cfg(feature = "boundary-rd")]
             boundary_rd_mode: BoundaryRd::Off,
         }
@@ -774,7 +779,7 @@ impl EncoderConfig {
     #[must_use]
     pub fn progressive(mut self, mode: impl Into<ProgressiveScanMode>) -> Self {
         self.scan_mode = mode.into();
-        if self.scan_mode.is_progressive() {
+        if self.scan_mode.is_progressive() && !self.explicit_huffman {
             self.huffman = HuffmanStrategy::Optimize;
         }
         self
@@ -815,7 +820,7 @@ impl EncoderConfig {
     /// # Example
     ///
     /// ```rust,ignore
-    /// use zenjpeg::encode::{EncoderConfig, ChromaSubsampling, QuantTableConfig};
+    /// use zenjpeg::encoder::{EncoderConfig, ChromaSubsampling, QuantTableConfig};
     ///
     /// let config = EncoderConfig::ycbcr(85, ChromaSubsampling::Quarter)
     ///     .quant_table_config(QuantTableConfig::MozjpegRobidoux { chroma_quality: None });
@@ -948,6 +953,7 @@ impl EncoderConfig {
             scan_mode,
             quant_table_config,
             huffman: HuffmanStrategy::Optimize,
+            explicit_huffman: false,
             deringing,
             aq_enabled: preset.uses_aq(),
             aq_mode,
@@ -1000,6 +1006,7 @@ impl EncoderConfig {
     #[must_use]
     pub fn huffman(mut self, strategy: impl Into<HuffmanStrategy>) -> Self {
         self.huffman = strategy.into();
+        self.explicit_huffman = true;
         self
     }
 
@@ -1287,8 +1294,7 @@ impl EncoderConfig {
     ///
     /// # Example
     /// ```
-    /// use zenjpeg::encode::{EncoderConfig, ChromaSubsampling};
-    /// use zenjpeg::encode::tuning::EncodingTables;
+    /// use zenjpeg::encoder::{EncoderConfig, ChromaSubsampling, EncodingTables};
     ///
     /// let mut tables = EncodingTables::default_ycbcr();
     /// tables.scale_quant(0, 0, 0.8);  // Reduce DC quantization
@@ -1327,6 +1333,7 @@ impl EncoderConfig {
     #[must_use]
     pub fn auto_optimize(mut self, enable: bool) -> Self {
         if !enable {
+            self.trellis = None;
             return self;
         }
 
@@ -1338,10 +1345,21 @@ impl EncoderConfig {
             self.trellis_rdo = super::trellis::TrellisRdoMode::EmpiricalFast;
         }
 
-        // Enable progressive for better compression
+        // Enable progressive for better compression; keep an explicit
+        // Huffman override so setter order does not silently change behavior.
         self.scan_mode = ProgressiveScanMode::Progressive;
+        if !self.explicit_huffman {
+            self.huffman = HuffmanStrategy::Optimize;
+        }
 
         self
+    }
+
+    /// Update the color mode to YCbCr with the given subsampling, preserving all
+    /// other configured fields (quality, sharp_yuv, deringing, trellis, huffman, etc.).
+    #[cfg(feature = "zencodec")]
+    pub(crate) fn set_ycbcr_subsampling(&mut self, subsampling: ChromaSubsampling) {
+        self.color_mode = ColorMode::YCbCr { subsampling };
     }
 
     /// Sets custom Huffman tables for single-pass encoding.
@@ -2167,7 +2185,7 @@ impl EncoderConfig {
     /// use zenjpeg::encoder::{EncoderConfig, ChromaSubsampling};
     ///
     /// // Decode with metadata preservation
-    /// let decoded = Decoder::new().decode(&original)?;
+    /// let decoded = Decoder::new().decode(&original, enough::Unstoppable)?;
     /// let extras = decoded.extras().unwrap();
     ///
     /// // Re-encode with same metadata
@@ -2317,12 +2335,22 @@ mod tests {
     }
 
     #[test]
-    fn test_progressive_enables_huffman() {
+    fn test_progressive_preserves_explicit_huffman_and_validates() {
+        // Explicit `optimize_huffman(false)` is NOT silently overwritten by `progressive(true)`,
+        // so both call orders (`optimize_huffman(false).progressive(true)` and
+        // `progressive(true).optimize_huffman(false)`) fail `validate()` identically.
         let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::None)
             .optimize_huffman(false)
             .progressive(true);
+        assert!(matches!(config.huffman, HuffmanStrategy::Fixed));
+        assert!(config.validate().is_err());
 
-        assert!(matches!(config.huffman, HuffmanStrategy::Optimize));
+        // When Huffman strategy was not explicitly chosen, `progressive(true)` keeps Optimize.
+        let default_prog = EncoderConfig::ycbcr(90.0, ChromaSubsampling::None)
+            .progressive(false)
+            .progressive(true);
+        assert!(matches!(default_prog.huffman, HuffmanStrategy::Optimize));
+        assert!(default_prog.validate().is_ok());
     }
 
     #[test]

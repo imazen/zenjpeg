@@ -51,8 +51,8 @@ fn decode_zenjpeg(data: &[u8]) -> Option<DecodeResult> {
     use zenjpeg::decoder::Decoder;
     // Disable ICC to compare raw decode output against reference decoders
     let img = Decoder::new().decode(data, Unstoppable).ok()?;
-    let w = img.width as usize;
-    let h = img.height as usize;
+    let w = img.width() as usize;
+    let h = img.height() as usize;
     let pixels = img.into_pixels_u8().unwrap();
     let channels = if pixels.len() == (w * h) { 1 } else { 3 };
     Some(DecodeResult {
@@ -70,8 +70,8 @@ fn decode_zenjpeg_libjpeg_compat(data: &[u8]) -> Option<DecodeResult> {
         .chroma_upsampling(ChromaUpsampling::Triangle)
         .decode(data, Unstoppable)
         .ok()?;
-    let w = img.width as usize;
-    let h = img.height as usize;
+    let w = img.width() as usize;
+    let h = img.height() as usize;
     let pixels = img.into_pixels_u8().unwrap();
     let channels = if pixels.len() == (w * h) { 1 } else { 3 };
     Some(DecodeResult {
@@ -106,8 +106,8 @@ fn decode_mozjpeg(data: &[u8]) -> Option<DecodeResult> {
     // support. The independent native_precision oracle covers their pixels;
     // mozjpeg's default error handler terminates the whole test process.
     if is_arithmetic_jpeg(data)
-        || info.precision != 8
-        || info.mode == zenjpeg::decoder::JpegMode::Lossless
+        || info.precision() != 8
+        || info.mode() == zenjpeg::decoder::JpegMode::Lossless
     {
         return None;
     }
@@ -802,8 +802,8 @@ fn investigate_rst_diff() {
 
     let dj = decode_djpeg(&path).expect("djpeg failed");
 
-    let w = ljc.width as usize;
-    let h = ljc.height as usize;
+    let w = ljc.width() as usize;
+    let h = ljc.height() as usize;
     let ljc_data = ljc.into_pixels_u8().unwrap();
     assert_eq!(w, dj.width);
     assert_eq!(h, dj.height);

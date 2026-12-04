@@ -10,15 +10,15 @@
 ## summary
 #
 #   pub modules                                85
-#   pub types (struct/enum/trait/alias)       306
+#   pub types (struct/enum/trait/alias)       305
 #   pub consts/statics                        316
 #   free functions                            364
-#   inherent methods                         1216
-#   struct fields                             796
-#   enum variants                             509
+#   inherent methods                         1188
+#   struct fields                             761
+#   enum variants                             510
 #   re-exports                                 18
-#   trait roster entries (type × trait)       666
-#   auto-trait-complete types                 131
+#   trait roster entries (type × trait)       636
+#   auto-trait-complete types                 122
 #   auto-trait exceptions                       8
 #
 # per-module pub lines:
@@ -26,11 +26,11 @@
 #   alloc                             1
 #   color                           110
 #   container                        31
-#   decode                          455
-#   decoder                          55
+#   decode                          392
+#   decoder                          50
 #   detect                           46
-#   encode                         1479
-#   encoder                         164
+#   encode                         1474
+#   encoder                         174
 #   entropy                         100
 #   foundation                      352
 #   heuristics                        3
@@ -44,13 +44,15 @@
 #   types                           138
 #   ultrahdr                         13
 
-## items (3426 lines)
+## items (3363 lines)
 
 #[non_exhaustive] #[repr(u8)] pub enum types::ColorSpace [also: decode]
 #[non_exhaustive] pub enum color::icc::TargetColorSpace
 #[non_exhaustive] pub enum decode::ChromaUpsampling
+#[non_exhaustive] pub enum decode::CropRegion
 #[non_exhaustive] pub enum decode::DeblockMode
 #[non_exhaustive] pub enum decode::DecodeWarning
+#[non_exhaustive] pub enum decode::DecodedPixels<'a>
 #[non_exhaustive] pub enum decode::EncoderFamily
 #[non_exhaustive] pub enum decode::GainMapHandling
 #[non_exhaustive] pub enum decode::GainMapMemory
@@ -58,8 +60,10 @@
 #[non_exhaustive] pub enum decode::MpfImageType [also: encode::extras]
 #[non_exhaustive] pub enum decode::OrientationHint
 #[non_exhaustive] pub enum decode::OutputTarget
+#[non_exhaustive] pub enum decode::OwnedDecodedPixels
 #[non_exhaustive] pub enum decode::ParallelStrategy
 #[non_exhaustive] pub enum decode::QualityScale
+#[non_exhaustive] pub enum decode::Strictness
 #[non_exhaustive] pub enum decode::UltraHdrMode
 #[non_exhaustive] pub enum encode::BoundaryRd [also: encode::encoder_config, encode::v2]
 #[non_exhaustive] pub enum encode::ChromaSubsampling [also: encode::encoder_types, encode::v2]
@@ -93,8 +97,10 @@
 #[non_exhaustive] pub struct decode::DecodedImage
 #[non_exhaustive] pub struct decode::DecodedImageF32
 #[non_exhaustive] pub struct decode::DecodedYCbCr
+#[non_exhaustive] pub struct decode::GainMapResult
 #[non_exhaustive] pub struct decode::JbrdMetadata
 #[non_exhaustive] pub struct decode::JbrdScanInfo
+#[non_exhaustive] pub struct decode::JpegInfo
 #[non_exhaustive] pub struct decode::UltraHdrReaderConfig
 #[non_exhaustive] pub struct encode::BoundaryRdConfig [also: encode::encoder_config, encode::v2]
 #[non_exhaustive] pub struct encode::EncodePlan [also: encode::plan]
@@ -382,17 +388,13 @@ pub const test_utils::thresholds::YUV_NO_AQ_MAX_BPP: f64
 pub const test_utils::thresholds::YUV_SUBSAMPLE_BUTTERAUGLI: f64
 pub const test_utils::thresholds::YUV_SUBSAMPLE_MAX_BPP: f64
 pub enum decode::Confidence
-pub enum decode::CropRegion
-pub enum decode::DecodedPixels<'a>
 pub enum decode::DepthSource
 pub enum decode::GDepthFormat
 pub enum decode::GDepthMeasureType
 pub enum decode::GDepthUnits
 pub enum decode::IccPreserve
-pub enum decode::OwnedDecodedPixels
 pub enum decode::SegmentType [also: encode::extras]
 pub enum decode::StandardProfile
-pub enum decode::Strictness
 pub enum decode::upsample::H2v2Bias
 pub enum detect::content::ContentType
 pub enum detect::content::DeblockAction
@@ -519,41 +521,11 @@ pub fn container::types::ContainerItem::assert_fields_are_eq(&self)
 pub fn container::types::ItemSemantic::assert_fields_are_eq(&self)
 pub fn container::types::MpImageType::assert_fields_are_eq(&self)
 pub fn container::types::MpfEntry::assert_fields_are_eq(&self)
-pub fn decode::CoefficientComparison::clone(&self) -> decode::CoefficientComparison
-pub fn decode::CoefficientComparison::dc_diff_pct(&self) -> f64
-pub fn decode::CoefficientComparison::diff_block_pct(&self) -> f64
-pub fn decode::CoefficientComparison::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn decode::ComponentCoefficients::block(&self, usize) -> &[i16]
-pub fn decode::ComponentCoefficients::block_at(&self, usize, usize) -> &[i16]
-pub fn decode::ComponentCoefficients::clone(&self) -> decode::ComponentCoefficients
-pub fn decode::ComponentCoefficients::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn decode::ComponentCoefficients::num_blocks(&self) -> usize
-pub fn decode::DecodedPixels<'a>::clone(&self) -> decode::DecodedPixels<'a>
-pub fn decode::DecodedPixels<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn decode::JbrdMetadata::clone(&self) -> decode::JbrdMetadata
-pub fn decode::JbrdMetadata::default() -> decode::JbrdMetadata
-pub fn decode::JbrdMetadata::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn decode::JbrdScanInfo::clone(&self) -> decode::JbrdScanInfo
-pub fn decode::JbrdScanInfo::default() -> decode::JbrdScanInfo
-pub fn decode::JbrdScanInfo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn decode::MpfImageTypeExt::is_depth(&self) -> bool
 pub fn decode::MpfImageTypeExt::is_gainmap(&self) -> bool
 pub fn decode::MpfImageTypeExt::is_multiframe(&self) -> bool
 pub fn decode::MpfImageTypeExt::is_thumbnail(&self) -> bool
 pub fn decode::MpfImageTypeExt::to_type_code(self) -> u32
-pub fn decode::OrientationHint::assert_fields_are_eq(&self)
-pub fn decode::OrientationHint::clone(&self) -> decode::OrientationHint
-pub fn decode::OrientationHint::default() -> decode::OrientationHint
-pub fn decode::OrientationHint::eq(&self, &decode::OrientationHint) -> bool
-pub fn decode::OrientationHint::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn decode::OrientationHint::hash<__H: core::hash::Hasher>(&self, &mut __H)
-pub fn decode::OwnedDecodedPixels::clone(&self) -> decode::OwnedDecodedPixels
-pub fn decode::OwnedDecodedPixels::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn decode::ParallelStrategy::assert_fields_are_eq(&self)
-pub fn decode::ParallelStrategy::clone(&self) -> decode::ParallelStrategy
-pub fn decode::ParallelStrategy::default() -> decode::ParallelStrategy
-pub fn decode::ParallelStrategy::eq(&self, &decode::ParallelStrategy) -> bool
-pub fn decode::ParallelStrategy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn decode::decode_coefficients(&[u8]) -> encoder::Result<alloc::vec::Vec<alloc::vec::Vec<[i16; 64]>>>
 pub fn decode::idct::inverse_dct_8x8(&[f32; 64]) -> [f32; 64]
 pub fn decode::idct::inverse_dct_8x8_into(&[f32; 64], &mut [f32; 64])
@@ -602,24 +574,22 @@ pub fn decoder::ChromaUpsampling::assert_fields_are_eq(&self)
 pub fn decoder::Cmyk16::assert_fields_are_eq(&self)
 pub fn decoder::DeblockMode::assert_fields_are_eq(&self)
 pub fn decoder::DecodeConfig::correct_color(self, core::option::Option<color::icc::TargetColorSpace>) -> Self
-pub fn decoder::DecodeConfig::decode_coefficients_with_jbrd_metadata(&self, &[u8], impl enough::Stop) -> encoder::Result<(decoder::DecodedCoefficients, decode::JbrdMetadata)>
 pub fn decoder::DecodeConfig::decode_into(&self, &[u8], types::PixelFormat, &mut [u8], impl enough::Stop) -> encoder::Result<usize>
 pub fn decoder::DecodeConfig::decode_rows<F>(&self, &[u8], types::PixelFormat, F, impl enough::Stop) -> encoder::Result<decoder::ScanlineInfo> where F: core::ops::function::FnMut(decoder::RowSlice<'_>) -> encoder::Result<()>
 pub fn decoder::DecodeConfig::decode_rows_f32<F>(&self, &[u8], types::PixelFormat, F, impl enough::Stop) -> encoder::Result<decoder::ScanlineInfo> where F: core::ops::function::FnMut(decoder::RowSliceF32<'_>) -> encoder::Result<()>
+pub fn decoder::DecodeConfig::get_correct_color(&self) -> core::option::Option<color::icc::TargetColorSpace>
+pub fn decoder::DecodeConfig::get_output_format(&self) -> core::option::Option<types::PixelFormat>
 pub fn decoder::DecodeConfig::limits(self, types::Limits) -> Self
-pub fn decoder::DecodeConfig::orientation(self, decode::OrientationHint) -> Self
-pub fn decoder::DecodeConfig::output_format(self, types::PixelFormat) -> Self
-pub fn decoder::DecodeConfig::parallel_strategy(self, decode::ParallelStrategy) -> Self
+pub fn decoder::DecodeConfig::output_format(self, impl core::convert::Into<core::option::Option<types::PixelFormat>>) -> Self
 pub fn decoder::DecodeResult::format(&self) -> types::PixelFormat
 pub fn decoder::DecodeResult::into_parts(self) -> (core::option::Option<alloc::vec::Vec<u8>>, core::option::Option<alloc::vec::Vec<f32>>, u32, u32, types::PixelFormat, core::option::Option<decoder::DecodedExtras>)
-pub fn decoder::DecodeResult::into_pixels(self) -> decode::OwnedDecodedPixels
-pub fn decoder::DecodeResult::pixels(&self) -> decode::DecodedPixels<'_>
 pub fn decoder::DecodeWarning::assert_fields_are_eq(&self)
-pub fn decoder::DecodedCoefficients::compare(&self, &decoder::DecodedCoefficients) -> decode::CoefficientComparison
 pub fn decoder::DecodedCoefficients::huffman_tables(&self) -> core::option::Option<&huffman::optimize::frequency::HuffmanTableSet>
 pub fn decoder::DecodedExtras::adobe(&self) -> core::option::Option<encode::extras::AdobeInfo>
 pub fn decoder::DecodedExtras::jfif(&self) -> core::option::Option<encode::extras::JfifInfo>
 pub fn decoder::DecodedExtras::segments_by_type(&self, encode::extras::SegmentType) -> impl core::iter::traits::iterator::Iterator<Item = &decoder::PreservedSegment>
+pub fn decoder::DecodedExtras::to_encoder_segments(&self) -> encode::extras::EncoderSegments
+pub fn decoder::DecodedExtras::to_encoder_segments_filtered<F>(&self, F) -> encode::extras::EncoderSegments where F: core::ops::function::Fn(&decoder::PreservedSegment) -> bool
 pub fn decoder::DecodedImage::into_parts(self) -> (alloc::vec::Vec<u8>, u32, u32, types::PixelFormat, core::option::Option<decoder::DecodedExtras>)
 pub fn decoder::DepthSource::assert_fields_are_eq(&self)
 pub fn decoder::GDepthFormat::assert_fields_are_eq(&self)
@@ -628,7 +598,14 @@ pub fn decoder::GDepthUnits::assert_fields_are_eq(&self)
 pub fn decoder::GainMapHandling::assert_fields_are_eq(&self)
 pub fn decoder::IccPreserve::assert_fields_are_eq(&self)
 pub fn decoder::IdctMethod::assert_fields_are_eq(&self)
+pub fn decoder::JpegInfo::color_space(&self) -> types::ColorSpace
+pub fn decoder::JpegInfo::dimensions(&self) -> types::Dimensions
+pub fn decoder::JpegInfo::jfif(&self) -> core::option::Option<&encode::extras::JfifInfo>
+pub fn decoder::JpegInfo::mode(&self) -> types::JpegMode
+pub fn decoder::JpegInfo::subsampling(&self) -> types::Subsampling
+pub fn decoder::OrientationHint::assert_fields_are_eq(&self)
 pub fn decoder::OutputTarget::assert_fields_are_eq(&self)
+pub fn decoder::ParallelStrategy::assert_fields_are_eq(&self)
 pub fn decoder::RowSlice<'a>::format(&self) -> types::PixelFormat
 pub fn decoder::RowSliceF32<'a>::format(&self) -> types::PixelFormat
 pub fn decoder::ScanlineReader<'a>::subsampling(&self) -> types::Subsampling
@@ -661,11 +638,6 @@ pub fn detect::record::EncodeFlags::assert_fields_are_eq(&self)
 pub fn detect::record::EncoderId::assert_fields_are_eq(&self)
 pub fn detect::record::SubsamplingCode::assert_fields_are_eq(&self)
 pub fn detect::record::TableSource::assert_fields_are_eq(&self)
-pub fn encode::HuffmanSymbolFrequencies::add(&mut self, &encode::HuffmanSymbolFrequencies)
-pub fn encode::HuffmanSymbolFrequencies::clone(&self) -> encode::HuffmanSymbolFrequencies
-pub fn encode::HuffmanSymbolFrequencies::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn encode::HuffmanSymbolFrequencies::generate_tables(&self) -> encoder::Result<huffman::optimize::frequency::HuffmanTableSet>
-pub fn encode::HuffmanSymbolFrequencies::generate_tables_with_method(&self, types::HuffmanMethod) -> encoder::Result<huffman::optimize::frequency::HuffmanTableSet>
 pub fn encode::bdrd_trace::BdrdBlockEntry::clone(&self) -> encode::bdrd_trace::BdrdBlockEntry
 pub fn encode::bdrd_trace::BdrdBlockEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn encode::bdrd_trace::BoundaryRdTrace::blocks_h(&self) -> u32
@@ -681,7 +653,7 @@ pub fn encode::byte_encoders::BytesEncoder::encode_stats(&self) -> &foundation::
 pub fn encode::byte_encoders::BytesEncoder::finish(self) -> encoder::Result<alloc::vec::Vec<u8>>
 pub fn encode::byte_encoders::BytesEncoder::finish_into(self, &mut alloc::vec::Vec<u8>) -> encoder::Result<()>
 pub fn encode::byte_encoders::BytesEncoder::finish_to<W: core::io::write::Write>(self, W) -> encoder::Result<W>
-pub fn encode::byte_encoders::BytesEncoder::finish_with_huffman_frequencies(self) -> encoder::Result<(alloc::vec::Vec<u8>, core::option::Option<alloc::boxed::Box<encode::HuffmanSymbolFrequencies>>)>
+pub fn encode::byte_encoders::BytesEncoder::finish_with_huffman_frequencies(self) -> encoder::Result<(alloc::vec::Vec<u8>, core::option::Option<alloc::boxed::Box<encoder::HuffmanSymbolFrequencies>>)>
 pub fn encode::byte_encoders::BytesEncoder::height(&self) -> u32
 pub fn encode::byte_encoders::BytesEncoder::layout(&self) -> encode::encoder_types::PixelLayout
 pub fn encode::byte_encoders::BytesEncoder::push(&mut self, &[u8], usize, usize, impl enough::Stop) -> encoder::Result<()>
@@ -1289,6 +1261,8 @@ pub fn encode::tuning::ScalingParams::exact() -> Self
 pub fn encode::tuning::ScalingParams::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn encoder::Error::from(foundation::aligned_alloc::AllocError) -> Self
 pub fn encoder::Error::unsupported_pixel_format(types::PixelFormat) -> Self
+pub fn encoder::HuffmanSymbolFrequencies::generate_tables(&self) -> encoder::Result<huffman::optimize::frequency::HuffmanTableSet>
+pub fn encoder::HuffmanSymbolFrequencies::generate_tables_with_method(&self, types::HuffmanMethod) -> encoder::Result<huffman::optimize::frequency::HuffmanTableSet>
 pub fn encoder::should_activate_tiny_file_mode_for_subsampling(u32, u32, bool, types::Subsampling) -> bool [also: encode::encoder_types]
 pub fn entropy::StreamingEntropyState::clone(&self) -> entropy::StreamingEntropyState
 pub fn entropy::StreamingEntropyState::default() -> Self
@@ -1318,10 +1292,10 @@ pub fn entropy::decode_value(u8, u16) -> i16
 pub fn entropy::decoder::EntropyDecoder<'data, 'tables>::align_to_byte(&mut self)
 pub fn entropy::decoder::EntropyDecoder<'data, 'tables>::decode_ac_first(&mut self, &mut [i16; 64], &mut u64, usize, u8, u8, u8, &mut u16) -> encoder::Result<error::ScanRead<()>>
 pub fn entropy::decoder::EntropyDecoder<'data, 'tables>::decode_ac_first_scan(&mut self, &mut [alloc::vec::Vec<[i16; 64]>], &mut [alloc::vec::Vec<u64>], usize, usize, u8, u8, u8, usize, usize, usize, u32, &impl enough::Stop) -> encoder::Result<bool>
-pub fn entropy::decoder::EntropyDecoder<'data, 'tables>::decode_ac_first_scan_tracked(&mut self, &mut [alloc::vec::Vec<[i16; 64]>], &mut [alloc::vec::Vec<u64>], usize, usize, u8, u8, u8, usize, usize, usize, u32, core::option::Option<&mut decode::JbrdScanInfo>, core::option::Option<&mut alloc::vec::Vec<u8>>, &impl enough::Stop) -> encoder::Result<bool>
+pub fn entropy::decoder::EntropyDecoder<'data, 'tables>::decode_ac_first_scan_tracked(&mut self, &mut [alloc::vec::Vec<[i16; 64]>], &mut [alloc::vec::Vec<u64>], usize, usize, u8, u8, u8, usize, usize, usize, u32, core::option::Option<&mut decoder::JbrdScanInfo>, core::option::Option<&mut alloc::vec::Vec<u8>>, &impl enough::Stop) -> encoder::Result<bool>
 pub fn entropy::decoder::EntropyDecoder<'data, 'tables>::decode_ac_refine(&mut self, &mut [i16; 64], &mut u64, usize, u8, u8, u8, &mut u16) -> encoder::Result<error::ScanRead<()>>
 pub fn entropy::decoder::EntropyDecoder<'data, 'tables>::decode_ac_refine_scan(&mut self, &mut [alloc::vec::Vec<[i16; 64]>], &mut [alloc::vec::Vec<u64>], usize, usize, u8, u8, u8, usize, usize, usize, u32, &impl enough::Stop) -> encoder::Result<bool>
-pub fn entropy::decoder::EntropyDecoder<'data, 'tables>::decode_ac_refine_scan_tracked(&mut self, &mut [alloc::vec::Vec<[i16; 64]>], &mut [alloc::vec::Vec<u64>], usize, usize, u8, u8, u8, usize, usize, usize, u32, core::option::Option<&mut decode::JbrdScanInfo>, core::option::Option<&mut alloc::vec::Vec<u8>>, &impl enough::Stop) -> encoder::Result<bool>
+pub fn entropy::decoder::EntropyDecoder<'data, 'tables>::decode_ac_refine_scan_tracked(&mut self, &mut [alloc::vec::Vec<[i16; 64]>], &mut [alloc::vec::Vec<u64>], usize, usize, u8, u8, u8, usize, usize, usize, u32, core::option::Option<&mut decoder::JbrdScanInfo>, core::option::Option<&mut alloc::vec::Vec<u8>>, &impl enough::Stop) -> encoder::Result<bool>
 pub fn entropy::decoder::EntropyDecoder<'data, 'tables>::decode_block(&mut self, usize, usize, usize) -> encoder::Result<error::ScanRead<[i16; 64]>>
 pub fn entropy::decoder::EntropyDecoder<'data, 'tables>::decode_block_fast(&mut self, usize, usize, usize) -> encoder::Result<core::option::Option<([i16; 64], u8)>>
 pub fn entropy::decoder::EntropyDecoder<'data, 'tables>::decode_block_into(&mut self, &mut [i16; 64], u8, usize, usize, usize) -> encoder::Result<error::ScanRead<u8>>
@@ -2040,7 +2014,6 @@ pub struct decode::Cmyk16
 pub struct decode::CoefficientComparison
 pub struct decode::ComponentCoefficients
 pub struct decode::DecodeConfig
-pub struct decode::DecodeInfo
 pub struct decode::DecodePool
 pub struct decode::DecodeRequest<'a, S: enough::Stop>
 pub struct decode::DecodedCoefficients
@@ -2048,9 +2021,7 @@ pub struct decode::DecodedExtras
 pub struct decode::DepthMapData
 pub struct decode::DqtTable
 pub struct decode::GDepthMetadata
-pub struct decode::GainMapResult
 pub struct decode::JfifInfo [also: encode::extras]
-pub struct decode::JpegInfo
 pub struct decode::JpegProbe
 pub struct decode::MpfDirectory
 pub struct decode::MpfEntry
@@ -2217,22 +2188,6 @@ pub decode::DeblockMode::AutoStreamable
 pub decode::DeblockMode::Boundary4Tap
 pub decode::DeblockMode::Knusperli
 pub decode::DeblockMode::Off
-pub decode::DecodeConfig::chroma_upsampling: decoder::ChromaUpsampling
-pub decode::DecodeConfig::correct_color: core::option::Option<color::icc::TargetColorSpace>
-pub decode::DecodeConfig::gain_map: decoder::GainMapHandling
-pub decode::DecodeConfig::output_format: core::option::Option<types::PixelFormat>
-pub decode::DecodeConfig::output_target: decoder::OutputTarget
-pub decode::DecodeConfig::preserve: decoder::PreserveConfig
-pub decode::DecodeConfig::strictness: decoder::Strictness
-pub decode::DecodeInfo::bytes_written: usize
-pub decode::DecodeInfo::format: types::PixelFormat
-pub decode::DecodeInfo::gain_map: core::option::Option<decoder::GainMapResult>
-pub decode::DecodeInfo::height: u32
-pub decode::DecodeInfo::width: u32
-pub decode::DecodeResult::format: types::PixelFormat
-pub decode::DecodeResult::gain_map: core::option::Option<decoder::GainMapResult>
-pub decode::DecodeResult::height: u32
-pub decode::DecodeResult::width: u32
 pub decode::DecodeWarning::AcIndexOverflow
 pub decode::DecodeWarning::ArithmeticBadCode
 pub decode::DecodeWarning::DnlHeightConflict
@@ -2254,7 +2209,7 @@ pub decode::DecodeWarning::TruncatedScan::blocks_decoded: u32
 pub decode::DecodeWarning::TruncatedScan::blocks_expected: u32
 pub decode::DecodeWarning::ZeroQuantValue
 pub decode::DecodeWarning::ZeroQuantValue::table_idx: u8
-pub decode::DecodedCoefficients::components: alloc::vec::Vec<decode::ComponentCoefficients>
+pub decode::DecodedCoefficients::components: alloc::vec::Vec<decoder::ComponentCoefficients>
 pub decode::DecodedCoefficients::height: u32
 pub decode::DecodedCoefficients::quant_tables: alloc::vec::Vec<core::option::Option<[u16; 64]>>
 pub decode::DecodedCoefficients::sample_precision: u8
@@ -2318,10 +2273,6 @@ pub decode::GainMapHandling::Discard
 pub decode::GainMapHandling::PreserveRaw
 pub decode::GainMapMemory::Full
 pub decode::GainMapMemory::Streaming
-pub decode::GainMapResult::height: u32
-pub decode::GainMapResult::jpeg: alloc::vec::Vec<u8>
-pub decode::GainMapResult::pixels: core::option::Option<alloc::vec::Vec<u8>>
-pub decode::GainMapResult::width: u32
 pub decode::IccPreserve::All
 pub decode::IccPreserve::DropStandard
 pub decode::IccPreserve::None
@@ -2330,7 +2281,7 @@ pub decode::IdctMethod::Libjpeg
 pub decode::IdctMethod::LibjpegFast
 pub decode::JbrdMetadata::has_zero_padding_bit: bool
 pub decode::JbrdMetadata::padding_bits: alloc::vec::Vec<u8>
-pub decode::JbrdMetadata::scans: alloc::vec::Vec<decode::JbrdScanInfo>
+pub decode::JbrdMetadata::scans: alloc::vec::Vec<decoder::JbrdScanInfo>
 pub decode::JbrdScanInfo::ah: u8
 pub decode::JbrdScanInfo::al: u8
 pub decode::JbrdScanInfo::extra_zero_runs: alloc::vec::Vec<(u32, u32)>
@@ -2342,18 +2293,6 @@ pub decode::JfifInfo::version_major: u8
 pub decode::JfifInfo::version_minor: u8
 pub decode::JfifInfo::x_density: u16
 pub decode::JfifInfo::y_density: u16
-pub decode::JpegInfo::color_space: types::ColorSpace
-pub decode::JpegInfo::dimensions: types::Dimensions
-pub decode::JpegInfo::exif: core::option::Option<alloc::vec::Vec<u8>>
-pub decode::JpegInfo::has_icc_profile: bool
-pub decode::JpegInfo::icc_profile: core::option::Option<alloc::vec::Vec<u8>>
-pub decode::JpegInfo::is_xyb: bool
-pub decode::JpegInfo::jfif: core::option::Option<encode::extras::JfifInfo>
-pub decode::JpegInfo::mode: types::JpegMode
-pub decode::JpegInfo::num_components: u8
-pub decode::JpegInfo::precision: u8
-pub decode::JpegInfo::subsampling: types::Subsampling
-pub decode::JpegInfo::xmp: core::option::Option<alloc::string::String>
 pub decode::JpegMode::ArithmeticProgressive
 pub decode::JpegMode::ArithmeticSequential
 pub decode::JpegMode::Baseline
@@ -2473,20 +2412,10 @@ pub decode::upsample::H2v2Bias::Alternating
 pub decode::upsample::H2v2Bias::Alternating::is_upper: bool
 pub decode::upsample::H2v2Bias::Turbo
 pub decoder::AdobeInfo::color_transform: encode::extras::AdobeColorTransform
-pub decoder::DecodeConfig::correct_color: core::option::Option<color::icc::TargetColorSpace>
-pub decoder::DecodeConfig::output_format: core::option::Option<types::PixelFormat>
-pub decoder::DecodeInfo::format: types::PixelFormat
-pub decoder::DecodeResult::format: types::PixelFormat
-pub decoder::DecodedCoefficients::components: alloc::vec::Vec<decode::ComponentCoefficients>
 pub decoder::DecodedImage::format: types::PixelFormat
 pub decoder::DecodedImageF32::format: types::PixelFormat
 pub decoder::ErrorKind::UnsupportedPixelFormat::format: types::PixelFormat
 pub decoder::JfifInfo::density_units: encode::extras::DensityUnits
-pub decoder::JpegInfo::color_space: types::ColorSpace
-pub decoder::JpegInfo::dimensions: types::Dimensions
-pub decoder::JpegInfo::jfif: core::option::Option<encode::extras::JfifInfo>
-pub decoder::JpegInfo::mode: types::JpegMode
-pub decoder::JpegInfo::subsampling: types::Subsampling
 pub decoder::PreservedSegment::segment_type: encode::extras::SegmentType
 pub decoder::ScanlineInfo::color_space: types::ColorSpace
 pub decoder::ScanlineInfo::dimensions: types::Dimensions
@@ -3156,12 +3085,19 @@ pub encoder::EncodePlan::scan_mode: encode::encoder_types::ProgressiveScanMode
 pub encoder::EncodePlan::sof: encode::plan::SofMarker
 pub encoder::EncodePlan::table_family: encode::encoder_types::QuantTableConfig
 pub encoder::EncodePlan::trellis: core::option::Option<encode::trellis::compat::TrellisConfig>
+pub encoder::EncoderSegment::segment_type: encode::extras::SegmentType
+pub encoder::EncodingTables::quant: encode::tuning::PerComponent<[f32; 64]>
+pub encoder::EncodingTables::scaling: encode::tuning::ScalingParams
+pub encoder::EncodingTables::zero_bias_mul: encode::tuning::PerComponent<[f32; 64]>
 pub encoder::ErrorKind::UnsupportedPixelFormat::format: types::PixelFormat
 pub encoder::Exif::Fields(encode::exif::ExifFields)
 pub encoder::ExpertConfig::downsampling_method: encode::encoder_types::DownsamplingMethod
 pub encoder::ExpertConfig::quality: encode::encoder_types::Quality
 pub encoder::ExpertConfig::scan_mode: encode::encoder_types::ProgressiveScanMode
+pub encoder::ExpertConfig::tables: encode::tuning::EncodingTables
 pub encoder::ExpertConfig::trellis_speed_mode: encode::trellis::compat::TrellisSpeedMode
+pub encoder::ExpertConfig::zero_bias_hq: encode::tuning::PerComponent<[f32; 64]>
+pub encoder::ExpertConfig::zero_bias_lq: encode::tuning::PerComponent<[f32; 64]>
 pub encoder::HuffmanStrategy::Custom(alloc::boxed::Box<huffman::optimize::frequency::HuffmanTableSet>)
 pub encoder::InternalParams::allow_16bit_quant_tables: core::option::Option<bool>
 pub encoder::InternalParams::aq_enabled: core::option::Option<bool>
@@ -3189,6 +3125,7 @@ pub encoder::InternalParams::trellis: core::option::Option<encode::trellis::comp
 pub encoder::QualityGrid::Explicit(alloc::vec::Vec<f32>)
 pub encoder::QualityGrid::Step5
 pub encoder::QualityGrid::TrainingDense
+pub encoder::QuantTableConfig::Custom(alloc::boxed::Box<encode::tuning::EncodingTables>)
 pub encoder::SweepAxes::allow_16bit: alloc::vec::Vec<bool>
 pub encoder::SweepAxes::aq: alloc::vec::Vec<bool>
 pub encoder::SweepAxes::boundary_rd: alloc::vec::Vec<encode::encoder_config::BoundaryRd>
@@ -3473,7 +3410,7 @@ pub types::Subsampling::S422
 pub types::Subsampling::S440
 pub types::Subsampling::S444
 
-## trait impls (226 types)
+## trait impls (220 types)
 
 CmykHandling: TrivialClone
 alloc::vec::Vec<T>: From<foundation::instrumented_vec::InstrumentedVec<T>>
@@ -3506,19 +3443,12 @@ container::probe::Wants: TrivialClone
 container::types::MpImageType: TrivialClone, encode::extras::MpfImageTypeExt
 container::types::MpfEntry: TrivialClone
 deblock::boundary::BoundaryStrength: TrivialClone
-decode::CoefficientComparison: Clone, Debug
-decode::ComponentCoefficients: Clone, Debug
-decode::DecodedPixels<'a>: Clone, Copy, Debug, TrivialClone
-decode::JbrdMetadata: Clone, Debug, Default
-decode::JbrdScanInfo: Clone, Debug, Default
-decode::OrientationHint: Clone, Copy, Debug, Default, Eq, Hash, PartialEq, TrivialClone
-decode::OwnedDecodedPixels: Clone, Debug
-decode::ParallelStrategy: Clone, Copy, Debug, Default, Eq, PartialEq, TrivialClone
 decode::upsample::H2v2Bias: Clone, Copy, Debug, Eq, PartialEq, TrivialClone
 decoder::ChromaUpsampling: TrivialClone
 decoder::Cmyk16: TrivialClone
 decoder::CropRegion: TrivialClone
 decoder::DeblockMode: TrivialClone
+decoder::DecodedPixels<'a>: TrivialClone
 decoder::DepthSource: TrivialClone
 decoder::GDepthFormat: TrivialClone
 decoder::GDepthMeasureType: TrivialClone
@@ -3526,7 +3456,9 @@ decoder::GDepthUnits: TrivialClone
 decoder::GainMapHandling: TrivialClone
 decoder::IccPreserve: TrivialClone
 decoder::IdctMethod: TrivialClone
+decoder::OrientationHint: TrivialClone
 decoder::OutputTarget: TrivialClone
+decoder::ParallelStrategy: TrivialClone
 decoder::StandardProfile: TrivialClone
 decoder::Strictness: TrivialClone
 detect::Confidence: TrivialClone
@@ -3541,7 +3473,6 @@ detect::record::EncodeFlags: TrivialClone
 detect::record::EncoderId: TrivialClone
 detect::record::SubsamplingCode: TrivialClone
 detect::record::TableSource: TrivialClone
-encode::HuffmanSymbolFrequencies: Clone, Debug
 encode::bdrd_trace::BdrdBlockEntry: Clone, Copy, Debug, TrivialClone
 encode::bdrd_trace::BoundaryRdTrace: Debug, Default
 encode::config::ComputedConfig: Clone, Debug, Default
@@ -3704,7 +3635,7 @@ ultrahdr::UltraHdrMode: TrivialClone
 
 ## auto traits
 
-131 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+122 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 encode::byte_encoders::BytesEncoder: !RefUnwindSafe !Sync !UnwindSafe
 encode::byte_encoders::RgbEncoder<P>: !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
 encode::byte_encoders::YCbCrPlanarEncoder: !RefUnwindSafe !Sync !UnwindSafe

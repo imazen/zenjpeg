@@ -117,8 +117,8 @@ fn recompress_high_source_to_low_target_decodes_cleanly() {
     let decoded = DecodeConfig::new()
         .decode(bytes, Unstoppable)
         .expect("output must decode");
-    assert_eq!(decoded.width, W);
-    assert_eq!(decoded.height, H);
+    assert_eq!(decoded.width(), W);
+    assert_eq!(decoded.height(), H);
 }
 
 /// Regression guard: `emit_preserved` with IDENTITY quant scale

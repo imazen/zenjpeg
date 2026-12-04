@@ -913,7 +913,7 @@ fn every_reader(file: &[u8]) -> [(bool, Option<zenjpeg::ultrahdr::GainMapMetadat
         .ultrahdr_metadata()
         .and_then(Result::ok)
         .map(|(m, _)| m);
-    let extracted = decoded.gain_map.as_ref().map(|g| g.jpeg.as_slice());
+    let extracted = decoded.gain_map().map(|g| g.jpeg());
     assert!(
         extracted.is_none() || extracted == extras.gainmap(),
         "decode extracted a different gain map"

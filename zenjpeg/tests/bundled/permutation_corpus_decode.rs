@@ -51,8 +51,8 @@ fn decode_zenjpeg(data: &[u8]) -> Result<Decoded, String> {
     let img = decoder
         .decode(data, Unstoppable)
         .map_err(|e| format!("{e}"))?;
-    let w = img.width as usize;
-    let h = img.height as usize;
+    let w = img.width() as usize;
+    let h = img.height() as usize;
     let raw = img.pixels_u8().ok_or("no pixel data")?.to_vec();
     // Normalize to RGB u8 (3 channels) so grayscale and color compare
     // apples-to-apples against mozjpeg's forced RGB output.

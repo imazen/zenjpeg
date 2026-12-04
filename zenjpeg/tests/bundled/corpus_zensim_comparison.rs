@@ -37,7 +37,7 @@ fn decode_zenjpeg(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
         .decode(data, Unstoppable)
         .map_err(|e| format!("{e}"))?;
     let pixels = decoded.pixels_u8().ok_or("no pixel data")?.to_vec();
-    Ok((decoded.width, decoded.height, pixels))
+    Ok((decoded.width(), decoded.height(), pixels))
 }
 
 /// Decode with mozjpeg-sys (libjpeg-turbo). Returns (width, height, rgb_pixels).

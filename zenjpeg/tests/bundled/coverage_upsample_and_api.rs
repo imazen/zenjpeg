@@ -70,8 +70,8 @@ fn encode(pixels: &[u8], w: u32, h: u32, config: &EncoderConfig) -> Vec<u8> {
 fn decode_rgb(jpeg: &[u8]) -> (Vec<u8>, u32, u32) {
     let decoder = Decoder::new().output_format(PixelFormat::Rgb);
     let result = decoder.decode(jpeg, Unstoppable).expect("decode failed");
-    let w = result.width;
-    let h = result.height;
+    let w = result.width();
+    let h = result.height();
     let pixels = result.into_pixels_u8().expect("pixels");
     (pixels, w, h)
 }
@@ -136,8 +136,8 @@ mod encoder_config_tests {
 
         let decoder = Decoder::new().output_format(PixelFormat::Gray);
         let result = decoder.decode(&jpeg, Unstoppable).expect("decode");
-        assert_eq!(result.width, 64);
-        assert_eq!(result.height, 64);
+        assert_eq!(result.width(), 64);
+        assert_eq!(result.height(), 64);
     }
 
     #[test]
@@ -311,8 +311,8 @@ mod decoder_config_tests {
     fn decoder_default_format() {
         let jpeg = make_jpeg_420();
         let result = Decoder::new().decode(&jpeg, Unstoppable).expect("decode");
-        assert_eq!(result.width, 64);
-        assert_eq!(result.height, 64);
+        assert_eq!(result.width(), 64);
+        assert_eq!(result.height(), 64);
         assert!(result.pixels_u8().is_some());
     }
 
@@ -323,7 +323,7 @@ mod decoder_config_tests {
             .output_format(PixelFormat::Rgb)
             .decode(&jpeg, Unstoppable)
             .expect("decode");
-        assert_eq!(result.format, PixelFormat::Rgb);
+        assert_eq!(result.format(), PixelFormat::Rgb);
         assert_eq!(result.pixels_u8().unwrap().len(), 64 * 64 * 3);
     }
 
@@ -334,7 +334,7 @@ mod decoder_config_tests {
             .output_format(PixelFormat::Rgba)
             .decode(&jpeg, Unstoppable)
             .expect("decode");
-        assert_eq!(result.format, PixelFormat::Rgba);
+        assert_eq!(result.format(), PixelFormat::Rgba);
         assert_eq!(result.pixels_u8().unwrap().len(), 64 * 64 * 4);
     }
 
@@ -345,7 +345,7 @@ mod decoder_config_tests {
             .output_format(PixelFormat::Bgra)
             .decode(&jpeg, Unstoppable)
             .expect("decode");
-        assert_eq!(result.format, PixelFormat::Bgra);
+        assert_eq!(result.format(), PixelFormat::Bgra);
         assert_eq!(result.pixels_u8().unwrap().len(), 64 * 64 * 4);
     }
 
@@ -364,7 +364,7 @@ mod decoder_config_tests {
             .output_format(PixelFormat::Gray)
             .decode(&jpeg, Unstoppable)
             .expect("decode");
-        assert_eq!(result.format, PixelFormat::Gray);
+        assert_eq!(result.format(), PixelFormat::Gray);
         assert_eq!(result.pixels_u8().unwrap().len(), 64 * 64);
     }
 
@@ -382,8 +382,8 @@ mod decoder_config_tests {
             .expect("box");
 
         // Both should produce valid output with same dimensions
-        assert_eq!(fancy.width, box_filter.width);
-        assert_eq!(fancy.height, box_filter.height);
+        assert_eq!(fancy.width(), box_filter.width());
+        assert_eq!(fancy.height(), box_filter.height());
         // But pixel values should differ slightly
         let f = fancy.pixels_u8().unwrap();
         let b = box_filter.pixels_u8().unwrap();
@@ -403,8 +403,8 @@ mod decoder_config_tests {
                 .output_format(PixelFormat::Rgb)
                 .decode(&jpeg, Unstoppable)
                 .unwrap_or_else(|e| panic!("decode with {:?} failed: {}", method, e));
-            assert_eq!(result.width, 64);
-            assert_eq!(result.height, 64);
+            assert_eq!(result.width(), 64);
+            assert_eq!(result.height(), 64);
         }
     }
 
@@ -509,8 +509,8 @@ mod decoder_config_tests {
     fn decoder_read_info() {
         let jpeg = make_jpeg_420();
         let info = Decoder::new().read_info(&jpeg).expect("read_info");
-        assert_eq!(info.dimensions.width, 64);
-        assert_eq!(info.dimensions.height, 64);
+        assert_eq!(info.dimensions().width, 64);
+        assert_eq!(info.dimensions().height, 64);
     }
 
     #[test]

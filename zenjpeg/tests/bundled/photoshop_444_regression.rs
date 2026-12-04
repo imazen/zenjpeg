@@ -51,8 +51,8 @@ fn decode_zenjpeg_buffered(data: &[u8]) -> (Vec<u8>, u32, u32) {
     let result = decoder
         .decode(data, Unstoppable)
         .expect("zenjpeg decode failed");
-    let w = result.width;
-    let h = result.height;
+    let w = result.width();
+    let h = result.height();
     (result.into_pixels_u8().unwrap(), w, h)
 }
 

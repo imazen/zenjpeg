@@ -129,13 +129,13 @@ fn test_decode_cpp_420() {
 
         println!(
             "Decoded 4:2:0: {}x{}, {} bytes",
-            decoded.width,
-            decoded.height,
+            decoded.width(),
+            decoded.height(),
             decoded.pixels_u8().unwrap().len()
         );
 
-        assert_eq!(decoded.width, 2268);
-        assert_eq!(decoded.height, 1512);
+        assert_eq!(decoded.width(), 2268);
+        assert_eq!(decoded.height(), 1512);
     }
 }
 
@@ -150,13 +150,13 @@ fn test_decode_cpp_422() {
 
         println!(
             "Decoded 4:2:2: {}x{}, {} bytes",
-            decoded.width,
-            decoded.height,
+            decoded.width(),
+            decoded.height(),
             decoded.pixels_u8().unwrap().len()
         );
 
-        assert_eq!(decoded.width, 2268);
-        assert_eq!(decoded.height, 1512);
+        assert_eq!(decoded.width(), 2268);
+        assert_eq!(decoded.height(), 1512);
     }
 }
 
@@ -171,13 +171,13 @@ fn test_decode_cpp_440() {
 
         println!(
             "Decoded 4:4:0: {}x{}, {} bytes",
-            decoded.width,
-            decoded.height,
+            decoded.width(),
+            decoded.height(),
             decoded.pixels_u8().unwrap().len()
         );
 
-        assert_eq!(decoded.width, 2268);
-        assert_eq!(decoded.height, 1512);
+        assert_eq!(decoded.width(), 2268);
+        assert_eq!(decoded.height(), 1512);
     }
 }
 
@@ -192,13 +192,13 @@ fn test_decode_cpp_444() {
 
         println!(
             "Decoded 4:4:4: {}x{}, {} bytes",
-            decoded.width,
-            decoded.height,
+            decoded.width(),
+            decoded.height(),
             decoded.pixels_u8().unwrap().len()
         );
 
-        assert_eq!(decoded.width, 2268);
-        assert_eq!(decoded.height, 1512);
+        assert_eq!(decoded.width(), 2268);
+        assert_eq!(decoded.height(), 1512);
     }
 }
 
@@ -217,13 +217,13 @@ fn test_decode_cpp_asymmetric() {
 
         println!(
             "Decoded asymmetric: {}x{}, {} bytes",
-            decoded.width,
-            decoded.height,
+            decoded.width(),
+            decoded.height(),
             decoded.pixels_u8().unwrap().len()
         );
 
-        assert_eq!(decoded.width, 2268);
-        assert_eq!(decoded.height, 1512);
+        assert_eq!(decoded.width(), 2268);
+        assert_eq!(decoded.height(), 1512);
     }
 }
 
@@ -238,13 +238,13 @@ fn test_decode_cpp_444_1x2() {
 
         println!(
             "Decoded 4:4:4 1x2: {}x{}, {} bytes",
-            decoded.width,
-            decoded.height,
+            decoded.width(),
+            decoded.height(),
             decoded.pixels_u8().unwrap().len()
         );
 
-        assert_eq!(decoded.width, 2268);
-        assert_eq!(decoded.height, 1512);
+        assert_eq!(decoded.width(), 2268);
+        assert_eq!(decoded.height(), 1512);
     }
 }
 
@@ -359,8 +359,8 @@ fn test_grayscale_no_subsampling() {
     let decoder = Decoder::new();
     let decoded = decoder.decode(&jpeg, Unstoppable).expect("decode failed");
 
-    assert_eq!(decoded.width, 128);
-    assert_eq!(decoded.height, 128);
+    assert_eq!(decoded.width(), 128);
+    assert_eq!(decoded.height(), 128);
 }
 
 // ============================================================================

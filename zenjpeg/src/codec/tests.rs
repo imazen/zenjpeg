@@ -1368,7 +1368,7 @@ mod cmyk_tests {
 
         // Naive CMYK→RGB conversion (no ICC)
         let output_rgb = JpegDecoderConfig::new()
-            .cmyk_handling(CmykHandling::BadRgb)
+            .with_cmyk_handling(CmykHandling::BadRgb)
             .job()
             .decoder(Cow::Borrowed(&data), &[])
             .unwrap()
@@ -1484,7 +1484,7 @@ mod cmyk_tests {
             .unwrap();
 
         let out_badrgb = JpegDecoderConfig::new()
-            .cmyk_handling(CmykHandling::BadRgb)
+            .with_cmyk_handling(CmykHandling::BadRgb)
             .job()
             .decoder(Cow::Borrowed(&jpeg_data), &[])
             .unwrap()
@@ -1547,7 +1547,7 @@ mod cmyk_tests {
     fn cmyk_handling_default_is_passthrough() {
         let dec = JpegDecoderConfig::new();
         assert_eq!(
-            dec.is_cmyk_handling(),
+            dec.cmyk_handling(),
             CmykHandling::Passthrough,
             "Default CmykHandling should be Passthrough"
         );
@@ -1572,7 +1572,7 @@ mod cmyk_tests {
 
         // Naive CMYK→RGB (BadRgb)
         let output_rgb = JpegDecoderConfig::new()
-            .cmyk_handling(CmykHandling::BadRgb)
+            .with_cmyk_handling(CmykHandling::BadRgb)
             .job()
             .decoder(Cow::Borrowed(&data), &[])
             .unwrap()
@@ -3017,5 +3017,86 @@ mod incremental_decode_tests {
             got_cancel,
             "in-flight Ultra HDR cancellation inside apply_gainmap must surface StepError::Cancelled"
         );
+    }
+
+    #[test]
+    fn with_subsampling_preserves_other_settings() {
+        let cfg = JpegEncoderConfig::new()
+            .with_calibrated_quality(82.0)
+            .with_sharp_yuv(true)
+            .with_progressive(false)
+            .with_huffman(crate::encode::encoder_types::HuffmanStrategy::Fixed)
+            .with_subsampling(ChromaSubsampling::None);
+
+        assert_eq!(cfg.inner().get_quality(), Quality::ApproxJpegli(82.0));
+        assert_eq!(
+            cfg.inner().downsampling_method,
+            crate::encode::encoder_types::DownsamplingMethod::GammaAwareIterative
+        );
+        assert!(!cfg.inner().is_progressive());
+        assert!(!cfg.inner().is_optimize_huffman());
+        assert_eq!(
+            cfg.inner().get_color_mode(),
+            crate::encode::encoder_types::ColorMode::YCbCr {
+                subsampling: ChromaSubsampling::None,
+            }
+        );
+    }
+
+    #[test]
+    fn decode_job_probe_and_output_info_honor_stop() {
+        let pixels = vec![128u8; 32 * 32 * 3];
+        let jpeg = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+            .encode_bytes(&pixels, 32, 32, PixelLayout::Rgb8Srgb)
+            .unwrap();
+
+        struct AlwaysStop;
+        impl enough::Stop for AlwaysStop {
+            fn check(&self) -> core::result::Result<(), enough::StopReason> {
+                Err(enough::StopReason::Cancelled)
+            }
+        }
+
+        let pulse =
+            zencodec::how_far::SharedPulse::new(zencodec::how_far::StopOnly::new(AlwaysStop));
+        let job = JpegDecoderConfig::new().job().with_pulse(pulse);
+
+        let probe_err = job.probe(&jpeg).expect_err("cancelled probe must fail");
+        assert_eq!(
+            probe_err.error().category(),
+            zencodec::ErrorCategory::Stopped(enough::StopReason::Cancelled),
+            "expected stopped error from probe, got {:?}",
+            probe_err.error()
+        );
+
+        let info_err = job
+            .output_info(&jpeg)
+            .expect_err("cancelled output_info must fail");
+        assert_eq!(
+            info_err.error().category(),
+            zencodec::ErrorCategory::Stopped(enough::StopReason::Cancelled),
+            "expected stopped error from output_info, got {:?}",
+            info_err.error()
+        );
+    }
+
+    #[test]
+    fn codec_jobs_and_codecs_implement_debug() {
+        use zencodec::encode::{EncodeJob as _, EncoderConfig as _};
+
+        let pixels = vec![128u8; 16 * 16 * 3];
+        let jpeg = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+            .encode_bytes(&pixels, 16, 16, PixelLayout::Rgb8Srgb)
+            .unwrap();
+
+        let enc_job = JpegEncoderConfig::new().job();
+        assert!(format!("{enc_job:?}").contains("JpegEncodeJob"));
+        let enc = enc_job.encoder().unwrap();
+        assert!(format!("{enc:?}").contains("JpegEncoder"));
+
+        let dec_job = JpegDecoderConfig::new().job();
+        assert!(format!("{dec_job:?}").contains("JpegDecodeJob"));
+        let dec = dec_job.decoder(Cow::Borrowed(&jpeg), &[]).unwrap();
+        assert!(format!("{dec:?}").contains("JpegDecoder"));
     }
 }

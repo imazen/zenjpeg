@@ -101,7 +101,7 @@ fn main() {
             suite.group("xyb-decode-q85", |g| {
                 let info = Decoder::new().read_info(&files[0]).unwrap();
                 g.throughput(zenbench::Throughput::Elements(
-                    u64::from(info.dimensions.width) * u64::from(info.dimensions.height),
+                    u64::from(info.dimensions().width) * u64::from(info.dimensions().height),
                 ));
                 for (name, jpeg) in NAMES.iter().zip(files) {
                     g.bench(*name, move |b| {

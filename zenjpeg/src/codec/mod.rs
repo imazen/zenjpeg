@@ -29,8 +29,7 @@
 //! 11.3.4.5: "the JPEG APP1 marker, length, and the 'Exif ID code' ... are not
 //! included"), so a JPEG's EXIF can go to another format as is. Encoding also
 //! accepts a blob that still carries the header and writes it once. The native
-//! API is unchanged: [`crate::decode::DecodedExtras::exif`] returns the APP1
-//! payload, header included.
+//! payload, header included: [`crate::decoder::DecodedExtras::exif`].
 //!
 //! # Error envelope (Pattern B)
 //!
@@ -38,10 +37,10 @@
 //! shared envelope — so a generic consumer recovers the
 //! [`ErrorCategory`](zencodec::ErrorCategory) and codec name even after the
 //! concrete error is erased to `BoxedError` through `Dyn*` dispatch. The native
-//! [`Error`]/[`ErrorKind`] remain the detail + category source, bridged into the
-//! envelope by `From<Error>`/`From<ErrorKind> for At<CodecError>` (see
-//! `crate::error`); `?` and `.into()` carry codec internals across the boundary
-//! unchanged.
+//! [`crate::encoder::Error`]/[`crate::encoder::ErrorKind`] remain the detail +
+//! category source, bridged into the envelope by
+//! `From<Error>`/`From<ErrorKind> for At<CodecError>` (see `crate::error`);
+//! `?` and `.into()` carry codec internals across the boundary unchanged.
 
 mod decode;
 mod encode;
@@ -58,8 +57,3 @@ pub use decode::{CmykHandling, JpegDecodeJob, JpegDecoder, JpegDecoderConfig};
 pub use encode::{JpegEncodeJob, JpegEncoder, JpegEncoderConfig, JpegRowEncoder};
 pub use incremental::JpegIncrementalDecoder;
 pub use streaming::JpegStreamingDecoder;
-
-/// Alias for backwards compatibility within the `zencodec` feature gate.
-pub type JpegEncoding = JpegEncoderConfig;
-/// Alias for backwards compatibility within the `zencodec` feature gate.
-pub type JpegDecoding = JpegDecoderConfig;

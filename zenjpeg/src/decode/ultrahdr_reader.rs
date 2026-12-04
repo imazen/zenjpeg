@@ -267,7 +267,7 @@ pub struct UltraHdrReader<'a> {
     hdr_state: Option<HdrDecoderState<'a>>,
 
     /// Gain map JPEG byte range in original data (start, end)
-    /// Uses byte range instead of Vec<u8> for zero-copy access
+    /// Uses byte range instead of `Vec<u8>` for zero-copy access
     gainmap_range: Option<(usize, usize)>,
 }
 

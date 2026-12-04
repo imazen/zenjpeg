@@ -211,7 +211,7 @@ fn raising_the_cap_admits_the_same_file() {
         .max_memory(64 * 1024 * 1024)
         .decode(&data, Unstoppable)
         .expect("64 MB cap must admit a 1000x1000 frame");
-    assert_eq!((img.width, img.height), (1000, 1000));
+    assert_eq!((img.width(), img.height()), (1000, 1000));
 }
 
 /// `u64::MAX` and `0` both mean unlimited (matching `max_pixels`).
@@ -223,7 +223,7 @@ fn sentinel_values_mean_unlimited() {
             .max_memory(cap)
             .decode(&data, Unstoppable)
             .unwrap_or_else(|e| panic!("max_memory({cap}) should be unlimited, got {e:?}"));
-        assert_eq!((img.width, img.height), (2000, 2000));
+        assert_eq!((img.width(), img.height()), (2000, 2000));
     }
 }
 
@@ -256,7 +256,7 @@ fn ordinary_images_are_unaffected_by_the_default_cap() {
         let img = Decoder::new()
             .decode(&jpeg, Unstoppable)
             .expect("default cap must admit an ordinary 512x384 image");
-        assert_eq!((img.width, img.height), (w, h));
+        assert_eq!((img.width(), img.height()), (w, h));
 
         // And through the coefficient path, which allocates the most.
         Decoder::new()

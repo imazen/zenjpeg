@@ -167,10 +167,10 @@ fn rgb_and_xyb_output_carries_no_jfif() {
                     failures.push(format!("{label}: output carries {n} JFIF APP0"));
                 }
                 let info = Decoder::new().read_info(&out).expect("read_info");
-                if info.color_space != want {
+                if info.color_space() != want {
                     failures.push(format!(
                         "{label}: read_info reports {:?}, want {want:?}",
-                        info.color_space
+                        info.color_space()
                     ));
                 }
                 if decode_rgb(&out) != reference {
@@ -271,10 +271,10 @@ fn caller_adobe_app14_is_dropped_for_every_output() {
                     failures.push(format!("{label}: APP14 transforms {got:?}, want {own:?}"));
                 }
                 let info = Decoder::new().read_info(&out).expect("read_info");
-                if info.color_space != want {
+                if info.color_space() != want {
                     failures.push(format!(
                         "{label}: read_info reports {:?}, want {want:?}",
-                        info.color_space
+                        info.color_space()
                     ));
                 }
                 if decode_rgb(&out) != reference {
@@ -333,10 +333,10 @@ fn typed_encoder_drops_caller_colour_signals() {
             failures.push(format!("{mode}: APP14 transforms {got:?}, want {own:?}"));
         }
         let info = Decoder::new().read_info(&out).expect("read_info");
-        if info.color_space != want {
+        if info.color_space() != want {
             failures.push(format!(
                 "{mode}: read_info reports {:?}, want {want:?}",
-                info.color_space
+                info.color_space()
             ));
         }
         if decode_rgb(&out) != reference {
@@ -394,10 +394,10 @@ fn ycbcr_planar_encoder_drops_caller_adobe() {
         ));
     }
     let info = Decoder::new().read_info(&out).expect("read_info");
-    if info.color_space != ColorSpace::YCbCr {
+    if info.color_space() != ColorSpace::YCbCr {
         failures.push(format!(
             "read_info reports {:?}, want YCbCr",
-            info.color_space
+            info.color_space()
         ));
     }
     if decode_rgb(&out) != decode_rgb(&plain) {

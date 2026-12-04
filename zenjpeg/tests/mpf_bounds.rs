@@ -569,7 +569,7 @@ fn xmp_of(jpeg: &[u8]) -> String {
 
 #[cfg(feature = "metadata")]
 fn dims(jpeg: &[u8]) -> (u32, u32) {
-    let d = DecodeConfig::new().read_info(jpeg).unwrap().dimensions;
+    let d = DecodeConfig::new().read_info(jpeg).unwrap().dimensions();
     (d.width, d.height)
 }
 

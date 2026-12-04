@@ -1179,9 +1179,9 @@ fn test_read_info_includes_metadata_fields() {
 
     let info = info.unwrap();
     // Verify metadata fields exist on JpegInfo (even if None for a plain JPEG)
-    let _ = &info.icc_profile;
-    let _ = &info.exif;
-    let _ = &info.xmp;
+    let _ = &info.icc_profile();
+    let _ = &info.exif();
+    let _ = &info.xmp();
 }
 
 #[test]
@@ -1194,12 +1194,12 @@ fn test_read_info_extracts_metadata() {
         .read_info(jpeg)
         .expect("Should decode ultrahdr_sample.jpg");
 
-    if info.has_icc_profile {
+    if info.has_icc_profile() {
         assert!(
-            info.icc_profile.is_some(),
+            info.icc_profile().is_some(),
             "If has_icc_profile is true, icc_profile should be Some"
         );
     }
     // UltraHDR sample should have XMP
-    assert!(info.xmp.is_some(), "ultrahdr_sample.jpg should have XMP");
+    assert!(info.xmp().is_some(), "ultrahdr_sample.jpg should have XMP");
 }

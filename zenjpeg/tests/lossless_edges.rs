@@ -50,7 +50,7 @@ fn default_orientation_preserves_all_pixels_or_rejects() {
                     .read_info(&input)
                     .unwrap();
                 assert_eq!(
-                    zenjpeg::lossless::parse_exif_orientation(info.exif.as_deref().unwrap()),
+                    zenjpeg::lossless::parse_exif_orientation(info.exif().as_deref().unwrap()),
                     Some(orientation)
                 );
                 let transform_kind = LosslessTransform::from_exif_orientation(orientation).unwrap();

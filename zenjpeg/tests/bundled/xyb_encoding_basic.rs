@@ -51,8 +51,8 @@ fn test_xyb_basic() {
         let decoded = Decoder::new()
             .decode(&jpeg, Unstoppable)
             .expect("failed to decode JPEG");
-        assert_eq!(decoded.width, width);
-        assert_eq!(decoded.height, height);
+        assert_eq!(decoded.width(), width);
+        assert_eq!(decoded.height(), height);
     }
 }
 

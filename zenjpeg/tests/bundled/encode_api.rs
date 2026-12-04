@@ -132,8 +132,8 @@ fn test_encode_quality_levels(quality: f32) {
     // Decode and verify roundtrip
     let decoder = Decoder::new();
     let decoded = decoder.decode(&jpeg, Unstoppable).expect("decode failed");
-    assert_eq!(decoded.width, 128);
-    assert_eq!(decoded.height, 128);
+    assert_eq!(decoded.width(), 128);
+    assert_eq!(decoded.height(), 128);
 }
 
 #[test]
@@ -201,8 +201,8 @@ fn test_encode_various_sizes(width: u32, height: u32) {
     // Verify dimensions in decoded output
     let decoder = Decoder::new();
     let decoded = decoder.decode(&jpeg, Unstoppable).expect("decode failed");
-    assert_eq!(decoded.width, width);
-    assert_eq!(decoded.height, height);
+    assert_eq!(decoded.width(), width);
+    assert_eq!(decoded.height(), height);
 }
 
 #[test]
@@ -216,8 +216,8 @@ fn test_encode_non_square() {
     let decoded = decoder
         .decode(&jpeg, Unstoppable)
         .expect("decode wide failed");
-    assert_eq!(decoded.width, 256);
-    assert_eq!(decoded.height, 64);
+    assert_eq!(decoded.width(), 256);
+    assert_eq!(decoded.height(), 64);
 
     // Tall image
     let tall = generate_gradient_h(64, 256, 3);
@@ -226,8 +226,8 @@ fn test_encode_non_square() {
     let decoded = decoder
         .decode(&jpeg, Unstoppable)
         .expect("decode tall failed");
-    assert_eq!(decoded.width, 64);
-    assert_eq!(decoded.height, 256);
+    assert_eq!(decoded.width(), 64);
+    assert_eq!(decoded.height(), 256);
 }
 
 // ============================================================================
@@ -339,8 +339,8 @@ fn test_encode_reuse_encoder() {
         // Verify decodes correctly
         let decoder = Decoder::new();
         let decoded = decoder.decode(&jpeg, Unstoppable).expect("decode failed");
-        assert_eq!(decoded.width, 64);
-        assert_eq!(decoded.height, 64);
+        assert_eq!(decoded.width(), 64);
+        assert_eq!(decoded.height(), 64);
     }
 }
 
@@ -426,8 +426,8 @@ fn test_encode_minimum_dimensions() {
     let decoded = decoder
         .decode(&jpeg, Unstoppable)
         .expect("decode 1x1 failed");
-    assert_eq!(decoded.width, 1);
-    assert_eq!(decoded.height, 1);
+    assert_eq!(decoded.width(), 1);
+    assert_eq!(decoded.height(), 1);
 }
 
 #[test]
@@ -448,8 +448,8 @@ fn test_encode_large_image() {
     let decoded = decoder
         .decode(&jpeg, Unstoppable)
         .expect("decode large failed");
-    assert_eq!(decoded.width, 1024);
-    assert_eq!(decoded.height, 768);
+    assert_eq!(decoded.width(), 1024);
+    assert_eq!(decoded.height(), 768);
 }
 
 // ============================================================================
@@ -570,8 +570,8 @@ fn test_xyb_optimized_huffman_decodable() {
     let decoded = decoder
         .decode(&jpeg, Unstoppable)
         .expect("decode XYB optimized failed");
-    assert_eq!(decoded.width, 64);
-    assert_eq!(decoded.height, 64);
+    assert_eq!(decoded.width(), 64);
+    assert_eq!(decoded.height(), 64);
 }
 
 #[test]
@@ -588,8 +588,8 @@ fn test_xyb_standard_huffman_decodable() {
     let decoded = decoder
         .decode(&jpeg, Unstoppable)
         .expect("decode XYB standard failed");
-    assert_eq!(decoded.width, 64);
-    assert_eq!(decoded.height, 64);
+    assert_eq!(decoded.width(), 64);
+    assert_eq!(decoded.height(), 64);
 }
 
 #[test]
@@ -603,8 +603,8 @@ fn test_ycbcr_optimized_huffman_decodable() {
     let decoded = decoder
         .decode(&jpeg, Unstoppable)
         .expect("decode YCbCr optimized failed");
-    assert_eq!(decoded.width, 64);
-    assert_eq!(decoded.height, 64);
+    assert_eq!(decoded.width(), 64);
+    assert_eq!(decoded.height(), 64);
 }
 
 #[test]
@@ -621,8 +621,8 @@ fn test_ycbcr_standard_huffman_decodable() {
     let decoded = decoder
         .decode(&jpeg, Unstoppable)
         .expect("decode YCbCr standard failed");
-    assert_eq!(decoded.width, 64);
-    assert_eq!(decoded.height, 64);
+    assert_eq!(decoded.width(), 64);
+    assert_eq!(decoded.height(), 64);
 }
 
 // ============================================================================
@@ -699,8 +699,8 @@ fn test_encode_ycbcr8_input() {
     let decoded = decoder
         .decode(&jpeg, Unstoppable)
         .expect("decode should succeed");
-    assert_eq!(decoded.width, width);
-    assert_eq!(decoded.height, height);
+    assert_eq!(decoded.width(), width);
+    assert_eq!(decoded.height(), height);
 }
 
 #[test]
@@ -745,8 +745,8 @@ fn test_encode_ycbcr_f32_input() {
     let decoded = decoder
         .decode(&jpeg, Unstoppable)
         .expect("decode should succeed");
-    assert_eq!(decoded.width, width);
-    assert_eq!(decoded.height, height);
+    assert_eq!(decoded.width(), width);
+    assert_eq!(decoded.height(), height);
 }
 
 #[test]
@@ -808,10 +808,10 @@ fn test_encode_ycbcr8_vs_rgb_both_valid() {
         .expect("YCbCr decode failed");
 
     // Verify dimensions match
-    assert_eq!(decoded_rgb.width, width);
-    assert_eq!(decoded_rgb.height, height);
-    assert_eq!(decoded_ycbcr.width, width);
-    assert_eq!(decoded_ycbcr.height, height);
+    assert_eq!(decoded_rgb.width(), width);
+    assert_eq!(decoded_rgb.height(), height);
+    assert_eq!(decoded_ycbcr.width(), width);
+    assert_eq!(decoded_ycbcr.height(), height);
 
     // Verify pixel data has expected size
     assert_eq!(
@@ -866,8 +866,8 @@ fn test_encode_ycbcr8_with_subsampling() {
     let decoded = decoder
         .decode(&jpeg, Unstoppable)
         .expect("decode should succeed");
-    assert_eq!(decoded.width, width);
-    assert_eq!(decoded.height, height);
+    assert_eq!(decoded.width(), width);
+    assert_eq!(decoded.height(), height);
 }
 
 #[test]
@@ -907,8 +907,8 @@ fn test_encode_ycbcr8_progressive() {
     let decoded = decoder
         .decode(&jpeg, Unstoppable)
         .expect("decode should succeed");
-    assert_eq!(decoded.width, width);
-    assert_eq!(decoded.height, height);
+    assert_eq!(decoded.width(), width);
+    assert_eq!(decoded.height(), height);
 }
 
 #[test]
@@ -1161,4 +1161,48 @@ fn request_encode_into_buffer() {
 fn encode_request_type_accessible() {
     let config = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter);
     let _request: EncodeRequest<'_> = config.request();
+}
+
+#[test]
+fn progressive_and_huffman_are_order_independent() {
+    use zenjpeg::encoder::HuffmanStrategy;
+
+    let a = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+        .progressive(true)
+        .huffman(HuffmanStrategy::Fixed);
+    let b = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+        .huffman(HuffmanStrategy::Fixed)
+        .progressive(true);
+
+    assert!(a.validate().is_err());
+    assert!(b.validate().is_err());
+
+    // Without explicit huffman(), toggling progressive(true) keeps Optimize.
+    let c = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+        .progressive(false)
+        .progressive(true);
+    assert!(c.validate().is_ok());
+}
+
+#[test]
+fn auto_optimize_false_clears_trellis_and_true_respects_explicit_huffman() {
+    use zenjpeg::encoder::{HuffmanStrategy, OptimizationPreset};
+
+    let cleared = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+        .optimization(OptimizationPreset::MozjpegBaseline)
+        .auto_optimize(false);
+    assert!(cleared.get_trellis().is_none());
+
+    // Explicit huffman(Fixed) is preserved when auto_optimize(true) is called.
+    let preserved = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+        .progressive(false)
+        .huffman(HuffmanStrategy::Fixed)
+        .auto_optimize(true);
+    assert!(!preserved.is_optimize_huffman());
+}
+
+#[test]
+fn reexported_encoder_types_compile() {
+    let _tables = zenjpeg::encoder::EncodingTables::default_ycbcr();
+    let _segments = zenjpeg::encoder::EncoderSegments::new();
 }

@@ -83,14 +83,18 @@ fn roundtrip_rgb(img: &TestImage, ss: ChromaSubsampling, progressive: bool) -> (
 
     // Dimension check
     assert_eq!(
-        decoded.width, img.width,
+        decoded.width(),
+        img.width,
         "decoded width mismatch for {}x{}",
-        img.width, img.height
+        img.width,
+        img.height
     );
     assert_eq!(
-        decoded.height, img.height,
+        decoded.height(),
+        img.height,
         "decoded height mismatch for {}x{}",
-        img.width, img.height
+        img.width,
+        img.height
     );
 
     // Pixel count sanity (decoder may return RGB regardless of input)
@@ -106,7 +110,7 @@ fn roundtrip_rgb(img: &TestImage, ss: ChromaSubsampling, progressive: bool) -> (
         expected_bytes
     );
 
-    (decoded.width, decoded.height)
+    (decoded.width(), decoded.height())
 }
 
 /// Encode → decode roundtrip for grayscale.
@@ -127,17 +131,21 @@ fn roundtrip_gray(img: &TestImage, progressive: bool) -> (u32, u32) {
         .unwrap_or_else(|e| panic!("decode gray {}x{}: {e}", img.width, img.height));
 
     assert_eq!(
-        decoded.width, img.width,
+        decoded.width(),
+        img.width,
         "gray decoded width mismatch for {}x{}",
-        img.width, img.height
+        img.width,
+        img.height
     );
     assert_eq!(
-        decoded.height, img.height,
+        decoded.height(),
+        img.height,
         "gray decoded height mismatch for {}x{}",
-        img.width, img.height
+        img.width,
+        img.height
     );
 
-    (decoded.width, decoded.height)
+    (decoded.width(), decoded.height())
 }
 
 /// Encode with mozjpeg, decode with zenjpeg. Verifies cross-encoder compat.
@@ -155,14 +163,18 @@ fn mozjpeg_to_zenjpeg(width: u32, height: u32, ss: mozjpeg_rs::Subsampling) {
         .unwrap_or_else(|e| panic!("decode mozjpeg {}x{}: {e}", width, height));
 
     assert_eq!(
-        decoded.width, width,
+        decoded.width(),
+        width,
         "mozjpeg→zen decoded width mismatch for {}x{}",
-        width, height
+        width,
+        height
     );
     assert_eq!(
-        decoded.height, height,
+        decoded.height(),
+        height,
         "mozjpeg→zen decoded height mismatch for {}x{}",
-        width, height
+        width,
+        height
     );
 
     let dec_pixels = decoded.pixels_u8().expect("no pixel data");

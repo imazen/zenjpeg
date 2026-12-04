@@ -14,9 +14,10 @@ use alloc::vec::Vec;
 use crate::YuvError;
 use crate::sharp::{SharpYuvConfig, SharpYuvWorkspace};
 use crate::types::{Matrix, Range, Strides, check_plane, rgb_pixel_dims};
+use whereat::{At, ResultAtExt, at};
 
-/// The pixel limit (`width × height`) the `try_*` entry points enforce
-/// unless [`YuvContext::with_max_pixels`] sets another: 120 MP, above
+/// The pixel limit (`width × height`) that [`YuvContext`] `encode_*` methods
+/// enforce unless [`YuvContext::with_max_pixels`] sets another: 120 MP, above
 /// common 108 MP camera output.
 pub const DEFAULT_MAX_PIXELS: u64 = 120_000_000;
 
@@ -31,12 +32,27 @@ pub const DEFAULT_MAX_PIXELS: u64 = 120_000_000;
 pub struct YuvContext {
     pub(crate) range: Range,
     pub(crate) matrix: Matrix,
-    /// Pixel limit for the `try_*` entry points.
+    /// Pixel limit for `encode_*` conversions.
     max_pixels: u64,
     /// Temp u8 planes — heap-allocated lazily for f32 output paths.
     f32_temps: Option<alloc::boxed::Box<F32Temps>>,
     /// Sharp workspace — heap-allocated lazily on first sharp call (432+ bytes).
     sharp_ws: Option<alloc::boxed::Box<SharpYuvWorkspace>>,
+}
+
+impl core::fmt::Debug for YuvContext {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("YuvContext")
+            .field("range", &self.range)
+            .field("matrix", &self.matrix)
+            .field("max_pixels", &self.max_pixels)
+            .field("has_f32_temps", &self.f32_temps.is_some())
+            .field(
+                "sharp_chroma_width",
+                &self.sharp_ws.as_ref().map(|ws| ws.chroma_width()),
+            )
+            .finish()
+    }
 }
 
 /// Temp u8 planes for f32 output paths (encode u8 → convert to f32).
@@ -65,9 +81,8 @@ impl YuvContext {
         }
     }
 
-    /// Set the pixel limit (`width × height`) the `try_*` entry points
-    /// enforce. The default is [`DEFAULT_MAX_PIXELS`]. The infallible
-    /// methods do not check it.
+    /// Set the pixel limit (`width × height`) enforced by `encode_*` conversions.
+    /// The default is [`DEFAULT_MAX_PIXELS`].
     #[must_use]
     pub fn with_max_pixels(mut self, max_pixels: u64) -> Self {
         self.max_pixels = max_pixels;
@@ -90,8 +105,10 @@ impl YuvContext {
         mut y: imgref::ImgRefMut<'_, u8>,
         mut cb: imgref::ImgRefMut<'_, u8>,
         mut cr: imgref::ImgRefMut<'_, u8>,
-    ) -> Result<(), YuvError> {
-        let (strides, width, height) = self.geometry(rgb, &y, Some((&cb, &cr)), Chroma::Half)?;
+    ) -> Result<(), At<YuvError>> {
+        let (strides, width, height) = self
+            .geometry(rgb, &y, Some((&cb, &cr)), Chroma::Half)
+            .at()?;
         if width == 0 || height == 0 {
             return Ok(());
         }
@@ -116,8 +133,8 @@ impl YuvContext {
         &mut self,
         rgb: imgref::ImgRef<'_, u8>,
         mut y: imgref::ImgRefMut<'_, u8>,
-    ) -> Result<(), YuvError> {
-        let (strides, width, height) = self.geometry::<u8>(rgb, &y, None, Chroma::Half)?;
+    ) -> Result<(), At<YuvError>> {
+        let (strides, width, height) = self.geometry::<u8>(rgb, &y, None, Chroma::Half).at()?;
         if width == 0 || height == 0 {
             return Ok(());
         }
@@ -141,8 +158,10 @@ impl YuvContext {
         mut y: imgref::ImgRefMut<'_, u8>,
         mut cb: imgref::ImgRefMut<'_, u8>,
         mut cr: imgref::ImgRefMut<'_, u8>,
-    ) -> Result<(), YuvError> {
-        let (strides, width, height) = self.geometry(rgb, &y, Some((&cb, &cr)), Chroma::Full)?;
+    ) -> Result<(), At<YuvError>> {
+        let (strides, width, height) = self
+            .geometry(rgb, &y, Some((&cb, &cr)), Chroma::Full)
+            .at()?;
         if width == 0 || height == 0 {
             return Ok(());
         }
@@ -168,17 +187,19 @@ impl YuvContext {
         mut y: imgref::ImgRefMut<'_, f32>,
         mut cb: imgref::ImgRefMut<'_, f32>,
         mut cr: imgref::ImgRefMut<'_, f32>,
-    ) -> Result<(), YuvError> {
-        let (strides, width, height) = self.geometry(rgb, &y, Some((&cb, &cr)), Chroma::Half)?;
+    ) -> Result<(), At<YuvError>> {
+        let (strides, width, height) = self
+            .geometry(rgb, &y, Some((&cb, &cr)), Chroma::Half)
+            .at()?;
         if width == 0 || height == 0 {
             return Ok(());
         }
         let (cw, ch) = (width.div_ceil(2), height.div_ceil(2));
         let (n, c_size) = (width * height, cw * ch);
-        self.try_reserve_f32_temps(n, c_size)?;
+        self.try_reserve_f32_temps(n, c_size).at()?;
         let (range, matrix) = (self.range, self.matrix);
         let Some(temps) = self.f32_temps.as_mut() else {
-            return Err(YuvError::OutOfMemory);
+            return Err(at!(YuvError::OutOfMemory));
         };
         crate::encode::rgb_to_yuv420(
             rgb.buf(),
@@ -215,15 +236,17 @@ impl YuvContext {
         cb: imgref::ImgRefMut<'_, u8>,
         cr: imgref::ImgRefMut<'_, u8>,
         config: &SharpYuvConfig,
-    ) -> Result<(), YuvError> {
-        let (_, width, height) = self.geometry(rgb, &y, Some((&cb, &cr)), Chroma::Half)?;
+    ) -> Result<(), At<YuvError>> {
+        let (_, width, height) = self
+            .geometry(rgb, &y, Some((&cb, &cr)), Chroma::Half)
+            .at()?;
         if width == 0 || height == 0 {
             return Ok(());
         }
-        self.try_reserve_sharp_ws(width.div_ceil(2))?;
+        self.try_reserve_sharp_ws(width.div_ceil(2)).at()?;
         let (range, matrix) = (self.range, self.matrix);
         let Some(ws) = self.sharp_ws.as_mut() else {
-            return Err(YuvError::OutOfMemory);
+            return Err(at!(YuvError::OutOfMemory));
         };
         crate::sharp::rgb_to_yuv420_sharp(rgb, y, cb, cr, range, matrix, config, ws);
         Ok(())
@@ -241,15 +264,17 @@ impl YuvContext {
         cb: imgref::ImgRefMut<'_, f32>,
         cr: imgref::ImgRefMut<'_, f32>,
         config: &SharpYuvConfig,
-    ) -> Result<(), YuvError> {
-        let (_, width, height) = self.geometry(rgb, &y, Some((&cb, &cr)), Chroma::Half)?;
+    ) -> Result<(), At<YuvError>> {
+        let (_, width, height) = self
+            .geometry(rgb, &y, Some((&cb, &cr)), Chroma::Half)
+            .at()?;
         if width == 0 || height == 0 {
             return Ok(());
         }
-        self.try_reserve_sharp_ws(width.div_ceil(2))?;
+        self.try_reserve_sharp_ws(width.div_ceil(2)).at()?;
         let (range, matrix) = (self.range, self.matrix);
         let Some(ws) = self.sharp_ws.as_mut() else {
-            return Err(YuvError::OutOfMemory);
+            return Err(at!(YuvError::OutOfMemory));
         };
         crate::sharp::rgb_to_yuv420_sharp_f32(rgb, y, cb, cr, range, matrix, config, ws);
         Ok(())
@@ -263,9 +288,9 @@ impl YuvContext {
         y: &imgref::ImgRefMut<'_, T>,
         chroma: Option<(&imgref::ImgRefMut<'_, T>, &imgref::ImgRefMut<'_, T>)>,
         subsampling: Chroma,
-    ) -> Result<(Strides, usize, usize), YuvError> {
+    ) -> Result<(Strides, usize, usize), At<YuvError>> {
         let (sample_width, height) = (rgb.width(), rgb.height());
-        let (width, height) = rgb_pixel_dims(sample_width, height)?;
+        let (width, height) = rgb_pixel_dims(sample_width, height).map_err(|e| at!(e))?;
         self.check_pixel_limit(width, height)?;
         let dims = |p: &imgref::ImgRefMut<'_, T>| (p.width(), p.height());
         check_plane(
@@ -274,8 +299,10 @@ impl YuvContext {
             (sample_width, height),
             rgb.stride(),
             (sample_width, height),
-        )?;
-        check_plane("y", y.buf().len(), dims(y), y.stride(), (width, height))?;
+        )
+        .map_err(|e| at!(e))?;
+        check_plane("y", y.buf().len(), dims(y), y.stride(), (width, height))
+            .map_err(|e| at!(e))?;
         let mut strides = Strides {
             rgb: rgb.stride(),
             y: y.stride(),
@@ -287,8 +314,8 @@ impl YuvContext {
                 Chroma::Full => (width, height),
                 Chroma::Half => (width.div_ceil(2), height.div_ceil(2)),
             };
-            check_plane("cb", cb.buf().len(), dims(cb), cb.stride(), needed)?;
-            check_plane("cr", cr.buf().len(), dims(cr), cr.stride(), needed)?;
+            check_plane("cb", cb.buf().len(), dims(cb), cb.stride(), needed).map_err(|e| at!(e))?;
+            check_plane("cr", cr.buf().len(), dims(cr), cr.stride(), needed).map_err(|e| at!(e))?;
             strides.cb = cb.stride();
             strides.cr = cr.stride();
         }
@@ -296,17 +323,19 @@ impl YuvContext {
     }
 
     /// Refuse an image over the pixel limit.
-    fn check_pixel_limit(&self, width: usize, height: usize) -> Result<(), YuvError> {
+    fn check_pixel_limit(&self, width: usize, height: usize) -> Result<(), At<YuvError>> {
         let pixels = (width as u64)
             .checked_mul(height as u64)
-            .ok_or(YuvError::Overflow)?;
+            .ok_or_else(|| at!(YuvError::Overflow))?;
         if pixels > self.max_pixels {
-            return Err(YuvError::TooManyPixels {
+            return Err(at!(YuvError::TooManyPixels {
                 pixels,
                 max: self.max_pixels,
-            });
+            }));
         }
-        width.checked_mul(height).ok_or(YuvError::Overflow)?;
+        width
+            .checked_mul(height)
+            .ok_or_else(|| at!(YuvError::Overflow))?;
         Ok(())
     }
 
@@ -315,7 +344,7 @@ impl YuvContext {
         &mut self,
         max_pixels: usize,
         max_c_size: usize,
-    ) -> Result<(), YuvError> {
+    ) -> Result<(), At<YuvError>> {
         if self
             .f32_temps
             .as_ref()
@@ -325,9 +354,10 @@ impl YuvContext {
         }
         let zeros = |n: usize| {
             let mut v = Vec::new();
-            v.try_reserve_exact(n).map_err(|_| YuvError::OutOfMemory)?;
+            v.try_reserve_exact(n)
+                .map_err(|_| at!(YuvError::OutOfMemory))?;
             v.resize(n, 0u8);
-            Ok::<_, YuvError>(v)
+            Ok::<_, At<YuvError>>(v)
         };
         self.f32_temps = Some(alloc::boxed::Box::new(F32Temps {
             y: zeros(max_pixels)?,
@@ -340,7 +370,7 @@ impl YuvContext {
     }
 
     /// Grow the sharp workspace fallibly.
-    fn try_reserve_sharp_ws(&mut self, cw: usize) -> Result<(), YuvError> {
+    fn try_reserve_sharp_ws(&mut self, cw: usize) -> Result<(), At<YuvError>> {
         if self
             .sharp_ws
             .as_ref()
@@ -348,7 +378,7 @@ impl YuvContext {
         {
             return Ok(());
         }
-        let ws = SharpYuvWorkspace::try_new(cw).ok_or(YuvError::OutOfMemory)?;
+        let ws = SharpYuvWorkspace::try_new(cw).ok_or_else(|| at!(YuvError::OutOfMemory))?;
         self.sharp_ws = Some(alloc::boxed::Box::new(ws));
         Ok(())
     }

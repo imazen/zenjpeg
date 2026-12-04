@@ -1261,7 +1261,7 @@ fn run_encode(case: &EncCase, src_rgb: &[u8]) -> Result<Vec<u8>, String> {
     let data = src_as_layout(src_rgb, w, h, case.layout);
     let mut enc = cfg
         .encode_from_bytes(case.w, case.h, case.layout)
-        .map_err(|e| format!("{:?}", e.0.error()))?;
+        .map_err(|e| format!("{:?}", e.kind()))?;
     if case.strided {
         let bpp = case.layout.bytes_per_pixel();
         let stride = w * bpp + 13; // odd byte pad exercises stride handling
@@ -1272,12 +1272,12 @@ fn run_encode(case: &EncCase, src_rgb: &[u8]) -> Result<Vec<u8>, String> {
                 .copy_from_slice(&data[y * row_bytes..(y + 1) * row_bytes]);
         }
         enc.push(&padded, h, stride, Unstoppable)
-            .map_err(|e| format!("{:?}", e.0.error()))?;
+            .map_err(|e| format!("{:?}", e.kind()))?;
     } else {
         enc.push_packed(&data, Unstoppable)
-            .map_err(|e| format!("{:?}", e.0.error()))?;
+            .map_err(|e| format!("{:?}", e.kind()))?;
     }
-    enc.finish().map_err(|e| format!("{:?}", e.0.error()))
+    enc.finish().map_err(|e| format!("{:?}", e.kind()))
 }
 
 // ---- decode paths -----------------------------------------------------------
@@ -1572,7 +1572,7 @@ fn run_decode(jpeg: &[u8], kind: &DecKind) -> Result<Vec<u8>, String> {
                 })
                 .idct_method(*idct)
                 .decode(jpeg, Unstoppable)
-                .map_err(|e| format!("{:?}", e.0.error()))?;
+                .map_err(|e| format!("{:?}", e.kind()))?;
             match r.pixels_u8() {
                 Some(px) => Ok(px.to_vec()),
                 None => Err("no u8 pixels".into()),
@@ -1591,7 +1591,7 @@ fn run_decode(jpeg: &[u8], kind: &DecKind) -> Result<Vec<u8>, String> {
                     Ups::Box => ChromaUpsampling::NearestNeighbor,
                 })
                 .decode(jpeg, Unstoppable)
-                .map_err(|e| format!("{:?}", e.0.error()))?;
+                .map_err(|e| format!("{:?}", e.kind()))?;
             match r.pixels_f32() {
                 Some(px) => Ok(px.iter().flat_map(|v| v.to_le_bytes()).collect()),
                 None => Err("no f32 pixels".into()),
@@ -1599,18 +1599,16 @@ fn run_decode(jpeg: &[u8], kind: &DecKind) -> Result<Vec<u8>, String> {
         }
         DecKind::Into { fmt } => {
             let d = Decoder::new().num_threads(1);
-            let info = d
-                .read_info(jpeg)
-                .map_err(|e| format!("{:?}", e.0.error()))?;
+            let info = d.read_info(jpeg).map_err(|e| format!("{:?}", e.kind()))?;
             let (w, h) = (
-                info.dimensions.width as usize,
-                info.dimensions.height as usize,
+                info.dimensions().width as usize,
+                info.dimensions().height as usize,
             );
             let bpp = fmt.bytes_per_pixel();
             let mut dst = vec![0xCDu8; w * h * bpp];
             let n = d
                 .decode_into(jpeg, *fmt, &mut dst, Unstoppable)
-                .map_err(|e| format!("{:?}", e.0.error()))?;
+                .map_err(|e| format!("{:?}", e.kind()))?;
             dst.truncate(n);
             Ok(dst)
         }
@@ -1628,7 +1626,7 @@ fn run_decode(jpeg: &[u8], kind: &DecKind) -> Result<Vec<u8>, String> {
                 });
             let mut r = d
                 .scanline_reader(jpeg)
-                .map_err(|e| format!("{:?}", e.0.error()))?;
+                .map_err(|e| format!("{:?}", e.kind()))?;
             let (w, h) = (r.width() as usize, r.height() as usize);
             if w == 0 || h == 0 {
                 return Err("zero dims".into());
@@ -1653,7 +1651,7 @@ fn run_decode(jpeg: &[u8], kind: &DecKind) -> Result<Vec<u8>, String> {
                     PixelFormat::Gray => r.read_rows_gray8(out),
                     _ => return Err("scan fmt unsupported".into()),
                 }
-                .map_err(|e| format!("{:?}", e.0.error()))?;
+                .map_err(|e| format!("{:?}", e.kind()))?;
                 if got == 0 {
                     break;
                 }
@@ -1665,7 +1663,7 @@ fn run_decode(jpeg: &[u8], kind: &DecKind) -> Result<Vec<u8>, String> {
             let c = Decoder::new()
                 .num_threads(1)
                 .decode_coefficients(jpeg, Unstoppable)
-                .map_err(|e| format!("{:?}", e.0.error()))?;
+                .map_err(|e| format!("{:?}", e.kind()))?;
             let mut out = Vec::new();
             out.extend_from_slice(&c.width.to_le_bytes());
             out.extend_from_slice(&c.height.to_le_bytes());
@@ -1694,7 +1692,7 @@ fn run_decode(jpeg: &[u8], kind: &DecKind) -> Result<Vec<u8>, String> {
             let y = Decoder::new()
                 .num_threads(1)
                 .decode_to_ycbcr_f32(jpeg, Unstoppable)
-                .map_err(|e| format!("{:?}", e.0.error()))?;
+                .map_err(|e| format!("{:?}", e.kind()))?;
             let mut out = Vec::with_capacity(y.plane_size() * 12);
             for v in y.y.iter().chain(y.cb.iter()).chain(y.cr.iter()) {
                 out.extend_from_slice(&v.to_le_bytes());

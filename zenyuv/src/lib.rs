@@ -37,6 +37,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+whereat::define_at_crate_info!(path = "zenyuv/");
+
 // ── Modules ────────────────────────────────────────────────────────────────
 
 pub mod context;
