@@ -200,7 +200,7 @@ fn compare(jpeg: &[u8], bits: u8, label: &str, nearest: bool) {
 }
 
 #[test]
-#[ignore = "requires explicitly configured libjpeg-turbo 3.2.0 cjpeg/djpeg"]
+#[ignore = "requires explicitly configured libjpeg-turbo 3.2.1 cjpeg/djpeg"]
 fn lossless_matches_turbo() {
     for bits in 2..=16 {
         for channels in [1, 3] {
@@ -229,7 +229,7 @@ fn lossless_matches_turbo() {
 }
 
 #[test]
-#[ignore = "requires explicitly configured libjpeg-turbo 3.2.0 cjpeg/djpeg"]
+#[ignore = "requires explicitly configured libjpeg-turbo 3.2.1 cjpeg/djpeg"]
 fn twelve_bit_dct_matches_turbo() {
     for (w, h) in [(1, 1), (3, 7), (17, 18), (35, 33)] {
         for channels in [1, 3] {
@@ -413,7 +413,7 @@ fn lossless_truncations_and_invalid_scan_parameters() {
 }
 
 #[test]
-#[ignore = "requires explicitly configured libjpeg-turbo 3.2.0 cjpeg/djpeg"]
+#[ignore = "requires explicitly configured libjpeg-turbo 3.2.1 cjpeg/djpeg"]
 fn separate_lossless_scans_match_turbo() {
     for bits in [8, 12, 16] {
         let input = pnm(19, 17, 3, bits, 0);
@@ -520,7 +520,7 @@ fn compare_transformed(jpeg: &[u8]) {
 }
 
 #[test]
-#[ignore = "requires explicitly configured libjpeg-turbo 3.2.0 cjpeg/djpeg"]
+#[ignore = "requires explicitly configured libjpeg-turbo 3.2.1 cjpeg/djpeg"]
 fn rgb_and_arithmetic_twelve_bit_match_turbo() {
     for rgb in [false, true] {
         for progressive in [false, true] {

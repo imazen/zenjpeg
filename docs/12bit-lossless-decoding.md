@@ -119,7 +119,7 @@ fuzz target compilation and doctests. No binary fixtures are added: small known
 streams are constructed in Rust, and external-oracle fixtures are generated at
 runtime.
 
-CI builds the SHA-256-pinned libjpeg-turbo 3.2.0 release as a test-only oracle.
+CI builds the SHA-256-pinned libjpeg-turbo 3.2.1 release as a test-only oracle.
 Locally, set `ZENJPEG_TURBO_BIN` to its build directory (containing `cjpeg-static`
 and `djpeg-static`) and run `just native-precision-oracle`. Missing tools fail
 the explicitly requested oracle run.
@@ -201,7 +201,7 @@ truncated prefixes, limits, crops and strided borrowed/owned readers.
 
 ### Reference limitation and provenance
 
-The unmodified pinned libjpeg-turbo 3.2.0 encoder produces a five-component JPEG,
+The unmodified pinned libjpeg-turbo 3.2.1 encoder produces a five-component JPEG,
 but its decoder rejects the fifth component: `get_sos()` searches only the first
 four frame components. Its lossless multi-scan controllers also index four-entry
 scratch arrays using frame component indices. The six-component lossless encoder
@@ -264,7 +264,7 @@ are errors rather than silently ignored settings.
 The minimal JPEG fixtures live in `zenjpeg/fuzz/seeds/native`. Their generation
 arguments, reference identity, JPEG hashes and independently decoded sample
 hashes are recorded in `zenjpeg/tests/support/native_manifest.json`.
-`scripts/native-fuzz-seeds.py` verifies reference version 3.2.0 and refuses to
+`scripts/native-fuzz-seeds.py` verifies reference version 3.2.1 and refuses to
 replace an existing fixture with different bytes. Larger evolving corpora and
 crash artifacts remain outside git. The `fuzz_native_components` target shares
 its invariants with stable regression tests through `fuzz/component_checks.rs`.
