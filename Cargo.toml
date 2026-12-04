@@ -57,7 +57,7 @@ zenyuv = { path = "zenyuv" }
 approx = "0.5"
 proptest = "1.4"
 criterion = "0.8"
-zenbench = "0.1.7"
+zenbench = "0.1.12"
 test-case = "3.3"
 codec-eval = "0.3"
 
