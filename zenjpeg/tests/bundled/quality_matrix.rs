@@ -212,12 +212,17 @@ fn encode_rust(
         _ => ChromaSubsampling::None,
     };
 
+    let preset = if progressive {
+        zenjpeg::encoder::OptimizationPreset::JpegliProgressive
+    } else {
+        zenjpeg::encoder::OptimizationPreset::JpegliBaseline
+    };
     let config = if use_xyb {
         // XYB mode ignores chroma subsampling (uses fixed B quarter subsampling)
         EncoderConfig::xyb(quality as f32, zenjpeg::encoder::XybSubsampling::BQuarter)
-            .progressive(progressive)
+            .optimization(preset)
     } else {
-        EncoderConfig::ycbcr(quality as f32, chroma).progressive(progressive)
+        EncoderConfig::ycbcr(quality as f32, chroma).optimization(preset)
     };
 
     let mut enc = config
@@ -1367,13 +1372,13 @@ fn test_ffi_encoding_works() {
         .decode(&jpeg[..], enough::Unstoppable)
         .expect("Failed to decode FFI-encoded JPEG");
 
-    assert_eq!(decoded.width, width);
-    assert_eq!(decoded.height, height);
+    assert_eq!(decoded.width(), width);
+    assert_eq!(decoded.height(), height);
 
     println!(
         "✓ FFI encoding produced valid {} byte JPEG (decoded to {}x{})",
         jpeg.len(),
-        decoded.width,
-        decoded.height
+        decoded.width(),
+        decoded.height()
     );
 }

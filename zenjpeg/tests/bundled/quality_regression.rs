@@ -175,8 +175,8 @@ fn encode_xyb(pixels: &[u8], width: u32, height: u32, quality: f32) -> Option<Ve
 
 fn decode_rgb(jpeg: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let result = Decoder::new().decode(jpeg, Unstoppable).ok()?;
-    let w = result.width;
-    let h = result.height;
+    let w = result.width();
+    let h = result.height();
     let pixels = result.into_pixels_u8()?;
     Some((w, h, pixels))
 }

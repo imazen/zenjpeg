@@ -738,6 +738,10 @@ pub fn bgra_to_rgba(bgra: &[u8; 4]) -> [u8; 4] {
 /// SIMD swap (AVX2, NEON, WASM128, scalar); a length that is not whole pixels
 /// (which no caller passes) falls back to swapping the whole pixels in scalar
 /// code, as before.
+// `zenjpeg` does not enable `garb/experimental`; Cargo feature unification via
+// dev-dependencies (e.g. `zenpng 0.1.4 -> zenpixels-convert 0.2.16`) can turn it
+// on and deprecate `garb::bytes::rgb_to_*`.
+#[allow(deprecated)]
 pub fn rgb_u8_swap_rb_inplace(data: &mut [u8]) {
     debug_assert_eq!(data.len() % 3, 0);
     if garb::bytes::rgb_to_bgr_inplace(data).is_err() {
@@ -750,6 +754,7 @@ pub fn rgb_u8_swap_rb_inplace(data: &mut [u8]) {
 /// Shared RGB→RGBA/BGRA implementation with optional R/B swap.
 ///
 /// Delegates to `garb`'s SIMD kernels (AVX2 8 pixels/iter, NEON, WASM128, scalar).
+#[allow(deprecated)]
 pub fn rgb_u8_to_xrgba_u8(src: &[u8], dst: &mut [u8], swap_rb: bool) {
     debug_assert_eq!(src.len() % 3, 0);
     let npixels = src.len() / 3;

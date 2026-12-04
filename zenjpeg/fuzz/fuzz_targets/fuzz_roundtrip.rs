@@ -88,14 +88,14 @@ fuzz_target!(|input: RoundtripInput| {
 
     // Verify dimensions match
     assert_eq!(
-        decoded.width, width,
+        decoded.width(), width,
         "Width mismatch: encoded {} but decoded {}",
-        width, decoded.width
+        width, decoded.width()
     );
     assert_eq!(
-        decoded.height, height,
+        decoded.height(), height,
         "Height mismatch: encoded {} but decoded {}",
-        height, decoded.height
+        height, decoded.height()
     );
 
     // Verify pixel count matches

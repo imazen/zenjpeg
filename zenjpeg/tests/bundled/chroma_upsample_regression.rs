@@ -44,7 +44,7 @@ fn make_high_contrast_image(width: usize, height: usize) -> Vec<u8> {
 /// Uses allow_16bit_quant_tables(false) for maximum decoder compatibility.
 fn encode_420(pixels: &[u8], width: u32, height: u32, quality: f32) -> Vec<u8> {
     let config = EncoderConfig::ycbcr(quality, ChromaSubsampling::Quarter)
-        .progressive(false)
+        .optimization(zenjpeg::encoder::OptimizationPreset::JpegliBaseline)
         .allow_16bit_quant_tables(false);
     let mut enc = config
         .encode_from_bytes(width, height, PixelLayout::Rgb8Srgb)
@@ -57,8 +57,8 @@ fn encode_420(pixels: &[u8], width: u32, height: u32, quality: f32) -> Vec<u8> {
 fn decode_zenjpeg_fancy(jpeg: &[u8]) -> (Vec<u8>, usize, usize) {
     let decoder = Decoder::new(); // Triangle is default
     let img = decoder.decode(jpeg, Unstoppable).expect("decode");
-    let w = img.width as usize;
-    let h = img.height as usize;
+    let w = img.width() as usize;
+    let h = img.height() as usize;
     (img.into_pixels_u8().unwrap(), w, h)
 }
 
@@ -89,8 +89,8 @@ fn decode_zenjpeg_libjpeg_compat(jpeg: &[u8]) -> (Vec<u8>, usize, usize) {
     use zenjpeg::decode::ChromaUpsampling;
     let decoder = Decoder::new().chroma_upsampling(ChromaUpsampling::Triangle);
     let img = decoder.decode(jpeg, Unstoppable).expect("decode");
-    let w = img.width as usize;
-    let h = img.height as usize;
+    let w = img.width() as usize;
+    let h = img.height() as usize;
     (img.into_pixels_u8().unwrap(), w, h)
 }
 

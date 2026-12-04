@@ -62,10 +62,10 @@ fn test_arithmetic_jpeg_info() {
     let decoder = Decoder::new();
     let info = decoder.read_info(&data).expect("failed to read info");
 
-    assert_eq!(info.mode, JpegMode::ArithmeticSequential);
-    assert_eq!(info.dimensions.width, 227);
-    assert_eq!(info.dimensions.height, 149);
-    assert_eq!(info.num_components, 3);
+    assert_eq!(info.mode(), JpegMode::ArithmeticSequential);
+    assert_eq!(info.dimensions().width, 227);
+    assert_eq!(info.dimensions().height, 149);
+    assert_eq!(info.num_components(), 3);
 }
 
 #[test]
@@ -80,7 +80,8 @@ fn test_arithmetic_jpeg_decode_rgb() {
         .expect("failed to decode arithmetic JPEG");
 
     // Verify dimensions
-    let expected_size = (info.dimensions.width as usize) * (info.dimensions.height as usize) * 3;
+    let expected_size =
+        (info.dimensions().width as usize) * (info.dimensions().height as usize) * 3;
     assert_eq!(decoded.pixels_u8().unwrap().len(), expected_size);
 
     // Basic sanity check - not all zeros
@@ -143,8 +144,8 @@ fn test_arithmetic_jpeg_reference_comparison() {
         return;
     };
 
-    assert_eq!(decoded.width as usize, ref_w, "width mismatch");
-    assert_eq!(decoded.height as usize, ref_h, "height mismatch");
+    assert_eq!(decoded.width() as usize, ref_w, "width mismatch");
+    assert_eq!(decoded.height() as usize, ref_h, "height mismatch");
 
     let our_pixels = decoded.pixels_u8().unwrap();
     assert_eq!(
@@ -176,7 +177,9 @@ fn debug_arithmetic_output() {
 
     println!(
         "Image: {}x{}, mode: {:?}",
-        info.dimensions.width, info.dimensions.height, info.mode
+        info.dimensions().width,
+        info.dimensions().height,
+        info.mode()
     );
 
     let decoded = decoder

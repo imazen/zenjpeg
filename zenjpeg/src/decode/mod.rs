@@ -236,7 +236,6 @@ struct ScanlineRoute {
 
 impl DecodeConfig {
     /// Creates a new decoder configuration with default settings.
-    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -278,7 +277,6 @@ impl DecodeConfig {
     }
 
     /// Sets the output pixel format (`None` selects the source format).
-    #[must_use]
     pub fn output_format(mut self, format: impl Into<Option<PixelFormat>>) -> Self {
         self.output_format = format.into();
         self
@@ -291,7 +289,6 @@ impl DecodeConfig {
     ///
     /// - [`ChromaUpsampling::Triangle`] (default): fused 2D filter, matches libjpeg-turbo/mozjpeg
     /// - [`ChromaUpsampling::NearestNeighbor`]: fastest, lowest quality
-    #[must_use]
     pub fn chroma_upsampling(mut self, method: ChromaUpsampling) -> Self {
         self.chroma_upsampling = method;
         self
@@ -317,7 +314,6 @@ impl DecodeConfig {
     /// Applies regardless of upsampling mode. 1-component (grayscale) sources
     /// never use `Jpegli` (#154): they decode with `Libjpeg`, or with
     /// `LibjpegFast` when that is requested.
-    #[must_use]
     pub fn idct_method(mut self, method: IdctMethod) -> Self {
         self.idct_method = Some(method);
         self
@@ -372,7 +368,6 @@ impl DecodeConfig {
     ///     .deblock(DeblockMode::Auto)
     ///     .decode(&jpeg_data, enough::Unstoppable)?;
     /// ```
-    #[must_use]
     pub fn deblock(mut self, mode: DeblockMode) -> Self {
         self.deblock_mode = mode;
         self
@@ -397,7 +392,6 @@ impl DecodeConfig {
     ///     .decode(&jpeg, stop)?;
     /// ```
     #[cfg(feature = "moxcms")]
-    #[must_use]
     pub fn correct_color(mut self, target: Option<TargetColorSpace>) -> Self {
         self.correct_color = target;
         self
@@ -406,7 +400,6 @@ impl DecodeConfig {
     /// Sets the maximum number of pixels allowed (for DoS protection).
     ///
     /// Default is 120 megapixels (admits common ~108 MP camera photos). Set to 0 for unlimited.
-    #[must_use]
     pub fn max_pixels(mut self, pixels: u64) -> Self {
         self.max_pixels = pixels;
         self
@@ -463,7 +456,6 @@ impl DecodeConfig {
     /// Exceeding the cap returns
     /// [`ErrorKind::ResourceLimitExceeded`](crate::error::ErrorKind) with
     /// [`zencodec::errors::LimitKind::Memory`].
-    #[must_use]
     pub fn max_memory(mut self, bytes: u64) -> Self {
         self.max_memory = bytes;
         self
@@ -473,7 +465,6 @@ impl DecodeConfig {
     ///
     /// This applies `max_pixels` and `max_memory` from the `Limits` struct.
     /// `None` values in `Limits` are treated as unlimited (0).
-    #[must_use]
     pub fn limits(mut self, limits: crate::types::Limits) -> Self {
         if let Some(pixels) = limits.max_pixels {
             self.max_pixels = pixels;
@@ -507,20 +498,17 @@ impl DecodeConfig {
     ///     });
     /// let decoder = Decoder::new().preserve(config);
     /// ```
-    #[must_use]
     pub fn preserve(mut self, config: PreserveConfig) -> Self {
         self.preserve = config;
         self
     }
 
     /// Convenience: preserve no metadata (minimal memory, pixels only).
-    #[must_use]
     pub fn preserve_no_metadata(self) -> Self {
         self.preserve(PreserveConfig::none())
     }
 
     /// Convenience: preserve all metadata (EXIF, XMP, ICC, IPTC, comments, MPF).
-    #[must_use]
     pub fn preserve_all_metadata(self) -> Self {
         self.preserve(PreserveConfig::all())
     }
@@ -549,26 +537,22 @@ impl DecodeConfig {
     /// // Permissive mode for maximum compatibility
     /// let decoder = Decoder::new().strictness(Strictness::Permissive);
     /// ```
-    #[must_use]
     pub fn strictness(mut self, strictness: Strictness) -> Self {
         self.strictness = strictness;
         self
     }
 
     /// Convenience: use strict mode (fail on any recoverable error).
-    #[must_use]
     pub fn strict(self) -> Self {
         self.strictness(Strictness::Strict)
     }
 
     /// Convenience: use lenient mode (recover from all errors).
-    #[must_use]
     pub fn lenient(self) -> Self {
         self.strictness(Strictness::Lenient)
     }
 
     /// Convenience: use permissive mode (maximum libjpeg-turbo compatibility).
-    #[must_use]
     pub fn permissive(self) -> Self {
         self.strictness(Strictness::Permissive)
     }
@@ -576,7 +560,6 @@ impl DecodeConfig {
     /// Sets the output target controlling precision, transfer function, and IDCT variant.
     ///
     /// See [`OutputTarget`] for available options.
-    #[must_use]
     pub fn output_target(mut self, target: OutputTarget) -> Self {
         self.output_target = target;
         self
@@ -585,7 +568,6 @@ impl DecodeConfig {
     /// Sets how UltraHDR gain maps are handled.
     ///
     /// See [`GainMapHandling`] for available options.
-    #[must_use]
     pub fn gain_map(mut self, handling: GainMapHandling) -> Self {
         self.gain_map = handling;
         self
@@ -610,7 +592,6 @@ impl DecodeConfig {
     ///
     /// Equivalent to [`orientation(OrientationHint::Correct)`](Self::orientation)
     /// when `true`, [`orientation(OrientationHint::Preserve)`](Self::orientation) when `false`.
-    #[must_use]
     pub fn auto_orient(mut self, enable: bool) -> Self {
         self.auto_orient = enable;
         self
@@ -626,7 +607,6 @@ impl DecodeConfig {
     /// EXIF orientation correction is applied first, then this transform.
     ///
     /// Prefer [`orientation()`](Self::orientation) for new code.
-    #[must_use]
     pub fn transform(mut self, transform: crate::lossless::LosslessTransform) -> Self {
         self.decode_transform = Some(transform);
         self
@@ -640,7 +620,6 @@ impl DecodeConfig {
     ///
     /// Replaces separate calls to [`auto_orient()`](Self::auto_orient) and
     /// [`transform()`](Self::transform).
-    #[must_use]
     pub fn orientation(mut self, hint: config::OrientationHint) -> Self {
         use config::OrientationHint;
         match hint {
@@ -676,7 +655,6 @@ impl DecodeConfig {
     ///
     /// Tradeoff: bypasses the fast integer IDCT path, using f32 dequantization
     /// and IDCT instead. Expect ~1.3-2x slower decoding.
-    #[must_use]
     pub fn dequant_bias(mut self, enable: bool) -> Self {
         if enable {
             self.output_target = OutputTarget::SrgbF32Precise;
@@ -707,7 +685,6 @@ impl DecodeConfig {
     /// assert_eq!(result.width(), 200);
     /// assert_eq!(result.height(), 200);
     /// ```
-    #[must_use]
     pub fn crop(mut self, region: config::CropRegion) -> Self {
         self.crop_region = Some(region);
         self
@@ -720,7 +697,6 @@ impl DecodeConfig {
     /// - `1`: Force sequential — disables all parallel decode paths.
     ///
     /// Values > 1 are reserved for future use and currently behave like `0`.
-    #[must_use]
     pub fn num_threads(mut self, n: usize) -> Self {
         self.num_threads = n;
         self
@@ -736,7 +712,6 @@ impl DecodeConfig {
     // without that feature the builder has no caller and the field stays at its
     // `CodecDefault`.
     #[cfg_attr(not(feature = "zencodec"), allow(dead_code))]
-    #[must_use]
     pub(crate) fn alloc_pref(mut self, pref: zencodec::resources::AllocPreference) -> Self {
         self.alloc_pref = pref;
         self
@@ -749,7 +724,6 @@ impl DecodeConfig {
     /// compiled with `--features parallel`.
     ///
     /// See [`ParallelStrategy`](config::ParallelStrategy) for available options.
-    #[must_use]
     pub fn parallel_strategy(mut self, strategy: config::ParallelStrategy) -> Self {
         self.parallel_strategy = strategy;
         self

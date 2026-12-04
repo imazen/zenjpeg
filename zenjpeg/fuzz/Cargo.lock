@@ -406,8 +406,8 @@ checksum = "d107c80dd656e1a2c254dfb1d57ece73b7f515b8a8684c270c23cab68f4a440d"
 
 [[package]]
 name = "zencodec"
-version = "0.3.0"
-source = "git+https://github.com/imazen/zencodec?rev=3a17144386b44ff65a73e08cb37d09ac73cbf243#3a17144386b44ff65a73e08cb37d09ac73cbf243"
+version = "0.2.0"
+source = "git+https://github.com/imazen/zencodec?rev=b4de0a6c45f5bd117415eb8713969b103561b05b#b4de0a6c45f5bd117415eb8713969b103561b05b"
 dependencies = [
  "bytemuck",
  "enough",
@@ -461,8 +461,8 @@ dependencies = [
 
 [[package]]
 name = "zenmeta"
-version = "0.2.0"
-source = "git+https://github.com/imazen/zencodec?rev=3a17144386b44ff65a73e08cb37d09ac73cbf243#3a17144386b44ff65a73e08cb37d09ac73cbf243"
+version = "0.1.0"
+source = "git+https://github.com/imazen/zencodec?rev=b4de0a6c45f5bd117415eb8713969b103561b05b#b4de0a6c45f5bd117415eb8713969b103561b05b"
 dependencies = [
  "roxmltree",
  "zencodec",
@@ -508,9 +508,9 @@ dependencies = [
  "archmage",
  "imgref",
  "libm",
- "linear-srgb",
  "magetypes",
  "safe_unaligned_simd",
+ "whereat",
 ]
 
 [[package]]

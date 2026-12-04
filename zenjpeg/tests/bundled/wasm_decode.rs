@@ -56,9 +56,9 @@ fn test_wasm_decode_rgb() {
         .decode(&jpeg_data, Unstoppable)
         .expect("RGB decode should work in WASM");
 
-    assert_eq!(decoded.width, 8);
-    assert_eq!(decoded.height, 8);
-    assert_eq!(decoded.format, PixelFormat::Rgb);
+    assert_eq!(decoded.width(), 8);
+    assert_eq!(decoded.height(), 8);
+    assert_eq!(decoded.format(), PixelFormat::Rgb);
 }
 
 /// Test grayscale decode in WASM - THIS CRASHES IN BROWSER WASM.
@@ -83,8 +83,8 @@ fn test_wasm_decode_grayscale_gainmap() {
         .expect("Grayscale gain map decode should work in WASM");
 
     // Verify dimensions match expected gain map size
-    assert_eq!(decoded.width, 64, "Expected 64x64 gain map");
-    assert_eq!(decoded.height, 64, "Expected 64x64 gain map");
+    assert_eq!(decoded.width(), 64, "Expected 64x64 gain map");
+    assert_eq!(decoded.height(), 64, "Expected 64x64 gain map");
 
     // Output should be grayscale (single channel) or expanded to RGB
     // The decoder may expand grayscale to RGB for compatibility
@@ -110,9 +110,9 @@ fn test_wasm_decode_grayscale_explicit_format() {
         .decode(GAINMAP_GRAY_64X64, Unstoppable)
         .expect("Explicit grayscale decode should work in WASM");
 
-    assert_eq!(decoded.width, 64);
-    assert_eq!(decoded.height, 64);
-    assert_eq!(decoded.format, PixelFormat::Gray);
+    assert_eq!(decoded.width(), 64);
+    assert_eq!(decoded.height(), 64);
+    assert_eq!(decoded.format(), PixelFormat::Gray);
     assert_eq!(
         decoded.pixels_u8().unwrap().len(),
         64 * 64,
@@ -150,9 +150,9 @@ fn test_wasm_grayscale_roundtrip() {
         .decode(&jpeg_data, Unstoppable)
         .expect("Synthetic grayscale roundtrip should work");
 
-    assert_eq!(decoded.width, 64);
-    assert_eq!(decoded.height, 64);
-    assert_eq!(decoded.format, PixelFormat::Gray);
+    assert_eq!(decoded.width(), 64);
+    assert_eq!(decoded.height(), 64);
+    assert_eq!(decoded.format(), PixelFormat::Gray);
 }
 
 /// Test decoding the existing flower_gray.jpg from fuzz corpus.
@@ -166,11 +166,11 @@ fn test_wasm_decode_flower_gray() {
 
     let decoder = Decoder::new();
     let decoded = decoder
-        .decode(FLOWER_GRAY)
+        .decode(FLOWER_GRAY, Unstoppable)
         .expect("Flower gray decode should work in WASM");
 
-    assert!(decoded.width > 0, "width should be positive");
-    assert!(decoded.height > 0, "height should be positive");
+    assert!(decoded.width() > 0, "width should be positive");
+    assert!(decoded.height() > 0, "height should be positive");
     assert!(
         !decoded.pixels_u8().unwrap().is_empty(),
         "data should not be empty"

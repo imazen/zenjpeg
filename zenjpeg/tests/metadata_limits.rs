@@ -91,11 +91,7 @@ fn native_icc_reassembly_checks_the_same_chunk_contract_as_inspection() {
             "header extractor: {chunks:?}"
         );
         let header = Decoder::new().read_info(&jpeg).unwrap();
-        assert_eq!(
-            header.icc_profile().as_deref(),
-            expected,
-            "header: {chunks:?}"
-        );
+        assert_eq!(header.icc_profile(), expected, "header: {chunks:?}");
         assert_eq!(header.has_icc_profile(), expected.is_some());
         #[cfg(feature = "zencodec")]
         {

@@ -626,7 +626,7 @@ fn oracles_agree_on_colour_model_and_rgb_pixels() {
         let zen_interp = match Decoder::new()
             .read_info(&fx.jpeg)
             .expect("info")
-            .color_space
+            .color_space()
         {
             zenjpeg::types::ColorSpace::Rgb => Interp::Rgb,
             _ => Interp::YCbCr,
