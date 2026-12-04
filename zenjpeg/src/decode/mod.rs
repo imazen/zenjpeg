@@ -82,8 +82,8 @@ pub use image::{
 // New unified types
 #[allow(unused_imports)]
 pub use config::{
-    CropRegion, DecodeConfig, DecodeInfo, DecodeResult, DecodedPixels, GainMapHandling,
-    GainMapResult, OrientationHint, OutputTarget, OwnedDecodedPixels, ParallelStrategy,
+    CropRegion, DecodeConfig, DecodeResult, DecodedPixels, GainMapHandling, GainMapResult,
+    OrientationHint, OutputTarget, OwnedDecodedPixels, ParallelStrategy,
 };
 /// Backward-compatible alias for [`DecodeConfig`].
 pub type Decoder = DecodeConfig;
@@ -277,10 +277,10 @@ impl DecodeConfig {
         request::DecodeRequest::new(self, data)
     }
 
-    /// Sets the output pixel format.
+    /// Sets the output pixel format (`None` selects the source format).
     #[must_use]
-    pub fn output_format(mut self, format: PixelFormat) -> Self {
-        self.output_format = Some(format);
+    pub fn output_format(mut self, format: impl Into<Option<PixelFormat>>) -> Self {
+        self.output_format = format.into();
         self
     }
 
@@ -3494,6 +3494,49 @@ impl DecodeConfig {
     #[must_use]
     pub fn get_max_memory(&self) -> u64 {
         self.max_memory
+    }
+
+    /// Gets the configured output pixel format (`None` = source format).
+    #[must_use]
+    pub fn get_output_format(&self) -> Option<PixelFormat> {
+        self.output_format
+    }
+
+    /// Gets the configured output target.
+    #[must_use]
+    pub fn get_output_target(&self) -> OutputTarget {
+        self.output_target
+    }
+
+    /// Gets the configured gain-map handling mode.
+    #[must_use]
+    pub fn get_gain_map(&self) -> GainMapHandling {
+        self.gain_map
+    }
+
+    /// Gets the configured chroma upsampling method.
+    #[must_use]
+    pub fn get_chroma_upsampling(&self) -> ChromaUpsampling {
+        self.chroma_upsampling
+    }
+
+    /// Gets the configured ICC color-management target space, if any.
+    #[cfg(feature = "moxcms")]
+    #[must_use]
+    pub fn get_correct_color(&self) -> Option<TargetColorSpace> {
+        self.correct_color
+    }
+
+    /// Gets the configured metadata preservation settings.
+    #[must_use]
+    pub fn get_preserve(&self) -> &PreserveConfig {
+        &self.preserve
+    }
+
+    /// Gets the configured strictness level.
+    #[must_use]
+    pub fn get_strictness(&self) -> Strictness {
+        self.strictness
     }
 }
 

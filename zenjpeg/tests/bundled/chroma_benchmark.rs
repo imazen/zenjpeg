@@ -219,8 +219,8 @@ fn encode_with_method(
 fn decode_jpeg(jpeg_data: &[u8]) -> Result<(Vec<u8>, u32, u32), Error> {
     let decoder = Decoder::new();
     let decoded = decoder.decode(jpeg_data, Unstoppable)?;
-    let w = decoded.width;
-    let h = decoded.height;
+    let w = decoded.width();
+    let h = decoded.height();
     Ok((decoded.into_pixels_u8().unwrap(), w, h))
 }
 

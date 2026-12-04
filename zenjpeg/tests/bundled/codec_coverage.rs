@@ -423,9 +423,9 @@ mod decode_coverage {
         let decoder = Decoder::new();
         let decoded = decoder.decode(&jpeg, Unstoppable).expect("decode failed");
 
-        assert_eq!(decoded.width, 128);
-        assert_eq!(decoded.height, 128);
-        assert_eq!(decoded.format, PixelFormat::Rgb);
+        assert_eq!(decoded.width(), 128);
+        assert_eq!(decoded.height(), 128);
+        assert_eq!(decoded.format(), PixelFormat::Rgb);
         assert_eq!(decoded.pixels_u8().unwrap().len(), 128 * 128 * 3);
     }
 
@@ -435,8 +435,8 @@ mod decode_coverage {
         let decoder = Decoder::new();
         let decoded = decoder.decode(&jpeg, Unstoppable).expect("decode failed");
 
-        assert_eq!(decoded.width, 64);
-        assert_eq!(decoded.height, 64);
+        assert_eq!(decoded.width(), 64);
+        assert_eq!(decoded.height(), 64);
     }
 
     // --- Various Quality Levels ---
@@ -449,7 +449,7 @@ mod decode_coverage {
             let decoded = decoder
                 .decode(&jpeg, Unstoppable)
                 .unwrap_or_else(|_| panic!("Q{} decode failed", q));
-            assert_eq!(decoded.width, 64);
+            assert_eq!(decoded.width(), 64);
         }
     }
 
@@ -464,8 +464,8 @@ mod decode_coverage {
             let decoded = decoder
                 .decode(&jpeg, Unstoppable)
                 .unwrap_or_else(|_| panic!("{}x{} failed", w, h));
-            assert_eq!(decoded.width, w);
-            assert_eq!(decoded.height, h);
+            assert_eq!(decoded.width(), w);
+            assert_eq!(decoded.height(), h);
         }
     }
 
@@ -477,16 +477,16 @@ mod decode_coverage {
         let decoded = decoder
             .decode(&jpeg, Unstoppable)
             .expect("wide decode failed");
-        assert_eq!(decoded.width, 256);
-        assert_eq!(decoded.height, 64);
+        assert_eq!(decoded.width(), 256);
+        assert_eq!(decoded.height(), 64);
 
         // Tall
         let jpeg = create_test_jpeg(64, 256, 90.0);
         let decoded = decoder
             .decode(&jpeg, Unstoppable)
             .expect("tall decode failed");
-        assert_eq!(decoded.width, 64);
-        assert_eq!(decoded.height, 256);
+        assert_eq!(decoded.width(), 64);
+        assert_eq!(decoded.height(), 256);
     }
 
     // --- Progressive Decoding ---
@@ -498,8 +498,8 @@ mod decode_coverage {
         let decoded = decoder
             .decode(&jpeg, Unstoppable)
             .expect("progressive decode failed");
-        assert_eq!(decoded.width, 128);
-        assert_eq!(decoded.height, 128);
+        assert_eq!(decoded.width(), 128);
+        assert_eq!(decoded.height(), 128);
     }
 
     // --- Subsampling Variants ---
@@ -511,7 +511,7 @@ mod decode_coverage {
         let decoded = decoder
             .decode(&jpeg, Unstoppable)
             .expect("444 decode failed");
-        assert_eq!(decoded.width, 128);
+        assert_eq!(decoded.width(), 128);
     }
 
     #[test]
@@ -521,7 +521,7 @@ mod decode_coverage {
         let decoded = decoder
             .decode(&jpeg, Unstoppable)
             .expect("422 decode failed");
-        assert_eq!(decoded.width, 128);
+        assert_eq!(decoded.width(), 128);
     }
 
     #[test]
@@ -531,7 +531,7 @@ mod decode_coverage {
         let decoded = decoder
             .decode(&jpeg, Unstoppable)
             .expect("420 decode failed");
-        assert_eq!(decoded.width, 128);
+        assert_eq!(decoded.width(), 128);
     }
 
     #[test]
@@ -541,7 +541,7 @@ mod decode_coverage {
         let decoded = decoder
             .decode(&jpeg, Unstoppable)
             .expect("440 decode failed");
-        assert_eq!(decoded.width, 128);
+        assert_eq!(decoded.width(), 128);
     }
 
     // --- XYB Mode ---
@@ -556,8 +556,8 @@ mod decode_coverage {
         let decoded = decoder
             .decode(&jpeg, Unstoppable)
             .expect("XYB decode failed");
-        assert_eq!(decoded.width, 64);
-        assert_eq!(decoded.height, 64);
+        assert_eq!(decoded.width(), 64);
+        assert_eq!(decoded.height(), 64);
     }
 
     // --- Decoder Options ---
@@ -575,7 +575,7 @@ mod decode_coverage {
         let decoded = decoder
             .decode(&jpeg, Unstoppable)
             .expect("config decode failed");
-        assert_eq!(decoded.width, 128);
+        assert_eq!(decoded.width(), 128);
     }
 
     // --- Decoder Reuse ---
@@ -589,7 +589,7 @@ mod decode_coverage {
             let decoded = decoder
                 .decode(&jpeg, Unstoppable)
                 .unwrap_or_else(|_| panic!("reuse {} failed", i));
-            assert_eq!(decoded.width, size);
+            assert_eq!(decoded.width(), size);
         }
     }
 
@@ -619,8 +619,8 @@ mod decode_coverage {
         let decoded = decoder
             .decode(&jpeg, Unstoppable)
             .expect("1x1 decode failed");
-        assert_eq!(decoded.width, 1);
-        assert_eq!(decoded.height, 1);
+        assert_eq!(decoded.width(), 1);
+        assert_eq!(decoded.height(), 1);
     }
 
     #[test]
@@ -630,8 +630,8 @@ mod decode_coverage {
         let decoded = decoder
             .decode(&jpeg, Unstoppable)
             .expect("8x8 decode failed");
-        assert_eq!(decoded.width, 8);
-        assert_eq!(decoded.height, 8);
+        assert_eq!(decoded.width(), 8);
+        assert_eq!(decoded.height(), 8);
     }
 
     #[test]
@@ -641,8 +641,8 @@ mod decode_coverage {
         let decoded = decoder
             .decode(&jpeg, Unstoppable)
             .expect("large decode failed");
-        assert_eq!(decoded.width, 1024);
-        assert_eq!(decoded.height, 768);
+        assert_eq!(decoded.width(), 1024);
+        assert_eq!(decoded.height(), 768);
     }
 
     // --- Error Handling ---
@@ -757,8 +757,8 @@ mod roundtrip_coverage {
             let decoded = Decoder::new()
                 .decode(&jpeg, Unstoppable)
                 .expect("decode failed");
-            assert_eq!(decoded.width, 128);
-            assert_eq!(decoded.height, 128);
+            assert_eq!(decoded.width(), 128);
+            assert_eq!(decoded.height(), 128);
         }
     }
 
@@ -771,8 +771,8 @@ mod roundtrip_coverage {
         let decoded = Decoder::new()
             .decode(&jpeg, Unstoppable)
             .expect("progressive decode failed");
-        assert_eq!(decoded.width, 128);
-        assert_eq!(decoded.height, 128);
+        assert_eq!(decoded.width(), 128);
+        assert_eq!(decoded.height(), 128);
     }
 
     #[test]
@@ -784,8 +784,8 @@ mod roundtrip_coverage {
         let decoded = Decoder::new()
             .decode(&jpeg, Unstoppable)
             .expect("XYB decode failed");
-        assert_eq!(decoded.width, 64);
-        assert_eq!(decoded.height, 64);
+        assert_eq!(decoded.width(), 64);
+        assert_eq!(decoded.height(), 64);
     }
 
     #[test]
@@ -797,8 +797,8 @@ mod roundtrip_coverage {
         let decoded = Decoder::new()
             .decode(&jpeg, Unstoppable)
             .expect("gray decode failed");
-        assert_eq!(decoded.width, 64);
-        assert_eq!(decoded.height, 64);
+        assert_eq!(decoded.width(), 64);
+        assert_eq!(decoded.height(), 64);
     }
 
     #[test]
@@ -821,8 +821,8 @@ mod roundtrip_coverage {
                 .decode(&jpeg, Unstoppable)
                 .unwrap_or_else(|_| panic!("{} decode failed", name));
 
-            assert_eq!(decoded.width, 64, "{} width mismatch", name);
-            assert_eq!(decoded.height, 64, "{} height mismatch", name);
+            assert_eq!(decoded.width(), 64, "{} width mismatch", name);
+            assert_eq!(decoded.height(), 64, "{} height mismatch", name);
         }
     }
 }

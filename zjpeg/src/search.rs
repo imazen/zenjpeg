@@ -241,8 +241,9 @@ pub fn decode_to_srgb8(jpeg_bytes: &[u8], w: u32, h: u32, apply_cms: bool) -> Re
     // `PreserveConfig::all()` is required for the decoder to extract the ICC
     // profile — without it, XYB auto-detection never fires and XYB-encoded
     // JPEGs come back as raw XYB samples.
-    let mut cfg = DecodeConfig::new().preserve(PreserveConfig::all());
-    cfg.output_target = OutputTarget::Srgb8;
+    let mut cfg = DecodeConfig::new()
+        .preserve(PreserveConfig::all())
+        .output_target(OutputTarget::Srgb8);
     if apply_cms {
         cfg = cfg.correct_color(Some(TargetColorSpace::Srgb));
     }

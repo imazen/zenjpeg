@@ -550,8 +550,8 @@ fn validate_jpeg(data: &[u8], path: &str) {
     match zenjpeg::decoder::Decoder::new().decode(data, Unstoppable) {
         Ok(img) => println!(
             "OK ({}x{}, {} bytes)",
-            img.width,
-            img.height,
+            img.width(),
+            img.height(),
             img.pixels_u8().unwrap().len()
         ),
         Err(e) => println!("ERROR: {}", e),

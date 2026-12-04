@@ -296,7 +296,7 @@ fn decode_into_fmt(
     fmt: PixelFormat,
 ) -> Vec<u8> {
     let info = Decoder::new().read_info(jpeg).expect("read_info");
-    let n = info.dimensions.width as usize * info.dimensions.height as usize;
+    let n = info.dimensions().width as usize * info.dimensions().height as usize;
     let mut dst = vec![0u8; n * fmt.bytes_per_pixel()];
     let written = decoder(ups, threads)
         .decode_into(jpeg, fmt, &mut dst, Unstoppable)
@@ -641,10 +641,10 @@ fn colour_model_is_decided_at_sof_for_every_entry_point() {
             let jpeg = solid_frame(ids, segs.clone(), dri);
             let label = format!("{name} dri={dri}");
             let info = Decoder::new().read_info(&jpeg).expect("read_info");
-            f.check(info.color_space == want, || {
+            f.check(info.color_space() == want, || {
                 format!(
                     "{label}: read_info reports {:?}, want {want:?}",
-                    info.color_space
+                    info.color_space()
                 )
             });
             for owned in [false, true] {
@@ -702,8 +702,8 @@ fn app14_after_sof_progressive_is_consistent() {
         let jpeg = resignal(&base, ids, &[], &[post]);
         let label = format!("ids {ids:?} APP14-after-SOF");
         let info = Decoder::new().read_info(&jpeg).expect("read_info");
-        f.check(info.color_space == want, || {
-            format!("{label}: read_info {:?}, want {want:?}", info.color_space)
+        f.check(info.color_space() == want, || {
+            format!("{label}: read_info {:?}, want {want:?}", info.color_space())
         });
         let twin = if want == ColorSpace::Rgb {
             as_rgb(&base)
@@ -913,8 +913,8 @@ fn encoder_rgb_fixtures_every_path_agrees() {
     }
     for (name, jpeg) in &fixtures {
         let info = Decoder::new().read_info(jpeg).expect("info");
-        f.check(info.color_space == ColorSpace::Rgb, || {
-            format!("{name}: read_info {:?}", info.color_space)
+        f.check(info.color_space() == ColorSpace::Rgb, || {
+            format!("{name}: read_info {:?}", info.color_space())
         });
         for ups in UPS {
             let reference = decode_rgb(jpeg, ups, 1);
@@ -1151,12 +1151,16 @@ fn xyb_every_path_agrees_and_reports_xyb() {
                 .expect("xyb encode");
             let label = format!("xyb {sub:?} dri={dri}");
             let info = Decoder::new().read_info(&jpeg).expect("info");
-            f.check(info.color_space == ColorSpace::Xyb && info.is_xyb, || {
-                format!(
-                    "{label}: read_info {:?} is_xyb={}",
-                    info.color_space, info.is_xyb
-                )
-            });
+            f.check(
+                info.color_space() == ColorSpace::Xyb && info.is_xyb(),
+                || {
+                    format!(
+                        "{label}: read_info {:?} is_xyb={}",
+                        info.color_space(),
+                        info.is_xyb()
+                    )
+                },
+            );
             let r = Decoder::new().scanline_reader(&jpeg).expect("reader");
             let si = r.info();
             f.check(si.color_space == ColorSpace::Xyb && si.is_xyb, || {
@@ -2569,7 +2573,7 @@ fn rewrites_keep_colour_markers_on_their_side_of_sof() {
         let jpeg_exif = resignal(&ycc, *ids, &with_exif(pre), post);
         let control_exif = resignal(&ycc, *ids, &with_exif(control_pre), &[]);
         let info = Decoder::new().read_info(jpeg).expect("info");
-        assert_eq!(info.color_space, *model, "{name}: fixture model");
+        assert_eq!(info.color_space(), *model, "{name}: fixture model");
         let colour_seg = app_positions(jpeg)
             .into_iter()
             .find(|(m, p, _)| {
@@ -2581,7 +2585,10 @@ fn rewrites_keep_colour_markers_on_their_side_of_sof() {
             "{name}: fixture keeps its colour segment after SOF"
         );
         assert_eq!(
-            Decoder::new().read_info(control).expect("info").color_space,
+            Decoder::new()
+                .read_info(control)
+                .expect("info")
+                .color_space(),
             *model,
             "{name}: control model"
         );
@@ -2619,8 +2626,8 @@ fn rewrites_keep_colour_markers_on_their_side_of_sof() {
                 }) => {
                     // Lossy: check the model and the placement, not pixels.
                     let info = Decoder::new().read_info(&bytes).expect("info");
-                    f.check(info.color_space == *model, || {
-                        format!("{name} recompress preserve: model {:?}", info.color_space)
+                    f.check(info.color_space() == *model, || {
+                        format!("{name} recompress preserve: model {:?}", info.color_space())
                     });
                     let seg = app_positions(&bytes)
                         .into_iter()
@@ -2643,8 +2650,8 @@ fn rewrites_keep_colour_markers_on_their_side_of_sof() {
             let want = decode_rgb(&control_out, ChromaUpsampling::Triangle, 1);
             let label = format!("{name} {op}");
             let info = Decoder::new().read_info(&out).expect("info");
-            f.check(info.color_space == *model, || {
-                format!("{label}: model {:?}, source {model:?}", info.color_space)
+            f.check(info.color_space() == *model, || {
+                format!("{label}: model {:?}, source {model:?}", info.color_space())
             });
             let seg = app_positions(&out)
                 .into_iter()
@@ -2847,7 +2854,7 @@ fn rewrites_keep_post_scan_and_stray_colour_markers_inert() {
             &[],
         );
         assert_eq!(
-            Decoder::new().read_info(&jpeg).expect("info").color_space,
+            Decoder::new().read_info(&jpeg).expect("info").color_space(),
             *model,
             "{name}: fixture model"
         );
@@ -2855,7 +2862,7 @@ fn rewrites_keep_post_scan_and_stray_colour_markers_inert() {
             Decoder::new()
                 .read_info(&control)
                 .expect("info")
-                .color_space,
+                .color_space(),
             *model,
             "{name}: control model"
         );
@@ -2923,8 +2930,8 @@ fn rewrites_keep_post_scan_and_stray_colour_markers_inert() {
                     ..
                 }) => {
                     let info = Decoder::new().read_info(&bytes).expect("info");
-                    f.check(info.color_space == *model, || {
-                        format!("{name} recompress preserve: model {:?}", info.color_space)
+                    f.check(info.color_space() == *model, || {
+                        format!("{name} recompress preserve: model {:?}", info.color_space())
                     });
                     assert_retained(&jpeg, &bytes, &format!("{name} recompress preserve"));
                     for (m, p, at) in app_positions_all(&bytes) {
@@ -2947,8 +2954,8 @@ fn rewrites_keep_post_scan_and_stray_colour_markers_inert() {
             let label = format!("{name} {op}");
             assert_retained(&jpeg, &out, &label);
             let info = Decoder::new().read_info(&out).expect("info");
-            f.check(info.color_space == *model, || {
-                format!("{label}: model {:?}, source {model:?}", info.color_space)
+            f.check(info.color_space() == *model, || {
+                format!("{label}: model {:?}, source {model:?}", info.color_space())
             });
             for (m, p, at) in app_positions_all(&out) {
                 f.check(!is_colour(m, &p) || at >= *keep_at, || {
@@ -3007,7 +3014,7 @@ fn gray_output_from_colour_frames_agrees_across_paths() {
 
     for (label, jpeg) in &three_comp_cases {
         let info = Decoder::new().read_info(jpeg).expect("info");
-        let npixels = (info.dimensions.width * info.dimensions.height) as usize;
+        let npixels = (info.dimensions().width * info.dimensions().height) as usize;
         for ups in UPS {
             let want = scanline_gray8(&decoder(ups, 1), jpeg);
             for threads in [1usize, 0] {
@@ -3157,8 +3164,14 @@ fn xyb_icc_on_jfif_frame_is_ycbcr() {
     let jpeg = as_ycbcr(&xyb);
     let info = Decoder::new().read_info(&jpeg).expect("info");
     f.check(
-        info.color_space == ColorSpace::YCbCr && !info.is_xyb,
-        || format!("read_info {:?} is_xyb={}", info.color_space, info.is_xyb),
+        info.color_space() == ColorSpace::YCbCr && !info.is_xyb(),
+        || {
+            format!(
+                "read_info {:?} is_xyb={}",
+                info.color_space(),
+                info.is_xyb()
+            )
+        },
     );
     let si = Decoder::new()
         .scanline_reader(&jpeg)
@@ -3223,9 +3236,16 @@ fn xyb_icc_after_sof_still_counts() {
         || "APP2 still before SOF".into(),
     );
     let info = Decoder::new().read_info(&moved).expect("info");
-    f.check(info.color_space == ColorSpace::Xyb && info.is_xyb, || {
-        format!("read_info {:?} is_xyb={}", info.color_space, info.is_xyb)
-    });
+    f.check(
+        info.color_space() == ColorSpace::Xyb && info.is_xyb(),
+        || {
+            format!(
+                "read_info {:?} is_xyb={}",
+                info.color_space(),
+                info.is_xyb()
+            )
+        },
+    );
     let si = Decoder::new()
         .scanline_reader(&moved)
         .expect("reader")

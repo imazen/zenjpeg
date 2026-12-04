@@ -114,14 +114,14 @@ fn read_info_returns_icc_rec2020() {
     let info = decoder.read_info(&data).expect("read_info failed");
     eprintln!(
         "read_info: has_icc={}, icc.is_some()={}",
-        info.has_icc_profile,
-        info.icc_profile.is_some()
+        info.has_icc_profile(),
+        info.icc_profile().is_some()
     );
-    if let Some(ref icc) = info.icc_profile {
+    if let Some(ref icc) = info.icc_profile() {
         eprintln!("read_info ICC: {} bytes", icc.len());
     }
     assert!(
-        info.icc_profile.is_some(),
+        info.icc_profile().is_some(),
         "read_info returned None for ICC on Rec.2020 PQ JPEG"
     );
 }
@@ -137,7 +137,7 @@ fn read_info_returns_icc_display_p3() {
     let decoder = zenjpeg::decoder::Decoder::new();
     let info = decoder.read_info(&data).expect("read_info failed");
     assert!(
-        info.icc_profile.is_some(),
+        info.icc_profile().is_some(),
         "read_info returned None for ICC on Display P3 JPEG"
     );
 }
@@ -153,7 +153,7 @@ fn read_info_returns_icc_adobe_rgb() {
     let decoder = zenjpeg::decoder::Decoder::new();
     let info = decoder.read_info(&data).expect("read_info failed");
     assert!(
-        info.icc_profile.is_some(),
+        info.icc_profile().is_some(),
         "read_info returned None for ICC on Adobe RGB JPEG"
     );
 }

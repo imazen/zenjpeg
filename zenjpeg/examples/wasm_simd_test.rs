@@ -44,14 +44,14 @@ fn main() {
     let pixels = decoded.pixels_u8().unwrap();
     println!(
         "Decoded {}x{} image with {} bytes",
-        decoded.width,
-        decoded.height,
+        decoded.width(),
+        decoded.height(),
         pixels.len()
     );
 
     // Verify dimensions match
-    assert_eq!(decoded.width, width);
-    assert_eq!(decoded.height, height);
+    assert_eq!(decoded.width(), width);
+    assert_eq!(decoded.height(), height);
     assert_eq!(pixels.len(), (width * height * 3) as usize);
 
     // Check pixel values are reasonable

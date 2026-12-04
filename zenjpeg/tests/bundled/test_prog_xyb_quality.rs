@@ -38,7 +38,7 @@ fn test_progressive_xyb_all_quality_levels() {
             .decode(&jpeg, Unstoppable);
 
         match result {
-            Ok(img) => println!("Q{}: decoded {}x{}", quality, img.width, img.height),
+            Ok(img) => println!("Q{}: decoded {}x{}", quality, img.width(), img.height()),
             Err(e) => panic!("Q{}: DECODE ERROR: {:?}", quality, e),
         }
     }
@@ -105,7 +105,12 @@ fn test_progressive_xyb_non_aligned_dimensions() {
         .decode(&jpeg, Unstoppable);
 
     match result {
-        Ok(img) => println!("Q{}: zenjpeg decoded {}x{}", quality, img.width, img.height),
+        Ok(img) => println!(
+            "Q{}: zenjpeg decoded {}x{}",
+            quality,
+            img.width(),
+            img.height()
+        ),
         Err(e) => panic!("Q{}: DECODE ERROR: {:?}", quality, e),
     }
 }

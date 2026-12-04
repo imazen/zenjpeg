@@ -45,8 +45,8 @@ fn decode_test_jpeg(filename: &str) -> Option<(u32, u32, Vec<u8>)> {
     let data = read_test_data(filename)?;
     let decoder = Decoder::new();
     let decoded = decoder.decode(&data, Unstoppable).ok()?;
-    let w = decoded.width;
-    let h = decoded.height;
+    let w = decoded.width();
+    let h = decoded.height();
     Some((w, h, decoded.into_pixels_u8().unwrap()))
 }
 

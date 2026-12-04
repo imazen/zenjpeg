@@ -154,6 +154,7 @@ pub use crate::error::ErrorKind;
 pub use crate::encode::diagnostics;
 
 // === Main encoder types (from encode root modules) ===
+pub use crate::encode::HuffmanSymbolFrequencies;
 pub use crate::encode::Stop;
 pub use crate::encode::byte_encoders::{BytesEncoder, Pixel, RgbEncoder, YCbCrPlanarEncoder};
 pub use crate::encode::encoder_config::EncoderConfig;
@@ -163,13 +164,15 @@ pub use crate::encode::encoder_config::{
 };
 pub use crate::encode::encoder_types::{
     AqMode, ChromaSubsampling, ColorMode, DownsamplingMethod, HuffmanStrategy, OptimizationPreset,
-    PixelLayout, ProgressiveScanMode, Quality, QuantTableConfig, TinyFileMode, XybSubsampling,
-    YCbCrPlanes,
+    PixelLayout, ProgressiveScanMode, Quality, QuantTableConfig, QuantTableSource, ScanStrategy,
+    TinyFileMode, XybSubsampling, YCbCrPlanes,
 };
 pub use crate::encode::encoder_types::{
     should_activate_tiny_file_mode, should_activate_tiny_file_mode_for_subsampling,
 };
 pub use crate::encode::exif::{Exif, ExifFields, Orientation};
+pub use crate::encode::extras::{EncoderSegment, EncoderSegments, MpfImage};
+pub use crate::encode::tuning::{EncodingTables, PerComponent, ScalingParams};
 // === Expert tuning surface ===
 // One trellis engine: `TrellisConfig` with `AqCoupling` (scale 0.0 = classic
 // fixed-lambda mozjpeg trellis; non-zero = AQ-coupled per-block lambda).

@@ -66,10 +66,12 @@ pub use crate::error::ErrorKind;
 
 // === Main decoder types ===
 pub use crate::decode::{
-    ChromaUpsampling, Cmyk16, CropRegion, DeblockMode, DecodeConfig, DecodeInfo, DecodePool,
-    DecodeRequest, DecodeResult, DecodeWarning, DecodedCoefficients, DecodedImage, DecodedImageF32,
-    DecodedYCbCr, Decoder, GainMapHandling, GainMapResult, IdctMethod, JpegInfo, OutputTarget,
-    RowSlice, RowSliceF32, ScanlineInfo, ScanlineReader, Strictness,
+    ChromaUpsampling, Cmyk16, CoefficientComparison, ComponentCoefficients, CropRegion,
+    DeblockMode, DecodeConfig, DecodePool, DecodeRequest, DecodeResult, DecodeWarning,
+    DecodedCoefficients, DecodedImage, DecodedImageF32, DecodedPixels, DecodedYCbCr, Decoder,
+    GainMapHandling, GainMapResult, IdctMethod, JbrdMetadata, JbrdScanInfo, JpegInfo,
+    OrientationHint, OutputTarget, OwnedDecodedPixels, ParallelStrategy, RowSlice, RowSliceF32,
+    ScanlineInfo, ScanlineReader, Strictness,
 };
 
 // === Metadata preservation types ===

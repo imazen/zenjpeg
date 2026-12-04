@@ -175,7 +175,7 @@ fn coefficients_equal(a: &DecodedCoefficients, b: &DecodedCoefficients) -> bool 
 /// boundary scan never reached becomes visible once the secondary is
 /// re-encoded whole).
 fn padded_pixels(data: &[u8]) -> Option<(u64, usize)> {
-    let primary = Decoder::new().read_info(data).ok()?.dimensions;
+    let primary = Decoder::new().read_info(data).ok()?.dimensions();
     let (w, h) = (u64::from(primary.width), u64::from(primary.height));
     if w * h > MAX_PX {
         return None;
@@ -206,8 +206,8 @@ fn padded_pixels(data: &[u8]) -> Option<(u64, usize)> {
     for range in ranges {
         if let Ok(info) = Decoder::new().read_info(&data[range]) {
             let (w, h) = (
-                u64::from(info.dimensions.width),
-                u64::from(info.dimensions.height),
+                u64::from(info.dimensions().width),
+                u64::from(info.dimensions().height),
             );
             total = total.saturating_add(w.next_multiple_of(32) * h.next_multiple_of(32));
         }

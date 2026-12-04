@@ -573,6 +573,14 @@ pub struct SharpYuvWorkspace {
     cr_f: alloc::vec::Vec<f32>,
 }
 
+impl core::fmt::Debug for SharpYuvWorkspace {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SharpYuvWorkspace")
+            .field("chroma_width", &self.chroma_width())
+            .finish()
+    }
+}
+
 impl SharpYuvWorkspace {
     /// Returns the chroma width this workspace is sized for.
     pub fn chroma_width(&self) -> usize {

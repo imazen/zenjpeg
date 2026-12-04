@@ -52,7 +52,7 @@ fn decode_rgb(data: &[u8]) -> (u32, u32, Vec<u8>) {
     let decoder = Decoder::new().output_format(zenjpeg::types::PixelFormat::Rgb);
     let img = decoder.decode(data, Unstoppable).expect("decode");
     let px = img.pixels_u8().expect("u8 pixels").to_vec();
-    (img.width, img.height, px)
+    (img.width(), img.height(), px)
 }
 
 /// Largest absolute per-channel difference, and the count of differing bytes.

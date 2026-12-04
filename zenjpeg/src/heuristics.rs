@@ -303,7 +303,7 @@ pub fn estimate_encode(width: u32, height: u32, config: &EncoderConfig) -> Encod
 ///
 /// Feed the result to
 /// [`ResourceEstimate::at_cores`](zencodec::estimate::ResourceEstimate::at_cores),
-/// or call [`JpegEncoderConfig::estimate_encode_resources`](crate::codec::JpegEncoderConfig)
+/// or call `JpegEncoderConfig::estimate_encode_resources` (under the `zencodec` feature)
 /// for the full (core-adjusted, but serial here) estimate.
 #[must_use]
 pub fn encode_threading_info() -> zencodec::estimate::ThreadingInformation {

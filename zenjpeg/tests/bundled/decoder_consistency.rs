@@ -138,14 +138,18 @@ fn test_decoder_produces_correct_dimensions() {
             .expect("decode failed");
 
         assert_eq!(
-            decoded.width as usize, width,
+            decoded.width() as usize,
+            width,
             "Decoded width mismatch for {}x{}",
-            width, height
+            width,
+            height
         );
         assert_eq!(
-            decoded.height as usize, height,
+            decoded.height() as usize,
+            height,
             "Decoded height mismatch for {}x{}",
-            width, height
+            width,
+            height
         );
         assert_eq!(
             decoded.pixels_u8().unwrap().len(),

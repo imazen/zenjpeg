@@ -162,8 +162,8 @@ mod entropy_coverage {
         let decoded = Decoder::new()
             .decode(&jpeg, Unstoppable)
             .expect("decode failed");
-        assert_eq!(decoded.width, 128);
-        assert_eq!(decoded.height, 128);
+        assert_eq!(decoded.width(), 128);
+        assert_eq!(decoded.height(), 128);
     }
 
     #[test]
@@ -179,7 +179,7 @@ mod entropy_coverage {
         let decoded = Decoder::new()
             .decode(&jpeg, Unstoppable)
             .expect("decode failed");
-        assert_eq!(decoded.width, 128);
+        assert_eq!(decoded.width(), 128);
     }
 
     #[test]
@@ -195,7 +195,7 @@ mod entropy_coverage {
         let decoded = Decoder::new()
             .decode(&jpeg, Unstoppable)
             .expect("decode failed");
-        assert_eq!(decoded.width, 128);
+        assert_eq!(decoded.width(), 128);
     }
 }
 
@@ -222,7 +222,7 @@ mod color_coverage {
         let decoded = Decoder::new()
             .decode(&jpeg, Unstoppable)
             .expect("decode failed");
-        assert_eq!(decoded.width, 64);
+        assert_eq!(decoded.width(), 64);
     }
 
     #[test]
@@ -242,7 +242,7 @@ mod color_coverage {
         let decoded = Decoder::new()
             .decode(&jpeg, Unstoppable)
             .expect("decode failed");
-        assert_eq!(decoded.width, 64);
+        assert_eq!(decoded.width(), 64);
     }
 
     #[test]
@@ -255,7 +255,7 @@ mod color_coverage {
         let decoded = Decoder::new()
             .decode(&jpeg, Unstoppable)
             .expect("decode failed");
-        assert_eq!(decoded.width, 64);
+        assert_eq!(decoded.width(), 64);
     }
 }
 
@@ -277,7 +277,7 @@ mod idct_coverage {
             let decoded = Decoder::new()
                 .decode(&jpeg, Unstoppable)
                 .expect("decode failed");
-            assert_eq!(decoded.width, 64);
+            assert_eq!(decoded.width(), 64);
         }
     }
 
@@ -293,8 +293,8 @@ mod idct_coverage {
         let decoded = Decoder::new()
             .decode(&jpeg, Unstoppable)
             .expect("decode failed");
-        assert_eq!(decoded.width, 256);
-        assert_eq!(decoded.height, 256);
+        assert_eq!(decoded.width(), 256);
+        assert_eq!(decoded.height(), 256);
     }
 }
 
@@ -316,8 +316,8 @@ mod decode_coverage {
             .output_target(OutputTarget::SrgbF32)
             .decode(&jpeg, Unstoppable)
             .expect("f32 decode failed");
-        assert_eq!(decoded.width, 64);
-        assert_eq!(decoded.height, 64);
+        assert_eq!(decoded.width(), 64);
+        assert_eq!(decoded.height(), 64);
 
         // Verify f32 values are approximately in [0, 1] range.
         // YCbCr→RGB matrix can produce values slightly outside [0, 1] — this is
@@ -342,7 +342,7 @@ mod decode_coverage {
         let decoded = Decoder::new()
             .decode(&jpeg, Unstoppable)
             .expect("decode failed");
-        assert_eq!(decoded.width, 64);
+        assert_eq!(decoded.width(), 64);
         // Grayscale decoded to RGB should have 3x the pixels
         assert!(decoded.pixels_u8().unwrap().len() >= 64 * 64);
     }
@@ -359,7 +359,7 @@ mod decode_coverage {
             .max_memory(500 * 1024 * 1024);
 
         let decoded = decoder.decode(&jpeg, Unstoppable).expect("decode failed");
-        assert_eq!(decoded.width, 128);
+        assert_eq!(decoded.width(), 128);
     }
 
     #[test]
@@ -371,7 +371,7 @@ mod decode_coverage {
         let decoder = Decoder::new();
 
         let decoded = decoder.decode(&jpeg, Unstoppable).expect("decode failed");
-        assert_eq!(decoded.width, 64);
+        assert_eq!(decoded.width(), 64);
     }
 
     #[test]
@@ -383,7 +383,7 @@ mod decode_coverage {
         let decoder = Decoder::new().chroma_upsampling(ChromaUpsampling::Triangle);
 
         let decoded = decoder.decode(&jpeg, Unstoppable).expect("decode failed");
-        assert_eq!(decoded.width, 128);
+        assert_eq!(decoded.width(), 128);
     }
 
     #[test]
@@ -398,7 +398,7 @@ mod decode_coverage {
         let decoded = decoder
             .decode(&jpeg, Unstoppable)
             .expect("XYB decode failed");
-        assert_eq!(decoded.width, 64);
+        assert_eq!(decoded.width(), 64);
     }
 }
 
@@ -425,7 +425,7 @@ mod encode_coverage {
             let decoded = Decoder::new()
                 .decode(&jpeg, Unstoppable)
                 .expect("decode failed");
-            assert_eq!(decoded.width, 128);
+            assert_eq!(decoded.width(), 128);
         }
     }
 
@@ -440,7 +440,7 @@ mod encode_coverage {
         let decoded = Decoder::new()
             .decode(&jpeg, Unstoppable)
             .expect("decode failed");
-        assert_eq!(decoded.width, 128);
+        assert_eq!(decoded.width(), 128);
     }
 
     #[test]
@@ -455,8 +455,8 @@ mod encode_coverage {
             let decoded = Decoder::new()
                 .decode(&jpeg, Unstoppable)
                 .expect("decode failed");
-            assert_eq!(decoded.width, size);
-            assert_eq!(decoded.height, size);
+            assert_eq!(decoded.width(), size);
+            assert_eq!(decoded.height(), size);
         }
     }
 
@@ -500,8 +500,8 @@ mod xyb_coverage {
         let decoded = Decoder::new()
             .decode(&jpeg, Unstoppable)
             .expect("XYB decode failed");
-        assert_eq!(decoded.width, 64);
-        assert_eq!(decoded.height, 64);
+        assert_eq!(decoded.width(), 64);
+        assert_eq!(decoded.height(), 64);
     }
 
     #[test]
@@ -526,7 +526,7 @@ mod xyb_coverage {
             let decoded = Decoder::new()
                 .decode(&jpeg, Unstoppable)
                 .expect("decode failed");
-            assert_eq!(decoded.width, 32);
+            assert_eq!(decoded.width(), 32);
         }
     }
 
@@ -561,7 +561,7 @@ mod xyb_coverage {
         let decoded = Decoder::new()
             .decode(&jpeg, Unstoppable)
             .expect("decode failed");
-        assert_eq!(decoded.width, 128);
+        assert_eq!(decoded.width(), 128);
     }
 }
 
@@ -621,7 +621,7 @@ mod huffman_coverage {
             let decoded = Decoder::new()
                 .decode(&jpeg, Unstoppable)
                 .expect("decode failed");
-            assert_eq!(decoded.width, 128);
+            assert_eq!(decoded.width(), 128);
         }
     }
 }
@@ -652,7 +652,7 @@ mod aq_coverage {
             let decoded = Decoder::new()
                 .decode(&jpeg, Unstoppable)
                 .expect("decode failed");
-            assert_eq!(decoded.width, img.width);
+            assert_eq!(decoded.width(), img.width);
         }
     }
 
@@ -669,7 +669,7 @@ mod aq_coverage {
             let decoded = Decoder::new()
                 .decode(&jpeg, Unstoppable)
                 .expect("decode failed");
-            assert_eq!(decoded.width, 64);
+            assert_eq!(decoded.width(), 64);
         }
     }
 }
@@ -698,7 +698,7 @@ mod scan_script_coverage {
         let decoded = Decoder::new()
             .decode(&jpeg, Unstoppable)
             .expect("decode failed");
-        assert_eq!(decoded.width, 128);
+        assert_eq!(decoded.width(), 128);
     }
 
     #[test]
@@ -712,7 +712,7 @@ mod scan_script_coverage {
         let decoded = Decoder::new()
             .decode(&jpeg, Unstoppable)
             .expect("decode failed");
-        assert_eq!(decoded.width, 64);
+        assert_eq!(decoded.width(), 64);
     }
 }
 
@@ -782,8 +782,8 @@ mod alloc_coverage {
         let decoded = Decoder::new()
             .decode(&jpeg, Unstoppable)
             .expect("decode failed");
-        assert_eq!(decoded.width, 1024);
-        assert_eq!(decoded.height, 1024);
+        assert_eq!(decoded.width(), 1024);
+        assert_eq!(decoded.height(), 1024);
     }
 
     #[test]
@@ -798,7 +798,7 @@ mod alloc_coverage {
             .max_memory(10 * 1024 * 1024);
 
         let decoded = decoder.decode(&jpeg, Unstoppable).expect("decode failed");
-        assert_eq!(decoded.width, 64);
+        assert_eq!(decoded.width(), 64);
     }
 }
 
@@ -820,6 +820,6 @@ mod transfer_coverage {
         let decoded = Decoder::new()
             .decode(&jpeg, Unstoppable)
             .expect("decode failed");
-        assert_eq!(decoded.width, 64);
+        assert_eq!(decoded.width(), 64);
     }
 }

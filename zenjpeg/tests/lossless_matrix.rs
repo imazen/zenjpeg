@@ -126,10 +126,9 @@ fn encode_jpeg(w: u32, h: u32, mode: Mode, rgb: &[u8]) -> Vec<u8> {
 /// Decode to interleaved 8-bit pixels with box chroma upsampling (commutes
 /// exactly with every D4 permutation, unlike the triangle filter).
 fn decode_box(jpeg: &[u8]) -> (u32, u32, usize, Vec<u8>) {
-    let mut cfg = DecodeConfig::new();
-    cfg.chroma_upsampling = ChromaUpsampling::NearestNeighbor;
+    let cfg = DecodeConfig::new().chroma_upsampling(ChromaUpsampling::NearestNeighbor);
     let img = cfg.decode(jpeg, Unstoppable).unwrap();
-    let (w, h) = (img.width, img.height);
+    let (w, h) = (img.width(), img.height());
     let px = img
         .into_pixels_u8()
         .expect("default output target is 8-bit");

@@ -22,8 +22,8 @@ fn decode_zen(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let img = Decoder::new()
         .decode(data, Unstoppable)
         .map_err(|e| format!("{e}"))?;
-    let w = img.width;
-    let h = img.height;
+    let w = img.width();
+    let h = img.height();
     let pixels = img.pixels_u8().ok_or("no pixel data")?.to_vec();
     Ok((w, h, pixels))
 }

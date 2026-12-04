@@ -69,7 +69,7 @@ fn decode_zenjpeg(jpeg: &[u8]) {
     let decoded = decoder
         .decode(jpeg, enough::Unstoppable)
         .expect("zenjpeg decoder rejected shared-table JPEG");
-    assert!(decoded.width > 0 && decoded.height > 0);
+    assert!(decoded.width() > 0 && decoded.height() > 0);
     let pixels = decoded
         .pixels_u8()
         .expect("u8 pixels expected for sRGB roundtrip");

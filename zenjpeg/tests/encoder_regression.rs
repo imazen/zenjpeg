@@ -53,7 +53,7 @@ impl Config {
         let decoded = zenjpeg::decoder::Decoder::new()
             .decode(&jpeg, Unstoppable)
             .unwrap_or_else(|e| panic!("{}: encoded stream does not decode: {e}", self.name));
-        assert_eq!((decoded.width, decoded.height), (w, h), "{}", self.name);
+        assert_eq!((decoded.width(), decoded.height()), (w, h), "{}", self.name);
         jpeg
     }
 }

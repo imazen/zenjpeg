@@ -462,9 +462,17 @@ fn context_refuses_bad_geometry_and_writes_nothing() {
     macro_rules! refused {
         ($y:expr, $cb:expr, $cr:expr, $expect:pat, $what:expr) => {{
             let r = c.encode_420_u8(i.rgb(), $y, $cb, $cr);
-            assert!(matches!(r, Err($expect)), "420 {}: {r:?}", $what);
+            assert!(
+                matches!(r.as_ref().map_err(|e| e.error()), Err($expect)),
+                "420 {}: {r:?}",
+                $what
+            );
             let r = c.encode_sharp_420_u8(i.rgb(), $y, $cb, $cr, &config);
-            assert!(matches!(r, Err($expect)), "sharp {}: {r:?}", $what);
+            assert!(
+                matches!(r.as_ref().map_err(|e| e.error()), Err($expect)),
+                "sharp {}: {r:?}",
+                $what
+            );
         }};
     }
     let n = y.len();
@@ -516,7 +524,7 @@ fn context_refuses_bad_geometry_and_writes_nothing() {
         ImgRefMut::new_stride(&mut cr[..], cw, ch, rs),
     );
     assert!(matches!(
-        r,
+        r.as_ref().map_err(|e| e.error()),
         Err(YuvError::BufferTooSmall { buffer: "rgb", .. })
     ));
     let r = c.encode_420_y_only_u8(
@@ -524,7 +532,7 @@ fn context_refuses_bad_geometry_and_writes_nothing() {
         ImgRefMut::new_stride(&mut y[..], w, h, ys),
     );
     assert!(matches!(
-        r,
+        r.as_ref().map_err(|e| e.error()),
         Err(YuvError::WrongDimensions { buffer: "rgb", .. })
     ));
     assert!(y.iter().chain(&cb).chain(&cr).all(|&v| v == OUT_FILL));
@@ -532,7 +540,10 @@ fn context_refuses_bad_geometry_and_writes_nothing() {
     // The pixel limit applies too.
     let mut small = YuvContext::new(Range::Full, Matrix::Bt601).with_max_pixels(10);
     let r = small.encode_420_y_only_u8(i.rgb(), ImgRefMut::new_stride(&mut y[..], w, h, ys));
-    assert!(matches!(r, Err(YuvError::TooManyPixels { .. })));
+    assert!(matches!(
+        r.as_ref().map_err(|e| e.error()),
+        Err(YuvError::TooManyPixels { .. })
+    ));
 }
 
 #[test]

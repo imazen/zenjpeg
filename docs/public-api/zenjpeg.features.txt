@@ -10,28 +10,28 @@
 ## summary
 #
 #   pub modules                                 5
-#   pub types (struct/enum/trait/alias)        84
+#   pub types (struct/enum/trait/alias)        82
 #   pub consts/statics                          4
 #   free functions                             32
 #   inherent methods                          139
 #   struct fields                             158
 #   enum variants                             146
 #   re-exports                                 25
-#   trait roster entries (type × trait)       310
+#   trait roster entries (type × trait)       314
 #   auto-trait-complete types                  69
 #   auto-trait exceptions                       9
 #
 # per-module pub lines:
-#   (root)                           42
+#   (root)                           39
 #   container                       211
-#   decoder                           3
+#   decoder                           4
 #   encoder                          40
 #   layout                           67
 #   metadata                          1
 #   recompress                      156
 #   ultrahdr                         73
 
-## items (593 lines)
+## items (591 lines)
 
 #[non_exhaustive] pub enum container::metadata::ItemKind<'a>
 pub container::metadata::ItemKind::Adobe(container::metadata::Adobe)
@@ -245,6 +245,7 @@ pub fn container::metadata::Utf16Be<'a>::bytes(&self) -> &'a [u8]
 pub fn container::metadata::Utf16Be<'a>::chars(&self) -> container::metadata::Utf16BeChars<'a>
 pub struct container::metadata::Utf16BeChars<'a>(_)
 pub fn decoder::DecodeConfig::correct_color(self, core::option::Option<decoder::TargetColorSpace>) -> Self
+pub fn decoder::DecodeConfig::get_correct_color(&self) -> core::option::Option<decoder::TargetColorSpace>
 pub fn decoder::DecodeConfig::ultrahdr_reader<'a>(&self, &'a [u8], ultrahdr::UltraHdrReaderConfig) -> encoder::Result<ultrahdr::UltraHdrReader<'a>>
 pub fn decoder::ScanlineReader<'a>::gain_map_jpeg(&self) -> core::option::Option<&[u8]>
 #[non_exhaustive] pub enum encoder::BoundaryRd
@@ -596,16 +597,15 @@ pub struct JpegDecodeJob
 pub fn JpegDecodeJob::into_incremental_decoder(self, &[zenpixels::color::PixelFormat]) -> core::result::Result<JpegIncrementalDecoder, whereat::at::At<zencodec::error::CodecError>>
 pub struct JpegDecoder<'a>
 pub struct JpegDecoderConfig
-pub fn JpegDecoderConfig::cmyk_handling(self, CmykHandling) -> Self
-pub fn JpegDecoderConfig::deblock(self, decoder::DeblockMode) -> Self
+pub fn JpegDecoderConfig::cmyk_handling(&self) -> CmykHandling
 pub fn JpegDecoderConfig::decode(&self, &[u8]) -> core::result::Result<zencodec::output::DecodeOutput, whereat::at::At<zencodec::error::CodecError>>
 pub fn JpegDecoderConfig::inner(&self) -> &decoder::DecodeConfig
 pub fn JpegDecoderConfig::inner_mut(&mut self) -> &mut decoder::DecodeConfig
-pub fn JpegDecoderConfig::is_cmyk_handling(&self) -> CmykHandling
-pub fn JpegDecoderConfig::job_static(self) -> JpegDecodeJob
 pub fn JpegDecoderConfig::new() -> Self
 pub fn JpegDecoderConfig::probe_full_metadata(&self, &[u8]) -> core::result::Result<zencodec::info::ImageInfo, whereat::at::At<zencodec::error::CodecError>>
 pub fn JpegDecoderConfig::probe_header(&self, &[u8]) -> core::result::Result<zencodec::info::ImageInfo, whereat::at::At<zencodec::error::CodecError>>
+pub fn JpegDecoderConfig::with_cmyk_handling(self, CmykHandling) -> Self
+pub fn JpegDecoderConfig::with_deblock(self, decoder::DeblockMode) -> Self
 pub struct JpegEncodeJob
 pub struct JpegEncoder
 pub struct JpegEncoderConfig
@@ -624,17 +624,15 @@ pub fn JpegEncoderConfig::ycbcr(f32, encoder::ChromaSubsampling) -> Self
 pub struct JpegIncrementalDecoder
 pub struct JpegRowEncoder
 pub struct JpegStreamingDecoder<'a>
-pub type JpegDecoding = JpegDecoderConfig
-pub type JpegEncoding = JpegEncoderConfig
 
 ## trait impls (81 types)
 
 CmykHandling: Clone, Copy, Debug, Default, Eq, PartialEq
-JpegDecodeJob: zencodec::traits::decoding::DecodeJob<'a>
-JpegDecoder<'_>: zencodec::traits::decoder::Decode
+JpegDecodeJob: Debug, zencodec::traits::decoding::DecodeJob<'a>
+JpegDecoder<'_>: Debug, zencodec::traits::decoder::Decode
 JpegDecoderConfig: Clone, Debug, Default, zencodec::traits::decoding::DecoderConfig
-JpegEncodeJob: Clone, zencodec::traits::encoding::EncodeJob
-JpegEncoder: zencodec::traits::encoder::Encoder
+JpegEncodeJob: Clone, Debug, zencodec::traits::encoding::EncodeJob
+JpegEncoder: Debug, zencodec::traits::encoder::Encoder
 JpegEncoderConfig: Clone, Debug, Default, zencodec::traits::encoding::EncoderConfig
 JpegIncrementalDecoder: zencodec::traits::incremental::IncrementalDecode
 JpegRowEncoder: Debug, zencodec::traits::encoder::RowEncoder

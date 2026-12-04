@@ -15,7 +15,8 @@ number of pixels. A tight plane is `ImgRef::new(plane, width, height)`. Padding 
 neither read nor written and the last row of a plane needs none; output is the same
 bytes as tight planes, in every SIMD tier.
 
-- `YuvContext::encode_420_u8`, `encode_420_y_only_u8`, `encode_444_u8`, `encode_420_f32`, `encode_sharp_420_u8` and `encode_sharp_420_f32` take views and return `Result<(), YuvError>`. They refuse a plane that does not fit, a size that overflows and an image over the pixel limit, writing nothing on refusal, and allocate context-owned scratch fallibly. The limit defaults to `DEFAULT_MAX_PIXELS` (120 MP) and is set with `YuvContext::with_max_pixels` (zenjpeg #156, items 1 and 2).
+- `YuvContext::encode_420_u8`, `encode_420_y_only_u8`, `encode_444_u8`, `encode_420_f32`, `encode_sharp_420_u8` and `encode_sharp_420_f32` take views and return `Result<(), whereat::At<YuvError>>` (with `whereat` error location tracking). They refuse a plane that does not fit, a size that overflows and an image over the pixel limit, writing nothing on refusal, and allocate context-owned scratch fallibly. The limit defaults to `DEFAULT_MAX_PIXELS` (120 MP) and is set with `YuvContext::with_max_pixels` (zenjpeg #156, items 1 and 2).
+- `YuvContext` and `sharp::SharpYuvWorkspace` now implement `Debug`; unused `linear-srgb` dependency removed.
 - `YuvContext::try_encode_*` are removed: those semantics are now the `encode_*` methods.
 - `sharp::rgb_to_yuv420_sharp`, `rgb_to_yuv420_sharp_f32`, `refine_chroma_420_u8` and `refine_y_420_u8` take views; the first three take the workspace. `rgb_to_yuv420_sharp_with_workspace` and `refine_chroma_420_u8_with_workspace` are removed.
 - `YuvError` gains `StrideTooSmall` and `WrongDimensions`. It stays `#[non_exhaustive]`.

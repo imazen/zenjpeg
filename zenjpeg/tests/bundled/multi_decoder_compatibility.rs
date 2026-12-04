@@ -125,8 +125,8 @@ fn decode_jpegli(data: &[u8]) -> Option<DecoderResult> {
     let decoder = zenjpeg::decoder::Decoder::new();
     match decoder.decode(data, Unstoppable) {
         Ok(img) => {
-            let width = img.width as usize;
-            let height = img.height as usize;
+            let width = img.width() as usize;
+            let height = img.height() as usize;
             let decode_time_us = start.elapsed().as_micros() as u64;
             Some(DecoderResult {
                 decoder_name: "zenjpeg".to_string(),

@@ -159,9 +159,9 @@ pub enum ResourceError {
 
 /// The specific kind of error that occurred.
 ///
-/// This is the inner error type wrapped by [`Error`] (which is `At<ErrorKind>`).
-/// Use [`Error::error()`](At::error) to access the kind, or pattern-match
-/// after calling [`Error::into_inner()`](At::into_inner).
+/// This is the inner error type wrapped by [`struct@Error`] (which holds an `At<ErrorKind>`).
+/// Use [`Error::kind()`] to inspect the kind, [`Error::into_kind()`] to extract it,
+/// or [`Error::into_inner()`] to recover the `whereat::At<ErrorKind>` trace wrapper.
 #[derive(Debug, Clone, PartialEq, Error)]
 #[non_exhaustive]
 pub enum ErrorKind {
@@ -441,7 +441,8 @@ impl From<ResourceError> for ErrorKind {
 ///
 /// Traces propagate automatically through `?` when using `ResultAtExt::at()`.
 #[derive(Debug)]
-pub struct Error(pub At<ErrorKind>);
+#[non_exhaustive]
+pub struct Error(pub(crate) At<ErrorKind>);
 
 impl Error {
     /// Wrap an `ErrorKind` with location tracking.
@@ -1115,7 +1116,7 @@ impl zencodec::errors::CategorizedError for ErrorKind {
     }
 }
 
-/// The public [`Error`] newtype delegates to its [`ErrorKind`]. Consumers holding
+/// The public [`struct@Error`] newtype delegates to its [`ErrorKind`]. Consumers holding
 /// an `At<ErrorKind>` (via [`Error::into_inner`]) get the same classification for
 /// free through zencodec's blanket `impl CategorizedError for At<E>`.
 impl zencodec::errors::CategorizedError for Error {
@@ -1150,7 +1151,7 @@ impl zencodec::errors::CategorizedError for Error {
 // converted at the call site with `.map_err(zencodec::CodecError::of)` instead.
 
 impl From<Error> for At<zencodec::CodecError> {
-    /// Wrap the already-located [`Error`] (`Error(At<ErrorKind>)`) as the shared
+    /// Wrap the already-located [`struct@Error`] (`At<ErrorKind>`) as the shared
     /// envelope, preserving its existing `whereat` trace and reading category +
     /// codec name from the inner [`ErrorKind`].
     #[inline]
@@ -1162,7 +1163,7 @@ impl From<Error> for At<zencodec::CodecError> {
 impl From<ErrorKind> for At<zencodec::CodecError> {
     /// Locate a bare [`ErrorKind`] (`start_at`) and wrap it as the envelope — for
     /// the adapter's reject stubs / API guards that build an `ErrorKind`
-    /// directly rather than going through a located [`Error`].
+    /// directly rather than going through a located [`struct@Error`].
     #[track_caller]
     #[inline]
     fn from(kind: ErrorKind) -> Self {

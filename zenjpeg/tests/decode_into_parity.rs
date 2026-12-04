@@ -87,8 +87,8 @@ fn assert_parity(decoder: &Decoder, jpeg: &[u8], format: PixelFormat, label: &st
         "{label}: decode_into wrote {written} bytes, decode() produced {} \
          ({}x{} at {} B/px)",
         expect.len(),
-        via_decode.width,
-        via_decode.height,
+        via_decode.width(),
+        via_decode.height(),
         format.bytes_per_pixel(),
     );
 

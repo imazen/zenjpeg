@@ -46,6 +46,7 @@ static JPEG_ENCODE_CAPS: EncodeCapabilities = EncodeCapabilities::new()
 /// Wraps [`EncoderConfig`] with the zencodec trait interface.
 /// Defaults to YCbCr 4:2:0 at quality 85.
 #[derive(Clone, Debug)]
+#[must_use]
 pub struct JpegEncoderConfig {
     inner: EncoderConfig,
     quality: f32,
@@ -191,13 +192,12 @@ impl JpegEncoderConfig {
         self
     }
 
-    /// Set chroma subsampling mode.
+    /// Set YCbCr chroma subsampling mode, preserving all other settings
+    /// (quality, SharpYUV, progressive, Huffman strategy, deringing, etc.).
     #[must_use]
-    pub fn with_subsampling(self, subsampling: ChromaSubsampling) -> Self {
-        Self {
-            inner: EncoderConfig::ycbcr(self.quality, subsampling),
-            ..self
-        }
+    pub fn with_subsampling(mut self, subsampling: ChromaSubsampling) -> Self {
+        self.inner.set_ycbcr_subsampling(subsampling);
+        self
     }
 
     /// Set encoding quality using calibrated perceptual scale.
@@ -224,7 +224,11 @@ impl JpegEncoderConfig {
         &mut self.inner
     }
 
-    /// Convenience: encode pixels with this config via the type-erased path.
+    /// Convenience: encode pixels with this config via the zencodec trait path.
+    ///
+    /// Uses the default unstoppable job; for cancellation or progress reporting
+    /// use [`zencodec::encode::EncoderConfig::job`] +
+    /// [`zencodec::encode::EncodeJob::with_pulse`].
     ///
     /// Returns the shared [`At<CodecError>`] envelope (the same `type Error` the
     /// zencodec trait path uses), so the category + codec name survive type
@@ -380,18 +384,6 @@ impl zencodec::encode::EncoderConfig for JpegEncoderConfig {
         })
     }
 
-    /// Set the generic-effort accept signal.
-    ///
-    /// zenjpeg supports exactly three real effort tiers, mapped at
-    /// point-of-use in `effective_config`: `0` =
-    /// `JpegliBaseline` (fastest), `1` = `HybridProgressive` (default), `2` =
-    /// `HybridMaxCompression` (slowest/smallest). Out-of-tier values (e.g.
-    /// `99`) are accepted and clamped into `HybridProgressive` at encode
-    /// time, but the raw value passed here is stored verbatim and echoed
-    /// back by [`generic_effort`](zencodec::encode::EncoderConfig::generic_effort) — fleet
-    /// accept-signal callers that set-then-get to confirm the config
-    /// accepted their input must see their own value back, not a silently
-    /// clamped one.
     /// `true`: fixed general-purpose Huffman tables and a sequential scan,
     /// unless `with_huffman` / `with_progressive` chose otherwise, so
     /// `Encoder::begin` can stream (files grow by the fixed tables' cost).
@@ -404,6 +396,15 @@ impl zencodec::encode::EncoderConfig for JpegEncoderConfig {
         Some(self.overrides.prefer_streaming.unwrap_or(false))
     }
 
+    /// Set the generic-effort accept signal.
+    ///
+    /// zenjpeg supports three effort tiers, mapped at point-of-use in
+    /// `effective_config`: `0` = `ZenBaseline` (fastest), `1` =
+    /// `HybridProgressive` (default), `2` = `HybridMaxCompression`
+    /// (slowest/smallest). Out-of-range values clamp into `0..=2` at encode
+    /// time (e.g. `99` clamps to `2`), while the raw value passed here is
+    /// stored verbatim and echoed back by
+    /// [`generic_effort`](zencodec::encode::EncoderConfig::generic_effort).
     fn with_generic_effort(mut self, effort: i32) -> Self {
         // A later effort request replaces a named preset.
         self.effort = effort;
@@ -450,8 +451,9 @@ impl zencodec::encode::EncoderConfig for JpegEncoderConfig {
 
 /// Per-operation JPEG encode job.
 ///
-/// Created by [`EncoderConfig::job`](zencodec::encode::EncoderConfig::job). Borrows temporary data (stop token,
-/// metadata) and is consumed by creating a [`JpegEncoder`].
+/// Created by [`EncoderConfig::job`](zencodec::encode::EncoderConfig::job). Owns
+/// per-operation metadata, resource limits, and the optional pulse handle, and is
+/// consumed by creating a [`JpegEncoder`] or [`JpegRowEncoder`].
 #[derive(Clone)]
 pub struct JpegEncodeJob {
     config: JpegEncoderConfig,
@@ -465,6 +467,19 @@ pub struct JpegEncodeJob {
     /// Image dimensions, set via `with_canvas_size`. When known, enables true
     /// streaming in `push_rows` → `finish` (no full-image accumulation).
     image_size: Option<(u32, u32)>,
+}
+
+impl core::fmt::Debug for JpegEncodeJob {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("JpegEncodeJob")
+            .field("config", &self.config)
+            .field("has_pulse", &self.pulse.is_some())
+            .field("has_metadata", &self.metadata.is_some())
+            .field("limits", &self.limits)
+            .field("policy", &self.policy)
+            .field("image_size", &self.image_size)
+            .finish()
+    }
 }
 
 impl zencodec::encode::EncodeJob for JpegEncodeJob {
@@ -710,6 +725,19 @@ pub struct JpegEncoder {
     policy: Option<zencodec::encode::EncodePolicy>,
     /// Optional canvas size declared via `with_canvas_size` (validated on `row_encoder`).
     image_size: Option<(u32, u32)>,
+}
+
+impl core::fmt::Debug for JpegEncoder {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("JpegEncoder")
+            .field("effective_config", &self.effective_config)
+            .field("has_pulse", &self.pulse.is_some())
+            .field("has_metadata", &self.metadata.is_some())
+            .field("limits", &self.limits)
+            .field("policy", &self.policy)
+            .field("image_size", &self.image_size)
+            .finish()
+    }
 }
 
 /// Started streaming row-level JPEG encoder implementing [`zencodec::encode::RowEncoder`].

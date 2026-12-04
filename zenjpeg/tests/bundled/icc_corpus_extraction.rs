@@ -81,7 +81,7 @@ fn test_file(path: &Path) -> ExtractionResult {
     let mid = {
         let decoder = zenjpeg::decoder::Decoder::new();
         match decoder.read_info(&data) {
-            Ok(info) => Ok(info.icc_profile.as_ref().map(|v| v.len())),
+            Ok(info) => Ok(info.icc_profile().as_ref().map(|v| v.len())),
             Err(e) => Err(format!("{e}")),
         }
     };
@@ -277,10 +277,10 @@ mod known_profiles {
                 .read_info(&data)
                 .unwrap_or_else(|e| panic!("{name}: read_info failed: {e}"));
             assert!(
-                info.icc_profile.is_some(),
+                info.icc_profile().is_some(),
                 "{name}: read_info returned no ICC profile (but extract found {icc_len} bytes)"
             );
-            let mid_len = info.icc_profile.as_ref().unwrap().len();
+            let mid_len = info.icc_profile().as_ref().unwrap().len();
             assert_eq!(
                 icc_len, mid_len,
                 "{name}: size mismatch extract={icc_len} vs read_info={mid_len}"
@@ -354,7 +354,7 @@ mod known_profiles {
                     .read_info(&data)
                     .unwrap_or_else(|e| panic!("{name}: read_info failed: {e}"));
                 assert!(
-                    info.icc_profile.is_some(),
+                    info.icc_profile().is_some(),
                     "{name}: read_info lost ICC ({} bytes found by extract)",
                     profile.len()
                 );
@@ -389,7 +389,7 @@ mod known_profiles {
                 let decoder = zenjpeg::decoder::Decoder::new();
                 match decoder.read_info(&data) {
                     Ok(info) => {
-                        if info.icc_profile.is_some() {
+                        if info.icc_profile().is_some() {
                             eprintln!("  OK {rel}: {} bytes", profile.len());
                         } else {
                             panic!(

@@ -54,9 +54,9 @@ fn test_decode_basic() {
     let decoder = Decoder::new();
     let decoded = decoder.decode(&jpeg, Unstoppable).expect("decode failed");
 
-    assert_eq!(decoded.width, 128);
-    assert_eq!(decoded.height, 128);
-    assert_eq!(decoded.format, PixelFormat::Rgb);
+    assert_eq!(decoded.width(), 128);
+    assert_eq!(decoded.height(), 128);
+    assert_eq!(decoded.format(), PixelFormat::Rgb);
     assert_eq!(decoded.pixels_u8().unwrap().len(), 128 * 128 * 3);
 }
 
@@ -70,8 +70,8 @@ fn test_decode_grayscale() {
     let decoder = Decoder::new();
     let decoded = decoder.decode(&jpeg, Unstoppable).expect("decode failed");
 
-    assert_eq!(decoded.width, 64);
-    assert_eq!(decoded.height, 64);
+    assert_eq!(decoded.width(), 64);
+    assert_eq!(decoded.height(), 64);
     // Grayscale decodes to RGB by default
     assert!(decoded.pixels_u8().unwrap().len() >= 64 * 64);
 }
@@ -83,8 +83,8 @@ fn test_decode_dimensions() {
 
     // Decode and verify dimensions
     let decoded = decoder.decode(&jpeg, Unstoppable).expect("decode failed");
-    assert_eq!(decoded.width, 256);
-    assert_eq!(decoded.height, 192);
+    assert_eq!(decoded.width(), 256);
+    assert_eq!(decoded.height(), 192);
 }
 
 // ============================================================================
@@ -102,8 +102,8 @@ fn test_decode_various_sizes(width: u32, height: u32) {
     let decoder = Decoder::new();
     let decoded = decoder.decode(&jpeg, Unstoppable).expect("decode failed");
 
-    assert_eq!(decoded.width, width);
-    assert_eq!(decoded.height, height);
+    assert_eq!(decoded.width(), width);
+    assert_eq!(decoded.height(), height);
 }
 
 #[test]
@@ -114,16 +114,16 @@ fn test_decode_non_square() {
     let wide = decoder
         .decode(&wide_jpeg, Unstoppable)
         .expect("decode wide failed");
-    assert_eq!(wide.width, 256);
-    assert_eq!(wide.height, 64);
+    assert_eq!(wide.width(), 256);
+    assert_eq!(wide.height(), 64);
 
     // Tall
     let tall_jpeg = create_test_jpeg(64, 256, 90.0);
     let tall = decoder
         .decode(&tall_jpeg, Unstoppable)
         .expect("decode tall failed");
-    assert_eq!(tall.width, 64);
-    assert_eq!(tall.height, 256);
+    assert_eq!(tall.width(), 64);
+    assert_eq!(tall.height(), 256);
 }
 
 // ============================================================================
@@ -140,8 +140,8 @@ fn test_decode_various_qualities(quality: f32) {
     let decoder = Decoder::new();
     let decoded = decoder.decode(&jpeg, Unstoppable).expect("decode failed");
 
-    assert_eq!(decoded.width, 128);
-    assert_eq!(decoded.height, 128);
+    assert_eq!(decoded.width(), 128);
+    assert_eq!(decoded.height(), 128);
     assert_eq!(decoded.pixels_u8().unwrap().len(), 128 * 128 * 3);
 }
 
@@ -160,8 +160,8 @@ fn test_decode_progressive() {
         .decode(&jpeg, Unstoppable)
         .expect("decode progressive failed");
 
-    assert_eq!(decoded.width, 128);
-    assert_eq!(decoded.height, 128);
+    assert_eq!(decoded.width(), 128);
+    assert_eq!(decoded.height(), 128);
 }
 
 // ============================================================================
@@ -179,8 +179,8 @@ fn test_decode_reuse_decoder() {
         let decoded = decoder
             .decode(&jpeg, Unstoppable)
             .unwrap_or_else(|_| panic!("decode {} failed", i));
-        assert_eq!(decoded.width, size);
-        assert_eq!(decoded.height, size);
+        assert_eq!(decoded.width(), size);
+        assert_eq!(decoded.height(), size);
     }
 }
 
@@ -199,8 +199,8 @@ fn test_decode_flower_420() {
         .expect("decode flower failed");
 
     // flower.png is 2268x1512
-    assert_eq!(decoded.width, 2268);
-    assert_eq!(decoded.height, 1512);
+    assert_eq!(decoded.width(), 2268);
+    assert_eq!(decoded.height(), 1512);
 }
 
 #[test]
@@ -213,8 +213,8 @@ fn test_decode_flower_444() {
         .decode(&jpeg_data, Unstoppable)
         .expect("decode flower failed");
 
-    assert_eq!(decoded.width, 2268);
-    assert_eq!(decoded.height, 1512);
+    assert_eq!(decoded.width(), 2268);
+    assert_eq!(decoded.height(), 1512);
 }
 
 #[test]
@@ -227,8 +227,8 @@ fn test_decode_flower_progressive() {
         .decode(&jpeg_data, Unstoppable)
         .expect("decode progressive flower failed");
 
-    assert_eq!(decoded.width, 2268);
-    assert_eq!(decoded.height, 1512);
+    assert_eq!(decoded.width(), 2268);
+    assert_eq!(decoded.height(), 1512);
 }
 
 #[test]
@@ -241,8 +241,8 @@ fn test_decode_flower_grayscale() {
         .decode(&jpeg_data, Unstoppable)
         .expect("decode grayscale flower failed");
 
-    assert_eq!(decoded.width, 2268);
-    assert_eq!(decoded.height, 1512);
+    assert_eq!(decoded.width(), 2268);
+    assert_eq!(decoded.height(), 1512);
 }
 
 // ============================================================================
@@ -267,8 +267,8 @@ fn test_decode_various_subsampling() {
         let decoded = decoder
             .decode(&jpeg_data, Unstoppable)
             .unwrap_or_else(|_| panic!("decode {} failed", filename));
-        assert_eq!(decoded.width, 2268, "Width mismatch for {}", filename);
-        assert_eq!(decoded.height, 1512, "Height mismatch for {}", filename);
+        assert_eq!(decoded.width(), 2268, "Width mismatch for {}", filename);
+        assert_eq!(decoded.height(), 1512, "Height mismatch for {}", filename);
     }
 }
 
@@ -358,8 +358,8 @@ fn test_decode_large_image() {
         .decode(&jpeg, Unstoppable)
         .expect("decode large failed");
 
-    assert_eq!(decoded.width, 1024);
-    assert_eq!(decoded.height, 768);
+    assert_eq!(decoded.width(), 1024);
+    assert_eq!(decoded.height(), 768);
     assert_eq!(decoded.pixels_u8().unwrap().len(), 1024 * 768 * 3);
 }
 
@@ -396,8 +396,8 @@ fn test_decode_1x1_pixel() {
         .decode(&jpeg, Unstoppable)
         .expect("decode 1x1 failed");
 
-    assert_eq!(decoded.width, 1);
-    assert_eq!(decoded.height, 1);
+    assert_eq!(decoded.width(), 1);
+    assert_eq!(decoded.height(), 1);
 }
 
 #[test]
@@ -409,8 +409,8 @@ fn test_decode_minimum_mcu() {
         .decode(&jpeg, Unstoppable)
         .expect("decode 8x8 failed");
 
-    assert_eq!(decoded.width, 8);
-    assert_eq!(decoded.height, 8);
+    assert_eq!(decoded.width(), 8);
+    assert_eq!(decoded.height(), 8);
 }
 
 // ============================================================================
@@ -618,7 +618,7 @@ fn gain_map_discard_returns_none() {
         .expect("decode");
 
     assert!(
-        result.gain_map.is_none(),
+        result.gain_map().is_none(),
         "Regular JPEG should have no gain map"
     );
 }
@@ -633,7 +633,7 @@ fn gain_map_preserve_raw_returns_none_for_regular_jpeg() {
         .expect("decode");
 
     assert!(
-        result.gain_map.is_none(),
+        result.gain_map().is_none(),
         "Regular JPEG should have no gain map even with PreserveRaw"
     );
 }
@@ -658,8 +658,8 @@ fn request_decode_without_pool() {
         .decode(&jpeg, Unstoppable)
         .expect("decode");
 
-    assert_eq!(result.width, direct.width);
-    assert_eq!(result.height, direct.height);
+    assert_eq!(result.width(), direct.width());
+    assert_eq!(result.height(), direct.height());
     assert_eq!(
         result.pixels_u8().unwrap(),
         direct.pixels_u8().unwrap(),
@@ -683,8 +683,8 @@ fn request_decode_with_pool() {
         .expect("decode");
 
     // Should produce valid output
-    assert!(result.width > 0);
-    assert!(result.height > 0);
+    assert!(result.width() > 0);
+    assert!(result.height() > 0);
     assert!(!result.pixels_u8().unwrap().is_empty());
 
     // Pool active count should be back to 0
@@ -702,7 +702,7 @@ fn request_decode_with_stop() {
         .decode()
         .expect("decode");
 
-    assert!(result.width > 0);
+    assert!(result.width() > 0);
     assert!(!result.pixels_u8().unwrap().is_empty());
 }
 
@@ -803,7 +803,7 @@ fn pool_concurrent_threshold_behavior() {
         .expect("first decode");
 
     // Verify output is valid (testing the decode itself, not just the pool)
-    assert!(result1.width > 0);
+    assert!(result1.width() > 0);
     assert_eq!(pool.active_count(), 0);
 
     // Multiple sequential decodes should all succeed
@@ -814,7 +814,7 @@ fn pool_concurrent_threshold_behavior() {
             .pool(&pool)
             .decode()
             .expect("sequential decode");
-        assert_eq!(result.width, result1.width);
+        assert_eq!(result.width(), result1.width());
     }
     assert_eq!(pool.active_count(), 0);
 }
@@ -838,4 +838,62 @@ fn request_matches_direct_decode_pixels() {
         via_request.pixels_u8().unwrap(),
         "request path must produce byte-identical output to direct path"
     );
+}
+
+#[test]
+fn decode_result_into_pixels_u16() {
+    let jpeg = create_output_target_jpeg();
+
+    let res_u8 = Decoder::new()
+        .output_target(OutputTarget::Srgb8)
+        .decode(&jpeg, Unstoppable)
+        .expect("u8 decode");
+    assert!(res_u8.into_pixels_u16().is_none());
+
+    let res_u16 = Decoder::new()
+        .output_target(OutputTarget::Native16)
+        .decode(&jpeg, Unstoppable)
+        .expect("u16 decode");
+    let expected_len = (res_u16.width() as usize) * (res_u16.height() as usize) * 3;
+    let u16_slice_copy = res_u16.pixels_u16().expect("u16 slice").to_vec();
+    let owned = res_u16.into_pixels_u16().expect("owned u16 pixels");
+    assert_eq!(owned.len(), expected_len);
+    assert_eq!(owned, u16_slice_copy);
+}
+
+#[test]
+fn decode_config_output_format_and_getters() {
+    use zenjpeg::decoder::{ChromaUpsampling, GainMapHandling, PreserveConfig, Strictness};
+
+    let cfg_bare = Decoder::new()
+        .output_format(PixelFormat::Rgba)
+        .output_target(OutputTarget::SrgbF32)
+        .chroma_upsampling(ChromaUpsampling::NearestNeighbor)
+        .gain_map(GainMapHandling::PreserveRaw)
+        .preserve(PreserveConfig::none())
+        .strictness(Strictness::Strict);
+    assert_eq!(cfg_bare.get_output_format(), Some(PixelFormat::Rgba));
+    assert_eq!(cfg_bare.get_output_target(), OutputTarget::SrgbF32);
+    assert_eq!(
+        cfg_bare.get_chroma_upsampling(),
+        ChromaUpsampling::NearestNeighbor
+    );
+    assert_eq!(cfg_bare.get_gain_map(), GainMapHandling::PreserveRaw);
+    assert_eq!(cfg_bare.get_strictness(), Strictness::Strict);
+
+    let cfg_none = cfg_bare.output_format(None);
+    assert_eq!(cfg_none.get_output_format(), None);
+}
+
+#[test]
+fn reexported_decoder_types_compile() {
+    let _hint = zenjpeg::decoder::OrientationHint::Preserve;
+    let _strat = zenjpeg::decoder::ParallelStrategy::Auto;
+    fn _assert_types(
+        _: Option<zenjpeg::decoder::DecodedPixels<'_>>,
+        _: Option<zenjpeg::decoder::OwnedDecodedPixels>,
+        _: Option<zenjpeg::decoder::JbrdMetadata>,
+    ) {
+    }
+    _assert_types(None, None, None);
 }

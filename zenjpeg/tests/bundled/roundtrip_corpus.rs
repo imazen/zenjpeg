@@ -307,12 +307,12 @@ fn test_grayscale_roundtrip(width: u32, height: u32) {
         width,
         height,
         jpeg.len(),
-        decoded.format
+        decoded.format()
     );
 
     // Just verify dimensions are correct
-    assert_eq!(decoded.width, width);
-    assert_eq!(decoded.height, height);
+    assert_eq!(decoded.width(), width);
+    assert_eq!(decoded.height(), height);
 }
 
 // ============================================================================

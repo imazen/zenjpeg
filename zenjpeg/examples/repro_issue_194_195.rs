@@ -308,7 +308,7 @@ fn run_195_case(
         };
         // zenjpeg's own decoder verdict
         let zen = match Decoder::new().decode(&out, Unstoppable) {
-            Ok(r) => format!("OK {}x{}", r.width, r.height),
+            Ok(r) => format!("OK {}x{}", r.width(), r.height()),
             Err(e) => format!("ERR: {e}"),
         };
         println!(

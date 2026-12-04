@@ -127,8 +127,8 @@ fn test_fuzz_corpus_sample() {
         match decoder.decode(&data, Unstoppable) {
             Ok(img) => {
                 // Valid JPEG - verify basic properties
-                assert!(img.width > 0, "Width should be positive");
-                assert!(img.height > 0, "Height should be positive");
+                assert!(img.width() > 0, "Width should be positive");
+                assert!(img.height() > 0, "Height should be positive");
                 assert!(
                     !img.pixels_u8().unwrap().is_empty(),
                     "Data should not be empty"
@@ -176,7 +176,7 @@ fn test_zune_progressive() {
         if filename.contains("grayscale")
             && let Ok(img) = result
         {
-            assert!(img.width > 0 && img.height > 0);
+            assert!(img.width() > 0 && img.height() > 0);
         }
     }
 }
@@ -222,7 +222,7 @@ fn test_zune_sampling_factors() {
         if !filename.contains("7680")
             && let Ok(img) = result
         {
-            assert!(img.width > 0 && img.height > 0);
+            assert!(img.width() > 0 && img.height() > 0);
         }
     }
 }
@@ -262,7 +262,7 @@ fn test_zune_edge_cases() {
             "{}: {}",
             filename,
             match &result {
-                Ok(img) => format!("OK {}x{}", img.width, img.height),
+                Ok(img) => format!("OK {}x{}", img.width(), img.height()),
                 Err(e) => format!("Error: {:?}", e),
             }
         );
@@ -300,7 +300,7 @@ fn test_image_rs_progressive() {
         match result {
             Ok(img) => {
                 println!("{}: OK", filename);
-                assert!(img.width > 0 && img.height > 0);
+                assert!(img.width() > 0 && img.height() > 0);
             }
             Err(e) => {
                 // Known issue: Some progressive JPEGs fail with Huffman decode errors
@@ -347,7 +347,7 @@ fn test_image_rs_general() {
 
         // Standard test images should decode
         if let Ok(img) = result {
-            assert!(img.width > 0 && img.height > 0);
+            assert!(img.width() > 0 && img.height() > 0);
         }
     }
 }
@@ -384,14 +384,14 @@ fn test_mozjpeg_images() {
             "mozjpeg/{}: {}",
             filename,
             match &result {
-                Ok(img) => format!("OK {}x{}", img.width, img.height),
+                Ok(img) => format!("OK {}x{}", img.width(), img.height()),
                 Err(e) => format!("Error: {:?}", e),
             }
         );
 
         assert!(result.is_ok(), "mozjpeg {} should decode", filename);
         let img = result.unwrap();
-        assert!(img.width > 0 && img.height > 0);
+        assert!(img.width() > 0 && img.height() > 0);
     }
 
     // Report how the formats behind `extended-jpeg` behave in this build
@@ -564,9 +564,9 @@ fn test_jpeg_conformance_valid() {
         match decoder.decode(&data, Unstoppable) {
             Ok(img) => {
                 success += 1;
-                println!("{}: OK {}x{}", filename, img.width, img.height);
-                assert!(img.width > 0, "Width should be positive");
-                assert!(img.height > 0, "Height should be positive");
+                println!("{}: OK {}x{}", filename, img.width(), img.height());
+                assert!(img.width() > 0, "Width should be positive");
+                assert!(img.height() > 0, "Height should be positive");
                 assert!(
                     !img.pixels_u8().unwrap().is_empty(),
                     "Data should not be empty"
@@ -648,7 +648,9 @@ fn test_jpeg_conformance_invalid() {
                 unexpectedly_decoded.push(filename.to_string());
                 println!(
                     "{}: UNEXPECTED SUCCESS {}x{}",
-                    filename, img.width, img.height
+                    filename,
+                    img.width(),
+                    img.height()
                 );
             }
             Ok(Err(_)) => {
@@ -734,7 +736,9 @@ fn test_jpeg_conformance_non_conformant() {
                     accepted += 1;
                     println!(
                         "  {}: ACCEPTED (lenient) {}x{}",
-                        filename, img.width, img.height
+                        filename,
+                        img.width(),
+                        img.height()
                     );
                 }
                 Ok(Err(e)) => {

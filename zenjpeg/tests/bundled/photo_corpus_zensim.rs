@@ -288,7 +288,7 @@ fn encode_with_config(pixels: &[u8], w: u32, h: u32, config: EncoderConfig) -> V
 fn decode_zen_default(jpeg: &[u8]) -> (u32, u32, Vec<u8>) {
     let dec = Decoder::new();
     let img = dec.decode(jpeg, Unstoppable).expect("decode failed");
-    (img.width, img.height, img.into_pixels_u8().unwrap())
+    (img.width(), img.height(), img.into_pixels_u8().unwrap())
 }
 
 /// Decode with **zenjpeg LibjpegCompat mode** (closest to mozjpeg/libjpeg-turbo).
@@ -296,7 +296,7 @@ fn decode_zen_default(jpeg: &[u8]) -> (u32, u32, Vec<u8>) {
 fn decode_zen_compat(jpeg: &[u8]) -> (u32, u32, Vec<u8>) {
     let dec = Decoder::new().chroma_upsampling(ChromaUpsampling::Triangle);
     let img = dec.decode(jpeg, Unstoppable).expect("decode failed");
-    (img.width, img.height, img.into_pixels_u8().unwrap())
+    (img.width(), img.height(), img.into_pixels_u8().unwrap())
 }
 
 /// Decode with **mozjpeg-sys** (libjpeg-turbo C library via FFI).

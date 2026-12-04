@@ -56,7 +56,7 @@ fn check_decode(jpeg: &[u8], width: u32, height: u32, expected: &str) {
         .output_format(PixelFormat::Rgb)
         .decode(jpeg, Unstoppable)
         .unwrap();
-    assert_eq!((decoded.width, decoded.height), (width, height));
+    assert_eq!((decoded.width(), decoded.height()), (width, height));
     let pixels = decoded.pixels_u8().unwrap();
     assert_eq!(pixels.len(), width as usize * height as usize * 3);
     assert_eq!(

@@ -2620,7 +2620,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 [[package]]
 name = "ultrahdr-core"
 version = "0.6.0"
-source = "git+https://github.com/imazen/ultrahdr?rev=fc0e81a94765e8cd18bcc081ba960323e04486d0#fc0e81a94765e8cd18bcc081ba960323e04486d0"
+source = "git+https://github.com/imazen/ultrahdr?rev=78cfd831ee8a27645413e4a775b059974a8be217#78cfd831ee8a27645413e4a775b059974a8be217"
 dependencies = [
  "archmage 0.9.33",
  "bytemuck",
@@ -2641,7 +2641,7 @@ dependencies = [
 [[package]]
 name = "ultrahdr-rs"
 version = "0.4.1"
-source = "git+https://github.com/imazen/ultrahdr?rev=fc0e81a94765e8cd18bcc081ba960323e04486d0#fc0e81a94765e8cd18bcc081ba960323e04486d0"
+source = "git+https://github.com/imazen/ultrahdr?rev=78cfd831ee8a27645413e4a775b059974a8be217#78cfd831ee8a27645413e4a775b059974a8be217"
 dependencies = [
  "bytemuck",
  "enough",
@@ -3636,10 +3636,10 @@ dependencies = [
  "archmage 0.9.33",
  "imgref",
  "libm",
- "linear-srgb",
  "magetypes",
  "png",
  "safe_unaligned_simd",
+ "whereat",
  "yuv",
  "zenbench",
 ]

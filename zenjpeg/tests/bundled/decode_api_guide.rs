@@ -758,14 +758,14 @@ fn read_info() {
     let jpeg = test_jpeg_420();
     let info = Decoder::new().read_info(&jpeg).unwrap();
 
-    assert_eq!(info.dimensions.width, 64);
-    assert_eq!(info.dimensions.height, 64);
-    assert_eq!(info.precision, 8);
-    assert_eq!(info.num_components, 3);
-    assert_eq!(info.color_space, ColorSpace::YCbCr);
-    assert!(!info.is_xyb);
+    assert_eq!(info.dimensions().width, 64);
+    assert_eq!(info.dimensions().height, 64);
+    assert_eq!(info.precision(), 8);
+    assert_eq!(info.num_components(), 3);
+    assert_eq!(info.color_space(), ColorSpace::YCbCr);
+    assert!(!info.is_xyb());
     // Baseline non-progressive
-    assert_eq!(info.mode, JpegMode::Baseline);
+    assert_eq!(info.mode(), JpegMode::Baseline);
 }
 
 /// Grayscale info.
@@ -773,8 +773,8 @@ fn read_info() {
 fn read_info_grayscale() {
     let jpeg = test_jpeg_gray();
     let info = Decoder::new().read_info(&jpeg).unwrap();
-    assert_eq!(info.num_components, 1);
-    assert_eq!(info.color_space, ColorSpace::Grayscale);
+    assert_eq!(info.num_components(), 1);
+    assert_eq!(info.color_space(), ColorSpace::Grayscale);
 }
 
 /// Progressive info.
@@ -782,7 +782,7 @@ fn read_info_grayscale() {
 fn read_info_progressive() {
     let jpeg = test_jpeg_progressive();
     let info = Decoder::new().read_info(&jpeg).unwrap();
-    assert_eq!(info.mode, JpegMode::Progressive);
+    assert_eq!(info.mode(), JpegMode::Progressive);
 }
 
 // ============================================================================

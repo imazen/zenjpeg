@@ -456,8 +456,8 @@ fn test_encode_decode_concurrent() {
 
                 let decoder = Decoder::new();
                 let decoded = decoder.decode(&jpeg, Unstoppable).expect("decode failed");
-                assert_eq!(decoded.width, size);
-                assert_eq!(decoded.height, size);
+                assert_eq!(decoded.width(), size);
+                assert_eq!(decoded.height(), size);
             })
         })
         .collect();
@@ -491,7 +491,7 @@ fn test_decode_many_images() {
         let jpeg = encode_rgb(size, size, &img.pixels).expect("encode failed");
 
         let decoded = decoder.decode(&jpeg, Unstoppable).expect("decode failed");
-        assert_eq!(decoded.width, size, "Width mismatch on iteration {}", i);
-        assert_eq!(decoded.height, size, "Height mismatch on iteration {}", i);
+        assert_eq!(decoded.width(), size, "Width mismatch on iteration {}", i);
+        assert_eq!(decoded.height(), size, "Height mismatch on iteration {}", i);
     }
 }

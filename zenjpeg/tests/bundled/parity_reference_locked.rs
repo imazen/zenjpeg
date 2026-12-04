@@ -219,7 +219,7 @@ fn encode_rust(
     let decoded = zenjpeg::decoder::Decoder::new()
         .decode(&jpeg, enough::Unstoppable)
         .expect("locked-reference stream must decode");
-    assert_eq!((decoded.width, decoded.height), (width, height));
+    assert_eq!((decoded.width(), decoded.height()), (width, height));
     jpeg
 }
 

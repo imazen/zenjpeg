@@ -767,7 +767,7 @@ mod lossy_gain_map {
             .gain_map(GainMapHandling::PreserveRaw)
             .decode(jpeg, Unstoppable)
             .unwrap();
-        let map = &d.gain_map.as_ref().expect("gain map").jpeg;
+        let map = d.gain_map().expect("gain map").jpeg();
         let g = Decoder::new().decode(map, Unstoppable).unwrap();
         let (w, h) = (g.width() as usize, g.height() as usize);
         let px = g.pixels_u8().unwrap();
@@ -1090,7 +1090,7 @@ fn read_exif_orientation(jpeg_data: &[u8]) -> Option<u8> {
     let info = zenjpeg::decoder::DecodeConfig::new()
         .read_info(jpeg_data)
         .ok()?;
-    let exif = info.exif.as_ref()?;
+    let exif = info.exif()?;
     zenjpeg::lossless::parse_exif_orientation(exif)
 }
 
@@ -1102,7 +1102,7 @@ fn metadata_icc_preserved_through_lossy() {
     let src_info = zenjpeg::decoder::DecodeConfig::new()
         .read_info(&jpeg)
         .unwrap();
-    assert!(src_info.icc_profile.is_some(), "source should have ICC");
+    assert!(src_info.icc_profile().is_some(), "source should have ICC");
 
     let result = LayoutConfig::new(85.0_f32)
         .request(&jpeg)
@@ -1117,7 +1117,7 @@ fn metadata_icc_preserved_through_lossy() {
         .read_info(&result.data)
         .unwrap();
     assert!(
-        out_info.icc_profile.is_some(),
+        out_info.icc_profile().is_some(),
         "ICC profile should be preserved through lossy resize"
     );
 }
@@ -1130,7 +1130,7 @@ fn metadata_xmp_preserved_through_lossy() {
     let src_info = zenjpeg::decoder::DecodeConfig::new()
         .read_info(&jpeg)
         .unwrap();
-    assert!(src_info.xmp.is_some(), "source should have XMP");
+    assert!(src_info.xmp().is_some(), "source should have XMP");
 
     let result = LayoutConfig::new(85.0_f32)
         .request(&jpeg)
@@ -1145,7 +1145,7 @@ fn metadata_xmp_preserved_through_lossy() {
         .read_info(&result.data)
         .unwrap();
     assert!(
-        out_info.xmp.is_some(),
+        out_info.xmp().is_some(),
         "XMP metadata should be preserved through lossy resize"
     );
 }
@@ -1215,7 +1215,7 @@ fn progressive_input_lossless_identity() {
         .read_info(&jpeg)
         .unwrap();
     assert_eq!(
-        info.mode,
+        info.mode(),
         zenjpeg::types::JpegMode::Progressive,
         "test JPEG should be progressive"
     );
@@ -1919,7 +1919,7 @@ fn subsampling_field_populated() {
         .read_info(&jpeg_420)
         .unwrap();
     assert_eq!(
-        info_420.subsampling,
+        info_420.subsampling(),
         zenjpeg::types::Subsampling::S420,
         "4:2:0 JPEG should report S420"
     );
@@ -1929,7 +1929,7 @@ fn subsampling_field_populated() {
         .read_info(&jpeg_444)
         .unwrap();
     assert_eq!(
-        info_444.subsampling,
+        info_444.subsampling(),
         zenjpeg::types::Subsampling::S444,
         "4:4:4 JPEG should report S444"
     );

@@ -15,7 +15,7 @@ fn decode_zenjpeg(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let d = zenjpeg::decoder::Decoder::new();
     let r = d.decode(data, Unstoppable).ok()?;
     let px = r.pixels_u8()?.to_vec();
-    Some((r.width, r.height, px))
+    Some((r.width(), r.height(), px))
 }
 
 fn decode_mozjpeg(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {

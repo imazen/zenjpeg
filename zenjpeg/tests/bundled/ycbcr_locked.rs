@@ -271,7 +271,7 @@ fn encode_jpeg(
     let decoded = zenjpeg::decoder::Decoder::new()
         .decode(&jpeg, enough::Unstoppable)
         .expect("locked stream must decode");
-    assert_eq!((decoded.width, decoded.height), (width, height));
+    assert_eq!((decoded.width(), decoded.height()), (width, height));
     jpeg
 }
 

@@ -433,9 +433,9 @@ fn run_lossy(
 
     let mut decoder = DecodeConfig::new().preserve(PreserveConfig::all());
     if decode_to_f32 {
-        decoder.output_target = OutputTarget::LinearF32;
+        decoder = decoder.output_target(OutputTarget::LinearF32);
     }
-    decoder.correct_color = args.apply_icc.map(|t| convert_icc_target(t));
+    decoder = decoder.correct_color(args.apply_icc.map(|t| convert_icc_target(t)));
     // `DecodeConfig` auto-orients by default: `--orient keep` must say so.
     // The decoder applies the EXIF orientation first, then the user's
     // `--rotate` / `--flip`.
@@ -450,12 +450,12 @@ fn run_lossy(
         decoder = decoder.transform(user_transform);
     }
     if let Some(s) = args.strictness {
-        decoder.strictness = match s {
+        decoder = decoder.strictness(match s {
             crate::StrictnessArg::Strict => Strictness::Strict,
             crate::StrictnessArg::Balanced => Strictness::Balanced,
             crate::StrictnessArg::Lenient => Strictness::Lenient,
             crate::StrictnessArg::Permissive => Strictness::Permissive,
-        };
+        });
     }
 
     let mut result = decoder
@@ -1381,13 +1381,13 @@ fn transform_secondary(
     let info = DecodeConfig::new()
         .read_info(jpeg)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let (sw, sh) = (info.dimensions.width, info.dimensions.height);
+    let (sw, sh) = (info.dimensions().width, info.dimensions().height);
     let (w, h) = if transform.swaps_dimensions() {
         (sh, sw)
     } else {
         (sw, sh)
     };
-    let gray = info.num_components == 1;
+    let gray = info.num_components() == 1;
     let mut decoder = DecodeConfig::new()
         .preserve(PreserveConfig::all())
         .auto_orient(false)

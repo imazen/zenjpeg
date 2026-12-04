@@ -1076,7 +1076,7 @@ fn verify_transcoding(jpeg: &[u8]) {
             Unstoppable,
         )
         .unwrap();
-        assert_eq!(Decoder::new().read_info(&bytes).unwrap().precision, 12);
+        assert_eq!(Decoder::new().read_info(&bytes).unwrap().precision(), 12);
         let roundtrip = Decoder::new()
             .decode_coefficients(&bytes, Unstoppable)
             .unwrap();
