@@ -532,8 +532,11 @@ fn build_config(opts: &EncodeOptions) -> Result<EncoderConfig, JsValue> {
             t.delta_dc_weight = opts.trellis_delta_dc_weight;
             config = config.trellis(t);
         }
-        // "baseline" or unknown — no trellis/hybrid wiring.
-        _ => {}
+        "auto" => {}
+        // "baseline" or unknown — explicitly disable trellis (default preset enables it).
+        _ => {
+            config = config.auto_optimize(false);
+        }
     }
 
     Ok(config)

@@ -411,7 +411,7 @@ test("codec plan follows quality and matches the encoded sampling", async ({ pag
   expect(high.plan.sampling).toBe("4:4:4");
   expect(low.diag.samplingFactors).toEqual([[1,1],[1,1],[1,1]]);
   expect(high.diag.samplingFactors).toEqual([[1,1],[1,1],[1,1]]);
-  expect(low.plan.trellis).toBe(false);
+  expect(low.plan.trellis).toBe(true);
   expect(high.plan.trellis).toBe(true);
   expect(low.plan.distances[0]).toBeGreaterThan(high.plan.distances[0]!);
   expect(low.plan.quantMax).not.toEqual(high.plan.quantMax);

@@ -199,11 +199,7 @@ impl SweepAxes {
                 },
                 QuantTableConfig::GlassaLowBpp,
             ],
-            coeff_opt: vec![
-                None,
-                Some(TrellisConfig::default()),
-                Some(trellis_auto_shape()),
-            ],
+            coeff_opt: vec![None, Some(trellis_auto_shape()), Some(trellis_lambda(14.5))],
             scans: vec![ProgressiveScanMode::Smallest],
             color_modes: vec![
                 ColorMode::YCbCr {

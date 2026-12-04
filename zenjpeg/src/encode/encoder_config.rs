@@ -1317,11 +1317,8 @@ impl EncoderConfig {
     /// - vs JpegliProg: **+1.5 SSIM2** points average
     /// - vs cjpegli-444: **+1.6 SSIM2** and **-0.3 Butteraugli**
     ///
-    /// Uses jpegli quant tables with fixed-λ₁=14.5 AC trellis and progressive encoding.
-    ///
-    /// Quality thresholds (below these, falls back to defaults):
-    /// - 4:2:0: q50+ (distance < 5.0)
-    /// - 4:4:4: q50+ (distance < 5.0)
+    /// Applies empirical progressive trellis RDO across the full quality range
+    /// (Q10–Q95) on YCbCr, XYB, and Grayscale (passthrough RGB leaves trellis off).
     ///
     /// # Example
     /// ```

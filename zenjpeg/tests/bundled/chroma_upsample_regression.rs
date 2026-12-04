@@ -44,7 +44,7 @@ fn make_high_contrast_image(width: usize, height: usize) -> Vec<u8> {
 /// Uses allow_16bit_quant_tables(false) for maximum decoder compatibility.
 fn encode_420(pixels: &[u8], width: u32, height: u32, quality: f32) -> Vec<u8> {
     let config = EncoderConfig::ycbcr(quality, ChromaSubsampling::Quarter)
-        .progressive(false)
+        .optimization(zenjpeg::encoder::OptimizationPreset::JpegliBaseline)
         .allow_16bit_quant_tables(false);
     let mut enc = config
         .encode_from_bytes(width, height, PixelLayout::Rgb8Srgb)

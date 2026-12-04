@@ -212,12 +212,17 @@ fn encode_rust(
         _ => ChromaSubsampling::None,
     };
 
+    let preset = if progressive {
+        zenjpeg::encoder::OptimizationPreset::JpegliProgressive
+    } else {
+        zenjpeg::encoder::OptimizationPreset::JpegliBaseline
+    };
     let config = if use_xyb {
         // XYB mode ignores chroma subsampling (uses fixed B quarter subsampling)
         EncoderConfig::xyb(quality as f32, zenjpeg::encoder::XybSubsampling::BQuarter)
-            .progressive(progressive)
+            .optimization(preset)
     } else {
-        EncoderConfig::ycbcr(quality as f32, chroma).progressive(progressive)
+        EncoderConfig::ycbcr(quality as f32, chroma).optimization(preset)
     };
 
     let mut enc = config
