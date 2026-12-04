@@ -526,7 +526,7 @@ fn djpeg(args: &[&str], input: &[u8]) -> (usize, Vec<u16>) {
 }
 
 #[test]
-#[ignore = "requires explicitly configured libjpeg-turbo 3.2.0 djpeg"]
+#[ignore = "requires explicitly configured libjpeg-turbo 3.2.1 djpeg"]
 fn oracle_zencodec_u16_exit_matches_djpeg_codes() {
     let mut files = vec![("testorig12.jpg".to_owned(), corpus_12_bit())];
     for name in [

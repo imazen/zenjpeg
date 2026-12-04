@@ -76,7 +76,7 @@ jobs:
         shell: bash
         run: |
           bash scripts/build-native-oracle.sh "$HOME/tmp/zenjpeg-oracle"
-          export ZENJPEG_TURBO_SOURCE="$HOME/tmp/zenjpeg-oracle/libjpeg-turbo-3.2.0"
+          export ZENJPEG_TURBO_SOURCE="$HOME/tmp/zenjpeg-oracle/libjpeg-turbo-3.2.1"
           export ZENJPEG_COMPONENT_ORACLE_DIR="$HOME/tmp/zenjpeg-component-reference"
           python3 scripts/build-component-oracle.py
           echo "ZENJPEG_TURBO_BIN=$HOME/tmp/zenjpeg-oracle/build" >> "$GITHUB_ENV"

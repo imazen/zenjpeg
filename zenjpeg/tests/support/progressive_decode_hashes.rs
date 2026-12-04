@@ -15,7 +15,7 @@ pub const GRADIENT_JPEG_SHA256: &str =
 pub const WIDTH: u32 = 64;
 pub const HEIGHT: u32 = 64;
 // SHA-256 of tightly packed RGB8, Libjpeg IDCT, nearest-neighbor chroma,
-// Srgb8 output. Validated against SHA-pinned libjpeg-turbo 3.2.0; native CI revalidates.
+// Srgb8 output. Validated against SHA-pinned libjpeg-turbo 3.2.1; native CI revalidates.
 pub const RGB_SHA256: &str = "ac818db8e52b3552ddef18c36befc2cdaf328e14169de1eb87a9b26d7790bac8";
 
 pub fn encode_noise() -> Vec<u8> {

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a test-only turbo oracle with frame-ID lookup repaired (no pixel changes).
 
-Upstream 3.2.0 can encode >4 components, but get_sos() searches only the first
+Upstream 3.2.1 can encode >4 components, but get_sos() searches only the first
 four. Its duplicate check already compares pointers in the current scan.
 Keep the original oracle intact for all <=4-component conformance tests.
 """

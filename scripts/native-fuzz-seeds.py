@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate small native JPEG fixtures and independently decoded u16 samples.
 
-Stock libjpeg-turbo 3.2.0 supplies 1–4 component fixtures. The separately
+Stock libjpeg-turbo 3.2.1 supplies 1–4 component fixtures. The separately
 bounds-repaired reference supplies 5–10; see docs/12bit-lossless-decoding.md.
 The exact encoder arguments and both SHA-256 digests are recorded in manifest.json.
 """
@@ -16,7 +16,7 @@ out.mkdir(parents=True, exist_ok=True)
 stock = Path(os.environ['ZENJPEG_TURBO_BIN']) / 'native-components-oracle'
 components = Path(os.environ['ZENJPEG_COMPONENT_ORACLE_DIR']) / 'build/native-components-oracle'
 for oracle in (stock, components):
-    assert subprocess.check_output([oracle, "version"]).strip() == b"3002000"
+    assert subprocess.check_output([oracle, "version"]).strip() == b"3002001"
 cases = []
 for n in (1, 2, 3, 4, 5, 10):
     for precision, mode in ((8, 0), (12, 0), (12, 1), (12, 2), (12, 3)):
@@ -44,7 +44,7 @@ for i, case in enumerate(cases):
         assert destination.read_bytes() == jpeg, f'fixture changed: {destination}'
     else:
         destination.write_bytes(jpeg)
-    manifest.append(dict(name=name, reference='stock-3.2.0' if n <= 4 else 'component-bounds-repaired-3.2.0',
+    manifest.append(dict(name=name, reference='stock-3.2.1' if n <= 4 else 'component-bounds-repaired-3.2.1',
                          args=args, jpeg_sha256=hashlib.sha256(jpeg).hexdigest(),
                          samples_sha256=hashlib.sha256(raw).hexdigest()))
     if n in (1, 3, 4):
