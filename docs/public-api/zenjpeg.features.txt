@@ -13,7 +13,7 @@
 #   pub types (struct/enum/trait/alias)        82
 #   pub consts/statics                          4
 #   free functions                             32
-#   inherent methods                          139
+#   inherent methods                          147
 #   struct fields                             158
 #   enum variants                             146
 #   re-exports                                 25
@@ -22,7 +22,7 @@
 #   auto-trait exceptions                       9
 #
 # per-module pub lines:
-#   (root)                           39
+#   (root)                           47
 #   container                       211
 #   decoder                           4
 #   encoder                          40
@@ -31,7 +31,7 @@
 #   recompress                      156
 #   ultrahdr                         73
 
-## items (591 lines)
+## items (599 lines)
 
 #[non_exhaustive] pub enum container::metadata::ItemKind<'a>
 pub container::metadata::ItemKind::Adobe(container::metadata::Adobe)
@@ -609,7 +609,7 @@ pub fn JpegDecoderConfig::with_deblock(self, decoder::DeblockMode) -> Self
 pub struct JpegEncodeJob
 pub struct JpegEncoder
 pub struct JpegEncoderConfig
-pub fn JpegEncoderConfig::encode(&self, zenpixels::buffer::PixelView<'_>) -> core::result::Result<zencodec::output::EncodeOutput, whereat::at::At<zencodec::error::CodecError>>
+pub fn JpegEncoderConfig::encode(&self, zenpixels::raster::PixelView<'_>) -> core::result::Result<zencodec::output::EncodeOutput, whereat::at::At<zencodec::error::CodecError>>
 pub fn JpegEncoderConfig::from_preset(&str, f32) -> core::option::Option<Self>
 pub fn JpegEncoderConfig::grayscale(f32) -> Self
 pub fn JpegEncoderConfig::inner(&self) -> &encoder::EncoderConfig
@@ -622,8 +622,16 @@ pub fn JpegEncoderConfig::with_sharp_yuv(self, bool) -> Self
 pub fn JpegEncoderConfig::with_subsampling(self, encoder::ChromaSubsampling) -> Self
 pub fn JpegEncoderConfig::ycbcr(f32, encoder::ChromaSubsampling) -> Self
 pub struct JpegIncrementalDecoder
+pub fn JpegIncrementalDecoder::last_decode_workers(&self) -> usize
+pub fn JpegIncrementalDecoder::observe_arrival(&mut self, usize, core::time::Duration)
+pub fn JpegIncrementalDecoder::ready_restart_segments(&self) -> usize
+pub fn JpegIncrementalDecoder::with_native_planar(self) -> core::result::Result<Self, whereat::at::At<zencodec::error::CodecError>>
+pub fn JpegIncrementalDecoder::with_stream_threads(self, usize, f64, usize) -> core::result::Result<Self, whereat::at::At<zencodec::error::CodecError>>
 pub struct JpegRowEncoder
+pub fn JpegRowEncoder::last_stream_workers(&self) -> usize
+pub fn JpegRowEncoder::push_planar_batch(&mut self, &[zenpixels::raster::PlanarView<'_>], usize) -> core::result::Result<(), whereat::at::At<zencodec::error::CodecError>>
 pub struct JpegStreamingDecoder<'a>
+pub fn JpegStreamingDecoder<'_>::with_native_planar(self) -> core::result::Result<Self, whereat::at::At<zencodec::error::CodecError>>
 
 ## trait impls (81 types)
 

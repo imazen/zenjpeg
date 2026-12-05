@@ -13,7 +13,7 @@
 #   pub types (struct/enum/trait/alias)       305
 #   pub consts/statics                        316
 #   free functions                            364
-#   inherent methods                         1188
+#   inherent methods                         1189
 #   struct fields                             761
 #   enum variants                             510
 #   re-exports                                 18
@@ -29,7 +29,7 @@
 #   decode                          392
 #   decoder                          50
 #   detect                           46
-#   encode                         1474
+#   encode                         1475
 #   encoder                         174
 #   entropy                         100
 #   foundation                      352
@@ -44,7 +44,7 @@
 #   types                           138
 #   ultrahdr                         13
 
-## items (3363 lines)
+## items (3364 lines)
 
 #[non_exhaustive] #[repr(u8)] pub enum types::ColorSpace [also: decode]
 #[non_exhaustive] pub enum color::icc::TargetColorSpace
@@ -786,6 +786,7 @@ pub fn encode::encoder_config::EncoderConfig::record_history(self, alloc::vec::V
 pub fn encode::encoder_config::EncoderConfig::request(&self) -> encode::request::EncodeRequest<'_>
 pub fn encode::encoder_config::EncoderConfig::resolve_plan(&self, u32, u32) -> encode::plan::EncodePlan
 pub fn encode::encoder_config::EncoderConfig::restart_mcu_rows(self, u16) -> Self
+pub fn encode::encoder_config::EncoderConfig::restart_mcu_rows_exact(self, u16) -> Self
 pub fn encode::encoder_config::EncoderConfig::rgb(impl core::convert::Into<encode::encoder_types::Quality>) -> Self
 pub fn encode::encoder_config::EncoderConfig::scan_mode(self, encode::encoder_types::ProgressiveScanMode) -> Self
 pub fn encode::encoder_config::EncoderConfig::scan_strategy(self, encode::encoder_types::ScanStrategy) -> Self
