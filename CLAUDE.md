@@ -725,6 +725,7 @@ sensitivity tables, and preset baselines.
 ## Known Bugs
 
 - Fixed: default-feature Clippy compiled private native planar and incremental helpers without their zencodec callers. Feature guards now follow ownership; parallel restart scanning and default scanner tests remain available.
+- ARM strict Clippy separately reports deprecated `linear_srgb::tokens::x4::linear_to_srgb_neon` and six `f32x4::mul_add` calls in `encode/linear_lut.rs`. These existing numerical paths are unchanged by the feature-guard fix; Linux x86 CI-command qualification does not certify ARM warning cleanliness.
 
 
 - HDR pixel 0.6 integration (2026-12-05): production pins reviewed core `f2ace4fe`, while the test oracle explicitly retains core `78cfd831` and pixels 0.5. A pixel 0.6 patch cannot satisfy the old core's pixel 0.5 bound. The borrowed ImageView adapter registers the same pending orientation on base and map. Resolved identities and the exact full-feature CI Clippy combination pass. Isolated qualification with Rust 1.100.1 passed 103 focused HDR tests and both external lossless-oracle tests (djpeg/jpegtran/exiftool); the pinned-nightly API regeneration/check also passed with packaging assertions intact. No test expectations, thresholds or feature gates changed.
