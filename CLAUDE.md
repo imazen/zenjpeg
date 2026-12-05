@@ -2145,3 +2145,50 @@ whose version bound retains zenpixels 0.3 for the optional layout feature.
 The default production graph resolves one zenpixels and one zencodec.
 The full development graph requires both pixel versions until those
 dependencies migrate.
+
+## Native sequential strip streaming (2026-12-05)
+
+The zenpixels 0.6 strip route lends full-range BT.601 native u8 Y/Cb/Cr or Gray8
+without an RGB round trip. `JpegIncrementalDecoder::with_native_planar` selects
+it before input; `JpegStreamingDecoder::with_native_planar` selects `next_strip`
+and rejects packed `next_batch`. Native encode requires matching color,
+sampling, identity orientation and complete MCU strips. Pixel narrowing from
+IDCT i16 and widening into DCT f32 remain arithmetic working-storage passes.
+
+`with_stream_threads(max, measured_single_bps, output_dri_rows)` uses ingress
+EWMA plus arrived restart backlog. Incremental decode waves require aligned
+input DRI of at most eight MCU rows. No-DRI entropy stays serial but output
+restart segments can encode concurrently. Batch encode keeps DCT/AQ context
+continuous and parallelizes fixed-Huffman entropy only; serial and parallel
+outputs are byte-identical in the standalone parity witnesses. Restart scanning
+reuses marker scratch; worker IDCT strips and entropy bitwriters are reusable.
+
+The standalone `tools/seq-http-stream` owns HTTP framing, scheduling, independent
+oracles and benchmarks. `codec-profile` isolates native streaming allocations
+from full-frame source generation and quality oracles. See its README for
+admission bounds and `benchmarks/seq_http_streaming_2026-12-05.md` for measurements.
+
+## Known Bugs: sequential stream qualification findings (fixed 2026-12-05)
+
+- Fancy incremental RGB formerly fell back to EOF. It now holds one MCU row
+  of chroma halo and preserves every pixel across 1/7/127/4096-byte input chunks,
+  odd dimensions, flat/textured chroma, and 4:4:4/4:2:2/4:2:0. Caller-owned
+  three-row strided loans match the same one-shot oracle; padding is untouched.
+- Native selection formerly allowed a later packed read using unupsampled
+  buffers. Both the zencodec streaming facade and ScanlineReader converted
+  reads now refuse that mixed mode.
+- Native lending also refuses selected alpha, widened-depth or linear-float
+  output descriptors before publishing mismatched samples. Unsupported format
+  preferences still follow ordinary negotiation: a Gray8 preference on a color
+  frame falls back to RGB8, which remains a valid native descriptor.
+- The normal restart-row setting applies an overhead heuristic: requesting one
+  row can produce a larger actual cadence. `restart_mcu_rows_exact` is a checked
+  opt-in for exact streaming cadence, including u16-overflow refusal. Existing
+  defaults and expectations remain intact.
+- The HTTP study initially failed its bottom-half early-entropy assertion on
+  a 4K/16-connection upload. Ready socket writes did not reliably yield between
+  CPU batches. The harness yields every batch; the original assertion remains.
+- The legacy test-only Ultra HDR oracle retains zenpixels 0.5 math. Its isolated
+  Apache-2.0 source and seven ISO-wire metadata bridges live in
+  `tools/ultrahdr-oracle-05`; normal production dependencies use 0.6. Remove that
+  dev-only copy when the upstream oracle migrates.

@@ -193,7 +193,7 @@ The zenpixels 0.6 integration adds native Y/Cb/Cr and Gray8 strip lending,
 strided caller-buffer reconstruction, and bounded fancy-upsampled incremental
 RGB. Fixed sequential encoders accept native `PlanarView` strips directly and
 can encode arrived restart segments in parallel. See
-[the HTTP streaming tool](tools/seq-http-stream/README.md) for admission rules,
+[the HTTP streaming tool](https://github.com/imazen/zenjpeg/blob/main/tools/seq-http-stream/README.md) for admission rules,
 transport scheduling, oracle tests, and measured results.
 
 ### Builder Methods

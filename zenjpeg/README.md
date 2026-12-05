@@ -181,6 +181,13 @@ Width and height are `u32` (pixels) on every entry point. All three return a str
 
 **Streaming output.** Pushing rows keeps memory low; getting bytes out before `finish` also needs fixed (or custom) Huffman tables and a sequential scan, since optimized tables and progressive scans need every block first. Through the `zencodec` feature, `JpegEncoderConfig::new().with_progressive(false).with_huffman(false)` makes `Encoder::begin` report `OutputTiming::streaming(31)` (4:2:0): the header is pending at once and each MCU row follows at most 31 rows behind, byte-identical to the one-shot encode. Fixed tables make the file larger than optimized ones.
 
+The zenpixels 0.6 integration adds native Y/Cb/Cr and Gray8 strip lending,
+strided caller-buffer reconstruction, and bounded fancy-upsampled incremental
+RGB. Fixed sequential encoders accept native `PlanarView` strips directly and
+can encode arrived restart segments in parallel. See
+[the HTTP streaming tool](https://github.com/imazen/zenjpeg/blob/main/tools/seq-http-stream/README.md) for admission rules,
+transport scheduling, oracle tests, and measured results.
+
 ### Builder Methods
 
 | Method | Default | Notes |

@@ -61,6 +61,12 @@ scalar score. Encoded inputs and outputs are retained by hash. The 4K streaming
 10 MB/s cells assert that the first entropy payload precedes bottom-half upload.
 Headers alone do not satisfy that assertion.
 
+Set `SEQ_HTTP_DJPEG` to an explicit executable when running library tests to
+also verify each oracle call with libjpeg-turbo. An invalid path or decoder
+warning fails the test. `verify_artifacts.py ROOT /usr/bin/djpeg` verifies every
+retained unique JPEG, including its SHA256 name; `summarize.py ROOT` requires
+the complete 432-cell matrix and emits scalar CSV, JSON and a full Markdown table.
+
 Rate labels use decimal MB/s. Upload chunks are 16 KiB at 10/100 MB/s and 256 KiB
 at 500 MB/s/unthrottled, exposing arrived backlog at faster rates. Throughput
 uses concurrent batch wall time; latency and TTFB are per connection. RSS
