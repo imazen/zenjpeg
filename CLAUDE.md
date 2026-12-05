@@ -724,6 +724,8 @@ sensitivity tables, and preset baselines.
 
 ## Known Bugs
 
+- HDR pixel 0.6 integration preparation (2026-12-05): production still needs the reviewed remote UltraHDR core pin before dependent Cargo qualification. A 0.6 root pixel patch cannot satisfy the old core's 0.5 pixel bound. The borrowed ImageView adapter registers the same pending orientation on base and map; the legacy oracle pins its original core explicitly so a production crates.io patch cannot replace that dependency. Verify both resolved source identities after repinning; do not infer graph isolation from manifest text alone.
+
 - Fixed pre-sampled planar streaming (2026-11-10): `YCbCrPlanarEncoder::push_subsampled` buffers arbitrary row counts and retains vertical chroma phase. Odd-start 420/440 pushes repeat the shared first chroma row; conflicting values and mid-strip sampling-mode switches are rejected before consuming input. Complete strips (packed or strided) take the direct zero-copy path; partial strips reuse one-strip storage. Gates: `just planar-streaming-check`, `just planar-streaming-i686`.
 
 - Fixed progressive compatibility test portability (2026-11-10): ordinary 32-bit/64-bit tests use the same native-oracle-validated RGB hashes for the unchanged noise and grayscale-gradient witnesses. They no longer spawn optional `djpeg` processes; native CI explicitly revalidates both fixtures with pinned turbo. Gates: `just progressive-decode-check`, `just progressive-decode-i686`, `just progressive-decode-oracle`.

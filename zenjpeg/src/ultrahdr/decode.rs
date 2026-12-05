@@ -333,9 +333,13 @@ pub(crate) fn apply_gain_map_to_buf(
         .ok_or_else(|| Error::decode_error("gain-map stride overflow".to_string()))?;
     let gm_view = zenpixels::PixelView::new(gm_data, gm_width, gm_height, gm_stride, &gm_desc)
         .map_err(|error| Error::decode_error(alloc::format!("gain-map view: {error}")))?;
-    let dual =
-        zenpixels::DualLayerHdrView::new(base.as_view(), gm_view, *metadata, None, orientation)
-            .map_err(|error| Error::decode_error(alloc::format!("dual-layer HDR view: {error}")))?;
+    let image = zenpixels::ImageView::with_gain_map(
+        base.as_view().with_orientation(orientation),
+        gm_view.with_orientation(orientation),
+        *metadata,
+        None,
+    )
+    .map_err(|error| Error::decode_error(alloc::format!("gain-map image view: {error}")))?;
 
     let policy = zenpixels_convert::ConvertPolicy::working_linear()
         .with_gamut(zenpixels_convert::GamutPolicy::PreserveExtended)
@@ -353,7 +357,7 @@ pub(crate) fn apply_gain_map_to_buf(
     }
 
     let pulse = how_far::StopOnly::borrowed(stop);
-    zenpixels_convert::gainmap::apply_gain_map_with(&dual, &config, Some(&pulse)).map_err(|e| {
+    zenpixels_convert::gainmap::apply_gain_map_with(&image, &config, Some(&pulse)).map_err(|e| {
         if let Some(reason) = how_far::AsStopReason::as_stop_reason(e.error()) {
             Error::from(reason)
         } else {
