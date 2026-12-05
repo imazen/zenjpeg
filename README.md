@@ -187,7 +187,22 @@ variant (see [Quality Options](#quality-options)).
 
 Width and height are `u32` (pixels) on every entry point. All three return a streaming `Encoder`. Push rows with `push_packed()`, finish with `finish()`. One-shot convenience: `config.request().encode(&pixels, w, h)`.
 
-**Streaming output.** Pushing rows keeps memory low; getting bytes out before `finish` also needs fixed (or custom) Huffman tables and a sequential scan, since optimized tables and progressive scans need every block first. Through the `zencodec` feature, `JpegEncoderConfig::new().with_progressive(false).with_huffman(false)` makes `Encoder::begin` report `OutputTiming::streaming(31)` (4:2:0): the header is pending at once and each MCU row follows at most 31 rows behind, byte-identical to the one-shot encode. Fixed tables make the file larger than optimized ones.
+**Streaming output.** Sequential encodes with fixed or custom Huffman tables
+can emit bytes as rows arrive. With `zencodec`, a
+`JpegEncoderConfig::new().with_progressive(false).with_huffman(false)` job
+reports `OutputTiming::streaming(31)` from `EncodeJob::plan_encode` for
+4:2:0 images tall enough to stream. The header is pending at startup and MCU
+rows follow at most 31 rows behind. Streamed output matches the one-shot file
+byte for byte.
+
+With the `zencodec` feature, use `EncodeParams` to select the Zen baseline,
+hybrid progressive, or hybrid maximum-compression effort preset. Adaptive
+effort selects among those presets by image size. `DecodeComplexity::Fast`
+requires baseline JPEG, and `Fastest` also selects fixed Huffman tables.
+`encoder::JpegCustomParams` supplies native options such as chroma subsampling
+and scan strategy. Call `try_resolve_operating_point_with` to inspect the
+effective options and use `apply_to_params` to replay them on the same template.
+The decode-cost and file-size multipliers are planning estimates.
 
 ### Builder Methods
 

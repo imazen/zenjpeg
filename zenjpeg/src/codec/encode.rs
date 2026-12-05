@@ -4,7 +4,11 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use whereat::At;
-use zencodec::encode::{EncodeCapabilities, EncodeOutput};
+use zencodec::encode::{
+    DecodeComplexity, DecodeComplexityError, Effort, EffortError, EffortSupport,
+    EncodeCapabilities, EncodeOutput, EncodeParams, EncodeParamsError, OperatingPoint,
+};
+use zencodec::estimate::ImageCharacteristics;
 use zencodec::{CodecError, ImageFormat, Metadata, ResourceLimits, UnsupportedOperation};
 use zenpixels::{Cicp, ColorSpace, IccColorSpace, PixelFormat, PixelView, Primaries, Transfer};
 
@@ -12,6 +16,10 @@ use crate::encode::encoder_config::EncoderConfig;
 use crate::encode::encoder_types::{ChromaSubsampling, PixelLayout, Quality};
 use crate::encode::exif::Exif;
 use crate::error::{Error, ErrorKind};
+
+mod operating_point;
+pub use operating_point::JpegCustomParams;
+use operating_point::Selection;
 
 // ============================================================================
 // Encode side: EncoderConfig → EncodeJob → Encoder
@@ -51,6 +59,7 @@ pub struct JpegEncoderConfig {
     inner: EncoderConfig,
     quality: f32,
     effort: i32,
+    selection: Selection,
     /// Settings the caller made explicitly. They are applied after the
     /// effort preset (see `effective_config`), so the preset cannot undo them.
     overrides: Overrides,
@@ -79,6 +88,7 @@ impl JpegEncoderConfig {
             inner: EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter),
             quality: 85.0,
             effort: 1,
+            selection: Selection::default(),
             overrides: Overrides::default(),
         }
     }
@@ -89,6 +99,7 @@ impl JpegEncoderConfig {
             inner: EncoderConfig::ycbcr(quality, subsampling),
             quality,
             effort: 1,
+            selection: Selection::default(),
             overrides: Overrides::default(),
         }
     }
@@ -99,6 +110,7 @@ impl JpegEncoderConfig {
             inner: EncoderConfig::grayscale(quality),
             quality,
             effort: 1,
+            selection: Selection::default(),
             overrides: Overrides::default(),
         }
     }
@@ -142,6 +154,7 @@ impl JpegEncoderConfig {
             inner,
             quality,
             effort: 1,
+            selection: Selection::default(),
             overrides: Overrides {
                 preset: Some(preset),
                 ..Overrides::default()
@@ -231,44 +244,85 @@ impl JpegEncoderConfig {
         self.clone().job().encoder()?.encode(pixels)
     }
 
-    /// Apply effort level, returning a modified config.
-    ///
-    /// Clamps `self.effort` into zenjpeg's real 0..=2 tiers at the point of
-    /// use: `0` = `ZenBaseline`, `2` = `HybridMaxCompression`, anything
-    /// else (including the default `1` and any out-of-range value accepted
-    /// by [`with_generic_effort`](Self::with_generic_effort)) = `HybridProgressive`.
-    fn effective_config(&self) -> EncoderConfig {
-        if self.overrides.native_config {
-            return self.inner.clone();
+    /// Apply the selected preset, followed by the caller's explicit pins and
+    /// the admitted decode-complexity constraint.
+    fn effective_config(&self, image: Option<&ImageCharacteristics>) -> EncoderConfig {
+        let mut config =
+            self.apply_decode_constraint(self.config_before_decode(self.native_effort(image)));
+        // Native progressive scans build their own optimized tables.
+        if config.scan_mode.is_progressive() {
+            config.huffman = crate::encode::encoder_types::HuffmanStrategy::Optimize;
         }
-        use crate::encode::encoder_types::OptimizationPreset;
-        let preset = self
-            .overrides
-            .preset
-            .unwrap_or(match self.effort.clamp(0, 2) {
-                0 => OptimizationPreset::ZenBaseline,
-                2 => OptimizationPreset::HybridMaxCompression,
-                _ => OptimizationPreset::HybridProgressive,
-            });
-        let mut cfg = self.inner.clone().optimization(preset);
-        // Explicit settings outrank the preset. Progressive first: turning
-        // it on selects optimized tables, which an explicit Huffman choice
-        // may then replace.
-        // A streaming preference fills in what the caller left open.
-        let stream = self.overrides.prefer_streaming == Some(true);
-        match self.overrides.progressive {
-            Some(progressive) => cfg = cfg.progressive(progressive),
-            None if stream => cfg = cfg.progressive(false),
-            None => {}
-        }
-        match &self.overrides.huffman {
-            Some(huffman) => cfg = cfg.huffman(huffman.clone()),
-            None if stream => {
-                cfg = cfg.huffman(crate::encode::encoder_types::HuffmanStrategy::Fixed);
+        config
+    }
+
+    fn config_for_job(
+        &self,
+        image: Option<&ImageCharacteristics>,
+        _limits: ResourceLimits,
+    ) -> EncoderConfig {
+        #[allow(unused_mut)]
+        let mut cfg = self.effective_config(image);
+
+        // Map threading policy to parallel encoding config. We use the
+        // `is_parallel()` accessor instead of matching individual variants
+        // so that the code keeps working across zencodec 0.1.x releases
+        // (e.g. the 0.1.19 bump deprecated `SingleThread`/`LimitOrSingle`/
+        // `LimitOrAny`/`Balanced`/`Unlimited` in favor of
+        // `Sequential`/`Parallel`).
+        #[cfg(feature = "parallel")]
+        {
+            // A supplied native configuration already chose its parallel
+            // mode. The generic default must not replace that choice.
+            if _limits.threading.is_parallel() && !self.overrides.native_config {
+                cfg = cfg.parallel(crate::encode::ParallelEncoding::Auto);
             }
-            None => {}
+            // Otherwise (Sequential): leave cfg.parallel as None.
         }
+
         cfg
+    }
+
+    fn config_before_decode(&self, effort: Option<i32>) -> EncoderConfig {
+        let mut cfg = self.inner.clone();
+        if !self.overrides.native_config
+            && let Some(preset) = self
+                .overrides
+                .preset
+                .or_else(|| effort.map(operating_point::effort_preset))
+        {
+            cfg = cfg.optimization(preset);
+        }
+        let stream = !self.overrides.native_config && self.overrides.prefer_streaming == Some(true);
+        let custom = &self.selection.custom;
+        // Select scan mode first so an explicit Huffman choice wins.
+        let scan = if self.overrides.native_config {
+            None
+        } else {
+            self.overrides.progressive.map(Into::into)
+        };
+        if let Some(mode) = custom.scan_mode().or(scan) {
+            cfg = cfg.progressive(mode);
+        } else if stream
+            || (custom.optimize_huffman() == Some(false)
+                && !self.overrides.native_config
+                && self.overrides.preset.is_none())
+        {
+            cfg = cfg.progressive(false);
+        }
+        if let Some(optimize) = custom.optimize_huffman() {
+            cfg = cfg.huffman(optimize);
+        } else if let Some(huffman) = self
+            .overrides
+            .huffman
+            .as_ref()
+            .filter(|_| !self.overrides.native_config)
+        {
+            cfg = cfg.huffman(huffman.clone());
+        } else if stream && !cfg.scan_mode.is_progressive() {
+            cfg = cfg.huffman(false);
+        }
+        custom.apply(cfg)
     }
 }
 
@@ -400,12 +454,74 @@ impl zencodec::encode::EncoderConfig for JpegEncoderConfig {
     fn with_generic_effort(mut self, effort: i32) -> Self {
         // A later effort request replaces a named preset.
         self.effort = effort;
+        self.selection.effort = None;
+        self.selection.requested_effort = None;
         self.overrides.preset = None;
         self
     }
 
     fn generic_effort(&self) -> Option<i32> {
-        Some(self.effort)
+        match self.selection.effort {
+            Some(Effort::Adaptive(_)) => None,
+            Some(_) => self.native_effort(None),
+            None => Some(self.effort),
+        }
+    }
+
+    fn try_with_effort(self, effort: Effort) -> Result<Self, EffortError> {
+        self.configure_params(&EncodeParams::new().with_effort(effort))
+            .map_err(|error| match error {
+                EncodeParamsError::Effort(error) => error,
+                _ => EffortError::Unsupported,
+            })
+    }
+
+    fn effort(&self) -> Option<Effort> {
+        self.selection.effort.or_else(|| {
+            self.native_effort(None)
+                .map(operating_point::normalize_effort)
+        })
+    }
+
+    fn supported_efforts(&self) -> EffortSupport {
+        self.effort_support()
+    }
+
+    fn try_with_decode_complexity(
+        self,
+        tier: DecodeComplexity,
+    ) -> Result<Self, DecodeComplexityError> {
+        self.configure_params(&EncodeParams::new().with_decode_complexity(tier))
+            .map_err(|_| DecodeComplexityError::Unsupported)
+    }
+
+    fn decode_complexity(&self) -> Option<DecodeComplexity> {
+        self.selection.decode
+    }
+
+    fn supported_decode_complexities(
+        &self,
+    ) -> alloc::borrow::Cow<'static, [zencodec::encode::DecodeComplexityOption]> {
+        self.decode_options()
+    }
+
+    fn try_with_params(self, params: &EncodeParams) -> Result<Self, EncodeParamsError> {
+        self.configure_params(params)
+    }
+
+    fn try_resolve_operating_point(
+        &self,
+        image: &ImageCharacteristics,
+    ) -> Result<OperatingPoint, EncodeParamsError> {
+        self.resolve_point(image)
+    }
+
+    fn try_resolve_operating_point_with(
+        &self,
+        params: &EncodeParams,
+        image: &ImageCharacteristics,
+    ) -> Result<OperatingPoint, EncodeParamsError> {
+        self.clone().configure_params(params)?.resolve_point(image)
     }
 
     fn estimate_encode_resources(
@@ -414,7 +530,11 @@ impl zencodec::encode::EncoderConfig for JpegEncoderConfig {
         compute: &zencodec::estimate::ComputeEnvironment,
     ) -> zencodec::estimate::ResourceEstimate {
         use zencodec::estimate::ResourceEstimate;
-        let e = crate::heuristics::estimate_encode(image.width(), image.height(), self.inner());
+        if !operating_point::valid_geometry(image) {
+            return ResourceEstimate::unknown();
+        }
+        let config = self.effective_config(Some(image));
+        let e = crate::heuristics::estimate_encode(image.width(), image.height(), &config);
         // `heuristics::estimate_encode` models the encoder's working set (calibrated
         // as VmHWM marginal, i.e. above the held input). The zencodec convention
         // (`ResourceEstimate::conservative`) is total peak = input buffer (held by the
@@ -497,7 +617,7 @@ impl zencodec::encode::EncodeJob for JpegEncodeJob {
     ) -> Result<(), zencodec::encode::BoxedError> {
         // Native extra segments can carry stale EXIF, XMP or ICC independently
         // of this job. Refuse checked replacement until they can be reconciled.
-        if self.config.effective_config().segments.is_some() {
+        if self.config.inner.segments.is_some() {
             return Err(alloc::boxed::Box::new(
                 UnsupportedOperation::MetadataRetention,
             ));
@@ -611,7 +731,14 @@ impl zencodec::encode::EncodeJob for JpegEncodeJob {
         declaration: &zencodec::encode::EncodeDeclaration,
     ) -> Result<zencodec::encode::EncodePlan, zencodec::encode::BoxedError> {
         let start = zencodec::encode::EncodeJob::encoder(self.clone())
-            .and_then(|encoder| encoder.prepare_rows(declaration).map_err(Into::into))
+            .and_then(|mut encoder| {
+                encoder.resolve_dimensions(
+                    declaration.width,
+                    declaration.height,
+                    &declaration.pixel_format,
+                );
+                encoder.prepare_rows(declaration).map_err(Into::into)
+            })
             .map_err(|e| Box::new(e) as zencodec::encode::BoxedError)?;
         Ok(zencodec::encode::EncodePlan::rows(start.timing))
     }
@@ -625,27 +752,10 @@ impl zencodec::encode::EncodeJob for JpegEncodeJob {
             )
             .into());
         }
-        #[allow(unused_mut)]
-        let mut cfg = self.config.effective_config();
-
-        // Map threading policy to parallel encoding config. We use the
-        // `is_parallel()` accessor instead of matching individual variants
-        // so that the code keeps working across zencodec 0.1.x releases
-        // (e.g. the 0.1.19 bump deprecated `SingleThread`/`LimitOrSingle`/
-        // `LimitOrAny`/`Balanced`/`Unlimited` in favor of
-        // `Sequential`/`Parallel`).
-        #[cfg(feature = "parallel")]
-        {
-            // A supplied native configuration already chose its parallel
-            // mode. The generic default must not replace that choice.
-            if self.limits.threading.is_parallel() && !self.config.overrides.native_config {
-                cfg = cfg.parallel(crate::encode::ParallelEncoding::Auto);
-            }
-            // Otherwise (Sequential): leave cfg.parallel as None.
-        }
-
+        let effective_config = self.config.config_for_job(None, self.limits);
         Ok(JpegEncoder {
-            effective_config: cfg,
+            effective_config,
+            adaptive: self.config.uses_adaptive_effort().then_some(self.config),
             pulse: self.pulse,
             metadata: self.metadata,
             metadata_requirement: self.metadata_requirement,
@@ -659,12 +769,13 @@ impl zencodec::encode::EncodeJob for JpegEncodeJob {
         self,
         declaration: &zencodec::encode::EncodeDeclaration,
     ) -> Result<Self::RowEnc, Self::Error> {
-        let encoder = zencodec::encode::EncodeJob::encoder(self)?;
+        let mut encoder = zencodec::encode::EncodeJob::encoder(self)?;
         let (width, height, descriptor) = (
             declaration.width,
             declaration.height,
             &declaration.pixel_format,
         );
+        encoder.resolve_dimensions(width, height, descriptor);
         let start = encoder.prepare_rows(declaration)?;
         let enc = encoder
             .build_request(start.layout, &start.binding)?
@@ -707,6 +818,7 @@ const PREFERRED_STRIP_HEIGHT: u32 = 16;
 /// One-shot single-image JPEG encoder implementing [`zencodec::encode::Encoder`].
 pub struct JpegEncoder {
     effective_config: EncoderConfig,
+    adaptive: Option<JpegEncoderConfig>,
     /// Cancellation and progress control. The native encoder polls it as a
     /// `Stop`; nothing reports progress through it yet.
     pulse: Option<zencodec::SharedPulse>,
@@ -1036,6 +1148,13 @@ fn is_default_meaning((icc, cicp): (Option<&[u8]>, Option<Cicp>), gray: bool) ->
 }
 
 impl JpegEncoder {
+    fn resolve_dimensions(&mut self, width: u32, height: u32, descriptor: &PixelFormat) {
+        if let Some(config) = self.adaptive.take() {
+            let image = ImageCharacteristics::new(width, height, descriptor.clone());
+            self.effective_config = config.config_for_job(Some(&image), self.limits);
+        }
+    }
+
     /// Get a reference to the stop token, defaulting to Unstoppable.
     fn stop_ref(&self) -> &dyn enough::Stop {
         match self.pulse {
@@ -1751,8 +1870,9 @@ impl zencodec::encode::Encoder for JpegEncoder {
         ErrorKind::UnsupportedOperation(op).into()
     }
 
-    fn encode(self, pixels: PixelView<'_>) -> Result<EncodeOutput, Self::Error> {
+    fn encode(mut self, pixels: PixelView<'_>) -> Result<EncodeOutput, Self::Error> {
         let descriptor = pixels.format().clone();
+        self.resolve_dimensions(pixels.width(), pixels.height(), &descriptor);
         let layout = self.pixel_layout(&descriptor)?;
         self.check_limits(pixels.width(), pixels.height(), layout)?;
         let binding = self.bind_color(&descriptor, layout)?;
