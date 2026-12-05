@@ -98,7 +98,7 @@ impl DecodeRowSink for TranscodeSink {
             if count > 64 {
                 return Err("native batch exceeds harness bound".into());
             }
-            let views: smallvec::SmallVec<[zenpixels::PlanarView<'_>; 8]> = (0..count)
+            let views: smallvec::SmallVec<[zenpixels::PlanarView<'_>; 64]> = (0..count)
                 .map(|i| {
                     let y = i as u32 * sh;
                     planes
@@ -186,7 +186,7 @@ pub fn marker_structure(bytes: &[u8], w: u32, h: u32) -> Result<(usize, usize), 
         }
         pos += n;
     }
-    if cols == 0 || rows == 0 || (dri > 0 && dri % cols != 0) {
+    if cols == 0 || rows == 0 || (dri > 0 && !dri.is_multiple_of(cols)) {
         return Err("missing SOF or unaligned DRI".into());
     }
     let mut rst = 0usize;
@@ -218,7 +218,7 @@ pub fn marker_structure(bytes: &[u8], w: u32, h: u32) -> Result<(usize, usize), 
             _ => return Err("unexpected sequential scan marker".into()),
         }
     }
-    let expected = if dri == 0 { 0 } else { (cols * rows - 1) / dri };
+    let expected = (cols * rows - 1).checked_div(dri).unwrap_or(0);
     if rst != expected {
         return Err(format!("RST count {rst}, expected {expected}").into());
     }
@@ -228,17 +228,22 @@ pub fn marker_structure(bytes: &[u8], w: u32, h: u32) -> Result<(usize, usize), 
 pub fn oracle(bytes: &[u8], w: u32, h: u32) -> Result<Vec<u8>, Error> {
     marker_structure(bytes, w, h)?;
     let mut z = zune_jpeg::JpegDecoder::new(std::io::Cursor::new(bytes));
-    let rgb = z.decode()?;
+    let mut rgb = z.decode()?;
     let info = z.info().ok_or("zune info missing")?;
-    if (info.width as u32, info.height as u32) != (w, h) || rgb.len() != w as usize * h as usize * 3
-    {
+    let area = w as usize * h as usize;
+    if (info.width as u32, info.height as u32) != (w, h) || ![area, area * 3].contains(&rgb.len()) {
         return Err("zune dimensions/layout".into());
     }
     let mut j = jpeg_decoder::Decoder::new(std::io::Cursor::new(bytes));
     let pixels = j.decode()?;
     let info = j.info().ok_or("jpeg-decoder info missing")?;
-    if (info.width as u32, info.height as u32) != (w, h) || pixels.len() != rgb.len() {
+    if (info.width as u32, info.height as u32) != (w, h)
+        || ![area, area * 3].contains(&pixels.len())
+    {
         return Err("jpeg-decoder dimensions/layout".into());
+    }
+    if rgb.len() == area {
+        rgb = rgb.into_iter().flat_map(|v| [v; 3]).collect();
     }
     Ok(rgb)
 }
@@ -257,6 +262,80 @@ mod tests {
     use zencodec::decode::{DecodeJob, DecoderConfig, Event, IncrementalDecode, Input};
     use zenjpeg::JpegDecoderConfig;
     use zenjpeg::decoder::ChromaUpsampling;
+    #[test]
+    fn native_gray_and_lending_reader_mode_are_explicit() -> Result<(), Error> {
+        use std::borrow::Cow;
+        use zencodec::decode::StreamingDecode;
+        let (w, h) = (129, 97);
+        let gray: Vec<_> = (0..w * h)
+            .map(|i| ((i * 73 + i / w * 17) % 256) as u8)
+            .collect();
+        let mut cfg = JpegEncoderConfig::grayscale(82.0);
+        *cfg.inner_mut() = NativeConfig::grayscale(82.0)
+            .progressive(false)
+            .huffman(HuffmanStrategy::Fixed)
+            .restart_mcu_rows_exact(1);
+        let input = cfg
+            .clone()
+            .encode(PixelView::new(
+                &gray,
+                w,
+                h,
+                w as usize,
+                &zenpixels::formats::GRAY8_SRGB,
+            )?)?
+            .into_vec();
+        let reference = oracle(&input, w, h)?;
+        let mut dc = JpegDecoderConfig::new();
+        *dc.inner_mut() = dc.inner().clone().num_threads(1);
+        let mut reader = dc
+            .clone()
+            .job()
+            .with_orientation(zencodec::OrientationHint::Preserve)
+            .streaming_decoder(Cow::Borrowed(&input), &[])?
+            .with_native_planar()?;
+        assert!(
+            reader.next_batch().is_err(),
+            "native selection must reject packed reads"
+        );
+        let mut rows = 0;
+        while let Some(strip) = reader.next_strip()? {
+            let planes = strip.strip.into_planar_view()?;
+            assert!(planes.plane_by_role(zenpixels::PlaneRole::Y).is_some());
+            assert!(planes.plane_by_role(zenpixels::PlaneRole::Cb).is_none());
+            rows += planes.height();
+        }
+        assert_eq!(rows, h);
+        let mut decoder = dc
+            .job()
+            .with_orientation(zencodec::OrientationHint::Preserve)
+            .into_incremental_decoder(&[])?
+            .with_native_planar()?
+            .with_stream_threads(6, 100.0, 1)?;
+        decoder.observe_arrival(input.len(), std::time::Duration::from_millis(1));
+        let mut sink = TranscodeSink::new(cfg);
+        let mut output = Vec::new();
+        let mut pos = 0;
+        loop {
+            let p = decoder
+                .step(
+                    Input::new(pos as u64, &input[pos..]).with_total_len(input.len() as u64),
+                    &mut sink,
+                    None,
+                )
+                .map_err(|e| format!("{e:?}"))?;
+            pos += p.consumed;
+            output.extend_from_slice(sink.pending());
+            let n = sink.pending().len();
+            sink.consume(n);
+            if matches!(p.event, Event::Done(_)) {
+                break;
+            }
+        }
+        let decoded = oracle(&output, w, h)?;
+        assert!(score(&reference, &decoded, w, h)?.is_finite());
+        Ok(())
+    }
     fn source(w: u32, h: u32) -> Vec<u8> {
         (0..w * h * 3)
             .map(|i| {
@@ -388,6 +467,7 @@ mod tests {
                     serial.push_planar(p.clone())?;
                 }
                 let serial = serial.finish()?.into_vec();
+                let reference = oracle(&serial, w, h)?;
                 for threads in [1, 2, 6] {
                     let mut batch = cfg.clone().job().row_encoder(&declaration)?;
                     batch.push_planar_batch(&strips, threads)?;
@@ -396,7 +476,8 @@ mod tests {
                         batch, serial,
                         "sampling={sampling:?}, dri={dri}, workers={threads}"
                     );
-                    oracle(&batch, w, h)?;
+                    let pixels = oracle(&batch, w, h)?;
+                    assert!(score(&reference, &pixels, w, h)?.is_finite());
                 }
             }
         }
@@ -474,6 +555,8 @@ mod tests {
                     runs[0], runs[1],
                     "adaptive changed pixels/bytes: {sampling:?}, DRI={dri}"
                 );
+                // Both runs are identical bytes and share this scalar score.
+                assert!(score(&oracle(&input, w, h)?, &oracle(&runs[0], w, h)?, w, h)?.is_finite());
             }
         }
         Ok(())

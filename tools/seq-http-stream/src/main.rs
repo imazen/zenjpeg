@@ -204,6 +204,9 @@ async fn serve(stream: TcpStream) -> Result<(), Error> {
                 decode_workers_max = decode_workers_max.max(t);
             }
             drain(&mut w, &mut sink).await?;
+            // Ready sockets need not yield. Bound codec work per poll so a
+            // busy connection cannot postpone another connection's first strip.
+            tokio::task::yield_now().await;
             if matches!(p.event, Event::Done(_)) {
                 done = true;
                 break;
