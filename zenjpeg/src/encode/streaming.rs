@@ -95,6 +95,12 @@ struct StreamingOutputState {
     #[cfg_attr(not(feature = "zencodec"), allow(dead_code))]
     started: bool,
     sent: usize,
+    last_workers: usize,
+    #[cfg(feature = "parallel")]
+    workers: Vec<(
+        crate::foundation::bitstream::BitWriter,
+        crate::entropy::StreamingEntropyState,
+    )>,
 }
 
 /// Streaming input JPEG encoder.
@@ -524,6 +530,9 @@ impl StreamingEncoder {
                 header,
                 started: false,
                 sent: 0,
+                last_workers: 1,
+                #[cfg(feature = "parallel")]
+                workers: Vec::new(),
             })
         } else {
             None
@@ -1025,6 +1034,163 @@ impl StreamingEncoder {
         Ok(())
     }
 
+    #[cfg(feature = "zencodec")]
+    pub(crate) fn push_native_planar(&mut self, planes: &zenpixels::PlanarView<'_>) -> Result<()> {
+        if self.rows_buffered != 0 || self.current_y >= self.height {
+            return Err(Error::invalid_state("native strip out of sequence"));
+        }
+        self.processor
+            .process_native_planar(planes, self.current_y)?;
+        if self.streaming.is_some() {
+            self.encode_new_blocks_streaming()?;
+        }
+        self.current_y += planes.height() as usize;
+        Ok(())
+    }
+
+    #[cfg(feature = "parallel")]
+    pub(crate) fn push_native_planar_batch(
+        &mut self,
+        planes: &[zenpixels::PlanarView<'_>],
+        workers: usize,
+    ) -> Result<()> {
+        if self.streaming.is_none() || self.rows_buffered != 0 || workers < 1 {
+            return Err(Error::unsupported_feature(
+                "batch encode requires fixed sequential streaming",
+            ));
+        }
+        let mut next_y = self.current_y;
+        for p in planes {
+            self.processor.validate_native_planar(p, next_y)?;
+            next_y += p.height() as usize;
+        }
+        for p in planes {
+            self.processor.process_native_planar(p, self.current_y)?;
+            self.current_y += p.height() as usize;
+        }
+        self.encode_new_blocks_parallel(workers)
+    }
+
+    /// Parallelize only complete row-aligned restart segments already produced
+    /// by the shared DCT/AQ pipeline. AQ context is never reset at batch seams.
+    #[cfg(feature = "parallel")]
+    fn encode_new_blocks_parallel(&mut self, threads: usize) -> Result<()> {
+        use rayon::prelude::*;
+        let hf = self.config.subsampling.h_samp_factor_luma() as usize;
+        let vf = self.config.subsampling.v_samp_factor_luma() as usize;
+        let cols = self.width.div_ceil(8 * hf);
+        let dri = self.config.restart_interval as usize;
+        let state = self.streaming.as_mut().unwrap();
+        let rows = self
+            .processor
+            .y_blocks()
+            .len()
+            .div_ceil(self.width.div_ceil(8) * vf);
+        if threads == 1
+            || dri == 0
+            || dri % cols != 0
+            || state.entropy_state.mcu_idx % dri != 0
+            || rows / (dri / cols) < 2
+        {
+            return self.encode_new_blocks_streaming();
+        }
+        let segment_rows = dri / cols;
+        let count = rows / segment_rows;
+        let active = threads.min(count);
+        state.last_workers = active;
+        state
+            .workers
+            .try_reserve(active.saturating_sub(state.workers.len()))
+            .map_err(|_| {
+                Error::allocation_failed(
+                    active * core::mem::size_of_val(&state.workers),
+                    "entropy workers",
+                )
+            })?;
+        while state.workers.len() < active {
+            state.workers.push((
+                crate::foundation::bitstream::BitWriter::new(),
+                crate::entropy::StreamingEntropyState::new(),
+            ));
+        }
+        let ystep = self.width.div_ceil(8) * vf * segment_rows;
+        let cstep = self.width.div_ceil(8 * hf) * segment_rows;
+        let y = self.processor.y_blocks();
+        let cb = self.processor.cb_blocks();
+        let cr = self.processor.cr_blocks();
+        let base_mcu = state.entropy_state.mcu_idx;
+        let base_rst = state.entropy_state.restart_count;
+        let is_color = !self.config.writes_gray();
+        for first in (0..count).step_by(active) {
+            let wave = active.min(count - first);
+            state.workers[..wave]
+                .par_iter_mut()
+                .enumerate()
+                .try_for_each(|(i, (writer, entropy))| {
+                    let k = first + i;
+                    writer.discard_front(writer.as_bytes().len());
+                    *entropy = crate::entropy::StreamingEntropyState {
+                        prev_dc: [0; 3],
+                        mcu_idx: base_mcu + k * dri,
+                        restart_count: base_rst.wrapping_add(k as u8) & 7,
+                    };
+                    let ys = k * ystep;
+                    let cs = k * cstep;
+                    crate::entropy::encode_blocks_mcu_order(
+                        &y[ys..(ys + ystep).min(y.len())],
+                        if is_color {
+                            &cb[cs..(cs + cstep).min(cb.len())]
+                        } else {
+                            &[]
+                        },
+                        if is_color {
+                            &cr[cs..(cs + cstep).min(cr.len())]
+                        } else {
+                            &[]
+                        },
+                        &state.tables,
+                        writer,
+                        is_color,
+                        entropy,
+                        self.config.subsampling,
+                        self.width,
+                        self.config.restart_interval,
+                        state.total_mcus,
+                    )?;
+                    writer.flush(); // full restart segments are byte aligned; final pad is unchanged
+                    Ok::<(), Error>(())
+                })?;
+            for (writer, entropy) in &state.workers[..wave] {
+                state.writer.write_bytes_raw(writer.as_bytes());
+                state.entropy_state = entropy.clone();
+            }
+        }
+        let ys = (count * ystep).min(y.len());
+        let cs = (count * cstep).min(cb.len());
+        let rs = (count * cstep).min(cr.len());
+        crate::entropy::encode_blocks_mcu_order(
+            &y[ys..],
+            &cb[cs..],
+            &cr[rs..],
+            &state.tables,
+            &mut state.writer,
+            is_color,
+            &mut state.entropy_state,
+            self.config.subsampling,
+            self.width,
+            self.config.restart_interval,
+            state.total_mcus,
+        )?;
+        state.writer.flush_whole_bytes();
+        self.processor.clear_blocks();
+        Ok(())
+    }
+
+    #[cfg(feature = "parallel")]
+    pub(crate) fn last_stream_workers(&self) -> usize {
+        self.streaming.as_ref().map_or(1, |s| s.last_workers)
+    }
+
     /// Flushes the current strip buffer to the processor.
     fn flush_strip_with_stop(&mut self, stop: &impl Stop) -> Result<()> {
         stop.check()?;
@@ -1058,6 +1224,7 @@ impl StreamingEncoder {
         let restart_interval = self.config.restart_interval;
 
         let state = self.streaming.as_mut().unwrap();
+        state.last_workers = 1;
         crate::entropy::encode_blocks_mcu_order(
             self.processor.y_blocks(),
             self.processor.cb_blocks(),

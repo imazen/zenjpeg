@@ -30,6 +30,17 @@ use crate::quant::dequantize_unzigzag_i32_into_partial;
 
 use super::idct_int::{idct_int_tiered, idct_int_tiered_libjpeg};
 use super::rst_scan::compute_segments;
+#[derive(Default)]
+pub(super) struct NativeWaveScratch {
+    pub y: Vec<i16>,
+    pub cb: Vec<i16>,
+    pub cr: Vec<i16>,
+}
+std::thread_local! {
+    // One reusable native IDCT strip per Rayon worker, shared across waves.
+    static NATIVE_WAVE_SCRATCH: core::cell::RefCell<NativeWaveScratch> = core::cell::RefCell::new(NativeWaveScratch::default());
+}
+
 /// Max chroma strip width for stack-allocated scratch in triangle upsampling.
 /// Covers images up to 8192px wide (chroma width 4096 at 4:2:0).
 const MAX_UPSAMPLE_SCRATCH: usize = 4096;
@@ -2855,6 +2866,31 @@ impl WaveParallelState {
         wave_cr: &mut [i16],
         stop: &dyn enough::Stop,
     ) -> Result<(usize, usize)> {
+        self.decode_wave_planar_impl(
+            jpeg_data,
+            seg_range_start,
+            seg_range_end,
+            wave_y,
+            wave_cb,
+            wave_cr,
+            (None, stop),
+        )
+    }
+
+    pub(super) fn decode_wave_planar_impl(
+        &self,
+        jpeg_data: &[u8],
+        seg_range_start: usize,
+        seg_range_end: usize,
+        wave_y: &mut [i16],
+        wave_cb: &mut [i16],
+        wave_cr: &mut [i16],
+        context: (
+            Option<&[std::sync::Mutex<NativeWaveScratch>]>,
+            &dyn enough::Stop,
+        ),
+    ) -> Result<(usize, usize)> {
+        let (owned_scratch, stop) = context;
         let wave_count = seg_range_end - seg_range_start;
         if wave_count == 0 {
             return Ok((0, 0));
@@ -2898,50 +2934,14 @@ impl WaveParallelState {
             IdctMethod::LibjpegFast => idct_int_tiered_libjpeg,
         };
 
-        // Split output buffers into per-segment chunks
-        let y_chunks: Vec<&mut [i16]> = wave_y[..wave_count * y_seg_samples]
-            .chunks_mut(y_seg_samples)
-            .collect();
-        let cb_chunks: Vec<&mut [i16]> = if has_chroma {
-            wave_cb[..wave_count * c_seg_samples]
-                .chunks_mut(c_seg_samples)
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let cr_chunks: Vec<&mut [i16]> = if has_chroma {
-            wave_cr[..wave_count * c_seg_samples]
-                .chunks_mut(c_seg_samples)
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        // Zip chunks for parallel iteration
         struct SegChunks<'a> {
             y: &'a mut [i16],
             cb: Option<&'a mut [i16]>,
             cr: Option<&'a mut [i16]>,
         }
-
-        let mut seg_chunks: Vec<SegChunks<'_>> = Vec::with_capacity(wave_count);
-        {
-            let mut y_iter = y_chunks.into_iter();
-            let mut cb_iter = cb_chunks.into_iter();
-            let mut cr_iter = cr_chunks.into_iter();
-            for _ in 0..wave_count {
-                seg_chunks.push(SegChunks {
-                    y: y_iter.next().unwrap(),
-                    cb: if has_chroma { cb_iter.next() } else { None },
-                    cr: if has_chroma { cr_iter.next() } else { None },
-                });
-            }
-        }
-
-        let seg_warnings: Vec<Result<SegmentWarnings>> = seg_chunks
-            .into_par_iter()
-            .enumerate()
-            .map(|(i, mut chunks)| {
+        let work = |i: usize, y: &mut [i16], cb: Option<&mut [i16]>, cr: Option<&mut [i16]>| {
+            let decode = |scratch: &mut NativeWaveScratch| {
+                let mut chunks = SegChunks { y, cb, cr };
                 let raw_idx = seg_range_start + i;
                 let seg_start = self.seg_starts[raw_idx];
                 let seg_end = self.seg_ends[raw_idx];
@@ -2970,10 +2970,21 @@ impl WaveParallelState {
                 let mut truncation_mcu: Option<u32> = None;
                 let mut had_padding_error = false;
 
-                // Thread-local strip buffers
-                let mut y_strip: Vec<i16> = vec![0i16; y_strip_width * y_strip_height];
-                let mut cb_strip_buf: Vec<i16> = vec![0i16; c_strip_width * c_strip_height];
-                let mut cr_strip_buf: Vec<i16> = vec![0i16; c_strip_width * c_strip_height];
+                // Reusable request-owned or thread-local strip buffers
+                let NativeWaveScratch {
+                    y: y_strip,
+                    cb: cb_strip_buf,
+                    cr: cr_strip_buf,
+                } = scratch;
+                for (v, len) in [
+                    (&mut *y_strip, y_strip_width * y_strip_height),
+                    (&mut *cb_strip_buf, c_strip_width * c_strip_height),
+                    (&mut *cr_strip_buf, c_strip_width * c_strip_height),
+                ] {
+                    v.try_reserve(len.saturating_sub(v.len()))
+                        .map_err(|_| Error::allocation_failed(len * 2, "native worker scratch"))?;
+                    v.resize(len, 0);
+                }
 
                 let first_mcu_row = mcu_start / self.mcu_cols;
                 let mut current_mcu_row = first_mcu_row;
@@ -3011,7 +3022,7 @@ impl WaveParallelState {
                         // Flush luma
                         flush_planar_luma(
                             current_mcu_row,
-                            &y_strip,
+                            y_strip,
                             y_strip_width,
                             chunks.y,
                             img_width,
@@ -3023,8 +3034,8 @@ impl WaveParallelState {
                         if let (Some(cb_out), Some(cr_out)) = (&mut chunks.cb, &mut chunks.cr) {
                             flush_planar_chroma(
                                 current_mcu_row,
-                                &cb_strip_buf,
-                                &cr_strip_buf,
+                                cb_strip_buf,
+                                cr_strip_buf,
                                 c_strip_width,
                                 c_strip_height,
                                 cb_out,
@@ -3046,9 +3057,9 @@ impl WaveParallelState {
                         let v_samp = self.comp_v_samps[*comp_idx];
 
                         let (strip, strip_stride) = match sc_idx {
-                            0 => (&mut y_strip as &mut Vec<i16>, y_strip_width),
-                            1 => (&mut cb_strip_buf, c_strip_width),
-                            _ => (&mut cr_strip_buf, c_strip_width),
+                            0 => (&mut *y_strip, y_strip_width),
+                            1 => (&mut *cb_strip_buf, c_strip_width),
+                            _ => (&mut *cr_strip_buf, c_strip_width),
                         };
 
                         for v in 0..v_samp {
@@ -3146,7 +3157,7 @@ impl WaveParallelState {
                 // Flush last MCU row
                 flush_planar_luma(
                     current_mcu_row,
-                    &y_strip,
+                    y_strip,
                     y_strip_width,
                     chunks.y,
                     img_width,
@@ -3157,8 +3168,8 @@ impl WaveParallelState {
                 if let (Some(cb_out), Some(cr_out)) = (&mut chunks.cb, &mut chunks.cr) {
                     flush_planar_chroma(
                         current_mcu_row,
-                        &cb_strip_buf,
-                        &cr_strip_buf,
+                        cb_strip_buf,
+                        cr_strip_buf,
                         c_strip_width,
                         c_strip_height,
                         cb_out,
@@ -3177,12 +3188,31 @@ impl WaveParallelState {
                     truncation_mcu,
                     had_padding_error,
                 })
-            })
-            .collect();
-
-        // Propagate errors
-        for result in seg_warnings {
-            result?;
+            };
+            let result = if let Some(buffers) = owned_scratch {
+                let mut scratch = buffers
+                    .get(i)
+                    .ok_or_else(|| Error::invalid_state("native worker index"))?
+                    .lock()
+                    .map_err(|_| Error::internal("native worker scratch poisoned"))?;
+                decode(&mut scratch)
+            } else {
+                NATIVE_WAVE_SCRATCH.with_borrow_mut(decode)
+            };
+            result.map(|_: SegmentWarnings| ())
+        };
+        if has_chroma {
+            wave_y[..wave_count * y_seg_samples]
+                .par_chunks_mut(y_seg_samples)
+                .zip(wave_cb[..wave_count * c_seg_samples].par_chunks_mut(c_seg_samples))
+                .zip(wave_cr[..wave_count * c_seg_samples].par_chunks_mut(c_seg_samples))
+                .enumerate()
+                .try_for_each(|(i, ((y, cb), cr))| work(i, y, Some(cb), Some(cr)))?;
+        } else {
+            wave_y[..wave_count * y_seg_samples]
+                .par_chunks_mut(y_seg_samples)
+                .enumerate()
+                .try_for_each(|(i, y)| work(i, y, None, None))?;
         }
 
         // Compute valid rows

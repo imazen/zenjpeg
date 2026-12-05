@@ -7,9 +7,20 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 ## [Unreleased]
 
+- CI fetches public dependencies without a personal-token URL rewrite, preserving all platform and parity jobs.
+
+
+- Gate private native-streaming helpers with their adapter features while retaining parallel restart scanning and scanner unit tests; default-feature strict Clippy remains enforced (`c718c91c`).
+
+
 ### QUEUED BREAKING CHANGES
 
-- Adopt the zenpixels 0.5 and zencodec 0.3 pixel contracts (including Stage A2
+- Reconstruct gain maps through the borrowed zenpixels 0.6 `ImageView`, with
+  the same pending orientation registered on base and map before baking.
+  Keep the legacy UltraHDR test oracle on its original immutable core source.
+  Verified rational metadata, ICC/gamut, streaming reconstruction and all eight
+  orientations with unchanged assertions; API snapshots reflect the 0.6 raster types.
+- Adopt the zenpixels 0.6 and unpublished zencodec 0.2 pixel contracts (including Stage A2
   `zenmeta` split and Stage C2-light/C4 `RowEncoder` / `with_fidelity`).
   Gain-map XMP writing returns a typed error when the parameters cannot be
   represented.
@@ -19,6 +30,34 @@ All notable changes to zenjpeg are documented here. Earlier history
   - Removed dead `DecodeInfo`, unused `JpegEncoding`/`JpegDecoding` aliases, and `JpegDecoderConfig::job_static`; renamed `JpegDecoderConfig::deblock` → `with_deblock`, `cmyk_handling(self, ...)` → `with_cmyk_handling`, and `is_cmyk_handling(&self)` → `cmyk_handling(&self)`.
   - Re-exported `decoder::{OrientationHint, ParallelStrategy, DecodedPixels, OwnedDecodedPixels, JbrdMetadata}` and `encoder::{EncoderSegments, EncodingTables}`; added `#[non_exhaustive]` on `Strictness`, `CropRegion`, `DecodedPixels`, `OwnedDecodedPixels`; added `#[must_use]` on `DecodeConfig`, `JpegEncoderConfig`, `JpegDecoderConfig`; added `Debug` impls on `JpegEncodeJob`, `JpegDecodeJob`, `JpegEncoder`, `JpegDecoder`.
   - Fixed `JpegEncoderConfig::with_subsampling` wiping other configured settings, made `EncoderConfig::progressive()` / `huffman()` order-independent, fixed `auto_optimize(false)` to clear trellis while `auto_optimize(true)` preserves explicit Huffman strategy, and wired cancellation checks into `JpegDecodeJob::probe` and `output_info`.
+
+### Sequential streaming
+
+- Refuse native multi-scan color before whole-file fallback while preserving
+  ordinary incremental decoding. Compile complete native HTTP-body caller
+  examples with lazy sampling discovery and explicit EOF; pin the pixel cohort
+  to reviewed git `15c63d81`. (`d4959918`)
+- Lend native Y/Cb/Cr or Gray8 strips through zenpixels 0.6; bypass RGB conversion
+  and resampling for compatible native re-encoding. Reconstruct RGB directly
+  into caller-owned strided buffers when requested. (`4d0ca864`)
+- Stream triangle-upsampled sequential RGB with one MCU row of chroma lookahead.
+  Incrementally scan RST boundaries and choose native restart decode/encode
+  batches from measured ingress speed and ready work. (`4d0ca864`)
+- Encode complete fixed-Huffman sequential restart segments concurrently with
+  continuous AQ context and reusable bitwriters. Add `restart_mcu_rows_exact`
+  for checked, exact DRI cadence without changing the normal overhead heuristic.
+  (`4d0ca864`)
+
+- Harden restart wave geometry and global modulo-eight numbering before
+  dispatch; preserve configured restart recovery through serial continuation.
+  Reject surplus boundaries and handle opening RST fill bytes. (`4d38d79e`)
+- Validate full U8 packing, absolute chroma phase and JPEG-compatible siting
+  centrally before any native single/batch strip processing. Unspecified
+  siting retains the JPEG-centered default. (`4d38d79e`)
+- Keep native batches, wave buffers, owned worker strips, geometry tables and
+  marker capacities charged during subsequent input/metadata growth; bound
+  marker allocation before reserve. Widen exact DRI products before checked
+  u16 narrowing. Pin the pixel source to git `31d2025e`. (`4d38d79e`)
 
 ### Performance
 

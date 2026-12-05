@@ -749,6 +749,41 @@ pub struct JpegRowEncoder {
     linear_cms: Option<LinearCms>,
 }
 
+#[cfg(feature = "parallel")]
+impl JpegRowEncoder {
+    /// Actual entropy workers used by the most recent strip/batch push.
+    pub fn last_stream_workers(&self) -> usize {
+        self.enc.last_stream_workers()
+    }
+
+    /// Encode already-arrived native MCU strips with ordered parallel restart
+    /// entropy segments. `workers=1` avoids Rayon dispatch. DCT/AQ state remains
+    /// continuous, so batching does not change quantization or pixels.
+    pub fn push_planar_batch(
+        &mut self,
+        planes: &[zenpixels::PlanarView<'_>],
+        workers: usize,
+    ) -> Result<(), At<CodecError>> {
+        for p in planes {
+            if p.width() != self.width
+                || self.linear_cms.is_some()
+                || p.color() != Some(self.descriptor.color())
+            {
+                return Err(Error::unsupported_feature(
+                    "native batch disagrees with declared color",
+                )
+                .into());
+            }
+        }
+        let stop: &dyn enough::Stop = self.pulse.as_ref().map_or(&enough::Unstoppable, |s| s);
+        self.enc.push_native_planar_batch(planes, workers, stop)?;
+        self.limits
+            .check_output_size(self.sent + self.enc.pending_output().len() as u64)
+            .map_err(Error::from)?;
+        Ok(())
+    }
+}
+
 impl core::fmt::Debug for JpegRowEncoder {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("JpegRowEncoder")
@@ -1806,6 +1841,24 @@ impl zencodec::encode::RowEncoder for JpegRowEncoder {
 
     fn preferred_strip_height(&self) -> u32 {
         PREFERRED_STRIP_HEIGHT
+    }
+
+    fn push_planar(&mut self, planes: zenpixels::PlanarView<'_>) -> Result<(), Self::Error> {
+        if planes.width() != self.width
+            || self.linear_cms.is_some()
+            || planes.color() != Some(self.descriptor.color())
+        {
+            return Err(Error::unsupported_feature(
+                "native planes disagree with declared JPEG color",
+            )
+            .into());
+        }
+        let stop: &dyn enough::Stop = self.pulse.as_ref().map_or(&enough::Unstoppable, |s| s);
+        self.enc.push_native_planar(&planes, stop)?;
+        self.limits
+            .check_output_size(self.sent + self.enc.pending_output().len() as u64)
+            .map_err(Error::from)?;
+        Ok(())
     }
 
     fn push_rows(&mut self, rows: PixelView<'_>) -> Result<(), Self::Error> {

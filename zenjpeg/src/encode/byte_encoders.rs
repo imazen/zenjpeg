@@ -58,6 +58,32 @@ fn validate_metadata(config: &EncoderConfig, exif: Option<&super::exif::Exif>) -
 }
 
 impl BytesEncoder {
+    #[cfg(feature = "zencodec")]
+    pub(crate) fn push_native_planar(
+        &mut self,
+        planes: &zenpixels::PlanarView<'_>,
+        stop: &dyn Stop,
+    ) -> Result<()> {
+        stop.check()?;
+        self.inner.push_native_planar(planes)
+    }
+
+    #[cfg(feature = "parallel")]
+    pub(crate) fn push_native_planar_batch(
+        &mut self,
+        planes: &[zenpixels::PlanarView<'_>],
+        workers: usize,
+        stop: &dyn Stop,
+    ) -> Result<()> {
+        stop.check()?;
+        self.inner.push_native_planar_batch(planes, workers)
+    }
+
+    #[cfg(feature = "parallel")]
+    pub(crate) fn last_stream_workers(&self) -> usize {
+        self.inner.last_stream_workers()
+    }
+
     /// Access inner streaming encoder (for fused parallel encoder).
     #[cfg(feature = "parallel")]
     pub(crate) fn inner(&self) -> &StreamingEncoder {
@@ -118,7 +144,7 @@ impl BytesEncoder {
         width: u32,
         height: u32,
         subsampling: crate::types::Subsampling,
-    ) -> crate::encode::streaming_builder::StreamingEncoderBuilder {
+    ) -> Result<crate::encode::streaming_builder::StreamingEncoderBuilder> {
         // Progressive mode: restart markers provide no benefit (progressive
         // decode requires multi-pass coefficient storage — parallel decode via
         // restart segments is impossible) but cost ~10% in overhead from RST
@@ -128,6 +154,11 @@ impl BytesEncoder {
         let restart_interval = if config.scan_mode.is_progressive() && !config.force_restart_markers
         {
             0
+        } else if let Some(rows) = config.exact_restart_mcu_rows {
+            let cols = u64::from(width).div_ceil(8 * subsampling.h_samp_factor_luma() as u64);
+            u16::try_from(cols * u64::from(rows)).map_err(|_| {
+                Error::invalid_config("exact restart interval exceeds JPEG DRI".into())
+            })?
         } else {
             super::config::resolve_restart_rows(config.restart_mcu_rows, width, height, subsampling)
         };
@@ -200,7 +231,7 @@ impl BytesEncoder {
         }
         builder = builder.trellis_rdo(config.trellis_rdo);
 
-        builder
+        Ok(builder)
     }
 
     #[cfg(feature = "zencodec")]
@@ -219,7 +250,7 @@ impl BytesEncoder {
                 "dimensions too large",
             ));
         }
-        let lag = Self::streaming_builder(config, width, height, layout).planned_output_lag()?;
+        let lag = Self::streaming_builder(config, width, height, layout)?.planned_output_lag()?;
         // An MPF index records the primary image's length, so it is written
         // once that length is known: no bytes before `finish`.
         if config.segments.as_ref().is_some_and(|s| s.has_mpf_images()) {
@@ -235,7 +266,7 @@ impl BytesEncoder {
         height: u32,
         layout: PixelLayout,
     ) -> Result<StreamingEncoder> {
-        Self::streaming_builder(config, width, height, layout).start()
+        Self::streaming_builder(config, width, height, layout)?.start()
     }
 
     fn streaming_builder(
@@ -243,7 +274,7 @@ impl BytesEncoder {
         width: u32,
         height: u32,
         layout: PixelLayout,
-    ) -> crate::encode::streaming_builder::StreamingEncoderBuilder {
+    ) -> Result<crate::encode::streaming_builder::StreamingEncoderBuilder> {
         use crate::encode::streaming::StreamingEncoder as SE;
         use crate::types::PixelFormat;
 
@@ -1237,7 +1268,7 @@ impl YCbCrPlanarEncoder {
         // planar-specific bridge did not; the planar encoder previously
         // silently ignored a configured trellis, which was itself a bug
         // (config said trellis, output was non-trellis).
-        BytesEncoder::apply_common_builder_config(builder, config, width, height, subsampling)
+        BytesEncoder::apply_common_builder_config(builder, config, width, height, subsampling)?
             .start()
     }
 
@@ -2849,5 +2880,36 @@ mod tests {
             }
         }
         assert!(found_xmp, "XMP segment not found in output");
+    }
+}
+
+#[cfg(test)]
+mod audit_dri_tests {
+    use crate::encoder::{ChromaSubsampling, EncoderConfig, HuffmanStrategy, PixelLayout};
+    fn rejects_exact(width: u32) {
+        // Constructor-only: no pixel buffer or image allocation is required.
+        let result = EncoderConfig::ycbcr(82.0, ChromaSubsampling::None)
+            .progressive(false)
+            .huffman(HuffmanStrategy::Fixed)
+            .restart_mcu_rows_exact(65535)
+            .encode_from_bytes(width, 1, PixelLayout::Rgb8Srgb);
+        let error = match result {
+            Err(e) => e,
+            Ok(_) => panic!("oversized exact DRI admitted"),
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("exact restart interval exceeds JPEG DRI"),
+            "{error}"
+        );
+    }
+    #[test]
+    fn audit_exact_dri_legal_width_u16_overflow_refuses_without_pixels() {
+        rejects_exact(65528);
+    }
+    #[test]
+    fn audit_exact_dri_oversized_width_u32_product_refuses_without_pixels() {
+        rejects_exact(524304);
     }
 }

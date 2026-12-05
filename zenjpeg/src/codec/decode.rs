@@ -584,6 +584,7 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
                 descriptor,
                 row_buf: aligned_vec::AVec::new(4),
                 current_row: 0,
+                native_planar: false,
                 mcu_height: mcu_height as u32,
                 precision: header.precision,
                 stop: self.stop,
@@ -636,15 +637,13 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
 impl JpegDecodeJob {
     /// Construct a sans-I/O [`JpegIncrementalDecoder`](super::JpegIncrementalDecoder)
     /// that resumes baseline JPEG decoding MCU row by MCU row between input chunks
-    /// when configured for untransformed 8-bit nearest-neighbor decoding, and falls
-    /// back to whole-file buffering for progressive/fancy-upsampled/transformed jobs.
+    /// when configured for untransformed 8-bit decoding. Triangle upsampling uses
+    /// one MCU row of chroma lookahead. Progressive and transformed jobs buffer.
     pub fn into_incremental_decoder(
         self,
         preferred: &[ZenPixelFormat],
     ) -> Result<super::incremental::JpegIncrementalDecoder, At<CodecError>> {
-        let can_try_stream = self.config.inner.chroma_upsampling
-            == crate::decode::ChromaUpsampling::NearestNeighbor
-            && self.config.inner.correct_color.is_none()
+        let can_try_stream = self.config.inner.correct_color.is_none()
             && !self.config.inner.force_f32_idct
             && self.config.inner.crop_region.is_none()
             && self.config.inner.decode_transform.is_none()

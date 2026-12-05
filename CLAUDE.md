@@ -724,6 +724,15 @@ sensitivity tables, and preset baselines.
 
 ## Known Bugs
 
+- Fixed CI public dependency fetches: a global personal-token URL rewrite caused HTTP 401 on macOS sibling and jpegli submodule clones. The CI dependency repositories are public; checkout and all existing parity/test steps remain, without that rewrite.
+
+
+- Fixed: default-feature Clippy compiled private native planar and incremental helpers without their zencodec callers. Feature guards now follow ownership; parallel restart scanning and default scanner tests remain available.
+- ARM strict Clippy separately reports deprecated `linear_srgb::tokens::x4::linear_to_srgb_neon` and six `f32x4::mul_add` calls in `encode/linear_lut.rs`. These existing numerical paths are unchanged by the feature-guard fix; Linux x86 CI-command qualification does not certify ARM warning cleanliness.
+
+
+- HDR pixel 0.6 integration (2026-12-05): production pins reviewed core `f2ace4fe`, while the test oracle explicitly retains core `78cfd831` and pixels 0.5. A pixel 0.6 patch cannot satisfy the old core's pixel 0.5 bound. The borrowed ImageView adapter registers the same pending orientation on base and map. Resolved identities and the exact full-feature CI Clippy combination pass. Isolated qualification with Rust 1.100.1 passed 103 focused HDR tests and both external lossless-oracle tests (djpeg/jpegtran/exiftool); the pinned-nightly API regeneration/check also passed with packaging assertions intact. No test expectations, thresholds or feature gates changed.
+
 - Fixed pre-sampled planar streaming (2026-11-10): `YCbCrPlanarEncoder::push_subsampled` buffers arbitrary row counts and retains vertical chroma phase. Odd-start 420/440 pushes repeat the shared first chroma row; conflicting values and mid-strip sampling-mode switches are rejected before consuming input. Complete strips (packed or strided) take the direct zero-copy path; partial strips reuse one-strip storage. Gates: `just planar-streaming-check`, `just planar-streaming-i686`.
 
 - Fixed progressive compatibility test portability (2026-11-10): ordinary 32-bit/64-bit tests use the same native-oracle-validated RGB hashes for the unchanged noise and grayscale-gradient witnesses. They no longer spawn optional `djpeg` processes; native CI explicitly revalidates both fixtures with pinned turbo. Gates: `just progressive-decode-check`, `just progressive-decode-i686`, `just progressive-decode-oracle`.
@@ -2145,3 +2154,121 @@ whose version bound retains zenpixels 0.3 for the optional layout feature.
 The default production graph resolves one zenpixels and one zencodec.
 The full development graph requires both pixel versions until those
 dependencies migrate.
+
+## Native sequential strip streaming (2026-12-05)
+
+The zenpixels 0.6 strip route lends full-range BT.601 native u8 Y/Cb/Cr or Gray8
+without an RGB round trip. `JpegIncrementalDecoder::with_native_planar` selects
+it before input; `JpegStreamingDecoder::with_native_planar` selects `next_strip`
+and rejects packed `next_batch`. Native encode requires matching color,
+sampling, identity orientation and complete MCU strips. Pixel narrowing from
+IDCT i16 and widening into DCT f32 remain arithmetic working-storage passes.
+
+`with_stream_threads(max, measured_single_bps, output_dri_rows)` uses ingress
+EWMA plus arrived restart backlog. Incremental decode waves require aligned
+input DRI of at most eight MCU rows. No-DRI entropy stays serial but output
+restart segments can encode concurrently. Batch encode keeps DCT/AQ context
+continuous and parallelizes fixed-Huffman entropy only; serial and parallel
+outputs are byte-identical in the standalone parity witnesses. Restart scanning
+reuses marker scratch; worker IDCT strips and entropy bitwriters are reusable.
+
+The standalone `tools/seq-http-stream` owns HTTP framing, scheduling, independent
+oracles and benchmarks. `codec-profile` isolates native streaming allocations
+from full-frame source generation and quality oracles. See its README for
+admission bounds and `benchmarks/seq_http_streaming_2026-12-05.md` for measurements.
+
+## Known Bugs: sequential stream qualification findings (fixed 2026-12-05)
+
+- Fancy incremental RGB formerly fell back to EOF. It now holds one MCU row
+  of chroma halo and preserves every pixel across 1/7/127/4096-byte input chunks,
+  odd dimensions, flat/textured chroma, and 4:4:4/4:2:2/4:2:0. Caller-owned
+  three-row strided loans match the same one-shot oracle; padding is untouched.
+- Native selection formerly allowed a later packed read using unupsampled
+  buffers. Both the zencodec streaming facade and ScanlineReader converted
+  reads now refuse that mixed mode.
+- Native lending also refuses selected alpha, widened-depth or linear-float
+  output descriptors before publishing mismatched samples. Unsupported format
+  preferences still follow ordinary negotiation: a Gray8 preference on a color
+  frame falls back to RGB8, which remains a valid native descriptor.
+- The normal restart-row setting applies an overhead heuristic: requesting one
+  row can produce a larger actual cadence. `restart_mcu_rows_exact` is a checked
+  opt-in for exact streaming cadence, including u16-overflow refusal. Existing
+  defaults and expectations remain intact.
+- The HTTP study initially failed its bottom-half early-entropy assertion on
+  a 4K/16-connection upload. Ready socket writes did not reliably yield between
+  CPU batches. The harness yields every batch; the original assertion remains.
+- The legacy test-only Ultra HDR oracle retains zenpixels 0.5 math. Its isolated
+  Apache-2.0 source and seven ISO-wire metadata bridges live in
+  `tools/ultrahdr-oracle-05`; normal production dependencies use 0.6. Remove that
+  dev-only copy when the upstream oracle migrates.
+
+## Known Bugs: native sequential audit findings (fixed 2026-12-05)
+
+The audit delta (`4d38d79e`) fixes surplus restart boundaries indexing beyond
+image geometry, missing opening/interior/closing RST-number checks, and an
+exact-DRI u32 multiplication overflow. Global expected restart numbers come
+from segment position, including modulo-eight wrap and wave-to-serial
+continuation. Incremental serial decoding now receives the configured recovery
+policy: Strict refuses wrong numbers; recovering policies accept valid RST
+codes with unexpected numbers. The native facade's existing Balanced-only
+admission is unchanged; strict wave policy is tested internally.
+
+Single and batch native encode share admission for full U8 packing on every
+plane, subsampling-aligned absolute crop origins, dimensions and centered
+JPEG-compatible siting. Unknown siting keeps the existing centered default;
+4:4:4 declarations with the same physical offset are equivalent. zenpixels 0.6
+can construct odd-origin crops with matching dimensions, so phase is checked
+explicitly. Entire batches are admitted before processing their first entry.
+
+Native retained-memory admission now persists through every scan/metadata
+growth check, including the reusable planar batch, i16 wave pixels,
+request-owned per-worker i16 strips, Huffman/geometry tables and both marker
+vector capacities. Marker admission checks geometry and budget before reserve;
+segment tables are admitted before allocation. This is a conservative codec
+working-set model, not a process-RSS measurement or a guarantee for allocator
+bookkeeping/executor overhead.
+
+Focused verification passes seven audit-filtered units (six new), 13 scanner
+units, 25 streaming integrations, one wave-pulse witness, and all 11 standalone
+library tests (seven existing plus four new), with independent Rust decoders
+and libjpeg-turbo on the standalone outputs. Parallel and serial zencodec
+library Clippy pass with warnings denied. Bare no-default-features check passes
+with existing dead-code warnings. The historical 432-cell study was not rerun;
+its throughput/RSS values do not qualify this delta's changed hot paths.
+Both root/tool manifests pin zenpixels/zenpixels-convert git `31d2025e`;
+zencodec and zenmeta remain sibling path dependencies for integration.
+
+## Known Bugs: native multi-scan admission (fixed 2026-12-05)
+
+Non-interleaved sequential color scans previously entered whole-file fallback
+before native-planar admission. The header transition now returns
+UnsupportedFeature before changing buffering state; ordinary incremental decode
+still handles the existing multi-scan fixture at 1/97/full-byte chunks with
+exact one-shot parity and independent jpeg-decoder validation. Native refusal
+also asserts no header completion, sink begin, buffered output or native batch.
+
+The public READMEs and packaged incremental caller guide now show preserved
+orientation, unconverted selection, compressed-input rate units, independent
+input/output restart cadence, lazy sampling discovery and unknown-length EOF.
+The complete guide runs as a doctest on a generated 17x33 JPEG with an independent
+decode. Its imports must include the zencodec EncoderConfig trait alongside the
+native EncoderConfig type. Guides embedded by include_str must be packaged;
+the native guide lives under src/codec because docs/ is excluded from the crate.
+
+## Known Bugs: standalone fuzz/viewer pixel cohorts (fixed 2026-12-05)
+
+Fuzz job 145845772655 and diagnostics viewer job 145845772901 could not resolve
+zenpixels >=0.6 from their standalone 0.5 patches. Fix `46e2758e` aligns both
+manifests/locks with pixels `15c63d81` and zencodec/zenmeta `c03784b1`, including
+the direct fuzz bound. All 18 existing fuzz bins pass normal/locked checks;
+the viewer passes WASM checks and the CI-version wasm-pack 0.15.0 release/web
+build. Targets, features, thresholds and UI source are unchanged.
+
+## Known Bugs: UltraHDR 0.5/0.6 native integration (open 2026-12-05)
+
+CI run 47574869490, Clippy job 145845772727, confirms the remaining UltraHDR
+0.5/0.6 integration failure with 45 cascaded compiler errors. Native dependency
+migration is pending authorization. The standalone fuzz/viewer fixes do not
+qualify this optional native integration; no feature, target or oracle has been
+disabled to hide the failure. This receipt is coordinator-supplied, not a fresh
+local rerun.

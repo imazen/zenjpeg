@@ -119,14 +119,22 @@ Started as a port of [jpegli](https://github.com/google/jpegli) (Bruse, Versari,
 
 | Feature | Default | Description |
 |---------|---------|-------------|
+| `extended-jpeg` | yes | Arithmetic, 12-bit DCT and predictive lossless decoding; disable defaults for the smaller core decoder |
+| `metadata` | yes | XMP container directories (`container::xmp`), gain-map and depth-map detection, and the `detect` encoder probe; disabling drops the XML parser from the binary (~185 KB code) — pixel decode, ICC extraction, MPF and EXIF orientation are unaffected |
 | `parallel` | no | Multi-threaded encode/decode via rayon |
-| `moxcms` | no | Color management (pure Rust). Required for `.correct_color()` and XYB decode |
+| `moxcms` | no | ICC color management (pure Rust), required for `.correct_color()` |
 | `ultrahdr` | no | UltraHDR HDR gain map encode/decode |
 | `zencodec` | no | zencodec trait implementations for cross-codec pipelines |
 | `layout` | no | Lossless transforms + lossy decode→resize→encode pipeline |
 | `recompress` | no | JPEG→JPEG recompression to a target perceptual quality (see [Recompress](#recompress)). Core path; no heavy deps |
 | `recompress-expert` | no | Exposes `recompress::expert` internals (unstable, not semver-covered) |
 | `boundary-rd` | no | Opt-in block-boundary continuity refinement (off by default; output is byte-identical unless enabled) |
+
+Ordinary 8-bit sequential/progressive Huffman JPEG and XYB decoding remain
+available without `extended-jpeg`. Applications already using
+`default-features = false` must explicitly enable `extended-jpeg` to retain
+arithmetic, 12-bit DCT and predictive lossless decoding. Excluded formats return
+an unsupported-feature error; internal arithmetic precision is unchanged.
 
 The **decoder and trellis quantization are always compiled** — the historical
 `decoder` and `trellis` feature flags are now no-ops kept only so existing
@@ -172,6 +180,71 @@ variant (see [Quality Options](#quality-options)).
 | `encode_from_ycbcr_planar(w: u32, h: u32)` | `YCbCrPlanes` | Video pipeline output |
 
 Width and height are `u32` (pixels) on every entry point. All three return a streaming `Encoder`. Push rows with `push_packed()`, finish with `finish()`. One-shot convenience: `config.request().encode(&pixels, w, h)`.
+
+**Streaming output.** Pushing rows keeps memory low; getting bytes out before `finish` also needs fixed (or custom) Huffman tables and a sequential scan, since optimized tables and progressive scans need every block first. Through the `zencodec` feature, `JpegEncoderConfig::new().with_progressive(false).with_huffman(false)` starts via `EncodeJob::row_encoder(&declaration)`; the returned
+`RowEncoder::plan().timing` reports streaming output with bounded row lag: the header is pending at once and each MCU row follows at most 31 rows behind, byte-identical to the one-shot encode. Fixed tables make the file larger than optimized ones.
+
+The zenpixels 0.6 integration adds native Y/Cb/Cr and Gray8 strip lending,
+strided caller-buffer reconstruction, and bounded fancy-upsampled incremental
+RGB. Fixed sequential encoders accept native `PlanarView` strips directly and
+can encode arrived restart segments in parallel. See
+[the HTTP streaming tool](https://github.com/imazen/zenjpeg/blob/main/tools/seq-http-stream/README.md) for admission rules,
+transport scheduling, oracle tests, and measured results.
+
+### Incremental Native Planar & Adaptive HTTP Streaming
+
+Enable `features = ["zencodec", "parallel"]` for multi-worker native decode
+waves and restart encoding. This is the unpublished 0.6 pixel / zencodec 0.2
+integration API. Preserve stored orientation and use `&[]` for unconverted
+format selection: default auto-orientation can buffer rotated JPEGs.
+
+```rust
+use zenjpeg::{JpegDecoderConfig, JpegIncrementalDecoder};
+use zencodec::decode::{DecodeJob, DecoderConfig};
+use zencodec::OrientationHint;
+
+fn native_decoder() -> Result<JpegIncrementalDecoder, Box<dyn std::error::Error>> {
+    Ok(JpegDecoderConfig::new().job()
+        .with_orientation(OrientationHint::Preserve)
+        .into_incremental_decoder(&[])?
+        .with_native_planar()?
+        .with_stream_threads(6, 20_000_000.0, 1)?)
+}
+```
+
+Native mode accepts sequential interleaved 8-bit YCbCr or single-component
+Gray, without crop, color correction, Knusperli or gain-map rendering.
+Progressive, multi-scan color and incompatible color/depth jobs return
+`UnsupportedFeature`. No input DRI, unaligned DRI or DRI above eight MCU rows
+still emits native `PlanarView` strips using T=1 serial entropy decode.
+
+| `with_stream_threads` argument | Meaning |
+|---|---|
+| `max_threads` | 1..=64; ceiling, bounded by arrived independent restart segments |
+| `single_thread_bytes_per_sec` | Measured single-worker **compressed input JPEG bytes/sec**, excluding HTTP framing. `15_000_000.0..50_000_000.0` illustrates the unit/scale; calibrate for your machine and settings. Do not pass decoded RGB MiB/s or `0.0`; invalid/nonpositive rates disable rate-driven scaling while backlog scaling remains available. |
+| `output_dri_rows` | 1..=8 MCU rows; match the downstream encoder's `restart_mcu_rows_exact` cadence and batch height |
+
+Call `observe_arrival(new_payload_bytes, elapsed_arrival_interval)` once per
+arrival, excluding codec CPU time. Configure the separate encoder for matching
+sampling, sequential fixed Huffman and exact output DRI, then call
+`JpegRowEncoder::push_planar_batch` on complete MCU strips to enable parallel
+restart entropy encoding. Decoder worker settings do not configure the encoder.
+
+For unknown Content-Length, advance the absolute `Input` offset by
+`Progress::consumed`. After HTTP body EOF, attach `with_total_len(total_received)`
+to remaining input, or send `Input::new(total_received, &[])` with that total,
+and resume until `Event::Done`. An empty unknown-length input is not EOF;
+`IncrementalDecode` has no `eof()` method. Drain pending encoded bytes after
+rows, consume only written bytes, and write the finish tail.
+
+`DecodeRowSink::begin` receives a logical packed `PixelFormat`, before the first
+native strip reveals chroma sampling. `EncoderSink` starts at `begin`: configure
+matching sampling upfront. When sampling is unknown, store the declaration and
+start the encoder lazily at the first `PlanarView`; split native batches into
+MCU strips before forwarding them. See the
+[complete byte-fed example](https://github.com/imazen/zenjpeg/blob/main/zenjpeg/src/codec/incremental-native-planar.md)
+for lazy encoder startup, output draining, EOF and adaptive scheduling without
+an RGB conversion. HTTP transport/framing remains in the caller.
 
 ### Builder Methods
 

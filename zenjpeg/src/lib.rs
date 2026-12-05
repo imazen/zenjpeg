@@ -194,6 +194,7 @@ whereat::define_at_crate_info!(path = "zenjpeg/");
 /// negligible perceptual quality loss. This module provides zero-dependency
 /// blur optimized for this use case.
 pub mod blur;
+pub mod streaming;
 
 /// JPEG encoder - public API.
 ///
