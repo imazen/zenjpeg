@@ -2245,3 +2245,21 @@ The complete guide runs as a doctest on a generated 17x33 JPEG with an independe
 decode. Its imports must include the zencodec EncoderConfig trait alongside the
 native EncoderConfig type. Guides embedded by include_str must be packaged;
 the native guide lives under src/codec because docs/ is excluded from the crate.
+
+## Known Bugs: standalone fuzz/viewer pixel cohorts (fixed 2026-12-05)
+
+Fuzz job 145845772655 and diagnostics viewer job 145845772901 could not resolve
+zenpixels >=0.6 from their standalone 0.5 patches. Fix `46e2758e` aligns both
+manifests/locks with pixels `15c63d81` and zencodec/zenmeta `c03784b1`, including
+the direct fuzz bound. All 18 existing fuzz bins pass normal/locked checks;
+the viewer passes WASM checks and the CI-version wasm-pack 0.15.0 release/web
+build. Targets, features, thresholds and UI source are unchanged.
+
+## Known Bugs: UltraHDR 0.5/0.6 native integration (open 2026-12-05)
+
+CI run 47574869490, Clippy job 145845772727, confirms the remaining UltraHDR
+0.5/0.6 integration failure with 45 cascaded compiler errors. Native dependency
+migration is pending authorization. The standalone fuzz/viewer fixes do not
+qualify this optional native integration; no feature, target or oracle has been
+disabled to hide the failure. This receipt is coordinator-supplied, not a fresh
+local rerun.
