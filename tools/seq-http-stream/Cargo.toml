@@ -9,7 +9,7 @@ publish = false
 [dependencies]
 zenjpeg = { path = "../../zenjpeg", features = ["zencodec", "parallel"] }
 zencodec = { path = "../../../zencodec", features = ["std"] }
-zenpixels = { path = "../../../zenpixels--raster-stream/zenpixels" }
+zenpixels = ">=0.6.0, <0.8.0"
 tokio = { version = "1.53.3", features = ["rt-multi-thread", "net", "io-util", "macros", "time", "sync"] }
 zune-jpeg = "0.5.12"
 jpeg-decoder = "0.3.2"
@@ -25,7 +25,7 @@ serde_json = "1.0"
 debug = false
 
 [patch.crates-io]
-zenpixels = { path = "../../../zenpixels--raster-stream/zenpixels" }
-zenpixels-convert = { path = "../../../zenpixels--raster-stream/zenpixels-convert" }
+zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "31d2025eff30f6ab0197eff1ecd6e754cb07f4af" }
+zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "31d2025eff30f6ab0197eff1ecd6e754cb07f4af" }
 zencodec = { path = "../../../zencodec" }
 zenmeta = { path = "../../../zencodec/zenmeta" }

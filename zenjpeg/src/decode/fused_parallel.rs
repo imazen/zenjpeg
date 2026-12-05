@@ -31,10 +31,10 @@ use crate::quant::dequantize_unzigzag_i32_into_partial;
 use super::idct_int::{idct_int_tiered, idct_int_tiered_libjpeg};
 use super::rst_scan::compute_segments;
 #[derive(Default)]
-struct NativeWaveScratch {
-    y: Vec<i16>,
-    cb: Vec<i16>,
-    cr: Vec<i16>,
+pub(super) struct NativeWaveScratch {
+    pub y: Vec<i16>,
+    pub cb: Vec<i16>,
+    pub cr: Vec<i16>,
 }
 std::thread_local! {
     // One reusable native IDCT strip per Rayon worker, shared across waves.
@@ -2866,6 +2866,31 @@ impl WaveParallelState {
         wave_cr: &mut [i16],
         stop: &dyn enough::Stop,
     ) -> Result<(usize, usize)> {
+        self.decode_wave_planar_impl(
+            jpeg_data,
+            seg_range_start,
+            seg_range_end,
+            wave_y,
+            wave_cb,
+            wave_cr,
+            (None, stop),
+        )
+    }
+
+    pub(super) fn decode_wave_planar_impl(
+        &self,
+        jpeg_data: &[u8],
+        seg_range_start: usize,
+        seg_range_end: usize,
+        wave_y: &mut [i16],
+        wave_cb: &mut [i16],
+        wave_cr: &mut [i16],
+        context: (
+            Option<&[std::sync::Mutex<NativeWaveScratch>]>,
+            &dyn enough::Stop,
+        ),
+    ) -> Result<(usize, usize)> {
+        let (owned_scratch, stop) = context;
         let wave_count = seg_range_end - seg_range_start;
         if wave_count == 0 {
             return Ok((0, 0));
@@ -2915,258 +2940,266 @@ impl WaveParallelState {
             cr: Option<&'a mut [i16]>,
         }
         let work = |i: usize, y: &mut [i16], cb: Option<&mut [i16]>, cr: Option<&mut [i16]>| {
-            NATIVE_WAVE_SCRATCH
-                .with_borrow_mut(|scratch| {
-                    let mut chunks = SegChunks { y, cb, cr };
-                    let raw_idx = seg_range_start + i;
-                    let seg_start = self.seg_starts[raw_idx];
-                    let seg_end = self.seg_ends[raw_idx];
-                    let seg_data = &scan_data[seg_start..seg_end];
+            let decode = |scratch: &mut NativeWaveScratch| {
+                let mut chunks = SegChunks { y, cb, cr };
+                let raw_idx = seg_range_start + i;
+                let seg_start = self.seg_starts[raw_idx];
+                let seg_end = self.seg_ends[raw_idx];
+                let seg_data = &scan_data[seg_start..seg_end];
 
-                    let (mcu_start, mcu_end) = JpegParser::segment_mcu_range(
-                        raw_idx,
-                        self.num_segments,
-                        self.ri,
-                        1,
-                        total_mcus,
-                    );
+                let (mcu_start, mcu_end) = JpegParser::segment_mcu_range(
+                    raw_idx,
+                    self.num_segments,
+                    self.ri,
+                    1,
+                    total_mcus,
+                );
 
-                    let mut decoder = JpegParser::setup_segment_decoder(
-                        seg_data,
-                        &self.scan_comps,
-                        &self.dc_tables,
-                        &self.ac_tables,
-                        self.lenient,
-                        self.permissive_rst,
-                    );
+                let mut decoder = JpegParser::setup_segment_decoder(
+                    seg_data,
+                    &self.scan_comps,
+                    &self.dc_tables,
+                    &self.ac_tables,
+                    self.lenient,
+                    self.permissive_rst,
+                );
 
-                    let mut coeffs_buf = [0i16; DCT_BLOCK_SIZE];
-                    let mut dequant_buf = [0i32; DCT_BLOCK_SIZE];
-                    let mut prev_coeff_count: u8 = 64;
-                    let mut truncation_mcu: Option<u32> = None;
-                    let mut had_padding_error = false;
+                let mut coeffs_buf = [0i16; DCT_BLOCK_SIZE];
+                let mut dequant_buf = [0i32; DCT_BLOCK_SIZE];
+                let mut prev_coeff_count: u8 = 64;
+                let mut truncation_mcu: Option<u32> = None;
+                let mut had_padding_error = false;
 
-                    // Thread-local strip buffers
-                    let NativeWaveScratch {
-                        y: y_strip,
-                        cb: cb_strip_buf,
-                        cr: cr_strip_buf,
-                    } = scratch;
-                    for (v, len) in [
-                        (&mut *y_strip, y_strip_width * y_strip_height),
-                        (&mut *cb_strip_buf, c_strip_width * c_strip_height),
-                        (&mut *cr_strip_buf, c_strip_width * c_strip_height),
-                    ] {
-                        v.try_reserve(len.saturating_sub(v.len())).map_err(|_| {
-                            Error::allocation_failed(len * 2, "native worker scratch")
-                        })?;
-                        v.resize(len, 0);
+                // Reusable request-owned or thread-local strip buffers
+                let NativeWaveScratch {
+                    y: y_strip,
+                    cb: cb_strip_buf,
+                    cr: cr_strip_buf,
+                } = scratch;
+                for (v, len) in [
+                    (&mut *y_strip, y_strip_width * y_strip_height),
+                    (&mut *cb_strip_buf, c_strip_width * c_strip_height),
+                    (&mut *cr_strip_buf, c_strip_width * c_strip_height),
+                ] {
+                    v.try_reserve(len.saturating_sub(v.len()))
+                        .map_err(|_| Error::allocation_failed(len * 2, "native worker scratch"))?;
+                    v.resize(len, 0);
+                }
+
+                let first_mcu_row = mcu_start / self.mcu_cols;
+                let mut current_mcu_row = first_mcu_row;
+                let seg_first_pixel_row = first_mcu_row * self.mcu_pixel_height;
+                let seg_first_chroma_row = if has_chroma {
+                    first_mcu_row * c_strip_height
+                } else {
+                    0
+                };
+
+                // Geometry for flush
+                let img_width = self.width;
+                let img_height = self.height;
+                let mcu_pixel_height = self.mcu_pixel_height;
+                let max_v = self.max_v_samp;
+                let chroma_out_width = self.chroma_width();
+                // Subsampled chroma's padding columns repeat the last real
+                // column, as the strip's `truncate_chroma_padding` makes them.
+                let chroma_real_width = match self.subsampling() {
+                    crate::types::Subsampling::S444 => chroma_out_width,
+                    _ => {
+                        let max_h = self.comp_h_samps.iter().copied().max().unwrap_or(1);
+                        let c_h = self.comp_h_samps.get(1).copied().unwrap_or(1).max(1);
+                        img_width.div_ceil(max_h / c_h)
+                    }
+                };
+
+                // Main decode loop
+                for mcu_idx in mcu_start..mcu_end {
+                    stop.check()?;
+                    let mcu_row = mcu_idx / self.mcu_cols;
+                    let mcu_col = mcu_idx % self.mcu_cols;
+
+                    if mcu_row != current_mcu_row {
+                        // Flush luma
+                        flush_planar_luma(
+                            current_mcu_row,
+                            y_strip,
+                            y_strip_width,
+                            chunks.y,
+                            img_width,
+                            img_height,
+                            mcu_pixel_height,
+                            seg_first_pixel_row,
+                        );
+                        // Flush chroma
+                        if let (Some(cb_out), Some(cr_out)) = (&mut chunks.cb, &mut chunks.cr) {
+                            flush_planar_chroma(
+                                current_mcu_row,
+                                cb_strip_buf,
+                                cr_strip_buf,
+                                c_strip_width,
+                                c_strip_height,
+                                cb_out,
+                                cr_out,
+                                chroma_out_width,
+                                chroma_real_width,
+                                img_height,
+                                max_v,
+                                seg_first_chroma_row,
+                            );
+                        }
+                        current_mcu_row = mcu_row;
                     }
 
-                    let first_mcu_row = mcu_start / self.mcu_cols;
-                    let mut current_mcu_row = first_mcu_row;
-                    let seg_first_pixel_row = first_mcu_row * self.mcu_pixel_height;
-                    let seg_first_chroma_row = if has_chroma {
-                        first_mcu_row * c_strip_height
-                    } else {
-                        0
-                    };
+                    for (sc_idx, (comp_idx, dc_table, ac_table)) in
+                        self.scan_comps.iter().enumerate()
+                    {
+                        let h_samp = self.comp_h_samps[*comp_idx];
+                        let v_samp = self.comp_v_samps[*comp_idx];
 
-                    // Geometry for flush
-                    let img_width = self.width;
-                    let img_height = self.height;
-                    let mcu_pixel_height = self.mcu_pixel_height;
-                    let max_v = self.max_v_samp;
-                    let chroma_out_width = self.chroma_width();
-                    // Subsampled chroma's padding columns repeat the last real
-                    // column, as the strip's `truncate_chroma_padding` makes them.
-                    let chroma_real_width = match self.subsampling() {
-                        crate::types::Subsampling::S444 => chroma_out_width,
-                        _ => {
-                            let max_h = self.comp_h_samps.iter().copied().max().unwrap_or(1);
-                            let c_h = self.comp_h_samps.get(1).copied().unwrap_or(1).max(1);
-                            img_width.div_ceil(max_h / c_h)
-                        }
-                    };
+                        let (strip, strip_stride) = match sc_idx {
+                            0 => (&mut *y_strip, y_strip_width),
+                            1 => (&mut *cb_strip_buf, c_strip_width),
+                            _ => (&mut *cr_strip_buf, c_strip_width),
+                        };
 
-                    // Main decode loop
-                    for mcu_idx in mcu_start..mcu_end {
-                        stop.check()?;
-                        let mcu_row = mcu_idx / self.mcu_cols;
-                        let mcu_col = mcu_idx % self.mcu_cols;
+                        for v in 0..v_samp {
+                            for h in 0..h_samp {
+                                let block_x = mcu_col * h_samp + h;
+                                let block_y = mcu_row * v_samp + v;
+                                let is_padding = block_x >= self.actual_blocks_h[*comp_idx]
+                                    || block_y >= self.actual_blocks_v[*comp_idx];
 
-                        if mcu_row != current_mcu_row {
-                            // Flush luma
-                            flush_planar_luma(
-                                current_mcu_row,
-                                y_strip,
-                                y_strip_width,
-                                chunks.y,
-                                img_width,
-                                img_height,
-                                mcu_pixel_height,
-                                seg_first_pixel_row,
-                            );
-                            // Flush chroma
-                            if let (Some(cb_out), Some(cr_out)) = (&mut chunks.cb, &mut chunks.cr) {
-                                flush_planar_chroma(
-                                    current_mcu_row,
-                                    cb_strip_buf,
-                                    cr_strip_buf,
-                                    c_strip_width,
-                                    c_strip_height,
-                                    cb_out,
-                                    cr_out,
-                                    chroma_out_width,
-                                    chroma_real_width,
-                                    img_height,
-                                    max_v,
-                                    seg_first_chroma_row,
-                                );
-                            }
-                            current_mcu_row = mcu_row;
-                        }
+                                let padding_state = if is_padding && !self.strict {
+                                    Some(decoder.save_state())
+                                } else {
+                                    None
+                                };
 
-                        for (sc_idx, (comp_idx, dc_table, ac_table)) in
-                            self.scan_comps.iter().enumerate()
-                        {
-                            let h_samp = self.comp_h_samps[*comp_idx];
-                            let v_samp = self.comp_v_samps[*comp_idx];
-
-                            let (strip, strip_stride) = match sc_idx {
-                                0 => (&mut *y_strip, y_strip_width),
-                                1 => (&mut *cb_strip_buf, c_strip_width),
-                                _ => (&mut *cr_strip_buf, c_strip_width),
-                            };
-
-                            for v in 0..v_samp {
-                                for h in 0..h_samp {
-                                    let block_x = mcu_col * h_samp + h;
-                                    let block_y = mcu_row * v_samp + v;
-                                    let is_padding = block_x >= self.actual_blocks_h[*comp_idx]
-                                        || block_y >= self.actual_blocks_v[*comp_idx];
-
-                                    let padding_state = if is_padding && !self.strict {
-                                        Some(decoder.save_state())
-                                    } else {
-                                        None
-                                    };
-
-                                    let count = match decoder.decode_block_into(
-                                        &mut coeffs_buf,
-                                        prev_coeff_count,
-                                        *comp_idx,
-                                        *dc_table as usize,
-                                        *ac_table as usize,
-                                    ) {
-                                        Ok(ScanRead::Value(c)) => c,
-                                        Ok(end @ (ScanRead::EndOfScan | ScanRead::Truncated)) => {
-                                            // A marker inside a padding block means the encoder omitted
-                                            // it: rewind and let the next block read those bits. A cut
-                                            // (`Truncated`) is a cut wherever it lands — rewinding would
-                                            // hand the padding block's bits to the NEXT block (#92).
-                                            if let Some(state) = padding_state
-                                                && matches!(end, ScanRead::EndOfScan)
-                                            {
-                                                decoder.restore_state(state);
-                                                coeffs_buf = [0i16; 64];
-                                                had_padding_error = true;
-                                                prev_coeff_count = 64;
-                                                continue;
-                                            }
-                                            if truncation_mcu.is_none() {
-                                                truncation_mcu = Some(mcu_idx as u32);
-                                            }
+                                let count = match decoder.decode_block_into(
+                                    &mut coeffs_buf,
+                                    prev_coeff_count,
+                                    *comp_idx,
+                                    *dc_table as usize,
+                                    *ac_table as usize,
+                                ) {
+                                    Ok(ScanRead::Value(c)) => c,
+                                    Ok(end @ (ScanRead::EndOfScan | ScanRead::Truncated)) => {
+                                        // A marker inside a padding block means the encoder omitted
+                                        // it: rewind and let the next block read those bits. A cut
+                                        // (`Truncated`) is a cut wherever it lands — rewinding would
+                                        // hand the padding block's bits to the NEXT block (#92).
+                                        if let Some(state) = padding_state
+                                            && matches!(end, ScanRead::EndOfScan)
+                                        {
+                                            decoder.restore_state(state);
                                             coeffs_buf = [0i16; 64];
-                                            1
+                                            had_padding_error = true;
+                                            prev_coeff_count = 64;
+                                            continue;
                                         }
-                                        Err(e) => {
-                                            if let Some(state) = padding_state {
-                                                decoder.restore_state(state);
-                                                coeffs_buf = [0i16; 64];
-                                                had_padding_error = true;
-                                                prev_coeff_count = 64;
-                                                continue;
-                                            }
-                                            return Err(e);
+                                        if truncation_mcu.is_none() {
+                                            truncation_mcu = Some(mcu_idx as u32);
                                         }
-                                    };
-                                    prev_coeff_count = count;
+                                        coeffs_buf = [0i16; 64];
+                                        1
+                                    }
+                                    Err(e) => {
+                                        if let Some(state) = padding_state {
+                                            decoder.restore_state(state);
+                                            coeffs_buf = [0i16; 64];
+                                            had_padding_error = true;
+                                            prev_coeff_count = 64;
+                                            continue;
+                                        }
+                                        return Err(e);
+                                    }
+                                };
+                                prev_coeff_count = count;
 
-                                    let block_px = mcu_col * h_samp * 8 + h * 8;
-                                    let block_py = v * 8;
-                                    let strip_off = block_py * strip_stride + block_px;
+                                let block_px = mcu_col * h_samp * 8 + h * 8;
+                                let block_py = v * 8;
+                                let strip_off = block_py * strip_stride + block_px;
 
-                                    if self.idct_method == IdctMethod::LibjpegFast {
-                                        super::idct_int::idct_int_ifast_zigzag(
-                                            &coeffs_buf,
-                                            count,
-                                            &super::idct_int::ifast_multipliers(
-                                                &self.quant_tables[*comp_idx],
-                                            ),
-                                            &mut strip[strip_off..],
-                                            strip_stride,
-                                        );
+                                if self.idct_method == IdctMethod::LibjpegFast {
+                                    super::idct_int::idct_int_ifast_zigzag(
+                                        &coeffs_buf,
+                                        count,
+                                        &super::idct_int::ifast_multipliers(
+                                            &self.quant_tables[*comp_idx],
+                                        ),
+                                        &mut strip[strip_off..],
+                                        strip_stride,
+                                    );
+                                } else {
+                                    if count <= 1 {
+                                        dequant_buf[0] = coeffs_buf[0] as i32
+                                            * self.quant_tables[*comp_idx][0] as i32;
                                     } else {
-                                        if count <= 1 {
-                                            dequant_buf[0] = coeffs_buf[0] as i32
-                                                * self.quant_tables[*comp_idx][0] as i32;
-                                        } else {
-                                            dequantize_unzigzag_i32_into_partial(
-                                                &coeffs_buf,
-                                                &self.quant_tables[*comp_idx],
-                                                &mut dequant_buf,
-                                                count,
-                                            );
-                                        }
-                                        idct_fn(
+                                        dequantize_unzigzag_i32_into_partial(
+                                            &coeffs_buf,
+                                            &self.quant_tables[*comp_idx],
                                             &mut dequant_buf,
-                                            &mut strip[strip_off..],
-                                            strip_stride,
                                             count,
                                         );
                                     }
+                                    idct_fn(
+                                        &mut dequant_buf,
+                                        &mut strip[strip_off..],
+                                        strip_stride,
+                                        count,
+                                    );
                                 }
                             }
                         }
                     }
+                }
 
-                    // Flush last MCU row
-                    flush_planar_luma(
+                // Flush last MCU row
+                flush_planar_luma(
+                    current_mcu_row,
+                    y_strip,
+                    y_strip_width,
+                    chunks.y,
+                    img_width,
+                    img_height,
+                    mcu_pixel_height,
+                    seg_first_pixel_row,
+                );
+                if let (Some(cb_out), Some(cr_out)) = (&mut chunks.cb, &mut chunks.cr) {
+                    flush_planar_chroma(
                         current_mcu_row,
-                        y_strip,
-                        y_strip_width,
-                        chunks.y,
-                        img_width,
+                        cb_strip_buf,
+                        cr_strip_buf,
+                        c_strip_width,
+                        c_strip_height,
+                        cb_out,
+                        cr_out,
+                        chroma_out_width,
+                        chroma_real_width,
                         img_height,
-                        mcu_pixel_height,
-                        seg_first_pixel_row,
+                        max_v,
+                        seg_first_chroma_row,
                     );
-                    if let (Some(cb_out), Some(cr_out)) = (&mut chunks.cb, &mut chunks.cr) {
-                        flush_planar_chroma(
-                            current_mcu_row,
-                            cb_strip_buf,
-                            cr_strip_buf,
-                            c_strip_width,
-                            c_strip_height,
-                            cb_out,
-                            cr_out,
-                            chroma_out_width,
-                            chroma_real_width,
-                            img_height,
-                            max_v,
-                            seg_first_chroma_row,
-                        );
-                    }
+                }
 
-                    Ok(SegmentWarnings {
-                        had_ac_overflow: decoder.had_ac_overflow,
-                        had_invalid_huffman: decoder.had_invalid_huffman,
-                        truncation_mcu,
-                        had_padding_error,
-                    })
+                Ok(SegmentWarnings {
+                    had_ac_overflow: decoder.had_ac_overflow,
+                    had_invalid_huffman: decoder.had_invalid_huffman,
+                    truncation_mcu,
+                    had_padding_error,
                 })
-                .map(|_: SegmentWarnings| ())
+            };
+            let result = if let Some(buffers) = owned_scratch {
+                let mut scratch = buffers
+                    .get(i)
+                    .ok_or_else(|| Error::invalid_state("native worker index"))?
+                    .lock()
+                    .map_err(|_| Error::internal("native worker scratch poisoned"))?;
+                decode(&mut scratch)
+            } else {
+                NATIVE_WAVE_SCRATCH.with_borrow_mut(decode)
+            };
+            result.map(|_: SegmentWarnings| ())
         };
         if has_chroma {
             wave_y[..wave_count * y_seg_samples]

@@ -33,17 +33,109 @@ pub(crate) struct IncrementalRstScanner {
     pub markers: Vec<RstMarkerPos>,
     pub entropy_end: Option<usize>,
     scratch: Vec<RstMarkerPos>,
+    total_markers: usize,
+    marker_limit: Option<usize>,
 }
 impl IncrementalRstScanner {
+    pub fn set_marker_limit(&mut self, limit: usize) {
+        self.marker_limit = Some(limit);
+    }
+    pub fn memory_bytes(&self) -> u64 {
+        ((self.markers.capacity() + self.scratch.capacity()) * core::mem::size_of::<RstMarkerPos>())
+            as u64
+    }
+    #[cfg(test)]
     pub fn update(&mut self, bytes: &[u8]) {
+        self.update_bounded(bytes, 0, u64::MAX).unwrap();
+    }
+    pub fn update_bounded(
+        &mut self,
+        bytes: &[u8],
+        other: u64,
+        max_memory: u64,
+    ) -> crate::error::Result<()> {
+        use crate::error::Error;
         if self.entropy_end.is_some() {
-            return;
+            return Ok(());
         }
         let start = self.scanned_up_to;
         assert!(start <= bytes.len(), "append-only scan prefix required");
         if start == bytes.len() {
-            return;
+            return Ok(());
         }
+        // Count before reserving so malformed input cannot grow either SIMD
+        // result storage or retained marker tables past geometry or budget.
+        let mut n = 0usize;
+        let mut i = start;
+        while i + 1 < bytes.len() {
+            let Some(at) = memchr::memchr(255, &bytes[i..]) else {
+                break;
+            };
+            i += at;
+            let Some(&code) = bytes.get(i + 1) else {
+                break;
+            };
+            match code {
+                208..=215 => {
+                    n += 1;
+                    i += 2;
+                }
+                0 => i += 2,
+                255 => i += 1,
+                _ => break,
+            }
+        }
+        if self
+            .marker_limit
+            .is_some_and(|limit| n > limit.saturating_sub(self.total_markers))
+        {
+            return Err(Error::invalid_jpeg_data(
+                "surplus restart markers for declared image",
+            ));
+        }
+        let target = self
+            .markers
+            .len()
+            .checked_add(n)
+            .ok_or_else(|| Error::invalid_jpeg_data("restart marker count overflow"))?;
+        let marker_cap = self.markers.capacity().max(target);
+        let scratch_cap = self.scratch.capacity().max(n);
+        let projected = other.saturating_add(
+            ((marker_cap + scratch_cap) as u64)
+                .saturating_mul(core::mem::size_of::<RstMarkerPos>() as u64),
+        );
+        if projected > max_memory {
+            return Err(Error::resource_limit_exceeded(
+                zencodec::errors::LimitKind::Memory,
+                projected,
+                max_memory,
+            ));
+        }
+        self.markers
+            .try_reserve_exact(target.saturating_sub(self.markers.len()))
+            .map_err(|_| {
+                Error::allocation_failed(
+                    target * core::mem::size_of::<RstMarkerPos>(),
+                    "restart markers",
+                )
+            })?;
+        self.scratch
+            .try_reserve_exact(n.saturating_sub(self.scratch.len()))
+            .map_err(|_| {
+                Error::allocation_failed(
+                    n * core::mem::size_of::<RstMarkerPos>(),
+                    "restart scan scratch",
+                )
+            })?;
+        let actual = other.saturating_add(self.memory_bytes());
+        if actual > max_memory {
+            return Err(Error::resource_limit_exceeded(
+                zencodec::errors::LimitKind::Memory,
+                actual,
+                max_memory,
+            ));
+        }
+        self.total_markers += n;
         let mut scan =
             scan_rst_markers_reusing(&bytes[start..], core::mem::take(&mut self.scratch));
         self.markers
@@ -58,6 +150,7 @@ impl IncrementalRstScanner {
         } else {
             self.scanned_up_to = bytes.len() - usize::from(bytes.last() == Some(&0xff));
         }
+        Ok(())
     }
     /// Discard a consumed prefix while retaining the unfinished marker carry.
     pub fn discard_prefix(&mut self, n: usize) {
@@ -476,5 +569,26 @@ mod incremental_tests {
         assert_eq!(s.markers.len(), 1);
         assert_eq!((s.markers[0].offset, s.markers[0].rst_num), (1, 1));
         assert_eq!(s.entropy_end, Some(4));
+    }
+}
+
+#[cfg(test)]
+mod audit_budget_tests {
+    use super::*;
+    #[test]
+    fn audit_marker_growth_is_bounded_before_reserve_and_counts_across_discard() {
+        let mut scan = IncrementalRstScanner::default();
+        scan.set_marker_limit(2);
+        scan.update_bounded(&[1, 255, 208], 0, 64).unwrap();
+        scan.discard_prefix(3);
+        scan.update_bounded(&[2, 255, 209], 0, 64).unwrap();
+        scan.discard_prefix(3);
+        let cap = scan.memory_bytes();
+        assert!(scan.update_bounded(&[3, 255, 210], 0, 64).is_err());
+        assert_eq!(scan.memory_bytes(), cap);
+        let mut scan = IncrementalRstScanner::default();
+        scan.set_marker_limit(2);
+        assert!(scan.update_bounded(&[1, 255, 208], 60, 64).is_err());
+        assert_eq!(scan.memory_bytes(), 0);
     }
 }

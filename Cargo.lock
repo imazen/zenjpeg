@@ -2634,7 +2634,7 @@ dependencies = [
  "bytemuck",
  "enough",
  "imgref",
- "moxcms 0.8.1",
+ "moxcms 0.9.2",
  "rgb",
  "thiserror 2.0.21",
  "ultrahdr-core",
@@ -3517,6 +3517,7 @@ dependencies = [
 [[package]]
 name = "zenpixels"
 version = "0.6.0"
+source = "git+https://github.com/imazen/zenpixels?rev=31d2025eff30f6ab0197eff1ecd6e754cb07f4af#31d2025eff30f6ab0197eff1ecd6e754cb07f4af"
 dependencies = [
  "bytemuck",
  "imgref",
@@ -3566,6 +3567,7 @@ dependencies = [
 [[package]]
 name = "zenpixels-convert"
 version = "0.6.0"
+source = "git+https://github.com/imazen/zenpixels?rev=31d2025eff30f6ab0197eff1ecd6e754cb07f4af#31d2025eff30f6ab0197eff1ecd6e754cb07f4af"
 dependencies = [
  "archmage 0.9.33",
  "bytemuck",

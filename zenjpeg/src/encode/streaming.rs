@@ -1038,14 +1038,6 @@ impl StreamingEncoder {
         if self.rows_buffered != 0 || self.current_y >= self.height {
             return Err(Error::invalid_state("native strip out of sequence"));
         }
-        if planes.orientation() != zenpixels::Orientation::Identity
-            || planes.effective_range() != Some(zenpixels::SignalRange::Full)
-            || planes.matrix_coefficients() != Some(zenpixels::MatrixCoefficients::BT601)
-        {
-            return Err(Error::unsupported_feature(
-                "native JPEG requires identity full-range BT.601 planes",
-            ));
-        }
         self.processor
             .process_native_planar(planes, self.current_y)?;
         if self.streaming.is_some() {
@@ -1066,16 +1058,12 @@ impl StreamingEncoder {
                 "batch encode requires fixed sequential streaming",
             ));
         }
+        let mut next_y = self.current_y;
         for p in planes {
-            if p.orientation() != zenpixels::Orientation::Identity
-                || p.effective_range() != Some(zenpixels::SignalRange::Full)
-                || p.matrix_coefficients() != Some(zenpixels::MatrixCoefficients::BT601)
-                || self.current_y >= self.height
-            {
-                return Err(Error::unsupported_feature(
-                    "native JPEG batch requires identity full-range BT.601",
-                ));
-            }
+            self.processor.validate_native_planar(p, next_y)?;
+            next_y += p.height() as usize;
+        }
+        for p in planes {
             self.processor.process_native_planar(p, self.current_y)?;
             self.current_y += p.height() as usize;
         }

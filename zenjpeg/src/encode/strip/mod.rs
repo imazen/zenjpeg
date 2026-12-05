@@ -1656,17 +1656,45 @@ impl StripProcessor {
         self.process_strip_common(strip_y, actual_strip_height, false)
     }
 
-    /// Copy native code planes directly into the existing DCT working strips.
-    /// No RGB conversion, upsample, downsample or intermediate planar allocation.
-    pub(crate) fn process_native_planar(
-        &mut self,
+    /// Admit native code geometry and interpretation before mutating DCT/AQ state.
+    pub(crate) fn validate_native_planar(
+        &self,
         planes: &zenpixels::PlanarView<'_>,
         strip_y: usize,
-    ) -> Result<usize> {
+    ) -> Result<()> {
         use zenpixels::{PlaneRole, SampleType};
         if self.layout.use_xyb || self.use_rgb || planes.width() as usize != self.layout.width {
             return Err(crate::error::Error::unsupported_feature(
                 "incompatible native planar encode",
+            ));
+        }
+        if strip_y >= self.layout.height {
+            return Err(crate::error::Error::invalid_state(
+                "native strip exceeds image",
+            ));
+        }
+        let (ox, oy) = planes.crop_origin();
+        let hf = self.subsampling().h_samp_factor_luma();
+        let vf = self.subsampling().v_samp_factor_luma();
+        let siting = planes
+            .chroma_siting()
+            .offset_in_luma_pixels_for_divisors(hf, vf);
+        let jpeg_siting =
+            zenpixels::ChromaSiting::Center.offset_in_luma_pixels_for_divisors(hf, vf);
+        // Unknown is the existing native API's implicit JPEG-centered default.
+        if planes.orientation() != zenpixels::Orientation::Identity
+            || planes.effective_range() != Some(zenpixels::SignalRange::Full)
+            || planes.matrix_coefficients() != Some(zenpixels::MatrixCoefficients::BT601)
+            || ox % u32::from(hf) != 0
+            || oy % u32::from(vf) != 0
+            || siting.is_some_and(|s| Some(s) != jpeg_siting)
+            || planes
+                .planes()
+                .iter()
+                .any(|p| p.format().sample() != SampleType::U8 || !p.format().packing().is_full())
+        {
+            return Err(crate::error::Error::unsupported_feature(
+                "native JPEG requires full u8 codes on its centered, aligned BT.601 grid",
             ));
         }
         let h = planes.height() as usize;
@@ -1705,6 +1733,24 @@ impl StripProcessor {
                 "native planes must match output sampling and u8 code layout",
             ));
         }
+        Ok(())
+    }
+
+    /// Copy admitted code planes into existing DCT/AQ working strips.
+    pub(crate) fn process_native_planar(
+        &mut self,
+        planes: &zenpixels::PlanarView<'_>,
+        strip_y: usize,
+    ) -> Result<usize> {
+        self.validate_native_planar(planes, strip_y)?;
+        use zenpixels::PlaneRole;
+        let h = planes.height() as usize;
+        let y = planes.plane_by_role(PlaneRole::Y).unwrap();
+        let cb = planes.plane_by_role(PlaneRole::Cb);
+        let cr = planes.plane_by_role(PlaneRole::Cr);
+        let gray = self.pixel_format.is_grayscale();
+        let cw = self.layout.c_width;
+        let ch = self.layout.c_strip_height_for(h);
         for row in 0..h {
             let src = y.row(row as u32);
             let dst = &mut self.y_strip

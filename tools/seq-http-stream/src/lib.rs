@@ -871,3 +871,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod delta_tests;

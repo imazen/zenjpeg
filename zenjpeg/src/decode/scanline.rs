@@ -115,6 +115,8 @@ pub struct ScanlineReader<'a> {
     restart_interval: u16,
     mcu_count: u32,
     next_restart_num: u8,
+    #[cfg(feature = "zencodec")]
+    incremental_permissive_rst: bool,
 
     // Reusable buffers for zero-copy decode
     coeffs_buf: [i16; DCT_BLOCK_SIZE],
@@ -356,6 +358,8 @@ impl<'a> ScanlineReader<'a> {
             restart_interval,
             mcu_count: 0,
             next_restart_num: 0,
+            #[cfg(feature = "zencodec")]
+            incremental_permissive_rst: false,
             coeffs_buf: [0i16; DCT_BLOCK_SIZE],
             prev_coeff_counts: [64; 4],
             color_model,
@@ -524,6 +528,8 @@ impl<'a> ScanlineReader<'a> {
             restart_interval: 0,
             mcu_count: 0,
             next_restart_num: 0,
+            #[cfg(feature = "zencodec")]
+            incremental_permissive_rst: false,
             coeffs_buf: [0i16; DCT_BLOCK_SIZE],
             prev_coeff_counts: [64; 4],
             color_model,
@@ -632,6 +638,8 @@ impl<'a> ScanlineReader<'a> {
             restart_interval: 0,
             mcu_count: 0,
             next_restart_num: 0,
+            #[cfg(feature = "zencodec")]
+            incremental_permissive_rst: false,
             coeffs_buf: [0i16; DCT_BLOCK_SIZE],
             prev_coeff_counts: [64; 4],
             color_model,
@@ -940,6 +948,8 @@ impl<'a> ScanlineReader<'a> {
             restart_interval: 0,
             mcu_count: 0,
             next_restart_num: 0,
+            #[cfg(feature = "zencodec")]
+            incremental_permissive_rst: false,
             coeffs_buf: [0i16; DCT_BLOCK_SIZE],
             prev_coeff_counts: [64; 4],
             color_model: wave_state.color_model,
@@ -1470,6 +1480,12 @@ impl<'a> ScanlineReader<'a> {
         Ok(())
     }
 
+    /// Apply configured restart-number recovery to the incremental slice reader.
+    #[cfg(feature = "zencodec")]
+    pub(crate) fn set_incremental_restart_recovery(&mut self, recover: bool) {
+        self.incremental_permissive_rst = recover;
+    }
+
     /// Attempt to decode one MCU row from an incremental scan slice.
     ///
     /// If there is enough data in `scan_slice` to complete the MCU row:
@@ -1498,6 +1514,7 @@ impl<'a> ScanlineReader<'a> {
         let saved_restart_num = self.next_restart_num;
 
         let mut decoder = EntropyDecoder::new(scan_slice);
+        decoder.set_permissive_rst(self.incremental_permissive_rst);
 
         // Set up Huffman tables first (before restoring state)
         for comp_idx in 0..self.num_components as usize {
@@ -1536,10 +1553,7 @@ impl<'a> ScanlineReader<'a> {
                         decoder.reset_dc();
                         self.prev_coeff_counts = [64; 4];
                     }
-                    Err(_) => {
-                        hit_truncation = true;
-                        break 'mcu_loop;
-                    }
+                    Err(e) => return Err(e),
                 }
             }
 
@@ -3229,11 +3243,12 @@ impl<'a> ScanlineReader<'a> {
     }
 
     #[cfg(feature = "parallel")]
-    pub(crate) fn advance_native_wave(&mut self, rows: usize, closing_rst: u8) {
+    pub(crate) fn advance_native_wave(&mut self, rows: usize) {
         self.current_row += rows;
         self.current_mcu_row = self.current_row / self.strip.mcu_height;
         self.mcu_count = (self.current_mcu_row * self.strip.mcu_cols()) as u32;
-        self.next_restart_num = closing_rst;
+        self.next_restart_num =
+            ((self.mcu_count / u32::from(self.restart_interval)).saturating_sub(1) & 7) as u8;
         self.decoder_state = None;
         self.mcu_row_decoded = false;
         self.row_in_mcu = 0;

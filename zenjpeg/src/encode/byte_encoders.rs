@@ -154,8 +154,8 @@ impl BytesEncoder {
         {
             0
         } else if let Some(rows) = config.exact_restart_mcu_rows {
-            let cols = width.div_ceil(8 * subsampling.h_samp_factor_luma() as u32);
-            u16::try_from(cols * rows as u32).map_err(|_| {
+            let cols = u64::from(width).div_ceil(8 * subsampling.h_samp_factor_luma() as u64);
+            u16::try_from(cols * u64::from(rows)).map_err(|_| {
                 Error::invalid_config("exact restart interval exceeds JPEG DRI".into())
             })?
         } else {
@@ -2879,5 +2879,36 @@ mod tests {
             }
         }
         assert!(found_xmp, "XMP segment not found in output");
+    }
+}
+
+#[cfg(test)]
+mod audit_dri_tests {
+    use crate::encoder::{ChromaSubsampling, EncoderConfig, HuffmanStrategy, PixelLayout};
+    fn rejects_exact(width: u32) {
+        // Constructor-only: no pixel buffer or image allocation is required.
+        let result = EncoderConfig::ycbcr(82.0, ChromaSubsampling::None)
+            .progressive(false)
+            .huffman(HuffmanStrategy::Fixed)
+            .restart_mcu_rows_exact(65535)
+            .encode_from_bytes(width, 1, PixelLayout::Rgb8Srgb);
+        let error = match result {
+            Err(e) => e,
+            Ok(_) => panic!("oversized exact DRI admitted"),
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("exact restart interval exceeds JPEG DRI"),
+            "{error}"
+        );
+    }
+    #[test]
+    fn audit_exact_dri_legal_width_u16_overflow_refuses_without_pixels() {
+        rejects_exact(65528);
+    }
+    #[test]
+    fn audit_exact_dri_oversized_width_u32_product_refuses_without_pixels() {
+        rejects_exact(524304);
     }
 }

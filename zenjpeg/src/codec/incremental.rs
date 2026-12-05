@@ -67,6 +67,7 @@ pub struct JpegIncrementalDecoder {
     mcu_row_ready: bool,
     native_planar: bool,
     native_batch: Option<zenpixels::PlanarBuf>,
+    native_charge: u64,
     #[cfg(feature = "parallel")]
     native_wave: Option<crate::decode::incremental_wave::IncrementalNativeWave>,
     last_decode_workers: usize,
@@ -138,6 +139,39 @@ fn try_admit_vec_growth(
     Ok(())
 }
 
+/// Conservative retained native working set. Marker capacities are charged
+/// separately as they grow. Reader strips include unused upsampling/context
+/// buffers retained by the shared scanline implementation.
+fn native_working_charge(
+    scan: &crate::decode::parser::ParsedScanData<'_>,
+    rows: u32,
+    threads: usize,
+) -> u64 {
+    let w = scan.width as u64;
+    let mcuw = scan.h_samp[0] as u64 * 8;
+    let mcuh = scan.v_samp[0] as u64 * 8;
+    let padded = (w.div_ceil(mcuw) * mcuw).div_ceil(32) * 32;
+    let reader = padded * (10 * mcuh + 14);
+    // At most four DC and four AC tables, retained by both reader and wave.
+    let tables = 16
+        * (core::mem::size_of::<Option<crate::huffman::HuffmanDecodeTable>>() as u64
+            + 2 * (1 << crate::huffman::HuffmanDecodeTable::FAST_BITS)
+            + 256);
+    let batch = w * rows as u64 * 3 + 3 * core::mem::size_of::<zenpixels::PlaneBuf>() as u64;
+    #[cfg(feature = "parallel")]
+    let wave =
+        crate::decode::incremental_wave::IncrementalNativeWave::working_memory_bytes(scan, threads);
+    #[cfg(not(feature = "parallel"))]
+    let wave = {
+        let _ = threads;
+        0
+    };
+    reader
+        .saturating_add(tables)
+        .saturating_add(batch)
+        .saturating_add(wave)
+}
+
 impl JpegIncrementalDecoder {
     /// Create a new incremental decoder from job parameters.
     #[allow(clippy::too_many_arguments)]
@@ -191,6 +225,7 @@ impl JpegIncrementalDecoder {
             mcu_row_ready: false,
             native_planar: false,
             native_batch: None,
+            native_charge: 0,
             #[cfg(feature = "parallel")]
             native_wave: None,
             last_decode_workers: 1,
@@ -268,22 +303,38 @@ impl JpegIncrementalDecoder {
         self.rst_scanner.markers.len()
     }
 
+    fn update_restart_scan(&mut self) -> Result<(), At<CodecError>> {
+        let other = self
+            .retained_except_metadata()
+            .saturating_add(self.metadata.capacity() as u64)
+            .saturating_sub(self.rst_scanner.memory_bytes());
+        self.rst_scanner
+            .update_bounded(&self.pending_scan, other, self.effective_max_memory)?;
+        Ok(())
+    }
+
     fn retained_except_header(&self) -> u64 {
         (self.pending_scan.capacity() as u64)
             .saturating_add(self.row_buf.capacity() as u64)
             .saturating_add(self.metadata.capacity() as u64)
+            .saturating_add(self.native_charge)
+            .saturating_add(self.rst_scanner.memory_bytes())
     }
 
     fn retained_except_scan(&self) -> u64 {
         (self.header_buf.capacity() as u64)
             .saturating_add(self.row_buf.capacity() as u64)
             .saturating_add(self.metadata.capacity() as u64)
+            .saturating_add(self.native_charge)
+            .saturating_add(self.rst_scanner.memory_bytes())
     }
 
     fn retained_except_metadata(&self) -> u64 {
         (self.header_buf.capacity() as u64)
             .saturating_add(self.pending_scan.capacity() as u64)
             .saturating_add(self.row_buf.capacity() as u64)
+            .saturating_add(self.native_charge)
+            .saturating_add(self.rst_scanner.memory_bytes())
     }
 
     /// Try parsing the header and initializing the streaming scanline reader,
@@ -383,6 +434,44 @@ impl JpegIncrementalDecoder {
                         } else {
                             0
                         };
+                        let mcuh = scan_data.v_samp[0] as usize * 8;
+                        let batch_rows = (mcuh
+                            * self.stream_max_threads
+                            * self.output_dri_rows.max(if input_dri_rows <= 8 {
+                                input_dri_rows
+                            } else {
+                                1
+                            }))
+                        .min(height as usize) as u32;
+                        let total_mcus = cols * (height as usize).div_ceil(mcuh);
+                        self.rst_scanner
+                            .set_marker_limit(if scan_data.restart_interval == 0 {
+                                0
+                            } else {
+                                (total_mcus - 1) / scan_data.restart_interval as usize
+                            });
+                        if self.native_planar {
+                            let charge = native_working_charge(
+                                &scan_data,
+                                batch_rows,
+                                self.stream_max_threads,
+                            );
+                            let retained = self
+                                .retained_except_header()
+                                .saturating_add(self.header_buf.capacity() as u64);
+                            let needed = retained.saturating_add(charge);
+                            if needed > self.effective_max_memory {
+                                return Err(Error::resource_limit_exceeded(
+                                    zencodec::errors::LimitKind::Memory,
+                                    needed,
+                                    self.effective_max_memory,
+                                )
+                                .into());
+                            }
+                            // This charge remains live through subsequent scan/metadata growth.
+                            // It precedes restart tables, worker strips and batch allocations.
+                            self.native_charge = charge;
+                        }
                         #[cfg(feature = "parallel")]
                         if self.native_planar {
                             self.native_wave =
@@ -402,6 +491,10 @@ impl JpegIncrementalDecoder {
                             DeblockMode::Off,
                             self.config.inner.alloc_pref,
                         )?;
+
+                        reader.set_incremental_restart_recovery(
+                            self.config.inner.strictness.recovers_data_errors(),
+                        );
 
                         if self.header_buf.len() > scan_data_start {
                             let tail_len = self.header_buf.len() - scan_data_start;
@@ -432,30 +525,7 @@ impl JpegIncrementalDecoder {
                                     sampling.v_samp_factor_luma(),
                                 ),
                             ];
-                            let rows = (reader.luma_rows_per_mcu()
-                                * self.stream_max_threads
-                                * self.output_dri_rows.max(if input_dri_rows <= 8 {
-                                    input_dri_rows
-                                } else {
-                                    1
-                                }))
-                            .min(height as usize) as u32;
-                            // Admit the primary u8 batch plus conservative native-wave
-                            // i16 workspace before any batch-sized allocation.
-                            let batch_charge =
-                                (width as u64).saturating_mul(rows as u64).saturating_mul(9);
-                            let retained = self
-                                .retained_except_header()
-                                .saturating_add(self.header_buf.capacity() as u64);
-                            let needed = retained.saturating_add(batch_charge);
-                            if needed > self.effective_max_memory {
-                                return Err(Error::resource_limit_exceeded(
-                                    zencodec::errors::LimitKind::Memory,
-                                    needed,
-                                    self.effective_max_memory,
-                                )
-                                .into());
-                            }
+                            let rows = batch_rows;
                             self.native_batch = Some(
                                 zenpixels::PlanarBuf::new(
                                     width,
@@ -607,7 +677,7 @@ impl JpegIncrementalDecoder {
             return Ok(());
         }
 
-        self.rst_scanner.update(&self.pending_scan);
+        self.update_restart_scan()?;
 
         // Phase 3: Baseline Streaming
         if !(self.native_planar && self.stream_max_threads > 1)
@@ -650,7 +720,12 @@ impl JpegIncrementalDecoder {
             && let Some(wave) = &mut self.native_wave
             && self.current_row as usize % wave.rows_per_segment() == 0
         {
-            let ready = wave.ready(&self.rst_scanner.markers, self.pending_scan_pos);
+            let ready = wave.ready(
+                &self.pending_scan,
+                &self.rst_scanner.markers,
+                self.pending_scan_pos,
+                self.current_row as usize,
+            )?;
             let workers =
                 self.stream_threads
                     .decode_workers(wave.interval(), wave.cols(), ready, ready);
@@ -667,7 +742,7 @@ impl JpegIncrementalDecoder {
                         rows as u32,
                     ))
                     .map_err(|_| Error::internal("parallel native batch geometry"))?;
-                let (consumed, rows, rst) = wave.decode(
+                let (consumed, rows) = wave.decode(
                     &self.pending_scan,
                     &self.rst_scanner.markers,
                     self.pending_scan_pos,
@@ -677,7 +752,7 @@ impl JpegIncrementalDecoder {
                     stop,
                 )?;
                 self.pending_scan_pos += consumed;
-                self.reader.as_mut().unwrap().advance_native_wave(rows, rst);
+                self.reader.as_mut().unwrap().advance_native_wave(rows);
                 let y = self.current_row;
                 self.current_row += rows as u32;
                 self.last_decode_workers = workers;
@@ -896,6 +971,13 @@ impl IncrementalDecode for JpegIncrementalDecoder {
         if result.is_err() {
             self.failed = true;
             self.reader = None;
+            self.native_batch = None;
+            #[cfg(feature = "parallel")]
+            {
+                self.native_wave = None;
+            }
+            self.native_charge = 0;
+            self.rst_scanner = Default::default();
             self.buffered_output = None;
             self.metadata = crate::container::marker::MetadataCapture::new();
             self.header_buf = Vec::new();
@@ -1159,6 +1241,20 @@ impl JpegIncrementalDecoder {
                         self.limits
                             .check_input_size(self.total_input_bytes + accepted as u64)
                             .map_err(|e| StepError::Codec(Error::from(e).into()))?;
+                        if self.native_planar && self.rst_scanner.entropy_end.is_none() {
+                            let other = self.retained_except_scan();
+                            try_admit_vec_growth(
+                                &mut self.pending_scan,
+                                accepted,
+                                other,
+                                self.effective_max_memory,
+                                "incremental JPEG final scan",
+                            )
+                            .map_err(native_step_error)?;
+                            self.pending_scan
+                                .extend_from_slice(&input.bytes[..accepted]);
+                            self.update_restart_scan().map_err(native_step_error)?;
+                        }
                         let other = self.retained_except_metadata();
                         self.metadata
                             .push_bounded(
@@ -1254,5 +1350,114 @@ fn read_u8_rows(
         (SampleType::U8, ChannelOrder::Bgra) => reader.read_rows_bgra8(out),
         (SampleType::U8, ChannelOrder::Bgrx) => reader.read_rows_bgrx8(out),
         _ => Err(Error::from(zencodec::UnsupportedOperation::PixelFormat)),
+    }
+}
+
+#[cfg(all(test, feature = "parallel"))]
+mod audit_memory_tests {
+    use super::*;
+    use crate::encoder::{ChromaSubsampling, EncoderConfig, HuffmanStrategy, PixelLayout};
+    use zencodec::decode::{DecodeJob, DecoderConfig};
+    use zencodec::errors::{ErrorCategory, LimitKind, ResourceError};
+    struct Discard;
+    impl DecodeRowSink for Discard {
+        fn provide_next_buffer(
+            &mut self,
+            _: zencodec::decode::RowStrip,
+            _: &PixelFormat,
+        ) -> Result<zenpixels::PixelViewMut<'_>, zencodec::decode::SinkError> {
+            panic!("native lending only");
+        }
+        fn push_strip(
+            &mut self,
+            _: BatchMeta,
+            _: zenpixels::Strip<'_>,
+        ) -> Result<(), zencodec::decode::SinkError> {
+            Ok(())
+        }
+    }
+    fn fixture() -> (Vec<u8>, u64, usize) {
+        let rgb: Vec<_> = (0..16 * 64 * 3)
+            .map(|i| ((i * 73 + i / 11 * 19) % 256) as u8)
+            .collect();
+        let bytes = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
+            .progressive(false)
+            .huffman(HuffmanStrategy::Fixed)
+            .restart_mcu_rows_exact(1)
+            .encode_bytes(&rgb, 16, 64, PixelLayout::Rgb8Srgb)
+            .unwrap();
+        let mut parser = JpegParser::with_strictness(
+            &bytes,
+            u64::MAX,
+            u64::MAX,
+            None,
+            crate::decode::Strictness::Balanced,
+            zencodec::resources::AllocPreference::Fallible,
+        )
+        .unwrap();
+        parser.read_header().unwrap();
+        let scan = parser.into_scan_data(false).unwrap();
+        let charge = native_working_charge(&scan, 48, 3);
+        let offset = scan.scan_data_start;
+        (bytes, charge, offset)
+    }
+    #[test]
+    fn audit_native_charge_survives_scan_and_metadata_growth() {
+        let (input, charge, offset) = fixture();
+        let marks = crate::decode::rst_scan::scan_rst_markers(&input[offset..], 0).markers;
+        let prefix = offset + marks[1].offset + 2;
+        for metadata in [false, true] {
+            let max = charge + 4 * input.len() as u64 + 8192;
+            let mut cfg = JpegDecoderConfig::new();
+            *cfg.inner_mut() = cfg.inner().clone().num_threads(1);
+            let mut d = cfg
+                .job()
+                .with_limits(ResourceLimits::none().with_max_memory(max))
+                .with_orientation(zencodec::OrientationHint::Preserve)
+                .into_incremental_decoder(&[])
+                .unwrap()
+                .with_native_planar()
+                .unwrap()
+                .with_stream_threads(3, 100.0, 1)
+                .unwrap();
+            d.observe_arrival(prefix, core::time::Duration::from_millis(1));
+            let mut sink = Discard;
+            let mut pos = 0;
+            let mut parallel = false;
+            // A complete pair of RST segments must run before testing later growth.
+            loop {
+                let p = d
+                    .step(Input::new(pos as u64, &input[pos..prefix]), &mut sink, None)
+                    .unwrap();
+                pos += p.consumed;
+                parallel |= d.last_decode_workers() > 1;
+                if pos == prefix && matches!(p.event, Event::Need) {
+                    break;
+                }
+            }
+            assert!(parallel);
+            assert_eq!(d.native_charge, charge);
+            let retained = d.retained_except_header() + d.header_buf.capacity() as u64;
+            assert!(retained <= max);
+            let error = if metadata {
+                let mut app = vec![255, 225, 255, 255];
+                app.resize(65537, 7);
+                let other = d.retained_except_metadata();
+                d.metadata
+                    .push_bounded(&app, other, max)
+                    .map_err(|e| At::<CodecError>::from(e))
+                    .unwrap_err()
+            } else {
+                let junk = vec![0; 65536];
+                let other = d.retained_except_scan();
+                try_admit_vec_growth(&mut d.pending_scan, junk.len(), other, max, "audit scan")
+                    .unwrap_err()
+            };
+            assert_eq!(
+                error.error().category(),
+                ErrorCategory::Resource(ResourceError::Limits(LimitKind::Memory))
+            );
+            assert!(d.retained_except_header() + d.header_buf.capacity() as u64 <= max);
+        }
     }
 }
