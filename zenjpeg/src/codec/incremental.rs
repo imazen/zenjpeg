@@ -32,6 +32,7 @@ use super::info::{decode_descriptor, to_image_info};
 /// 12-bit, CMYK, XYB, auto-oriented, cropped, and gain-map decodes buffer
 /// within effective resource limits and execute the exact one-shot [`super::JpegDecodeJob`] decoder
 /// at EOF, delivering strips directly from the decoded buffer without a second full-frame copy.
+#[cfg_attr(feature = "parallel", doc = include_str!("incremental-native-planar.md"))]
 pub struct JpegIncrementalDecoder {
     config: JpegDecoderConfig,
     limits: ResourceLimits,
@@ -251,8 +252,16 @@ impl JpegIncrementalDecoder {
     }
 
     /// Select native Y/Cb/Cr MCU strip delivery before accepting any bytes.
-    /// The sink must implement `DecodeRowSink::push_strip`; incompatible
-    /// transformed/progressive jobs refuse rather than silently converting RGB.
+    /// Construct the job with `OrientationHint::Preserve` and `&[]` format
+    /// preferences. Default auto-orientation buffers rotated images. The sink
+    /// must implement `DecodeRowSink::push_strip`; compatible input is sequential,
+    /// interleaved 8-bit YCbCr or single-component Gray, without crop, color
+    /// correction, Knusperli or gain-map rendering. Incompatible progressive,
+    /// multi-scan color or transformed jobs return `UnsupportedFeature`.
+    /// No DRI, unaligned DRI or DRI above eight MCU rows keeps native strips but
+    /// uses serial entropy decoding. Multi-worker waves need `parallel`.
+    /// Sink `begin` has a logical packed descriptor, not native subsampling:
+    /// preconfigure matching encode sampling or start lazily at the first strip.
     pub fn with_native_planar(mut self) -> Result<Self, At<CodecError>> {
         if self.total_input_bytes != 0 || self.buffered_whole_file {
             return Err(Error::unsupported_feature(
@@ -265,7 +274,15 @@ impl JpegIncrementalDecoder {
     }
 
     /// Configure a bounded native batch controller before accepting input.
-    /// `single_thread_bytes_per_sec` is a caller measurement, not a baked model.
+    /// `max_threads` is 1..=64; `output_dri_rows` is 1..=8 MCU rows and should
+    /// match the downstream encoder's `restart_mcu_rows_exact` cadence. This
+    /// method configures decoder batching, not the separate encoder: use fixed
+    /// sequential Huffman tables and `JpegRowEncoder::push_planar_batch` there.
+    /// `single_thread_bytes_per_sec` is measured compressed-input JPEG bytes/sec,
+    /// excluding HTTP framing and decoded RGB bytes. Calibrate locally; values
+    /// around 15_000_000.0..50_000_000.0 illustrate the intended unit/scale,
+    /// not a throughput promise. Nonpositive/nonfinite values disable rate-driven
+    /// scaling conservatively; ready backlog can still select multiple workers.
     pub fn with_stream_threads(
         mut self,
         max_threads: usize,
@@ -287,7 +304,9 @@ impl JpegIncrementalDecoder {
         self.output_dri_rows = output_dri_rows;
         Ok(self)
     }
-    /// Transport observation independent of codec execution time.
+    /// Record newly arrived compressed JPEG body bytes and their arrival interval,
+    /// excluding HTTP framing and codec execution time. Do not count retries of
+    /// bytes the decoder has not yet consumed.
     pub fn observe_arrival(&mut self, bytes: usize, elapsed: core::time::Duration) {
         self.stream_threads.observe_arrival(bytes, elapsed);
     }
@@ -420,6 +439,12 @@ impl JpegIncrementalDecoder {
                 match parser.into_scan_data(is_grayscale) {
                     Ok(scan_data) => {
                         if !is_grayscale && !scan_data.interleaved {
+                            if self.native_planar {
+                                return Err(Error::unsupported_feature(
+                                    "native planar streaming requires an interleaved color scan",
+                                )
+                                .into());
+                            }
                             self.metadata = crate::container::marker::MetadataCapture::new();
                             self.buffered_whole_file = true;
                             self.header_parsed = true;
@@ -1459,5 +1484,36 @@ mod audit_memory_tests {
             );
             assert!(d.retained_except_header() + d.header_buf.capacity() as u64 <= max);
         }
+    }
+}
+
+#[cfg(test)]
+mod native_admission_tests {
+    use super::*;
+    use zencodec::decode::{DecodeJob, DecoderConfig};
+
+    #[test]
+    fn native_multiscan_refuses_before_whole_file_fallback() {
+        let bytes = include_bytes!("../../tests/testdata/non_interleaved/ni420_88x54.jpg");
+        let mut decoder = JpegDecoderConfig::new()
+            .job()
+            .with_orientation(zencodec::OrientationHint::Preserve)
+            .into_incremental_decoder(&[])
+            .unwrap()
+            .with_native_planar()
+            .unwrap();
+        decoder.header_buf.extend_from_slice(bytes);
+        let error = decoder.try_parse_header(true).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("requires an interleaved color scan")
+        );
+        assert!(!decoder.buffered_whole_file);
+        assert!(!decoder.header_parsed);
+        assert!(!decoder.begun);
+        assert!(decoder.buffered_output.is_none());
+        assert!(decoder.native_batch.is_none());
+        assert_eq!(decoder.native_charge, 0);
     }
 }

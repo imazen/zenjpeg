@@ -25,7 +25,7 @@ serde_json = "1.0"
 debug = false
 
 [patch.crates-io]
-zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "31d2025eff30f6ab0197eff1ecd6e754cb07f4af" }
-zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "31d2025eff30f6ab0197eff1ecd6e754cb07f4af" }
+zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "15c63d8191fb44dbbdceb780bff405e540d08ab0" }
+zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "15c63d8191fb44dbbdceb780bff405e540d08ab0" }
 zencodec = { path = "../../../zencodec" }
 zenmeta = { path = "../../../zencodec/zenmeta" }

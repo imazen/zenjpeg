@@ -2,6 +2,24 @@
 //!
 //! Clocks and transports stay in the caller. Report arrival intervals and a
 //! measured single-worker compressed-byte throughput in the same byte domain.
+//! Use `JpegIncrementalDecoder::with_stream_threads` to install this policy in
+//! a decoder; that method validates 1..=64 workers and 1..=8 output MCU rows.
+//! The throughput unit is compressed **input JPEG bytes/sec**, never decoded
+//! RGB MiB/s. Calibrate for the actual machine/settings; 15_000_000.0 through
+//! 50_000_000.0 are illustrative initial scales, not measured guarantees.
+//! Invalid/nonpositive throughput disables rate-based scaling conservatively;
+//! arrived backlog can still request workers. No DRI or unaligned DRI means
+//! one entropy worker while native planar strip delivery remains available.
+//!
+//! ```rust
+//! use core::time::Duration;
+//! use zenjpeg::streaming::AdaptiveStreamThreads;
+//! let mut policy = AdaptiveStreamThreads::new(6, 20_000_000.0);
+//! policy.observe_arrival(16_384, Duration::from_millis(1));
+//! assert_eq!(policy.decode_workers(0, 120, 6, 6), 1); // no restart independence
+//! let workers = policy.encode_workers(120, 120, 6, 6, true);
+//! assert!((1..=6).contains(&workers));
+//! ```
 use core::time::Duration;
 
 /// Select workers from complete restart segments, ingress speed and backlog.

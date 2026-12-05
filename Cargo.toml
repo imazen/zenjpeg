@@ -187,8 +187,8 @@ zenpixels-convert-05 = { package = "zenpixels-convert", git = "https://github.co
 zenresize = { git = "https://github.com/imazen/zenresize", rev = "2186dfeef3d56b49e3ec2f9e686c09def482e935" }
 
 # Pixel and codec interchange cohort for this migration (pinned zenpixels 0.6 + local zencodec 0.2).
-zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "31d2025eff30f6ab0197eff1ecd6e754cb07f4af" }
-zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "31d2025eff30f6ab0197eff1ecd6e754cb07f4af" }
+zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "15c63d8191fb44dbbdceb780bff405e540d08ab0" }
+zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "15c63d8191fb44dbbdceb780bff405e540d08ab0" }
 zencodec = { path = "../zencodec" }
 zencodec-io = { path = "../zencodec/zencodec-io" }
 zencodec-coroutine = { path = "../zencodec/zencodec-coroutine" }

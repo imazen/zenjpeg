@@ -2228,3 +2228,20 @@ with existing dead-code warnings. The historical 432-cell study was not rerun;
 its throughput/RSS values do not qualify this delta's changed hot paths.
 Both root/tool manifests pin zenpixels/zenpixels-convert git `31d2025e`;
 zencodec and zenmeta remain sibling path dependencies for integration.
+
+## Known Bugs: native multi-scan admission (fixed 2026-12-05)
+
+Non-interleaved sequential color scans previously entered whole-file fallback
+before native-planar admission. The header transition now returns
+UnsupportedFeature before changing buffering state; ordinary incremental decode
+still handles the existing multi-scan fixture at 1/97/full-byte chunks with
+exact one-shot parity and independent jpeg-decoder validation. Native refusal
+also asserts no header completion, sink begin, buffered output or native batch.
+
+The public READMEs and packaged incremental caller guide now show preserved
+orientation, unconverted selection, compressed-input rate units, independent
+input/output restart cadence, lazy sampling discovery and unknown-length EOF.
+The complete guide runs as a doctest on a generated 17x33 JPEG with an independent
+decode. Its imports must include the zencodec EncoderConfig trait alongside the
+native EncoderConfig type. Guides embedded by include_str must be packaged;
+the native guide lives under src/codec because docs/ is excluded from the crate.
