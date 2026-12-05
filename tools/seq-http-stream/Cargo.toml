@@ -1,0 +1,31 @@
+[package]
+name = "seq-http-stream"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+zenjpeg = { path = "../../zenjpeg", features = ["zencodec", "parallel"] }
+zencodec = { path = "../../../zencodec", features = ["std"] }
+zenpixels = { path = "../../../zenpixels--raster-stream/zenpixels" }
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "net", "io-util", "macros", "time", "sync"] }
+zune-jpeg = "0.5.12"
+jpeg-decoder = "0.3.2"
+fast-ssim2 = { version = "0.8.0", features = ["imgref"] }
+imgref = "1.12.3"
+smallvec = "1.15.1"
+bytemuck = "1.25.0"
+sha2 = "0.11.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[profile.release]
+debug = false
+
+[patch.crates-io]
+zenpixels = { path = "../../../zenpixels--raster-stream/zenpixels" }
+zenpixels-convert = { path = "../../../zenpixels--raster-stream/zenpixels-convert" }
+zencodec = { path = "../../../zencodec" }
+zenmeta = { path = "../../../zencodec/zenmeta" }

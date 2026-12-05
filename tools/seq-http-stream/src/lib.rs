@@ -1,0 +1,701 @@
+#![forbid(unsafe_code)]
+use zencodec::{
+    decode::{BatchMeta, DecodeRowSink, SinkError},
+    encode::{EncodeDeclaration, EncodeJob, EncoderConfig, RowEncoder},
+};
+use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig as NativeConfig, HuffmanStrategy};
+use zenjpeg::{JpegEncoderConfig, JpegRowEncoder};
+use zenpixels::{PixelFormat, PixelView, PixelViewMut};
+pub type Error = Box<dyn std::error::Error + Send + Sync>;
+
+pub fn config(q: f32, sampling: ChromaSubsampling, dri: u16) -> JpegEncoderConfig {
+    let mut c = JpegEncoderConfig::ycbcr(q, sampling);
+    *c.inner_mut() = NativeConfig::ycbcr(q, sampling)
+        .progressive(false)
+        .huffman(HuffmanStrategy::Fixed)
+        .restart_mcu_rows_exact(dri);
+    c
+}
+/// Immediate forwarding sink. The decoder lends its MCU strip directly to the
+/// row encoder; the HTTP writer later borrows its pending compressed bytes.
+pub struct TranscodeSink {
+    config: JpegEncoderConfig,
+    pub encoder: Option<JpegRowEncoder>,
+    pub tail: Vec<u8>,
+    pub strips: usize,
+    pub finished: bool,
+    pub worker_histogram: [usize; 65],
+    pub max_workers: usize,
+}
+impl TranscodeSink {
+    pub fn new(config: JpegEncoderConfig) -> Self {
+        Self {
+            config,
+            encoder: None,
+            tail: Vec::new(),
+            strips: 0,
+            finished: false,
+            worker_histogram: [0; 65],
+            max_workers: 6,
+        }
+    }
+    pub fn pending(&self) -> &[u8] {
+        self.encoder
+            .as_ref()
+            .map_or(&self.tail, |e| e.pending_output())
+    }
+    pub fn consume(&mut self, n: usize) {
+        if let Some(e) = &mut self.encoder {
+            e.consume_output(n)
+        } else {
+            self.tail.drain(..n.min(self.tail.len()));
+        }
+    }
+}
+impl DecodeRowSink for TranscodeSink {
+    fn begin(&mut self, w: u32, h: u32, f: PixelFormat) -> Result<(), SinkError> {
+        if self.encoder.is_some() {
+            return Err("duplicate begin".into());
+        }
+        let enc = self
+            .config
+            .clone()
+            .job()
+            .row_encoder(&EncodeDeclaration::new(w, h, f))?;
+        assert!(
+            !enc.pending_output().is_empty(),
+            "fixed sequential header must be immediate"
+        );
+        self.encoder = Some(enc);
+        Ok(())
+    }
+    fn provide_next_buffer(
+        &mut self,
+        _: zencodec::decode::RowStrip,
+        _: &PixelFormat,
+    ) -> Result<PixelViewMut<'_>, SinkError> {
+        Err("forwarding sink requires borrowed strips".into())
+    }
+    fn push_rows(&mut self, _: BatchMeta, p: PixelView<'_>) -> Result<(), SinkError> {
+        self.encoder
+            .as_mut()
+            .ok_or("rows before begin")?
+            .push_rows(p)?;
+        self.strips += 1;
+        self.worker_histogram[1] += 1;
+        Ok(())
+    }
+    fn push_strip(&mut self, _: BatchMeta, p: zenpixels::Strip<'_>) -> Result<(), SinkError> {
+        let planes = p.into_planar_view()?;
+        let enc = self.encoder.as_mut().ok_or("planes before begin")?;
+        let height = planes.height();
+        let vf = planes
+            .plane_by_role(zenpixels::PlaneRole::Cb)
+            .map_or(1, |p| p.format().subsampling().1.get()) as u32;
+        let sh = 8 * vf;
+        let count = height.div_ceil(sh) as usize;
+        if count > 1 {
+            if count > 64 {
+                return Err("native batch exceeds harness bound".into());
+            }
+            let views: smallvec::SmallVec<[zenpixels::PlanarView<'_>; 8]> = (0..count)
+                .map(|i| {
+                    let y = i as u32 * sh;
+                    planes
+                        .sub_rows(y, sh.min(height - y))
+                        .expect("MCU-aligned checked batch")
+                })
+                .collect();
+            enc.push_planar_batch(&views[..count], self.max_workers)?;
+        } else {
+            enc.push_planar(planes)?;
+        }
+        self.worker_histogram[enc.last_stream_workers().min(64)] += 1;
+        self.strips += count;
+        Ok(())
+    }
+    fn finish(&mut self) -> Result<(), SinkError> {
+        let enc = self.encoder.take().ok_or("finish before begin")?;
+        self.tail = enc.finish()?.into_vec();
+        self.finished = true;
+        Ok(())
+    }
+}
+
+/// Independent marker-envelope check for the sequential outputs of this tool.
+/// Entropy correctness is checked separately by both external Rust decoders.
+pub fn marker_structure(bytes: &[u8], w: u32, h: u32) -> Result<(usize, usize), Error> {
+    if !bytes.starts_with(&[255, 216]) {
+        return Err("missing SOI".into());
+    }
+    let mut pos = 2;
+    let mut dri = 0usize;
+    let mut cols = 0usize;
+    let mut rows = 0usize;
+    loop {
+        if bytes.get(pos) != Some(&255) {
+            return Err("invalid header marker".into());
+        }
+        while bytes.get(pos) == Some(&255) {
+            pos += 1;
+        }
+        let code = *bytes.get(pos).ok_or("truncated marker")?;
+        pos += 1;
+        let n = u16::from_be_bytes(
+            bytes
+                .get(pos..pos + 2)
+                .ok_or("truncated marker length")?
+                .try_into()?,
+        ) as usize;
+        if n < 2 || pos + n > bytes.len() {
+            return Err("invalid marker length".into());
+        }
+        let data = &bytes[pos + 2..pos + n];
+        match code {
+            192 | 193 => {
+                if data.len() < 6
+                    || data[0] != 8
+                    || u16::from_be_bytes([data[1], data[2]]) as u32 != h
+                    || u16::from_be_bytes([data[3], data[4]]) as u32 != w
+                {
+                    return Err("SOF facts disagree".into());
+                }
+                let comps = data[5] as usize;
+                if data.len() != 6 + 3 * comps {
+                    return Err("invalid SOF components".into());
+                }
+                let hf = data[7] >> 4;
+                let vf = data[7] & 15;
+                if hf == 0 || vf == 0 {
+                    return Err("invalid sampling".into());
+                }
+                cols = (w as usize).div_ceil(8 * hf as usize);
+                rows = (h as usize).div_ceil(8 * vf as usize);
+            }
+            221 => {
+                if data.len() != 2 {
+                    return Err("invalid DRI".into());
+                }
+                dri = u16::from_be_bytes(data.try_into()?) as usize;
+            }
+            218 => {
+                pos += n;
+                break;
+            }
+            _ => {}
+        }
+        pos += n;
+    }
+    if cols == 0 || rows == 0 || (dri > 0 && dri % cols != 0) {
+        return Err("missing SOF or unaligned DRI".into());
+    }
+    let mut rst = 0usize;
+    loop {
+        let b = *bytes.get(pos).ok_or("missing EOI")?;
+        pos += 1;
+        if b != 255 {
+            continue;
+        }
+        while bytes.get(pos) == Some(&255) {
+            pos += 1;
+        }
+        let b = *bytes.get(pos).ok_or("truncated entropy marker")?;
+        pos += 1;
+        match b {
+            0 => {}
+            208..=215 => {
+                if b != 208 + (rst % 8) as u8 {
+                    return Err("RST numbering".into());
+                }
+                rst += 1;
+            }
+            217 => {
+                if pos != bytes.len() {
+                    return Err("trailing output bytes".into());
+                }
+                break;
+            }
+            _ => return Err("unexpected sequential scan marker".into()),
+        }
+    }
+    let expected = if dri == 0 { 0 } else { (cols * rows - 1) / dri };
+    if rst != expected {
+        return Err(format!("RST count {rst}, expected {expected}").into());
+    }
+    Ok((if dri == 0 { 0 } else { dri / cols }, rst))
+}
+
+pub fn oracle(bytes: &[u8], w: u32, h: u32) -> Result<Vec<u8>, Error> {
+    marker_structure(bytes, w, h)?;
+    let mut z = zune_jpeg::JpegDecoder::new(std::io::Cursor::new(bytes));
+    let rgb = z.decode()?;
+    let info = z.info().ok_or("zune info missing")?;
+    if (info.width as u32, info.height as u32) != (w, h) || rgb.len() != w as usize * h as usize * 3
+    {
+        return Err("zune dimensions/layout".into());
+    }
+    let mut j = jpeg_decoder::Decoder::new(std::io::Cursor::new(bytes));
+    let pixels = j.decode()?;
+    let info = j.info().ok_or("jpeg-decoder info missing")?;
+    if (info.width as u32, info.height as u32) != (w, h) || pixels.len() != rgb.len() {
+        return Err("jpeg-decoder dimensions/layout".into());
+    }
+    Ok(rgb)
+}
+pub fn score(a: &[u8], b: &[u8], w: u32, h: u32) -> Result<f64, Error> {
+    let a: &[[u8; 3]] = bytemuck::cast_slice(a);
+    let b: &[[u8; 3]] = bytemuck::cast_slice(b);
+    Ok(fast_ssim2::compute_ssimulacra2(
+        imgref::Img::new(a, w as usize, h as usize),
+        imgref::Img::new(b, w as usize, h as usize),
+    )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zencodec::decode::{DecodeJob, DecoderConfig, Event, IncrementalDecode, Input};
+    use zenjpeg::JpegDecoderConfig;
+    use zenjpeg::decoder::ChromaUpsampling;
+    fn source(w: u32, h: u32) -> Vec<u8> {
+        (0..w * h * 3)
+            .map(|i| {
+                let x = i / 3 % w;
+                let y = i / 3 / w;
+                ((x * 13 + y * 29 + (x * y) % 113 + (i % 3) * 37) ^ ((x / 8 + y / 8) * 17)) as u8
+            })
+            .collect()
+    }
+    #[test]
+    fn incremental_native_and_fancy_rgb_are_valid_and_stream_before_eof() -> Result<(), Error> {
+        for (w, h) in [(17, 65), (129, 97)] {
+            let pixels = source(w, h);
+            for sampling in [
+                ChromaSubsampling::None,
+                ChromaSubsampling::HalfHorizontal,
+                ChromaSubsampling::Quarter,
+            ] {
+                let input = config(90.0, sampling, 1)
+                    .encode(PixelView::new(
+                        &pixels,
+                        w,
+                        h,
+                        w as usize * 3,
+                        &zenpixels::formats::RGB8_SRGB,
+                    )?)?
+                    .into_vec();
+                let reference = oracle(&input, w, h)?;
+                for planar in [false, true] {
+                    let mut dc = JpegDecoderConfig::new();
+                    if planar {
+                        *dc.inner_mut() = dc
+                            .inner()
+                            .clone()
+                            .chroma_upsampling(ChromaUpsampling::NearestNeighbor)
+                            .num_threads(1);
+                    }
+                    let decoder = dc
+                        .job()
+                        .with_orientation(zencodec::OrientationHint::Preserve)
+                        .into_incremental_decoder(&[])?;
+                    let mut decoder = if planar {
+                        decoder
+                            .with_native_planar()?
+                            .with_stream_threads(6, 100.0, 1)?
+                    } else {
+                        decoder
+                    };
+                    decoder.observe_arrival(100000, std::time::Duration::from_millis(1));
+                    let mut sink = TranscodeSink::new(config(82.0, sampling, 1));
+                    let mut output = Vec::new();
+                    let mut pos = 0;
+                    let mut early = false;
+                    for _ in 0..100000 {
+                        let end = (pos + 127).min(input.len());
+                        let progress = decoder
+                            .step(
+                                Input::new(pos as u64, &input[pos..end])
+                                    .with_total_len(input.len() as u64),
+                                &mut sink,
+                                None,
+                            )
+                            .map_err(|e| format!("{e:?}"))?;
+                        pos += progress.consumed;
+                        if !sink.pending().is_empty() {
+                            early |= pos < input.len();
+                            output.extend_from_slice(sink.pending());
+                            let n = sink.pending().len();
+                            sink.consume(n);
+                        }
+                        if matches!(progress.event, Event::Done(_)) {
+                            break;
+                        }
+                    }
+                    assert!(sink.finished);
+                    assert!(early, "must emit before EOF");
+                    let decoded = oracle(&output, w, h)?;
+                    assert!(score(&reference, &decoded, w, h)?.is_finite());
+                }
+            }
+        }
+        Ok(())
+    }
+    #[test]
+    fn native_parallel_restart_batches_match_serial_bytes() -> Result<(), Error> {
+        use zenpixels::{
+            ColorSpace, MatrixCoefficients, PlanarBuf, PlaneFormat, PlaneRole, SampleType,
+            SignalRange,
+        };
+        for sampling in [
+            ChromaSubsampling::None,
+            ChromaSubsampling::HalfHorizontal,
+            ChromaSubsampling::Quarter,
+        ] {
+            let (w, h) = (129u32, 193u32);
+            let hf = sampling.h_factor();
+            let vf = sampling.v_factor();
+            let formats = [
+                PlaneFormat::new(PlaneRole::Y, SampleType::U8),
+                PlaneFormat::new(PlaneRole::Cb, SampleType::U8).with_subsampling(hf, vf),
+                PlaneFormat::new(PlaneRole::Cr, SampleType::U8).with_subsampling(hf, vf),
+            ];
+            let mut frame = PlanarBuf::new(w, h, &formats)?
+                .with_color(ColorSpace::SRGB)
+                .with_matrix_coefficients(MatrixCoefficients::BT601)
+                .with_range_override(SignalRange::Full);
+            for i in 0..3 {
+                let mut p = frame.plane_view_mut(i).unwrap();
+                for y in 0..p.height() {
+                    for (x, v) in p.row_mut(y).iter_mut().enumerate() {
+                        *v = if i == 0 {
+                            ((x * 17 + y as usize * 31 + (x * y as usize) % 93) % 256) as u8
+                        } else {
+                            (80 + (x / 8 * 13 + y as usize / 8 * 17 + i * 19) % 100) as u8
+                        };
+                    }
+                }
+            }
+            let sh = 8 * vf as u32;
+            let strips: Vec<_> = (0..h)
+                .step_by(sh as usize)
+                .map(|y| frame.sub_rows(y, sh.min(h - y)).unwrap())
+                .collect();
+            for dri in [1, 4] {
+                let cfg = config(82.0, sampling, dri);
+                let declaration = EncodeDeclaration::new(w, h, zenpixels::PixelFormat::RGB8_SRGB);
+                let mut serial = cfg.clone().job().row_encoder(&declaration)?;
+                for p in &strips {
+                    serial.push_planar(p.clone())?;
+                }
+                let serial = serial.finish()?.into_vec();
+                for threads in [1, 2, 6] {
+                    let mut batch = cfg.clone().job().row_encoder(&declaration)?;
+                    batch.push_planar_batch(&strips, threads)?;
+                    let batch = batch.finish()?.into_vec();
+                    assert_eq!(
+                        batch, serial,
+                        "sampling={sampling:?}, dri={dri}, workers={threads}"
+                    );
+                    oracle(&batch, w, h)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn adaptive_incremental_waves_match_serial_at_every_restart_mode() -> Result<(), Error> {
+        use zencodec::decode::{DecodeJob, DecoderConfig, Event, IncrementalDecode, Input};
+        use zenjpeg::JpegDecoderConfig;
+        let (w, h) = (1920u32, 1080u32);
+        let pixels = source(w, h);
+        for sampling in [
+            ChromaSubsampling::None,
+            ChromaSubsampling::HalfHorizontal,
+            ChromaSubsampling::Quarter,
+        ] {
+            for dri in [0, 1, 4] {
+                let input = config(90.0, sampling, dri)
+                    .encode(PixelView::new(
+                        &pixels,
+                        w,
+                        h,
+                        w as usize * 3,
+                        &zenpixels::formats::RGB8_SRGB,
+                    )?)?
+                    .into_vec();
+                let mut runs = Vec::new();
+                for threads in [1, 6] {
+                    let mut dc = JpegDecoderConfig::new();
+                    *dc.inner_mut() = dc
+                        .inner()
+                        .clone()
+                        .chroma_upsampling(zenjpeg::decoder::ChromaUpsampling::NearestNeighbor)
+                        .num_threads(1);
+                    let mut d = dc
+                        .job()
+                        .with_orientation(zencodec::OrientationHint::Preserve)
+                        .into_incremental_decoder(&[])?
+                        .with_native_planar()?
+                        .with_stream_threads(threads, 100.0, 1)?;
+                    d.observe_arrival(input.len(), std::time::Duration::from_millis(1));
+                    let mut sink = TranscodeSink::new(config(82.0, sampling, 1));
+                    let mut pos = 0;
+                    let mut out = Vec::new();
+                    let mut max_decode = 1;
+                    loop {
+                        let p = d
+                            .step(
+                                Input::new(pos as u64, &input[pos..])
+                                    .with_total_len(input.len() as u64),
+                                &mut sink,
+                                None,
+                            )
+                            .map_err(|e| format!("{sampling:?} dri={dri} T={threads}: {e:?}"))?;
+                        max_decode = max_decode.max(d.last_decode_workers());
+                        pos += p.consumed;
+                        out.extend_from_slice(sink.pending());
+                        let n = sink.pending().len();
+                        sink.consume(n);
+                        if matches!(p.event, Event::Done(_)) {
+                            break;
+                        }
+                    }
+                    if dri > 0 && threads > 1 {
+                        assert!(
+                            max_decode > 1,
+                            "parallel restart decode must execute: {sampling:?}, DRI={dri}"
+                        );
+                    }
+                    oracle(&out, w, h)?;
+                    runs.push(out);
+                }
+                assert_eq!(
+                    runs[0], runs[1],
+                    "adaptive changed pixels/bytes: {sampling:?}, DRI={dri}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn fancy_incremental_is_pixel_exact_with_flat_and_textured_chroma() -> Result<(), Error> {
+        use zencodec::decode::{Decode, DecodeJob, DecoderConfig, Event, IncrementalDecode, Input};
+        struct Compare<'a> {
+            expected: PixelView<'a>,
+            next: u32,
+        }
+        impl DecodeRowSink for Compare<'_> {
+            fn provide_next_buffer(
+                &mut self,
+                _: zencodec::decode::RowStrip,
+                _: &PixelFormat,
+            ) -> Result<PixelViewMut<'_>, SinkError> {
+                Err("must lend rows".into())
+            }
+            fn push_rows(&mut self, meta: BatchMeta, p: PixelView<'_>) -> Result<(), SinkError> {
+                assert_eq!(meta.y, self.next);
+                for row in 0..p.height() {
+                    assert_eq!(
+                        p.row(row),
+                        self.expected.row(meta.y + row),
+                        "fancy seam row {}",
+                        meta.y + row
+                    );
+                }
+                self.next += p.height();
+                Ok(())
+            }
+        }
+        for (w, h) in [(17u32, 65u32), (129, 97)] {
+            for smooth in [false, true] {
+                let mut pixels = source(w, h);
+                if smooth {
+                    for y in 0..h {
+                        for x in 0..w {
+                            let base = 80 + ((x * 13 + y * 7) % 60) as u8;
+                            let off = (((x / 16 + y / 16) % 3) * 10) as u8;
+                            let i = ((y * w + x) * 3) as usize;
+                            pixels[i..i + 3].copy_from_slice(&[base + off, base, base + 20 - off]);
+                        }
+                    }
+                }
+                for sampling in [
+                    ChromaSubsampling::None,
+                    ChromaSubsampling::HalfHorizontal,
+                    ChromaSubsampling::Quarter,
+                ] {
+                    let input = config(90.0, sampling, 1)
+                        .encode(PixelView::new(
+                            &pixels,
+                            w,
+                            h,
+                            w as usize * 3,
+                            &zenpixels::formats::RGB8_SRGB,
+                        )?)?
+                        .into_vec();
+                    let mut dc = zenjpeg::JpegDecoderConfig::new();
+                    *dc.inner_mut() = dc.inner().clone().num_threads(1);
+                    let expected = dc
+                        .clone()
+                        .job()
+                        .with_orientation(zencodec::OrientationHint::Preserve)
+                        .decoder(std::borrow::Cow::Borrowed(&input), &[])?
+                        .decode()?;
+                    for size in [1usize, 7, 127, 4096] {
+                        let mut d = dc
+                            .clone()
+                            .job()
+                            .with_orientation(zencodec::OrientationHint::Preserve)
+                            .into_incremental_decoder(&[])?;
+                        let mut sink = Compare {
+                            expected: expected.pixels(),
+                            next: 0,
+                        };
+                        let mut pos = 0;
+                        loop {
+                            let end = (pos + size).min(input.len());
+                            let p = d
+                                .step(
+                                    Input::new(pos as u64, &input[pos..end])
+                                        .with_total_len(input.len() as u64),
+                                    &mut sink,
+                                    None,
+                                )
+                                .map_err(|e| format!("{e:?}"))?;
+                            pos += p.consumed;
+                            if matches!(p.event, Event::Done(_)) {
+                                break;
+                            }
+                        }
+                        assert_eq!(sink.next, h);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    #[test]
+    fn direct_caller_buffers_are_strided_and_fancy_pixel_exact() -> Result<(), Error> {
+        use zencodec::decode::{
+            Decode, DecodeJob, DecoderConfig, Event, IncrementalDecode, Input, RowStrip,
+        };
+        struct Direct<'a> {
+            expected: PixelView<'a>,
+            buf: Vec<u8>,
+            format: PixelFormat,
+            pending: Option<RowStrip>,
+            done: u32,
+        }
+        impl Direct<'_> {
+            fn check(&mut self) {
+                if let Some(p) = self.pending.take() {
+                    let stride = p.width as usize * 3 + 17;
+                    for r in 0..p.height {
+                        assert_eq!(
+                            &self.buf
+                                [r as usize * stride..r as usize * stride + p.width as usize * 3],
+                            self.expected.row(p.y + r)
+                        );
+                        assert!(
+                            self.buf[r as usize * stride + p.width as usize * 3
+                                ..(r as usize + 1) * stride]
+                                .iter()
+                                .all(|&v| v == 165)
+                        );
+                    }
+                    self.done += p.height;
+                }
+            }
+        }
+        impl DecodeRowSink for Direct<'_> {
+            fn prefers_direct_write(&self) -> bool {
+                true
+            }
+            fn max_buffer_rows(&self) -> core::num::NonZeroU32 {
+                core::num::NonZeroU32::new(3).unwrap()
+            }
+            fn provide_next_buffer(
+                &mut self,
+                p: RowStrip,
+                f: &PixelFormat,
+            ) -> Result<PixelViewMut<'_>, SinkError> {
+                self.check();
+                assert_eq!(p.y, self.done);
+                self.format = f.clone();
+                let stride = p.width as usize * 3 + 17;
+                self.buf.resize(stride * p.height as usize, 165);
+                self.buf.fill(165);
+                self.pending = Some(p);
+                Ok(PixelViewMut::new(
+                    &mut self.buf,
+                    p.width,
+                    p.height,
+                    stride,
+                    &self.format,
+                )?)
+            }
+            fn push_rows(&mut self, _: BatchMeta, _: PixelView<'_>) -> Result<(), SinkError> {
+                panic!("direct sink must not receive intermediate RGB strips")
+            }
+            fn finish(&mut self) -> Result<(), SinkError> {
+                self.check();
+                assert_eq!(self.done, self.expected.height());
+                Ok(())
+            }
+        }
+        let (w, h) = (129u32, 97u32);
+        let pixels = source(w, h);
+        for sampling in [
+            ChromaSubsampling::None,
+            ChromaSubsampling::HalfHorizontal,
+            ChromaSubsampling::Quarter,
+        ] {
+            let input = config(90.0, sampling, 1)
+                .encode(PixelView::new(
+                    &pixels,
+                    w,
+                    h,
+                    w as usize * 3,
+                    &zenpixels::formats::RGB8_SRGB,
+                )?)?
+                .into_vec();
+            let mut dc = zenjpeg::JpegDecoderConfig::new();
+            *dc.inner_mut() = dc.inner().clone().num_threads(1);
+            let expected = dc
+                .clone()
+                .job()
+                .with_orientation(zencodec::OrientationHint::Preserve)
+                .decoder(std::borrow::Cow::Borrowed(&input), &[])?
+                .decode()?;
+            let mut d = dc
+                .job()
+                .with_orientation(zencodec::OrientationHint::Preserve)
+                .into_incremental_decoder(&[])?;
+            let mut sink = Direct {
+                expected: expected.pixels(),
+                buf: Vec::new(),
+                format: PixelFormat::RGB8_SRGB,
+                pending: None,
+                done: 0,
+            };
+            let mut pos = 0;
+            loop {
+                let end = (pos + 127).min(input.len());
+                let p = d
+                    .step(
+                        Input::new(pos as u64, &input[pos..end]).with_total_len(input.len() as u64),
+                        &mut sink,
+                        None,
+                    )
+                    .map_err(|e| format!("{e:?}"))?;
+                pos += p.consumed;
+                if matches!(p.event, Event::Done(_)) {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+}
