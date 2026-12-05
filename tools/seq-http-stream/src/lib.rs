@@ -296,16 +296,17 @@ mod tests {
         *dc.inner_mut() = dc.inner().clone().num_threads(1);
         for format in [
             PixelFormat::RGBA8_SRGB,
-            PixelFormat::GRAY8_SRGB,
+            PixelFormat::RGB16_SRGB,
             PixelFormat::RGBF32_LINEAR,
         ] {
             assert!(
                 dc.clone()
                     .job()
                     .with_orientation(zencodec::OrientationHint::Preserve)
-                    .streaming_decoder(Cow::Borrowed(&input), &[format.clone()])?
+                    .streaming_decoder(Cow::Borrowed(&input), std::slice::from_ref(&format))?
                     .with_native_planar()
-                    .is_err()
+                    .is_err(),
+                "converted format {format:?}"
             );
             let decoder = dc
                 .clone()
@@ -339,6 +340,15 @@ mod tests {
                 "refuse before publishing a mismatched native header"
             );
         }
+        // Gray is not a supported preference for a color frame: negotiation
+        // keeps RGB8, so native lending remains valid for this fallback.
+        assert!(
+            dc.job()
+                .with_orientation(zencodec::OrientationHint::Preserve)
+                .streaming_decoder(Cow::Borrowed(&input), &[PixelFormat::GRAY8_SRGB])?
+                .with_native_planar()
+                .is_ok()
+        );
         Ok(())
     }
     #[test]
