@@ -2233,6 +2233,11 @@ impl<'a> ScanlineReader<'a> {
         max_rows: usize,
         emit: impl FnMut(usize, RowSrc<'_>),
     ) -> Result<usize> {
+        if self.native_output {
+            return Err(Error::invalid_state(
+                "native planar mode requires native strip reads",
+            ));
+        }
         self.read_component_rows_with(max_rows, false, emit)
     }
 

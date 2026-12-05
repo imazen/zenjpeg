@@ -26,9 +26,10 @@ use super::info::{decode_descriptor, to_image_info};
 /// decoding and yielding scanlines/batches as soon as sufficient data has been pushed.
 ///
 /// Interleaved 8-bit sequential (baseline) YCbCr/Grayscale JPEGs stream MCU row by MCU row
-/// directly from incoming chunks when configured with [`ChromaUpsampling::NearestNeighbor`],
-/// preserved orientation, and standard 8-bit output. Progressive, arithmetic, non-interleaved,
-/// 12-bit, CMYK, XYB, auto-oriented, cropped, gain-map, and fancy-upsampled decodes buffer
+/// directly from incoming chunks with preserved orientation and standard 8-bit output.
+/// [`ChromaUpsampling::Triangle`] retains one MCU row of chroma lookahead.
+/// Progressive, arithmetic, non-interleaved,
+/// 12-bit, CMYK, XYB, auto-oriented, cropped, and gain-map decodes buffer
 /// within effective resource limits and execute the exact one-shot [`super::JpegDecodeJob`] decoder
 /// at EOF, delivering strips directly from the decoded buffer without a second full-frame copy.
 pub struct JpegIncrementalDecoder {
@@ -634,41 +635,40 @@ impl JpegIncrementalDecoder {
         if self.native_planar
             && !self.mcu_row_ready
             && let Some(wave) = &mut self.native_wave
+            && self.current_row as usize % wave.rows_per_segment() == 0
         {
-            if self.current_row as usize % wave.rows_per_segment() == 0 {
-                let ready = wave.ready(&self.rst_scanner.markers, self.pending_scan_pos);
-                let workers =
-                    self.stream_threads
-                        .decode_workers(wave.interval(), wave.cols(), ready, ready);
-                if workers > 1 {
-                    let rows = workers * wave.rows_per_segment();
-                    let mut dst = self
-                        .native_batch
-                        .as_mut()
-                        .unwrap()
-                        .crop_view_mut(zenpixels::PixelRect::new(
-                            0,
-                            0,
-                            self.info.as_ref().unwrap().width,
-                            rows as u32,
-                        ))
-                        .map_err(|_| Error::internal("parallel native batch geometry"))?;
-                    let (consumed, rows, rst) = wave.decode(
-                        &self.pending_scan,
-                        &self.rst_scanner.markers,
-                        self.pending_scan_pos,
-                        self.current_row as usize,
-                        workers,
-                        &mut dst,
-                        stop,
-                    )?;
-                    self.pending_scan_pos += consumed;
-                    self.reader.as_mut().unwrap().advance_native_wave(rows, rst);
-                    let y = self.current_row;
-                    self.current_row += rows as u32;
-                    self.last_decode_workers = workers;
-                    return Ok(Some((y, rows as u32)));
-                }
+            let ready = wave.ready(&self.rst_scanner.markers, self.pending_scan_pos);
+            let workers =
+                self.stream_threads
+                    .decode_workers(wave.interval(), wave.cols(), ready, ready);
+            if workers > 1 {
+                let rows = workers * wave.rows_per_segment();
+                let mut dst = self
+                    .native_batch
+                    .as_mut()
+                    .unwrap()
+                    .crop_view_mut(zenpixels::PixelRect::new(
+                        0,
+                        0,
+                        self.info.as_ref().unwrap().width,
+                        rows as u32,
+                    ))
+                    .map_err(|_| Error::internal("parallel native batch geometry"))?;
+                let (consumed, rows, rst) = wave.decode(
+                    &self.pending_scan,
+                    &self.rst_scanner.markers,
+                    self.pending_scan_pos,
+                    self.current_row as usize,
+                    workers,
+                    &mut dst,
+                    stop,
+                )?;
+                self.pending_scan_pos += consumed;
+                self.reader.as_mut().unwrap().advance_native_wave(rows, rst);
+                let y = self.current_row;
+                self.current_row += rows as u32;
+                self.last_decode_workers = workers;
+                return Ok(Some((y, rows as u32)));
             }
         }
 

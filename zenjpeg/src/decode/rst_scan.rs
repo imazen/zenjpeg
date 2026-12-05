@@ -32,6 +32,7 @@ pub(crate) struct IncrementalRstScanner {
     scanned_up_to: usize,
     pub markers: Vec<RstMarkerPos>,
     pub entropy_end: Option<usize>,
+    scratch: Vec<RstMarkerPos>,
 }
 impl IncrementalRstScanner {
     pub fn update(&mut self, bytes: &[u8]) {
@@ -43,12 +44,14 @@ impl IncrementalRstScanner {
         if start == bytes.len() {
             return;
         }
-        let scan = scan_rst_markers(&bytes[start..], 0);
+        let mut scan =
+            scan_rst_markers_reusing(&bytes[start..], core::mem::take(&mut self.scratch));
         self.markers
-            .extend(scan.markers.into_iter().map(|m| RstMarkerPos {
+            .extend(scan.markers.drain(..).map(|m| RstMarkerPos {
                 offset: start + m.offset,
                 rst_num: m.rst_num,
             }));
+        self.scratch = scan.markers;
         if scan.entropy_end < bytes.len() - start {
             self.entropy_end = Some(start + scan.entropy_end);
             self.scanned_up_to = bytes.len();
@@ -82,20 +85,24 @@ impl IncrementalRstScanner {
 /// This function handles JPEG byte stuffing: 0xFF 0x00 is a stuffed byte
 /// (not a marker), while 0xFF 0xD0-0xD7 are restart markers.
 pub(crate) fn scan_rst_markers(scan_data: &[u8], capacity_hint: usize) -> RstScanResult {
+    scan_rst_markers_reusing(scan_data, Vec::with_capacity(capacity_hint))
+}
+
+fn scan_rst_markers_reusing(scan_data: &[u8], mut markers: Vec<RstMarkerPos>) -> RstScanResult {
+    markers.clear();
     #[cfg(target_arch = "x86_64")]
     {
         use archmage::SimdToken;
         if let Some(token) = archmage::X64V3Token::summon() {
-            return scan_rst_markers_avx2(token, scan_data, capacity_hint);
+            return scan_rst_markers_avx2_reusing(token, scan_data, markers);
         }
     }
 
-    scan_rst_markers_scalar(scan_data, capacity_hint)
+    scan_rst_markers_scalar_reusing(scan_data, markers)
 }
 
 /// Scalar fallback: simple byte-by-byte scan for 0xFF markers.
-fn scan_rst_markers_scalar(data: &[u8], capacity_hint: usize) -> RstScanResult {
-    let mut markers = Vec::with_capacity(capacity_hint);
+fn scan_rst_markers_scalar_reusing(data: &[u8], mut markers: Vec<RstMarkerPos>) -> RstScanResult {
     let mut i = 0;
     let len = data.len();
     // No terminating marker (a truncated stream): every byte is entropy data.
@@ -146,15 +153,15 @@ fn scan_rst_markers_scalar(data: &[u8], capacity_hint: usize) -> RstScanResult {
 /// then checks the byte after each 0xFF for RST marker range 0xD0-0xD7.
 #[cfg(target_arch = "x86_64")]
 #[archmage::arcane]
-fn scan_rst_markers_avx2(
+fn scan_rst_markers_avx2_reusing(
     _token: archmage::X64V3Token,
     data: &[u8],
-    capacity_hint: usize,
+    markers: Vec<RstMarkerPos>,
 ) -> RstScanResult {
+    let mut markers = markers;
     use core::arch::x86_64::*;
     use safe_unaligned_simd::x86_64 as safe_simd;
 
-    let mut markers = Vec::with_capacity(capacity_hint);
     let len = data.len();
     if len < 2 {
         return RstScanResult {
@@ -414,7 +421,7 @@ mod tests {
         data[150] = 0xFF;
         data[151] = 0xD3;
 
-        let scalar = scan_rst_markers_scalar(&data, 0);
+        let scalar = scan_rst_markers_scalar_reusing(&data, Vec::new());
         let simd = scan_rst_markers(&data, 0);
 
         assert_eq!(scalar.markers.len(), simd.markers.len());

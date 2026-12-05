@@ -44,6 +44,9 @@ impl zencodec::decode::StreamingDecode for JpegStreamingDecoder<'_> {
     type Error = At<CodecError>;
 
     fn next_batch(&mut self) -> Result<Option<(u32, PixelView<'_>)>, Self::Error> {
+        if self.native_planar {
+            return Err(Error::invalid_state("native planar mode requires next_strip").into());
+        }
         {
             use imgref::ImgRefMut;
             use zenpixels::{ChannelOrder, SampleType};

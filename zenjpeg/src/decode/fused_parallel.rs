@@ -2999,7 +2999,7 @@ impl WaveParallelState {
                             // Flush luma
                             flush_planar_luma(
                                 current_mcu_row,
-                                &y_strip,
+                                y_strip,
                                 y_strip_width,
                                 chunks.y,
                                 img_width,
@@ -3011,8 +3011,8 @@ impl WaveParallelState {
                             if let (Some(cb_out), Some(cr_out)) = (&mut chunks.cb, &mut chunks.cr) {
                                 flush_planar_chroma(
                                     current_mcu_row,
-                                    &cb_strip_buf,
-                                    &cr_strip_buf,
+                                    cb_strip_buf,
+                                    cr_strip_buf,
                                     c_strip_width,
                                     c_strip_height,
                                     cb_out,
@@ -3134,7 +3134,7 @@ impl WaveParallelState {
                     // Flush last MCU row
                     flush_planar_luma(
                         current_mcu_row,
-                        &y_strip,
+                        y_strip,
                         y_strip_width,
                         chunks.y,
                         img_width,
@@ -3145,8 +3145,8 @@ impl WaveParallelState {
                     if let (Some(cb_out), Some(cr_out)) = (&mut chunks.cb, &mut chunks.cr) {
                         flush_planar_chroma(
                             current_mcu_row,
-                            &cb_strip_buf,
-                            &cr_strip_buf,
+                            cb_strip_buf,
+                            cr_strip_buf,
                             c_strip_width,
                             c_strip_height,
                             cb_out,
