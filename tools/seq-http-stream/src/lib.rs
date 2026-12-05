@@ -251,7 +251,10 @@ pub fn oracle(bytes: &[u8], w: u32, h: u32) -> Result<Vec<u8>, Error> {
         use std::process::{Command, Stdio};
         let mut child = Command::new(path)
             .args(["-outfile", "/dev/null"])
-            .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()?;
         child.stdin.take().ok_or("djpeg stdin")?.write_all(bytes)?;
         let result = child.wait_with_output()?;
         if !result.status.success() || !result.stderr.is_empty() {
@@ -275,6 +278,69 @@ mod tests {
     use zencodec::decode::{DecodeJob, DecoderConfig, Event, IncrementalDecode, Input};
     use zenjpeg::JpegDecoderConfig;
     use zenjpeg::decoder::ChromaUpsampling;
+    #[test]
+    fn native_lending_refuses_converted_output_descriptors() -> Result<(), Error> {
+        use std::borrow::Cow;
+        let (w, h) = (129, 97);
+        let pixels = source(w, h);
+        let input = config(90.0, ChromaSubsampling::Quarter, 1)
+            .encode(PixelView::new(
+                &pixels,
+                w,
+                h,
+                w as usize * 3,
+                &zenpixels::formats::RGB8_SRGB,
+            )?)?
+            .into_vec();
+        let mut dc = JpegDecoderConfig::new();
+        *dc.inner_mut() = dc.inner().clone().num_threads(1);
+        for format in [
+            PixelFormat::RGBA8_SRGB,
+            PixelFormat::GRAY8_SRGB,
+            PixelFormat::RGBF32_LINEAR,
+        ] {
+            assert!(
+                dc.clone()
+                    .job()
+                    .with_orientation(zencodec::OrientationHint::Preserve)
+                    .streaming_decoder(Cow::Borrowed(&input), &[format.clone()])?
+                    .with_native_planar()
+                    .is_err()
+            );
+            let decoder = dc
+                .clone()
+                .job()
+                .with_orientation(zencodec::OrientationHint::Preserve)
+                .into_incremental_decoder(&[format])?
+                .with_native_planar();
+            let Ok(mut decoder) = decoder else {
+                continue;
+            };
+            let mut sink = TranscodeSink::new(config(82.0, ChromaSubsampling::Quarter, 1));
+            let mut pos = 0;
+            loop {
+                match decoder.step(
+                    Input::new(pos as u64, &input[pos..]).with_total_len(input.len() as u64),
+                    &mut sink,
+                    None,
+                ) {
+                    Err(_) => break,
+                    Ok(p) => {
+                        pos += p.consumed;
+                        assert!(
+                            !matches!(p.event, Event::Done(_)),
+                            "converted descriptor must refuse native lending"
+                        );
+                    }
+                }
+            }
+            assert!(
+                sink.encoder.is_none(),
+                "refuse before publishing a mismatched native header"
+            );
+        }
+        Ok(())
+    }
     #[test]
     fn native_gray_and_lending_reader_mode_are_explicit() -> Result<(), Error> {
         use std::borrow::Cow;

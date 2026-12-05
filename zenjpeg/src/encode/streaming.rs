@@ -1197,6 +1197,7 @@ impl StreamingEncoder {
         Ok(())
     }
 
+    #[cfg(feature = "parallel")]
     pub(crate) fn last_stream_workers(&self) -> usize {
         self.streaming.as_ref().map_or(1, |s| s.last_workers)
     }

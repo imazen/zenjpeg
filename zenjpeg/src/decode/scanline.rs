@@ -3192,6 +3192,7 @@ impl<'a> ScanlineReader<'a> {
     pub fn enable_native_planar(&mut self) -> Result<()> {
         if self.current_row != 0
             || self.precision != 8
+            || self.strip.output_target != crate::decode::OutputTarget::Srgb8
             || self.crop.is_some()
             || !matches!(self.color_model, ColorModel::Gray | ColorModel::YCbCr)
             || self.buffered_rgb.is_some()

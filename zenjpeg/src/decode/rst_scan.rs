@@ -84,6 +84,7 @@ impl IncrementalRstScanner {
 ///
 /// This function handles JPEG byte stuffing: 0xFF 0x00 is a stuffed byte
 /// (not a marker), while 0xFF 0xD0-0xD7 are restart markers.
+#[cfg(any(feature = "parallel", test))]
 pub(crate) fn scan_rst_markers(scan_data: &[u8], capacity_hint: usize) -> RstScanResult {
     scan_rst_markers_reusing(scan_data, Vec::with_capacity(capacity_hint))
 }
@@ -262,6 +263,7 @@ fn scan_rst_markers_avx2_reusing(
 /// The last segment ends at `scan_data_len`.
 ///
 /// Returns `(segment_starts, segment_ends)` where both have `markers.len() + 1` entries.
+#[cfg(any(feature = "parallel", test))]
 pub(crate) fn compute_segments(
     markers: &[RstMarkerPos],
     scan_data_len: usize,

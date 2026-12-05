@@ -326,6 +326,19 @@ impl JpegIncrementalDecoder {
                     &header,
                     self.config.inner.correct_color.as_ref(),
                 )?;
+                if self.native_planar
+                    && format.layout().order()
+                        != if header.num_components == 1 {
+                            ChannelOrder::Gray
+                        } else {
+                            ChannelOrder::Rgb
+                        }
+                {
+                    return Err(Error::unsupported_feature(
+                        "native strips require the source's unconverted descriptor",
+                    )
+                    .into());
+                }
                 let format_streamable = format.layout().sample() == SampleType::U8
                     && matches!(
                         format.layout().order(),

@@ -34,6 +34,19 @@ impl JpegStreamingDecoder<'_> {
     /// Lend native full-range BT.601 planes on the strip API. Configure a
     /// single-thread scanline reader for this bounded sequential path.
     pub fn with_native_planar(mut self) -> Result<Self, At<CodecError>> {
+        let order = if self.reader.component_ids().len() == 1 {
+            zenpixels::ChannelOrder::Gray
+        } else {
+            zenpixels::ChannelOrder::Rgb
+        };
+        if self.descriptor.layout().sample() != zenpixels::SampleType::U8
+            || self.descriptor.layout().order() != order
+        {
+            return Err(Error::unsupported_feature(
+                "native strips require the source's unconverted 8-bit descriptor",
+            )
+            .into());
+        }
         self.reader.enable_native_planar()?;
         self.native_planar = true;
         Ok(self)

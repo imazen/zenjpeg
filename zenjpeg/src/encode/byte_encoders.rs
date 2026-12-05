@@ -78,6 +78,7 @@ impl BytesEncoder {
         self.inner.push_native_planar_batch(planes, workers)
     }
 
+    #[cfg(feature = "parallel")]
     pub(crate) fn last_stream_workers(&self) -> usize {
         self.inner.last_stream_workers()
     }
