@@ -12,6 +12,8 @@ All notable changes to zenjpeg are documented here. Earlier history
 - Reconstruct gain maps through the borrowed zenpixels 0.6 `ImageView`, with
   the same pending orientation registered on base and map before baking.
   Keep the legacy UltraHDR test oracle on its original immutable core source.
+  Verified rational metadata, ICC/gamut, streaming reconstruction and all eight
+  orientations with unchanged assertions; API snapshots reflect the 0.6 raster types.
 - Adopt the zenpixels 0.6 and unpublished zencodec 0.2 pixel contracts (including Stage A2
   `zenmeta` split and Stage C2-light/C4 `RowEncoder` / `with_fidelity`).
   Gain-map XMP writing returns a typed error when the parameters cannot be
