@@ -33,6 +33,17 @@ All notable changes to zenjpeg are documented here. Earlier history
   for checked, exact DRI cadence without changing the normal overhead heuristic.
   (`4d0ca864`)
 
+- Harden restart wave geometry and global modulo-eight numbering before
+  dispatch; preserve configured restart recovery through serial continuation.
+  Reject surplus boundaries and handle opening RST fill bytes. (`4d38d79e`)
+- Validate full U8 packing, absolute chroma phase and JPEG-compatible siting
+  centrally before any native single/batch strip processing. Unspecified
+  siting retains the JPEG-centered default. (`4d38d79e`)
+- Keep native batches, wave buffers, owned worker strips, geometry tables and
+  marker capacities charged during subsequent input/metadata growth; bound
+  marker allocation before reserve. Widen exact DRI products before checked
+  u16 narrowing. Pin the pixel source to git `31d2025e`. (`4d38d79e`)
+
 ### Performance
 
 - Compact retained raw DCT buffers for adaptive/trellis RDO from `Block8x8f`

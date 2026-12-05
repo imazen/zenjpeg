@@ -20,7 +20,11 @@ chunked framing, without implementing a general HTTP server.
 Choose `with_native_planar()` before accepting bytes. Native strips require
 interleaved sequential 8-bit YCbCr/Gray, preserved orientation, no crop, and no
 gain-map rendering. Encoding requires identity orientation, full range, BT.601
-matrix, matching color and sampling, and complete MCU strips. Native lending
+matrix, full U8 packing on every plane, matching color and sampling, and
+complete MCU strips. Cropped native encode views must have subsampling-aligned
+absolute origins and JPEG-centered chroma siting; unspecified siting uses the
+centered default. Both single and batch pushes validate before processing.
+Native lending
 and packed reads are distinct modes: packed reads after native selection fail.
 The current native input is u8; IDCT i16 samples are clamped/packed once into a
 reusable native batch, then widened into existing f32 DCT/AQ working storage.
@@ -45,6 +49,11 @@ independent fixed-Huffman restart entropy segments use reusable worker writers
 and are concatenated in order. The one-worker path avoids Rayon dispatch.
 Pixel storage is bounded by worker count, restart rows and width, rather than
 frame height. There is no frame-sized RGB allocation in native streaming.
+The retained-memory model includes the native batch, wave pixels, request-owned
+worker IDCT strips, geometry/Huffman tables and marker vector capacities during
+later scan/metadata growth. Geometry and memory checks precede marker/table
+allocation. Restart numbers derive from global segment positions and follow
+the configured recovery policy across wave/serial transitions.
 
 ## Reproduction and interpretation
 

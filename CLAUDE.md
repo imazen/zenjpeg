@@ -2192,3 +2192,39 @@ admission bounds and `benchmarks/seq_http_streaming_2026-12-05.md` for measureme
   Apache-2.0 source and seven ISO-wire metadata bridges live in
   `tools/ultrahdr-oracle-05`; normal production dependencies use 0.6. Remove that
   dev-only copy when the upstream oracle migrates.
+
+## Known Bugs: native sequential audit findings (fixed 2026-12-05)
+
+The audit delta (`4d38d79e`) fixes surplus restart boundaries indexing beyond
+image geometry, missing opening/interior/closing RST-number checks, and an
+exact-DRI u32 multiplication overflow. Global expected restart numbers come
+from segment position, including modulo-eight wrap and wave-to-serial
+continuation. Incremental serial decoding now receives the configured recovery
+policy: Strict refuses wrong numbers; recovering policies accept valid RST
+codes with unexpected numbers. The native facade's existing Balanced-only
+admission is unchanged; strict wave policy is tested internally.
+
+Single and batch native encode share admission for full U8 packing on every
+plane, subsampling-aligned absolute crop origins, dimensions and centered
+JPEG-compatible siting. Unknown siting keeps the existing centered default;
+4:4:4 declarations with the same physical offset are equivalent. zenpixels 0.6
+can construct odd-origin crops with matching dimensions, so phase is checked
+explicitly. Entire batches are admitted before processing their first entry.
+
+Native retained-memory admission now persists through every scan/metadata
+growth check, including the reusable planar batch, i16 wave pixels,
+request-owned per-worker i16 strips, Huffman/geometry tables and both marker
+vector capacities. Marker admission checks geometry and budget before reserve;
+segment tables are admitted before allocation. This is a conservative codec
+working-set model, not a process-RSS measurement or a guarantee for allocator
+bookkeeping/executor overhead.
+
+Focused verification passes seven audit-filtered units (six new), 13 scanner
+units, 25 streaming integrations, one wave-pulse witness, and all 11 standalone
+library tests (seven existing plus four new), with independent Rust decoders
+and libjpeg-turbo on the standalone outputs. Parallel and serial zencodec
+library Clippy pass with warnings denied. Bare no-default-features check passes
+with existing dead-code warnings. The historical 432-cell study was not rerun;
+its throughput/RSS values do not qualify this delta's changed hot paths.
+Both root/tool manifests pin zenpixels/zenpixels-convert git `31d2025e`;
+zencodec and zenmeta remain sibling path dependencies for integration.

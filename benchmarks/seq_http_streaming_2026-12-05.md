@@ -1,5 +1,11 @@
 # Sequential JPEG full-duplex HTTP streaming — 2026-12-05
 
+Audit delta `4d38d79e` subsequently hardened native plane admission, restart
+geometry/numbering and retained-memory accounting, and pinned zenpixels git
+`31d2025e`. Its focused regression/oracle tests pass; the 432-cell matrix was
+not rerun. All throughput, latency and RSS numbers below remain measurements
+of the original retained binaries, not new performance claims for that delta.
+
 All 432 cells and 3,024 streams passed. Native streaming peaked at
 **261.76 MP/s** for 4K 4:2:0, input DRI=4 rows, unthrottled, 16 connections
 (34.72 input MB/s, 23.26 output MB/s; run-heavy peak RSS 1.23 GiB).
