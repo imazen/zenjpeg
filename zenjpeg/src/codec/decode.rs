@@ -584,6 +584,7 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
                 descriptor,
                 row_buf: aligned_vec::AVec::new(4),
                 current_row: 0,
+                native_planar: false,
                 mcu_height: mcu_height as u32,
                 precision: header.precision,
                 stop: self.stop,
@@ -642,9 +643,7 @@ impl JpegDecodeJob {
         self,
         preferred: &[ZenPixelFormat],
     ) -> Result<super::incremental::JpegIncrementalDecoder, At<CodecError>> {
-        let can_try_stream = self.config.inner.chroma_upsampling
-            == crate::decode::ChromaUpsampling::NearestNeighbor
-            && self.config.inner.correct_color.is_none()
+        let can_try_stream = self.config.inner.correct_color.is_none()
             && !self.config.inner.force_f32_idct
             && self.config.inner.crop_region.is_none()
             && self.config.inner.decode_transform.is_none()

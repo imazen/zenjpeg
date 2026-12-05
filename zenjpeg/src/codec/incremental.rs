@@ -8,14 +8,13 @@ use imgref::ImgRefMut;
 use whereat::At;
 use zencodec::Pulse;
 use zencodec::decode::{
-    BatchMeta, DecodeRowSink, Event, IncrementalDecode, Input, InputRequest, Progress, RowStrip,
-    StepError,
+    BatchMeta, DecodeRowSink, Event, IncrementalDecode, Input, InputRequest, Progress, StepError,
 };
 use zencodec::{CodecError, ImageInfo, ResourceLimits};
 use zenpixels::{ChannelOrder, PixelBuf, PixelFormat, SampleType};
 
 use crate::decode::parser::JpegParser;
-use crate::decode::{ChromaUpsampling, DeblockMode, DecodeConfig, OutputTarget, ScanlineReader};
+use crate::decode::{DeblockMode, DecodeConfig, OutputTarget, ScanlineReader};
 use crate::error::Error;
 
 use super::decode::{JpegDecoderConfig, build_decode_config, will_auto_orient};
@@ -58,11 +57,22 @@ pub struct JpegIncrementalDecoder {
     mcu_height: usize,
     current_row: u32,
     row_buf: Vec<u8>,
+    rendered_rows: usize,
+    pending_direct: bool,
 
     // Pending compressed scan data (for baseline streaming)
     pending_scan: Vec<u8>,
     pending_scan_pos: usize,
     mcu_row_ready: bool,
+    native_planar: bool,
+    native_batch: Option<zenpixels::PlanarBuf>,
+    #[cfg(feature = "parallel")]
+    native_wave: Option<crate::decode::incremental_wave::IncrementalNativeWave>,
+    last_decode_workers: usize,
+    stream_threads: crate::streaming::AdaptiveStreamThreads,
+    stream_max_threads: usize,
+    output_dri_rows: usize,
+    rst_scanner: crate::decode::rst_scan::IncrementalRstScanner,
 
     // Status
     is_eof: bool,
@@ -173,9 +183,20 @@ impl JpegIncrementalDecoder {
             mcu_height: 8,
             current_row: 0,
             row_buf: Vec::new(),
+            rendered_rows: 0,
+            pending_direct: false,
             pending_scan: Vec::new(),
             pending_scan_pos: 0,
             mcu_row_ready: false,
+            native_planar: false,
+            native_batch: None,
+            #[cfg(feature = "parallel")]
+            native_wave: None,
+            last_decode_workers: 1,
+            stream_threads: crate::streaming::AdaptiveStreamThreads::new(1, f64::MAX),
+            stream_max_threads: 1,
+            output_dri_rows: 1,
+            rst_scanner: Default::default(),
             is_eof: false,
             is_complete: false,
             total_input_bytes: 0,
@@ -191,6 +212,59 @@ impl JpegIncrementalDecoder {
             pending_offset_rows: 0,
             metadata: crate::container::marker::MetadataCapture::new(),
         }
+    }
+
+    /// Select native Y/Cb/Cr MCU strip delivery before accepting any bytes.
+    /// The sink must implement `DecodeRowSink::push_strip`; incompatible
+    /// transformed/progressive jobs refuse rather than silently converting RGB.
+    pub fn with_native_planar(mut self) -> Result<Self, At<CodecError>> {
+        if self.total_input_bytes != 0 || self.buffered_whole_file {
+            return Err(Error::unsupported_feature(
+                "native planar streaming requires an untransformed sequential job",
+            )
+            .into());
+        }
+        self.native_planar = true;
+        Ok(self)
+    }
+
+    /// Configure a bounded native batch controller before accepting input.
+    /// `single_thread_bytes_per_sec` is a caller measurement, not a baked model.
+    pub fn with_stream_threads(
+        mut self,
+        max_threads: usize,
+        single_thread_bytes_per_sec: f64,
+        output_dri_rows: usize,
+    ) -> Result<Self, At<CodecError>> {
+        if self.total_input_bytes != 0
+            || !(1..=64).contains(&max_threads)
+            || !(1..=8).contains(&output_dri_rows)
+        {
+            return Err(Error::unsupported_feature(
+                "stream thread/batch bound invalid or input already accepted",
+            )
+            .into());
+        }
+        self.stream_threads =
+            crate::streaming::AdaptiveStreamThreads::new(max_threads, single_thread_bytes_per_sec);
+        self.stream_max_threads = max_threads;
+        self.output_dri_rows = output_dri_rows;
+        Ok(self)
+    }
+    /// Transport observation independent of codec execution time.
+    pub fn observe_arrival(&mut self, bytes: usize, elapsed: core::time::Duration) {
+        self.stream_threads.observe_arrival(bytes, elapsed);
+    }
+
+    /// Actual workers in the most recent native decode batch.
+    pub fn last_decode_workers(&self) -> usize {
+        self.last_decode_workers
+    }
+
+    /// Complete restart segments currently retained, for transport scheduling.
+    /// Input without row-aligned DRI still requires sequential entropy decode.
+    pub fn ready_restart_segments(&self) -> usize {
+        self.rst_scanner.markers.len()
     }
 
     fn retained_except_header(&self) -> u64 {
@@ -265,6 +339,12 @@ impl JpegIncrementalDecoder {
                     DecodeConfig::can_stream_incremental(&parser) && format_streamable;
 
                 if !can_stream_baseline {
+                    if self.native_planar {
+                        return Err(Error::unsupported_feature(
+                            "native planar input is not sequential 8-bit JPEG",
+                        )
+                        .into());
+                    }
                     self.metadata = crate::container::marker::MetadataCapture::new();
                     self.buffered_whole_file = true;
                     self.header_parsed = true;
@@ -283,10 +363,26 @@ impl JpegIncrementalDecoder {
                         let scan_data_start = scan_data.scan_data_start;
                         let width = scan_data.width;
                         let height = scan_data.height;
+                        let cols = (width as usize).div_ceil(scan_data.h_samp[0] as usize * 8);
+                        let input_dri_rows = if scan_data.restart_interval as usize % cols == 0 {
+                            scan_data.restart_interval as usize / cols
+                        } else {
+                            0
+                        };
+                        #[cfg(feature = "parallel")]
+                        if self.native_planar {
+                            self.native_wave =
+                                crate::decode::incremental_wave::IncrementalNativeWave::new(
+                                    &scan_data,
+                                    self.stream_max_threads,
+                                    self.config.inner.effective_idct_method(),
+                                    self.config.inner.strictness,
+                                )?;
+                        }
                         let mut reader = ScanlineReader::from_scan_data_cow(
                             scan_data,
                             Cow::Borrowed(&[]),
-                            ChromaUpsampling::NearestNeighbor,
+                            self.config.inner.chroma_upsampling,
                             self.config.inner.effective_idct_method(),
                             OutputTarget::Srgb8,
                             DeblockMode::Off,
@@ -307,15 +403,70 @@ impl JpegIncrementalDecoder {
                                 .extend_from_slice(&self.header_buf[scan_data_start..]);
                         }
                         self.header_buf = Vec::new();
+                        if self.native_planar {
+                            reader.enable_native_planar()?;
+                            use zenpixels::{PlaneFormat, PlaneRole, SampleType};
+                            let sampling = reader.subsampling();
+                            let formats = [
+                                PlaneFormat::new(PlaneRole::Y, SampleType::U8),
+                                PlaneFormat::new(PlaneRole::Cb, SampleType::U8).with_subsampling(
+                                    sampling.h_samp_factor_luma(),
+                                    sampling.v_samp_factor_luma(),
+                                ),
+                                PlaneFormat::new(PlaneRole::Cr, SampleType::U8).with_subsampling(
+                                    sampling.h_samp_factor_luma(),
+                                    sampling.v_samp_factor_luma(),
+                                ),
+                            ];
+                            let rows = (reader.luma_rows_per_mcu()
+                                * self.stream_max_threads
+                                * self.output_dri_rows.max(if input_dri_rows <= 8 {
+                                    input_dri_rows
+                                } else {
+                                    1
+                                }))
+                            .min(height as usize) as u32;
+                            // Admit the primary u8 batch plus conservative native-wave
+                            // i16 workspace before any batch-sized allocation.
+                            let batch_charge =
+                                (width as u64).saturating_mul(rows as u64).saturating_mul(9);
+                            let retained = self
+                                .retained_except_header()
+                                .saturating_add(self.header_buf.capacity() as u64);
+                            let needed = retained.saturating_add(batch_charge);
+                            if needed > self.effective_max_memory {
+                                return Err(Error::resource_limit_exceeded(
+                                    zencodec::errors::LimitKind::Memory,
+                                    needed,
+                                    self.effective_max_memory,
+                                )
+                                .into());
+                            }
+                            self.native_batch = Some(
+                                zenpixels::PlanarBuf::new(
+                                    width,
+                                    rows,
+                                    &formats[..if is_grayscale { 1 } else { 3 }],
+                                )
+                                .map_err(|_| {
+                                    Error::allocation_failed(
+                                        width as usize * rows as usize * 3,
+                                        "native batch",
+                                    )
+                                })?
+                                .with_color(format.color().clone())
+                                .with_matrix_coefficients(zenpixels::MatrixCoefficients::BT601)
+                                .with_range_override(zenpixels::SignalRange::Full),
+                            );
+                        }
 
-                        let mut cfg = build_decode_config(
+                        let cfg = build_decode_config(
                             &self.config.inner,
                             &self.limits,
                             self.crop_hint,
                             self.orientation,
                             self.policy.as_ref(),
                         );
-                        cfg = cfg.chroma_upsampling(ChromaUpsampling::NearestNeighbor);
 
                         let mcu_height = reader.luma_rows_per_mcu();
                         cfg.apply_crop(&mut reader, width, height, mcu_height)?;
@@ -442,8 +593,11 @@ impl JpegIncrementalDecoder {
             return Ok(());
         }
 
+        self.rst_scanner.update(&self.pending_scan);
+
         // Phase 3: Baseline Streaming
-        if !self.mcu_row_ready
+        if !(self.native_planar && self.stream_max_threads > 1)
+            && !self.mcu_row_ready
             && let Some(ref mut reader) = self.reader
         {
             let slice = &self.pending_scan[self.pending_scan_pos..];
@@ -467,11 +621,55 @@ impl JpegIncrementalDecoder {
     fn pull_streaming_batch(
         &mut self,
         stop: &dyn Stop,
+        direct: bool,
     ) -> Result<Option<(u32, u32)>, At<CodecError>> {
         stop.check().map_err(Error::from)?;
 
         if self.is_complete || self.buffered_whole_file {
             return Ok(None);
+        }
+
+        self.last_decode_workers = 1;
+        #[cfg(feature = "parallel")]
+        if self.native_planar
+            && !self.mcu_row_ready
+            && let Some(wave) = &mut self.native_wave
+        {
+            if self.current_row as usize % wave.rows_per_segment() == 0 {
+                let ready = wave.ready(&self.rst_scanner.markers, self.pending_scan_pos);
+                let workers =
+                    self.stream_threads
+                        .decode_workers(wave.interval(), wave.cols(), ready, ready);
+                if workers > 1 {
+                    let rows = workers * wave.rows_per_segment();
+                    let mut dst = self
+                        .native_batch
+                        .as_mut()
+                        .unwrap()
+                        .crop_view_mut(zenpixels::PixelRect::new(
+                            0,
+                            0,
+                            self.info.as_ref().unwrap().width,
+                            rows as u32,
+                        ))
+                        .map_err(|_| Error::internal("parallel native batch geometry"))?;
+                    let (consumed, rows, rst) = wave.decode(
+                        &self.pending_scan,
+                        &self.rst_scanner.markers,
+                        self.pending_scan_pos,
+                        self.current_row as usize,
+                        workers,
+                        &mut dst,
+                        stop,
+                    )?;
+                    self.pending_scan_pos += consumed;
+                    self.reader.as_mut().unwrap().advance_native_wave(rows, rst);
+                    let y = self.current_row;
+                    self.current_row += rows as u32;
+                    self.last_decode_workers = workers;
+                    return Ok(Some((y, rows as u32)));
+                }
+            }
         }
 
         if !self.mcu_row_ready
@@ -509,6 +707,64 @@ impl JpegIncrementalDecoder {
             .as_ref()
             .ok_or_else(|| Error::internal("incremental decode: format missing"))?;
 
+        if self.native_planar {
+            let cols = (reader.width() as usize)
+                .div_ceil(8 * reader.subsampling().h_samp_factor_luma() as usize);
+            let workers = self.stream_threads.encode_workers(
+                cols * self.output_dri_rows,
+                cols,
+                self.stream_max_threads,
+                self.rst_scanner.markers.len(),
+                true,
+            );
+            let target_rows = self.mcu_height * workers * self.output_dri_rows;
+            let batch = self.native_batch.as_mut().unwrap();
+            let mut filled = 0usize;
+            loop {
+                let rows = (reader.height() as usize - self.current_row as usize - filled)
+                    .min(self.mcu_height);
+                let mut dst = batch
+                    .crop_view_mut(zenpixels::PixelRect::new(
+                        0,
+                        filled as u32,
+                        reader.width(),
+                        rows as u32,
+                    ))
+                    .map_err(|_| Error::internal("native batch crop"))?;
+                filled += reader.write_decoded_native_strip(&mut dst)?;
+                self.mcu_row_ready = false;
+                if filled >= target_rows || reader.is_finished() {
+                    break;
+                }
+                let bytes = &self.pending_scan[self.pending_scan_pos..];
+                let Some(consumed) = reader.decode_mcu_row_slice(bytes, self.is_eof, stop)? else {
+                    break;
+                };
+                self.pending_scan_pos += consumed;
+            }
+            let y = self.current_row;
+            self.current_row += filled as u32;
+            return Ok(Some((y, filled as u32)));
+        }
+
+        if direct {
+            let mut rows = reader.direct_rows_before_halo();
+            if rows == 0 && reader.incremental_needs_halo() {
+                let Some(bytes) = reader.prepare_incremental_halo(
+                    &self.pending_scan[self.pending_scan_pos..],
+                    self.is_eof,
+                    stop,
+                )?
+                else {
+                    return Ok(None);
+                };
+                self.pending_scan_pos += bytes;
+                rows = reader.direct_rows_before_halo();
+            }
+            self.pending_direct = true;
+            return Ok(Some((self.current_row, rows as u32)));
+        }
+
         let bpp = format.layout().bytes_per_pixel();
         let row_bytes = width
             .checked_mul(bpp)
@@ -535,18 +791,38 @@ impl JpegIncrementalDecoder {
 
         let sample = format.layout().sample();
         let order = format.layout().order();
-        let out = ImgRefMut::new(&mut self.row_buf[..batch_bytes], row_bytes, batch_rows);
-        let count = match (sample, order) {
-            (SampleType::U8, ChannelOrder::Gray) => reader.read_rows_gray8(out)?,
-            (SampleType::U8, ChannelOrder::Rgb) => reader.read_rows_rgb8(out)?,
-            (SampleType::U8, ChannelOrder::Rgba) => reader.read_rows_rgba8(out)?,
-            (SampleType::U8, ChannelOrder::Rgbx) => reader.read_rows_rgbx8(out)?,
-            (SampleType::U8, ChannelOrder::Bgra) => reader.read_rows_bgra8(out)?,
-            (SampleType::U8, ChannelOrder::Bgrx) => reader.read_rows_bgrx8(out)?,
-            _ => {
-                return Err(Error::from(zencodec::UnsupportedOperation::PixelFormat).into());
-            }
+        // Fancy h2v2 needs one future MCU's first chroma row for its final
+        // output row. Render the prefix once, then resume the halo on new bytes.
+        let prefix = if reader.incremental_needs_halo() {
+            batch_rows - 1
+        } else {
+            batch_rows
         };
+        if self.rendered_rows < prefix {
+            let offset = self.rendered_rows * row_bytes;
+            let out = ImgRefMut::new(
+                &mut self.row_buf[offset..prefix * row_bytes],
+                row_bytes,
+                prefix - self.rendered_rows,
+            );
+            self.rendered_rows += read_u8_rows(reader, out, sample, order)?;
+        }
+        if reader.incremental_needs_halo() {
+            let slice = &self.pending_scan[self.pending_scan_pos..];
+            let Some(bytes) = reader.prepare_incremental_halo(slice, self.is_eof, stop)? else {
+                return Ok(None);
+            };
+            self.pending_scan_pos += bytes;
+            let offset = self.rendered_rows * row_bytes;
+            let out = ImgRefMut::new(
+                &mut self.row_buf[offset..batch_bytes],
+                row_bytes,
+                batch_rows - self.rendered_rows,
+            );
+            self.rendered_rows += read_u8_rows(reader, out, sample, order)?;
+        }
+        let count = self.rendered_rows;
+        self.rendered_rows = 0;
 
         self.mcu_row_ready = false;
 
@@ -556,9 +832,11 @@ impl JpegIncrementalDecoder {
         }
 
         if self.pending_scan_pos >= self.pending_scan.len() {
+            self.rst_scanner.discard_prefix(self.pending_scan_pos);
             self.pending_scan.clear();
             self.pending_scan_pos = 0;
         } else if self.pending_scan_pos > 32768 {
+            self.rst_scanner.discard_prefix(self.pending_scan_pos);
             self.pending_scan.drain(..self.pending_scan_pos);
             self.pending_scan_pos = 0;
         }
@@ -627,7 +905,11 @@ impl JpegIncrementalDecoder {
     }
 
     fn next_accept_len(&self, available: usize) -> usize {
-        let mut cap = available.min(4096);
+        let mut cap = available.min(if self.native_planar && self.stream_max_threads > 1 {
+            262144
+        } else {
+            4096
+        });
         if let Some(max_in) = self.limits.max_input_bytes {
             // Allow at most remaining + 1 so exceeding max_input_bytes triggers
             // the typed InputSize limit error without copying an unbounded chunk.
@@ -656,7 +938,7 @@ impl JpegIncrementalDecoder {
         if self.buffered_output.is_none() && self.pending_rows == 0 && !self.is_complete {
             if !self.buffered_whole_file
                 && let Some((y, h)) = self
-                    .pull_streaming_batch(&combined)
+                    .pull_streaming_batch(&combined, sink.prefers_direct_write())
                     .map_err(native_step_error)?
             {
                 self.pending_y = y;
@@ -678,7 +960,7 @@ impl JpegIncrementalDecoder {
                 }];
                 if !self.buffered_whole_file
                     && let Some((y, h)) = self
-                        .pull_streaming_batch(&combined)
+                        .pull_streaming_batch(&combined, sink.prefers_direct_write())
                         .map_err(native_step_error)?
                 {
                     self.pending_y = y;
@@ -713,17 +995,12 @@ impl JpegIncrementalDecoder {
             let remaining = height.saturating_sub(self.buffered_y);
             if remaining > 0 {
                 let rows = remaining.min(sink.max_buffer_rows().get());
-                let row_bytes = width as usize * format.layout().bytes_per_pixel();
                 let y = self.buffered_y;
-                {
-                    let mut dst = sink
-                        .provide_next_buffer(RowStrip::new(y, width, rows), &format)
-                        .map_err(StepError::Sink)?;
-                    for r in 0..rows {
-                        let src_row = view.row(y + r);
-                        dst.row_mut(r).copy_from_slice(&src_row[..row_bytes]);
-                    }
-                }
+                let rows_view = view.sub_rows(y, rows).map_err(|_| {
+                    StepError::Codec(Error::internal("buffered strip geometry").into())
+                })?;
+                sink.push_rows(BatchMeta::final_rows(y), rows_view)
+                    .map_err(StepError::Sink)?;
                 self.check(pulse)?;
                 self.buffered_y += rows;
                 if self.buffered_y >= height {
@@ -754,17 +1031,98 @@ impl JpegIncrementalDecoder {
                 self.check(pulse)?;
             }
             let rows = self.pending_rows.min(sink.max_buffer_rows().get());
+            if self.pending_direct {
+                let row_bytes = width as usize * format.layout().bytes_per_pixel();
+                let mut dst = sink
+                    .provide_next_buffer(
+                        zencodec::decode::RowStrip::new(self.pending_y, width, rows),
+                        &format,
+                    )
+                    .map_err(StepError::Sink)?;
+                if dst.width() != width || dst.height() != rows || dst.format() != &format {
+                    return Err(native_step_error(
+                        Error::invalid_state("sink direct buffer disagrees with request").into(),
+                    ));
+                }
+                let stride = dst.stride_bytes();
+                let out = ImgRefMut::new_stride(
+                    dst.as_strided_bytes_mut(),
+                    row_bytes,
+                    rows as usize,
+                    stride,
+                );
+                let count = read_u8_rows(
+                    self.reader.as_mut().unwrap(),
+                    out,
+                    format.layout().sample(),
+                    format.layout().order(),
+                )
+                .map_err(|e| native_step_error(e.into()))?;
+                if count != rows as usize {
+                    return Err(native_step_error(
+                        Error::internal("short direct strip reconstruction").into(),
+                    ));
+                }
+                self.current_row += rows;
+                self.pending_y += rows;
+                self.pending_rows -= rows;
+                if self.pending_rows == 0 {
+                    self.pending_direct = false;
+                    self.mcu_row_ready = false;
+                }
+                self.check(pulse)?;
+                if self.pending_scan_pos > 0 {
+                    self.rst_scanner.discard_prefix(self.pending_scan_pos);
+                    self.pending_scan.drain(..self.pending_scan_pos);
+                    self.pending_scan_pos = 0;
+                }
+                return Ok(Progress::new(
+                    consumed,
+                    Event::Rows {
+                        meta: BatchMeta::final_rows(self.pending_y - rows),
+                        rows,
+                    },
+                ));
+            }
             let stride = width as usize * format.layout().bytes_per_pixel();
             let start = self.pending_offset_rows * stride;
-            {
-                let mut dst = sink
-                    .provide_next_buffer(RowStrip::new(self.pending_y, width, rows), &format)
-                    .map_err(StepError::Sink)?;
-                for r in 0..rows as usize {
-                    dst.row_mut(r as u32).copy_from_slice(
-                        &self.row_buf[start + r * stride..start + (r + 1) * stride],
-                    );
+            if self.native_planar {
+                if self.pending_rows != rows {
+                    return Err(StepError::Codec(
+                        Error::unsupported_feature(
+                            "sink native strip limit is smaller than MCU batch",
+                        )
+                        .into(),
+                    ));
                 }
+                let planes = self
+                    .native_batch
+                    .as_ref()
+                    .unwrap()
+                    .sub_rows(0, rows)
+                    .map_err(|_| {
+                        native_step_error(Error::internal("native batch geometry").into())
+                    })?;
+                let strip = zenpixels::RasterView::from(planes)
+                    .into_strip()
+                    .map_err(|_| {
+                        native_step_error(Error::internal("native strip geometry").into())
+                    })?;
+                sink.push_strip(BatchMeta::final_rows(self.pending_y), strip)
+                    .map_err(StepError::Sink)?;
+            } else {
+                let view =
+                    zenpixels::PixelView::new(&self.row_buf[start..], width, rows, stride, &format)
+                        .map_err(|_| {
+                            native_step_error(Error::internal("incremental strip geometry").into())
+                        })?;
+                sink.push_rows(BatchMeta::final_rows(self.pending_y), view)
+                    .map_err(StepError::Sink)?;
+            }
+            if self.native_planar && self.pending_scan_pos > 0 {
+                self.rst_scanner.discard_prefix(self.pending_scan_pos);
+                self.pending_scan.drain(..self.pending_scan_pos);
+                self.pending_scan_pos = 0;
             }
             self.check(pulse)?;
             let y = self.pending_y;
@@ -866,5 +1224,22 @@ fn native_step_error(error: At<CodecError>) -> StepError<At<CodecError>> {
         StepError::Cancelled(reason)
     } else {
         StepError::Codec(error)
+    }
+}
+
+fn read_u8_rows(
+    reader: &mut ScanlineReader<'_>,
+    out: ImgRefMut<'_, u8>,
+    sample: SampleType,
+    order: ChannelOrder,
+) -> Result<usize, Error> {
+    match (sample, order) {
+        (SampleType::U8, ChannelOrder::Gray) => reader.read_rows_gray8(out),
+        (SampleType::U8, ChannelOrder::Rgb) => reader.read_rows_rgb8(out),
+        (SampleType::U8, ChannelOrder::Rgba) => reader.read_rows_rgba8(out),
+        (SampleType::U8, ChannelOrder::Rgbx) => reader.read_rows_rgbx8(out),
+        (SampleType::U8, ChannelOrder::Bgra) => reader.read_rows_bgra8(out),
+        (SampleType::U8, ChannelOrder::Bgrx) => reader.read_rows_bgrx8(out),
+        _ => Err(Error::from(zencodec::UnsupportedOperation::PixelFormat)),
     }
 }

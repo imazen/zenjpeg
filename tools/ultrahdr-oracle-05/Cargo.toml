@@ -1,0 +1,31 @@
+[package]
+name = "ultrahdr-rs"
+version = "0.4.1"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+zenmeta = { version = "0.1.0", default-features = false, features = ["xmp", "gainmap"] }
+zenmeta05 = { package = "zenmeta", git = "https://github.com/imazen/zencodec", rev = "b4de0a6c45f5bd117415eb8713969b103561b05b", default-features = false, features = ["xmp", "gainmap"] }
+zenjpeg = { path = "../../zenjpeg" }
+zencodec = "0.2.0"
+zenpixels = ">=0.5.0, <0.6.0"
+ultrahdr-core = "0.6.0"
+moxcms = ">=0.8.1, <0.10"
+imgref = "1.12.3"
+rgb = { version = "0.8.53", features = ["as-bytes"] }
+bytemuck = { version = "1.25.2", features = ["derive"] }
+thiserror = "2.0.21"
+whereat = "0.1.5"
+enough = "0.4.5"
+
+[features]
+default = []
+simd = ["ultrahdr-core/simd"]
+f16 = ["ultrahdr-core/f16"]
+tonemap-bt2446a = ["ultrahdr-core/tonemap-bt2446a"]
+__pixel-parity = []
+zencodec = []

@@ -1656,6 +1656,85 @@ impl StripProcessor {
         self.process_strip_common(strip_y, actual_strip_height, false)
     }
 
+    /// Copy native code planes directly into the existing DCT working strips.
+    /// No RGB conversion, upsample, downsample or intermediate planar allocation.
+    pub(crate) fn process_native_planar(
+        &mut self,
+        planes: &zenpixels::PlanarView<'_>,
+        strip_y: usize,
+    ) -> Result<usize> {
+        use zenpixels::{PlaneRole, SampleType};
+        if self.layout.use_xyb || self.use_rgb || planes.width() as usize != self.layout.width {
+            return Err(crate::error::Error::unsupported_feature(
+                "incompatible native planar encode",
+            ));
+        }
+        let h = planes.height() as usize;
+        let expected = self.layout.strip_height.min(self.layout.height - strip_y);
+        if h != expected {
+            return Err(crate::error::Error::invalid_state(
+                "native input must contain one complete MCU strip",
+            ));
+        }
+        let y = planes
+            .plane_by_role(PlaneRole::Y)
+            .ok_or_else(|| crate::error::Error::invalid_state("missing Y plane"))?;
+        let cb = planes.plane_by_role(PlaneRole::Cb);
+        let cr = planes.plane_by_role(PlaneRole::Cr);
+        let gray = self.pixel_format.is_grayscale();
+        let cw = self.layout.c_width;
+        let ch = self.layout.c_strip_height_for(h);
+        let hf = self.subsampling().h_samp_factor_luma();
+        let vf = self.subsampling().v_samp_factor_luma();
+        if planes.planes().len() != if gray { 1 } else { 3 }
+            || y.format().sample() != SampleType::U8
+            || y.format().subsampling().0.get() != 1
+            || y.format().subsampling().1.get() != 1
+            || (!gray
+                && [cb.as_ref(), cr.as_ref()].into_iter().any(|p| {
+                    p.is_none_or(|p| {
+                        p.format().sample() != SampleType::U8
+                            || p.width() as usize != cw
+                            || p.height() as usize != ch
+                            || p.format().subsampling().0.get() != hf
+                            || p.format().subsampling().1.get() != vf
+                    })
+                }))
+        {
+            return Err(crate::error::Error::unsupported_feature(
+                "native planes must match output sampling and u8 code layout",
+            ));
+        }
+        for row in 0..h {
+            let src = y.row(row as u32);
+            let dst = &mut self.y_strip
+                [row * self.layout.padded_width..(row + 1) * self.layout.padded_width];
+            for x in 0..self.layout.width {
+                dst[x] = src[x] as f32;
+            }
+            let last = dst[self.layout.width - 1];
+            dst[self.layout.width..].fill(last);
+        }
+        if !gray {
+            let (cb, cr) = (cb.unwrap(), cr.unwrap());
+            for row in 0..ch {
+                let (b, r) = (cb.row(row as u32), cr.row(row as u32));
+                for x in 0..cw {
+                    self.cb_down[row * cw + x] = b[x] as f32;
+                    self.cr_down[row * cw + x] = r[x] as f32;
+                }
+            }
+            self.pad_chroma_down_strip(ch, cw);
+        }
+        if h < self.layout.strip_height {
+            self.pad_strips_vertically(h, self.layout.strip_height);
+            if !gray {
+                self.pad_chroma_down_vertically(h)?;
+            }
+        }
+        self.process_strip_common(strip_y, h, false)
+    }
+
     /// Shared tail for all process_strip variants: AQ, downsample, quantize, DCT.
     ///
     /// Called after the preamble (color conversion or YCbCr copy) and vertical

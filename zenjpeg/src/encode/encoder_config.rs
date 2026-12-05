@@ -447,6 +447,7 @@ pub struct EncoderConfig {
     /// Restart markers enable parallel decoding and error recovery with
     /// negligible compression overhead when row-aligned (+0.04% at 4 rows).
     pub(crate) restart_mcu_rows: u16,
+    pub(crate) exact_restart_mcu_rows: Option<u16>,
     /// Force restart marker emission in progressive mode.
     ///
     /// Progressive mode normally suppresses restart markers entirely — they
@@ -701,6 +702,7 @@ impl EncoderConfig {
             color_mode: ColorMode::default(),
             downsampling_method: DownsamplingMethod::default(),
             restart_mcu_rows: 4,
+            exact_restart_mcu_rows: None,
             force_restart_markers: false,
             edge_padding: EdgePaddingConfig::default(),
             #[cfg(feature = "parallel")]
@@ -1175,6 +1177,17 @@ impl EncoderConfig {
     #[must_use]
     pub fn restart_mcu_rows(mut self, rows: u16) -> Self {
         self.restart_mcu_rows = rows;
+        self.exact_restart_mcu_rows = None;
+        self
+    }
+
+    /// Request exactly this many MCU rows per restart interval, bypassing
+    /// overhead heuristics. Zero disables restarts. Startup refuses intervals
+    /// exceeding the JPEG DRI field instead of silently changing alignment.
+    /// Sequential streaming callers can align independent HTTP work segments.
+    pub fn restart_mcu_rows_exact(mut self, rows: u16) -> Self {
+        self.restart_mcu_rows = rows;
+        self.exact_restart_mcu_rows = Some(rows);
         self
     }
 

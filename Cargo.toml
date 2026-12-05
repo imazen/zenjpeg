@@ -11,7 +11,7 @@ members = [
 # `apidoc/` is the CI-free public-API snapshot runner: excluded so plain
 # `cargo test` and every CI job (incl. --all-features) never compile its
 # dependency tree or run rustdoc. Regenerate via `just api-doc`.
-exclude = ["apidoc"]
+exclude = ["apidoc", "tools/seq-http-stream", "tools/ultrahdr-oracle-05"]
 
 [workspace.package]
 version = "0.1.0"
@@ -90,8 +90,8 @@ almost-enough = { version = "0.4", features = ["std"] }
 # A version edge: each root resolves the zencodec 0.2 family through its own
 # patch table (dependency patches do not propagate).
 zencodec = { version = "0.2.0" }
-zenpixels = { version = ">=0.5.0, <0.6.0", default-features = false, features = ["icc", "imgref"] }
-zenpixels-convert = { version = ">=0.5.0, <0.6.0", default-features = false }
+zenpixels = { version = ">=0.6.0, <0.8.0", default-features = false, features = ["icc", "imgref"] }
+zenpixels-convert = { version = ">=0.6.0, <0.8.0", default-features = false }
 garb = { version = "0.2.9", default-features = false }
 
 # Published crates
@@ -181,18 +181,21 @@ manual_div_ceil = "allow"  # Common pattern in ported code
 manual_is_multiple_of = "allow"  # Common pattern in ported code
 
 [patch.crates-io]
+# The unchanged Ultra HDR test oracle keeps its original 0.5.1 cohort isolated.
+zenpixels-05 = { package = "zenpixels", git = "https://github.com/imazen/zenpixels", rev = "08f3753ff9a776c84a38269a6b750316946c6d14" }
+zenpixels-convert-05 = { package = "zenpixels-convert", git = "https://github.com/imazen/zenpixels", rev = "08f3753ff9a776c84a38269a6b750316946c6d14" }
 zenresize = { git = "https://github.com/imazen/zenresize", rev = "2186dfeef3d56b49e3ec2f9e686c09def482e935" }
 
 # Pixel and codec interchange cohort for this migration (zenpixels 0.5.1 + zencodec 0.2 main).
-zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "08f3753ff9a776c84a38269a6b750316946c6d14" }
-zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "08f3753ff9a776c84a38269a6b750316946c6d14" }
-zencodec = { git = "https://github.com/imazen/zencodec", rev = "b4de0a6c45f5bd117415eb8713969b103561b05b" }
-zencodec-io = { git = "https://github.com/imazen/zencodec", rev = "b4de0a6c45f5bd117415eb8713969b103561b05b" }
-zencodec-coroutine = { git = "https://github.com/imazen/zencodec", rev = "b4de0a6c45f5bd117415eb8713969b103561b05b" }
-zenmeta = { git = "https://github.com/imazen/zencodec", rev = "b4de0a6c45f5bd117415eb8713969b103561b05b" }
-zencodec-testkit = { git = "https://github.com/imazen/zencodec", rev = "b4de0a6c45f5bd117415eb8713969b103561b05b" }
+zenpixels = { path = "../zenpixels--raster-stream/zenpixels" }
+zenpixels-convert = { path = "../zenpixels--raster-stream/zenpixels-convert" }
+zencodec = { path = "../zencodec" }
+zencodec-io = { path = "../zencodec/zencodec-io" }
+zencodec-coroutine = { path = "../zencodec/zencodec-coroutine" }
+zenmeta = { path = "../zencodec/zenmeta" }
+zencodec-testkit = { path = "../zencodec/zencodec-testkit" }
 ultrahdr-core = { git = "https://github.com/imazen/ultrahdr", rev = "78cfd831ee8a27645413e4a775b059974a8be217" }
-ultrahdr-rs = { git = "https://github.com/imazen/ultrahdr", rev = "78cfd831ee8a27645413e4a775b059974a8be217" }
+ultrahdr-rs = { path = "tools/ultrahdr-oracle-05" }
 
 linear-srgb = { git = "https://github.com/imazen/linear-srgb", rev = "2782cc6a2dbd4efaed95b6650f5f04a677be509e" }
 

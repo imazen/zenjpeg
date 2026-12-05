@@ -25,6 +25,52 @@ pub(crate) struct RstScanResult {
     pub entropy_end: usize,
 }
 
+/// Incremental cursor over an append-only entropy prefix. Only a trailing FF
+/// may be re-examined when the marker code arrives in the next HTTP chunk.
+#[derive(Default, Debug)]
+pub(crate) struct IncrementalRstScanner {
+    scanned_up_to: usize,
+    pub markers: Vec<RstMarkerPos>,
+    pub entropy_end: Option<usize>,
+}
+impl IncrementalRstScanner {
+    pub fn update(&mut self, bytes: &[u8]) {
+        if self.entropy_end.is_some() {
+            return;
+        }
+        let start = self.scanned_up_to;
+        assert!(start <= bytes.len(), "append-only scan prefix required");
+        if start == bytes.len() {
+            return;
+        }
+        let scan = scan_rst_markers(&bytes[start..], 0);
+        self.markers
+            .extend(scan.markers.into_iter().map(|m| RstMarkerPos {
+                offset: start + m.offset,
+                rst_num: m.rst_num,
+            }));
+        if scan.entropy_end < bytes.len() - start {
+            self.entropy_end = Some(start + scan.entropy_end);
+            self.scanned_up_to = bytes.len();
+        } else {
+            self.scanned_up_to = bytes.len() - usize::from(bytes.last() == Some(&0xff));
+        }
+    }
+    /// Discard a consumed prefix while retaining the unfinished marker carry.
+    pub fn discard_prefix(&mut self, n: usize) {
+        self.scanned_up_to = self.scanned_up_to.saturating_sub(n);
+        self.markers.retain_mut(|m| {
+            if m.offset < n {
+                false
+            } else {
+                m.offset -= n;
+                true
+            }
+        });
+        self.entropy_end = self.entropy_end.and_then(|end| end.checked_sub(n));
+    }
+}
+
 /// Scan entropy-coded data for all RST markers.
 ///
 /// Returns marker positions and the entropy data boundary. The scan data
@@ -113,7 +159,7 @@ fn scan_rst_markers_avx2(
     if len < 2 {
         return RstScanResult {
             markers,
-            entropy_end: 0,
+            entropy_end: len,
         };
     }
 
@@ -377,5 +423,49 @@ mod tests {
             assert_eq!(s.offset, v.offset);
             assert_eq!(s.rst_num, v.rst_num);
         }
+    }
+}
+
+#[cfg(test)]
+mod incremental_tests {
+    use super::*;
+    #[test]
+    fn every_chunk_boundary_matches_whole_scan_including_ff_carry() {
+        let bytes = [
+            1, 255, 0, 2, 255, 255, 208, 3, 255, 209, 4, 255, 255, 217, 9,
+        ];
+        let oracle = scan_rst_markers(&bytes, 0);
+        for chunk in 1..=bytes.len() {
+            let mut s = IncrementalRstScanner::default();
+            for end in (chunk..bytes.len())
+                .step_by(chunk)
+                .chain(core::iter::once(bytes.len()))
+            {
+                s.update(&bytes[..end]);
+                s.update(&bytes[..end]); // repeated poll must not duplicate RST
+            }
+            assert_eq!(
+                s.markers
+                    .iter()
+                    .map(|m| (m.offset, m.rst_num))
+                    .collect::<Vec<_>>(),
+                oracle
+                    .markers
+                    .iter()
+                    .map(|m| (m.offset, m.rst_num))
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(s.entropy_end, Some(oracle.entropy_end));
+        }
+    }
+    #[test]
+    fn discarded_prefix_does_not_rescan_or_duplicate_segments() {
+        let mut s = IncrementalRstScanner::default();
+        s.update(&[1, 255, 208, 2, 255]);
+        s.discard_prefix(3);
+        s.update(&[2, 255, 209, 7, 255, 217]);
+        assert_eq!(s.markers.len(), 1);
+        assert_eq!((s.markers[0].offset, s.markers[0].rst_num), (1, 1));
+        assert_eq!(s.entropy_end, Some(4));
     }
 }

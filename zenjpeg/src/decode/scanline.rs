@@ -87,6 +87,9 @@ pub struct ScanlineReader<'a> {
 
     // Strip processing (IDCT + upsampling)
     strip: StripProcessor,
+    native_strip: Vec<u8>,
+    native_output: bool,
+    incremental_halo_pending: bool,
 
     // Current position
     current_row: usize,     // Current output row (0 to height-1)
@@ -338,6 +341,9 @@ impl<'a> ScanlineReader<'a> {
             strip,
             current_row: 0,
             current_mcu_row: 0,
+            native_strip: Vec::new(),
+            native_output: false,
+            incremental_halo_pending: false,
             row_in_mcu: 0,
             mcu_row_decoded: false,
             quant_tables,
@@ -503,6 +509,9 @@ impl<'a> ScanlineReader<'a> {
             strip,
             current_row: 0,
             current_mcu_row: 0,
+            native_strip: Vec::new(),
+            native_output: false,
+            incremental_halo_pending: false,
             row_in_mcu: 0,
             mcu_row_decoded: false,
             quant_tables,
@@ -608,6 +617,9 @@ impl<'a> ScanlineReader<'a> {
             strip: StripProcessor::new_dummy(subsampling),
             current_row: 0,
             current_mcu_row: 0,
+            native_strip: Vec::new(),
+            native_output: false,
+            incremental_halo_pending: false,
             row_in_mcu: 0,
             mcu_row_decoded: false,
             quant_tables: [None, None, None, None],
@@ -913,6 +925,9 @@ impl<'a> ScanlineReader<'a> {
             strip: StripProcessor::new_dummy(wave_state.subsampling()),
             current_row: 0,
             current_mcu_row: 0,
+            native_strip: Vec::new(),
+            native_output: false,
+            incremental_halo_pending: false,
             row_in_mcu: 0,
             mcu_row_decoded: false,
             quant_tables: [None, None, None, None],
@@ -1445,7 +1460,9 @@ impl<'a> ScanlineReader<'a> {
                 self.apply_boundary_deblock();
             }
 
-            self.strip.upsample_chroma();
+            if !self.native_output {
+                self.strip.upsample_chroma();
+            }
         }
 
         self.mcu_row_decoded = true;
@@ -1615,11 +1632,66 @@ impl<'a> ScanlineReader<'a> {
                 self.apply_boundary_deblock();
             }
 
-            self.strip.upsample_chroma();
+            if !self.native_output {
+                self.strip.upsample_chroma();
+            }
         }
 
         self.mcu_row_decoded = true;
         Ok(Some(bytes_consumed))
+    }
+
+    #[cfg(feature = "zencodec")]
+    pub(crate) fn direct_rows_before_halo(&self) -> usize {
+        let remaining =
+            (self.height as usize - self.current_row).min(self.strip.mcu_height - self.row_in_mcu);
+        if self.incremental_needs_halo() {
+            remaining.saturating_sub(1)
+        } else {
+            remaining
+        }
+    }
+
+    #[cfg(feature = "zencodec")]
+    pub(crate) fn incremental_needs_halo(&self) -> bool {
+        !self.native_output
+            && self.strip.needs_vertical_upsample()
+            && self.strip.chroma_upsampling != super::ChromaUpsampling::NearestNeighbor
+            && !self.is_last_mcu_row()
+            && !self.next_mcu_preloaded
+    }
+
+    /// Supply one future MCU row before emitting the current strip's last RGB
+    /// row. Only the saved bottom luma and chroma seam survive input starvation.
+    #[cfg(feature = "zencodec")]
+    pub(crate) fn prepare_incremental_halo(
+        &mut self,
+        bytes: &[u8],
+        eof: bool,
+        stop: &dyn enough::Stop,
+    ) -> Result<Option<usize>> {
+        if !self.incremental_needs_halo() {
+            return Ok(Some(0));
+        }
+        if !self.incremental_halo_pending {
+            self.strip.save_deferred_y_row();
+            self.incremental_halo_pending = true;
+        }
+        self.current_mcu_row += 1;
+        self.mcu_row_decoded = false;
+        // Keep previous-strip context intact until the new row is complete.
+        self.native_output = true;
+        let result = self.decode_mcu_row_slice(bytes, eof, stop);
+        self.native_output = false;
+        self.current_mcu_row -= 1;
+        self.mcu_row_decoded = true;
+        if result.as_ref().is_ok_and(|r| r.is_some()) {
+            self.strip.compute_deferred_bottom();
+            self.strip.upsample_chroma();
+            self.next_mcu_preloaded = true;
+            self.incremental_halo_pending = false;
+        }
+        result
     }
 
     /// Apply boundary 4-tap deblocking to the current MCU row's strip planes.
@@ -3107,6 +3179,182 @@ impl<'a> ScanlineReader<'a> {
         }
 
         self.read_rows_planar_i16_seq(y, y_stride, cb, cr, c_stride, max_mcu_rows)
+    }
+
+    /// Enable native 8-bit Y/Cb/Cr lending before reading any rows. Only
+    /// untransformed sequential YCbCr/Gray readers are admitted; interpretation
+    /// stays in JPEG's full-range BT.601 code domain, with centered chroma.
+    pub fn enable_native_planar(&mut self) -> Result<()> {
+        if self.current_row != 0
+            || self.precision != 8
+            || self.crop.is_some()
+            || !matches!(self.color_model, ColorModel::Gray | ColorModel::YCbCr)
+            || self.buffered_rgb.is_some()
+            || self.buffered_native.is_some()
+            || self.predictive.is_some()
+            || self.component_rows.is_some()
+            || self.stored_coeffs.is_some()
+        {
+            return Err(Error::unsupported_feature(
+                "native strip requires sequential 8-bit YCbCr/Gray without transform",
+            ));
+        }
+        #[cfg(feature = "parallel")]
+        if self.wave_state.is_some() {
+            return Err(Error::unsupported_feature(
+                "native lending requires a sequential strip reader",
+            ));
+        }
+        self.native_output = true;
+        Ok(())
+    }
+
+    /// Lend one native MCU strip, bypassing chroma upsampling and RGB conversion.
+    /// Returned bytes borrow reusable strip storage until the next mutable read.
+    pub fn next_native_strip(&mut self) -> Result<Option<zenpixels::PlanarView<'_>>> {
+        if self.is_finished() {
+            return Ok(None);
+        }
+        if !self.native_output {
+            self.enable_native_planar()?;
+        }
+        self.decode_mcu_row()?;
+        self.take_decoded_native_strip().map(Some)
+    }
+
+    #[cfg(feature = "parallel")]
+    pub(crate) fn advance_native_wave(&mut self, rows: usize, closing_rst: u8) {
+        self.current_row += rows;
+        self.current_mcu_row = self.current_row / self.strip.mcu_height;
+        self.mcu_count = (self.current_mcu_row * self.strip.mcu_cols()) as u32;
+        self.next_restart_num = closing_rst;
+        self.decoder_state = None;
+        self.mcu_row_decoded = false;
+        self.row_in_mcu = 0;
+    }
+
+    pub(crate) fn write_decoded_native_strip(
+        &mut self,
+        dst: &mut zenpixels::PlanarViewMut<'_>,
+    ) -> Result<usize> {
+        use zenpixels::PlaneRole;
+        if !self.native_output || !self.mcu_row_decoded {
+            return Err(Error::invalid_state("no native MCU row"));
+        }
+        let h = self
+            .strip
+            .mcu_height
+            .min(self.height as usize - self.current_row);
+        if dst.width() != self.width || dst.height() as usize != h {
+            return Err(Error::invalid_state("native destination strip geometry"));
+        }
+        let gray = self.num_components == 1;
+        for role in [PlaneRole::Y, PlaneRole::Cb, PlaneRole::Cr] {
+            if gray && role != PlaneRole::Y {
+                continue;
+            }
+            let p = dst
+                .plane_by_role_mut(role)
+                .ok_or_else(|| Error::invalid_state("missing native destination plane"))?;
+            let width = p.width() as usize;
+            for row in 0..p.height() as usize {
+                let src = match role {
+                    PlaneRole::Y => self.strip.y_row(row, width),
+                    PlaneRole::Cb => self.strip.chroma_row_native(row, width).0,
+                    _ => self.strip.chroma_row_native(row, width).1,
+                };
+                for (dst, &src) in p.row_mut(row as u32).iter_mut().zip(src) {
+                    *dst = src.clamp(0, 255) as u8;
+                }
+            }
+        }
+        self.current_row += h;
+        self.advance_mcu_row();
+        Ok(h)
+    }
+
+    pub(crate) fn take_decoded_native_strip(&mut self) -> Result<zenpixels::PlanarView<'_>> {
+        use zenpixels::{PlanarView, PlaneFormat, PlaneRole, PlaneView, SampleType};
+        if !self.native_output || !self.mcu_row_decoded {
+            return Err(Error::invalid_state("no decoded native strip"));
+        }
+        let w = self.width as usize;
+        let h = self
+            .strip
+            .mcu_height
+            .min(self.height as usize - self.current_row);
+        let gray = self.num_components == 1;
+        let hf = self.strip.subsampling.h_samp_factor_luma() as usize;
+        let vf = self.strip.subsampling.v_samp_factor_luma() as usize;
+        let cw = w.div_ceil(hf);
+        let ch = h.div_ceil(vf);
+        let ylen = w * h;
+        let clen = if gray { 0 } else { cw * ch };
+        let needed = ylen + 2 * clen;
+        self.native_strip
+            .try_reserve(needed.saturating_sub(self.native_strip.len()))
+            .map_err(|_| Error::allocation_failed(needed, "native planar strip"))?;
+        self.native_strip.resize(needed, 0);
+        for row in 0..h {
+            for (dst, &src) in self.native_strip[row * w..(row + 1) * w]
+                .iter_mut()
+                .zip(self.strip.y_row(row, w))
+            {
+                *dst = src.clamp(0, 255) as u8;
+            }
+        }
+        if !gray {
+            for row in 0..ch {
+                let (cb, cr) = self.strip.chroma_row_native(row, cw);
+                for x in 0..cw {
+                    self.native_strip[ylen + row * cw + x] = cb[x].clamp(0, 255) as u8;
+                    self.native_strip[ylen + clen + row * cw + x] = cr[x].clamp(0, 255) as u8;
+                }
+            }
+        }
+        self.current_row += h;
+        self.advance_mcu_row();
+        let map_err = |_| Error::internal("native planar geometry");
+        let y = PlaneView::from_samples(
+            &self.native_strip[..ylen],
+            w as u32,
+            h as u32,
+            w,
+            PlaneFormat::new(PlaneRole::Y, SampleType::U8),
+        )
+        .map_err(map_err)?;
+        let planes = if gray {
+            PlanarView::new(w as u32, h as u32, &[y])
+        } else {
+            let fmt =
+                |role| PlaneFormat::new(role, SampleType::U8).with_subsampling(hf as u8, vf as u8);
+            let cb = PlaneView::from_samples(
+                &self.native_strip[ylen..ylen + clen],
+                cw as u32,
+                ch as u32,
+                cw,
+                fmt(PlaneRole::Cb),
+            )
+            .map_err(map_err)?;
+            let cr = PlaneView::from_samples(
+                &self.native_strip[ylen + clen..],
+                cw as u32,
+                ch as u32,
+                cw,
+                fmt(PlaneRole::Cr),
+            )
+            .map_err(map_err)?;
+            PlanarView::new(w as u32, h as u32, &[y, cb, cr])
+        }
+        .map_err(map_err)?;
+        Ok(planes
+            .with_color(if gray {
+                zenpixels::ColorSpace::GRAY_SRGB
+            } else {
+                zenpixels::ColorSpace::SRGB
+            })
+            .with_matrix_coefficients(zenpixels::MatrixCoefficients::BT601)
+            .with_range_override(zenpixels::SignalRange::Full))
     }
 
     /// Sequential implementation of `read_rows_ycbcr_native_i16`.
