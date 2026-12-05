@@ -186,14 +186,14 @@ zenpixels-05 = { package = "zenpixels", git = "https://github.com/imazen/zenpixe
 zenpixels-convert-05 = { package = "zenpixels-convert", git = "https://github.com/imazen/zenpixels", rev = "08f3753ff9a776c84a38269a6b750316946c6d14" }
 zenresize = { git = "https://github.com/imazen/zenresize", rev = "2186dfeef3d56b49e3ec2f9e686c09def482e935" }
 
-# Pixel and codec interchange cohort for this migration (pinned zenpixels 0.6 + local zencodec 0.2).
+# Pixel and codec interchange cohort for this migration (pinned zenpixels 0.6 + pinned zencodec 0.2).
 zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "15c63d8191fb44dbbdceb780bff405e540d08ab0" }
 zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "15c63d8191fb44dbbdceb780bff405e540d08ab0" }
-zencodec = { path = "../zencodec" }
-zencodec-io = { path = "../zencodec/zencodec-io" }
-zencodec-coroutine = { path = "../zencodec/zencodec-coroutine" }
-zenmeta = { path = "../zencodec/zenmeta" }
-zencodec-testkit = { path = "../zencodec/zencodec-testkit" }
+zencodec = { git = "https://github.com/imazen/zencodec", rev = "c03784b115d127b9c6e7a9a47bf7a1067cfe758c" }
+zencodec-io = { git = "https://github.com/imazen/zencodec", rev = "c03784b115d127b9c6e7a9a47bf7a1067cfe758c" }
+zencodec-coroutine = { git = "https://github.com/imazen/zencodec", rev = "c03784b115d127b9c6e7a9a47bf7a1067cfe758c" }
+zenmeta = { git = "https://github.com/imazen/zencodec", rev = "c03784b115d127b9c6e7a9a47bf7a1067cfe758c" }
+zencodec-testkit = { git = "https://github.com/imazen/zencodec", rev = "c03784b115d127b9c6e7a9a47bf7a1067cfe758c" }
 ultrahdr-core = { git = "https://github.com/imazen/ultrahdr", rev = "78cfd831ee8a27645413e4a775b059974a8be217" }
 ultrahdr-rs = { path = "tools/ultrahdr-oracle-05" }
 

@@ -2620,8 +2620,8 @@ dependencies = [
  "num-traits",
  "thiserror 2.0.21",
  "whereat",
- "zencodec 0.2.0",
- "zenmeta 0.1.0",
+ "zencodec 0.2.0 (git+https://github.com/imazen/zencodec?rev=c03784b115d127b9c6e7a9a47bf7a1067cfe758c)",
+ "zenmeta 0.1.0 (git+https://github.com/imazen/zencodec?rev=c03784b115d127b9c6e7a9a47bf7a1067cfe758c)",
  "zenpixels 0.5.0",
  "zenpixels-convert 0.5.0",
  "zentone",
@@ -2639,10 +2639,10 @@ dependencies = [
  "thiserror 2.0.21",
  "ultrahdr-core",
  "whereat",
- "zencodec 0.2.0",
+ "zencodec 0.2.0 (git+https://github.com/imazen/zencodec?rev=c03784b115d127b9c6e7a9a47bf7a1067cfe758c)",
  "zenjpeg",
- "zenmeta 0.1.0",
  "zenmeta 0.1.0 (git+https://github.com/imazen/zencodec?rev=b4de0a6c45f5bd117415eb8713969b103561b05b)",
+ "zenmeta 0.1.0 (git+https://github.com/imazen/zencodec?rev=c03784b115d127b9c6e7a9a47bf7a1067cfe758c)",
  "zenpixels 0.5.0",
 ]
 
@@ -3312,18 +3312,6 @@ dependencies = [
 [[package]]
 name = "zencodec"
 version = "0.2.0"
-dependencies = [
- "bytemuck",
- "enough",
- "how-far",
- "spin",
- "whereat",
- "zenpixels 0.6.0",
-]
-
-[[package]]
-name = "zencodec"
-version = "0.2.0"
 source = "git+https://github.com/imazen/zencodec?rev=b4de0a6c45f5bd117415eb8713969b103561b05b#b4de0a6c45f5bd117415eb8713969b103561b05b"
 dependencies = [
  "bytemuck",
@@ -3335,36 +3323,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "zencodec"
+version = "0.2.0"
+source = "git+https://github.com/imazen/zencodec?rev=c03784b115d127b9c6e7a9a47bf7a1067cfe758c#c03784b115d127b9c6e7a9a47bf7a1067cfe758c"
+dependencies = [
+ "bytemuck",
+ "enough",
+ "how-far",
+ "spin",
+ "whereat",
+ "zenpixels 0.6.0",
+]
+
+[[package]]
 name = "zencodec-coroutine"
 version = "0.1.0"
+source = "git+https://github.com/imazen/zencodec?rev=c03784b115d127b9c6e7a9a47bf7a1067cfe758c#c03784b115d127b9c6e7a9a47bf7a1067cfe758c"
 dependencies = [
  "enough",
  "spin",
- "zencodec 0.2.0",
+ "zencodec 0.2.0 (git+https://github.com/imazen/zencodec?rev=c03784b115d127b9c6e7a9a47bf7a1067cfe758c)",
  "zenpixels 0.6.0",
 ]
 
 [[package]]
 name = "zencodec-io"
 version = "0.1.0"
+source = "git+https://github.com/imazen/zencodec?rev=c03784b115d127b9c6e7a9a47bf7a1067cfe758c#c03784b115d127b9c6e7a9a47bf7a1067cfe758c"
 dependencies = [
  "enough",
  "how-far",
- "zencodec 0.2.0",
+ "zencodec 0.2.0 (git+https://github.com/imazen/zencodec?rev=c03784b115d127b9c6e7a9a47bf7a1067cfe758c)",
  "zenpixels 0.6.0",
 ]
 
 [[package]]
 name = "zencodec-testkit"
 version = "0.2.0"
+source = "git+https://github.com/imazen/zencodec?rev=c03784b115d127b9c6e7a9a47bf7a1067cfe758c#c03784b115d127b9c6e7a9a47bf7a1067cfe758c"
 dependencies = [
  "enough",
  "how-far-along",
  "how-far-really",
  "whereat",
- "zencodec 0.2.0",
+ "zencodec 0.2.0 (git+https://github.com/imazen/zencodec?rev=c03784b115d127b9c6e7a9a47bf7a1067cfe758c)",
  "zencodec-io",
- "zenmeta 0.1.0",
+ "zenmeta 0.1.0 (git+https://github.com/imazen/zencodec?rev=c03784b115d127b9c6e7a9a47bf7a1067cfe758c)",
  "zenpixels 0.6.0",
 ]
 
@@ -3436,12 +3440,12 @@ dependencies = [
  "whereat",
  "wide",
  "zenbench",
- "zencodec 0.2.0",
+ "zencodec 0.2.0 (git+https://github.com/imazen/zencodec?rev=c03784b115d127b9c6e7a9a47bf7a1067cfe758c)",
  "zencodec-coroutine",
  "zencodec-io",
  "zencodec-testkit",
  "zenjpeg-bench-utils",
- "zenmeta 0.1.0",
+ "zenmeta 0.1.0 (git+https://github.com/imazen/zencodec?rev=c03784b115d127b9c6e7a9a47bf7a1067cfe758c)",
  "zenpixels 0.6.0",
  "zenpixels-convert 0.6.0",
  "zenpng",
@@ -3477,20 +3481,21 @@ dependencies = [
 [[package]]
 name = "zenmeta"
 version = "0.1.0"
-dependencies = [
- "roxmltree",
- "zencodec 0.2.0",
- "zenpixels 0.6.0",
-]
-
-[[package]]
-name = "zenmeta"
-version = "0.1.0"
 source = "git+https://github.com/imazen/zencodec?rev=b4de0a6c45f5bd117415eb8713969b103561b05b#b4de0a6c45f5bd117415eb8713969b103561b05b"
 dependencies = [
  "roxmltree",
  "zencodec 0.2.0 (git+https://github.com/imazen/zencodec?rev=b4de0a6c45f5bd117415eb8713969b103561b05b)",
  "zenpixels 0.5.0",
+]
+
+[[package]]
+name = "zenmeta"
+version = "0.1.0"
+source = "git+https://github.com/imazen/zencodec?rev=c03784b115d127b9c6e7a9a47bf7a1067cfe758c#c03784b115d127b9c6e7a9a47bf7a1067cfe758c"
+dependencies = [
+ "roxmltree",
+ "zencodec 0.2.0 (git+https://github.com/imazen/zencodec?rev=c03784b115d127b9c6e7a9a47bf7a1067cfe758c)",
+ "zenpixels 0.6.0",
 ]
 
 [[package]]

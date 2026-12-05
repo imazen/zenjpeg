@@ -802,6 +802,7 @@ dependencies = [
 [[package]]
 name = "zencodec"
 version = "0.2.0"
+source = "git+https://github.com/imazen/zencodec?rev=c03784b115d127b9c6e7a9a47bf7a1067cfe758c#c03784b115d127b9c6e7a9a47bf7a1067cfe758c"
 dependencies = [
  "bytemuck",
  "enough",
@@ -841,6 +842,7 @@ dependencies = [
 [[package]]
 name = "zenmeta"
 version = "0.1.0"
+source = "git+https://github.com/imazen/zencodec?rev=c03784b115d127b9c6e7a9a47bf7a1067cfe758c#c03784b115d127b9c6e7a9a47bf7a1067cfe758c"
 dependencies = [
  "roxmltree",
  "zencodec",
