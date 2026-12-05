@@ -54,6 +54,6 @@ mod streaming;
 mod tests;
 
 pub use decode::{CmykHandling, JpegDecodeJob, JpegDecoder, JpegDecoderConfig};
-pub use encode::{JpegEncodeJob, JpegEncoder, JpegEncoderConfig, JpegRowEncoder};
+pub use encode::{JpegCustomParams, JpegEncodeJob, JpegEncoder, JpegEncoderConfig, JpegRowEncoder};
 pub use incremental::JpegIncrementalDecoder;
 pub use streaming::JpegStreamingDecoder;

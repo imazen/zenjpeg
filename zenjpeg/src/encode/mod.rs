@@ -131,6 +131,9 @@ pub mod tuning;
 /// - [`AqCoupling`](trellis::AqCoupling) AQ-coupled per-block lambda
 pub mod trellis;
 
+#[cfg(any(feature = "zencodec", feature = "__expert", test))]
+pub(crate) mod fingerprint;
+
 /// Encode-plan resolution and introspection ([`EncodePlan`](plan::EncodePlan)).
 pub mod plan;
 

@@ -20,6 +20,14 @@ All notable changes to zenjpeg are documented here. Earlier history
   - Re-exported `decoder::{OrientationHint, ParallelStrategy, DecodedPixels, OwnedDecodedPixels, JbrdMetadata}` and `encoder::{EncoderSegments, EncodingTables}`; added `#[non_exhaustive]` on `Strictness`, `CropRegion`, `DecodedPixels`, `OwnedDecodedPixels`; added `#[must_use]` on `DecodeConfig`, `JpegEncoderConfig`, `JpegDecoderConfig`; added `Debug` impls on `JpegEncodeJob`, `JpegDecodeJob`, `JpegEncoder`, `JpegDecoder`.
   - Fixed `JpegEncoderConfig::with_subsampling` wiping other configured settings, made `EncoderConfig::progressive()` / `huffman()` order-independent, fixed `auto_optimize(false)` to clear trellis while `auto_optimize(true)` preserves explicit Huffman strategy, and wired cancellation checks into `JpegDecodeJob::probe` and `output_info`.
 
+### Added
+
+- The `zencodec` adapter resolves shared effort and decode-complexity requests
+  for JPEG. It supports adaptive presets, baseline output with optimized or
+  fixed Huffman tables, and `encoder::JpegCustomParams` for JPEG-specific
+  settings. Operating points report effective settings and can be replayed
+  through concrete and type-erased jobs.
+
 ### Performance
 
 - Compact retained raw DCT buffers for adaptive/trellis RDO from `Block8x8f`

@@ -3312,7 +3312,7 @@ dependencies = [
 [[package]]
 name = "zencodec"
 version = "0.2.0"
-source = "git+https://github.com/imazen/zencodec?rev=b4de0a6c45f5bd117415eb8713969b103561b05b#b4de0a6c45f5bd117415eb8713969b103561b05b"
+source = "git+https://github.com/imazen/zencodec?rev=57620c6a3f2667e0194813f37dc0e6672321712b#57620c6a3f2667e0194813f37dc0e6672321712b"
 dependencies = [
  "bytemuck",
  "enough",
@@ -3325,7 +3325,7 @@ dependencies = [
 [[package]]
 name = "zencodec-coroutine"
 version = "0.1.0"
-source = "git+https://github.com/imazen/zencodec?rev=b4de0a6c45f5bd117415eb8713969b103561b05b#b4de0a6c45f5bd117415eb8713969b103561b05b"
+source = "git+https://github.com/imazen/zencodec?rev=57620c6a3f2667e0194813f37dc0e6672321712b#57620c6a3f2667e0194813f37dc0e6672321712b"
 dependencies = [
  "enough",
  "spin",
@@ -3336,7 +3336,7 @@ dependencies = [
 [[package]]
 name = "zencodec-io"
 version = "0.1.0"
-source = "git+https://github.com/imazen/zencodec?rev=b4de0a6c45f5bd117415eb8713969b103561b05b#b4de0a6c45f5bd117415eb8713969b103561b05b"
+source = "git+https://github.com/imazen/zencodec?rev=57620c6a3f2667e0194813f37dc0e6672321712b#57620c6a3f2667e0194813f37dc0e6672321712b"
 dependencies = [
  "enough",
  "how-far",
@@ -3347,7 +3347,7 @@ dependencies = [
 [[package]]
 name = "zencodec-testkit"
 version = "0.2.0"
-source = "git+https://github.com/imazen/zencodec?rev=b4de0a6c45f5bd117415eb8713969b103561b05b#b4de0a6c45f5bd117415eb8713969b103561b05b"
+source = "git+https://github.com/imazen/zencodec?rev=57620c6a3f2667e0194813f37dc0e6672321712b#57620c6a3f2667e0194813f37dc0e6672321712b"
 dependencies = [
  "enough",
  "how-far-along",
@@ -3468,7 +3468,7 @@ dependencies = [
 [[package]]
 name = "zenmeta"
 version = "0.1.0"
-source = "git+https://github.com/imazen/zencodec?rev=b4de0a6c45f5bd117415eb8713969b103561b05b#b4de0a6c45f5bd117415eb8713969b103561b05b"
+source = "git+https://github.com/imazen/zencodec?rev=57620c6a3f2667e0194813f37dc0e6672321712b#57620c6a3f2667e0194813f37dc0e6672321712b"
 dependencies = [
  "roxmltree",
  "zencodec 0.2.0",

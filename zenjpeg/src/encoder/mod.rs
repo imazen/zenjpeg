@@ -154,6 +154,8 @@ pub use crate::error::ErrorKind;
 pub use crate::encode::diagnostics;
 
 // === Main encoder types (from encode root modules) ===
+#[cfg(feature = "zencodec")]
+pub use crate::codec::JpegCustomParams;
 pub use crate::encode::HuffmanSymbolFrequencies;
 pub use crate::encode::Stop;
 pub use crate::encode::byte_encoders::{BytesEncoder, Pixel, RgbEncoder, YCbCrPlanarEncoder};
