@@ -245,6 +245,19 @@ pub fn oracle(bytes: &[u8], w: u32, h: u32) -> Result<Vec<u8>, Error> {
     if rgb.len() == area {
         rgb = rgb.into_iter().flat_map(|v| [v; 3]).collect();
     }
+    #[cfg(test)]
+    if let Some(path) = std::env::var_os("SEQ_HTTP_DJPEG") {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new(path)
+            .args(["-outfile", "/dev/null"])
+            .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
+        child.stdin.take().ok_or("djpeg stdin")?.write_all(bytes)?;
+        let result = child.wait_with_output()?;
+        if !result.status.success() || !result.stderr.is_empty() {
+            return Err(format!("djpeg: {}", String::from_utf8_lossy(&result.stderr)).into());
+        }
+    }
     Ok(rgb)
 }
 pub fn score(a: &[u8], b: &[u8], w: u32, h: u32) -> Result<f64, Error> {
