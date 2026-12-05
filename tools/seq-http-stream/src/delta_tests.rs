@@ -296,7 +296,7 @@ fn audit_balanced_restart_number_recovery_matches_serial_through_wave_transition
     let mut filled = input.clone();
     filled.splice(marks[7]..marks[7], [255, 255]);
     let (serial, _) = transcode(&filled, 1, 65536)?;
-    for chunk in [97, 65536] {
+    for chunk in [1, 2, 7, 97, 65536] {
         let (parallel, workers) = transcode(&filled, 3, chunk)?;
         assert_eq!(parallel, serial, "filled opening RST, chunk={chunk}");
         if chunk == 65536 {
