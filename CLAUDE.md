@@ -724,6 +724,9 @@ sensitivity tables, and preset baselines.
 
 ## Known Bugs
 
+- Fixed CI public dependency fetches: a global personal-token URL rewrite caused HTTP 401 on macOS sibling and jpegli submodule clones. The CI dependency repositories are public; checkout and all existing parity/test steps remain, without that rewrite.
+
+
 - Fixed: default-feature Clippy compiled private native planar and incremental helpers without their zencodec callers. Feature guards now follow ownership; parallel restart scanning and default scanner tests remain available.
 - ARM strict Clippy separately reports deprecated `linear_srgb::tokens::x4::linear_to_srgb_neon` and six `f32x4::mul_add` calls in `encode/linear_lut.rs`. These existing numerical paths are unchanged by the feature-guard fix; Linux x86 CI-command qualification does not certify ARM warning cleanliness.
 
