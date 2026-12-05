@@ -22,6 +22,10 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 ### Sequential streaming
 
+- Refuse native multi-scan color before whole-file fallback while preserving
+  ordinary incremental decoding. Compile complete native HTTP-body caller
+  examples with lazy sampling discovery and explicit EOF; pin the pixel cohort
+  to reviewed git `15c63d81`. (`d4959918`)
 - Lend native Y/Cb/Cr or Gray8 strips through zenpixels 0.6; bypass RGB conversion
   and resampling for compatible native re-encoding. Reconstruct RGB directly
   into caller-owned strided buffers when requested. (`4d0ca864`)
