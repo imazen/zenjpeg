@@ -2628,6 +2628,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "ultrahdr-core"
+version = "0.6.0"
+source = "git+https://github.com/imazen/ultrahdr?rev=f2ace4feb1a3c30ca03b9a6bc318a60d3826dc57#f2ace4feb1a3c30ca03b9a6bc318a60d3826dc57"
+dependencies = [
+ "archmage 0.9.33",
+ "bytemuck",
+ "enough",
+ "half",
+ "linear-srgb",
+ "magetypes",
+ "num-traits",
+ "thiserror 2.0.21",
+ "whereat",
+ "zencodec 0.2.0 (git+https://github.com/imazen/zencodec?rev=c03784b115d127b9c6e7a9a47bf7a1067cfe758c)",
+ "zenmeta 0.1.0 (git+https://github.com/imazen/zencodec?rev=c03784b115d127b9c6e7a9a47bf7a1067cfe758c)",
+ "zenpixels 0.6.0",
+ "zenpixels-convert 0.6.0",
+ "zentone",
+]
+
+[[package]]
 name = "ultrahdr-rs"
 version = "0.4.1"
 dependencies = [
@@ -2637,7 +2658,7 @@ dependencies = [
  "moxcms 0.9.2",
  "rgb",
  "thiserror 2.0.21",
- "ultrahdr-core",
+ "ultrahdr-core 0.6.0 (git+https://github.com/imazen/ultrahdr?rev=78cfd831ee8a27645413e4a775b059974a8be217)",
  "whereat",
  "zencodec 0.2.0 (git+https://github.com/imazen/zencodec?rev=c03784b115d127b9c6e7a9a47bf7a1067cfe758c)",
  "zenjpeg",
@@ -3432,7 +3453,7 @@ dependencies = [
  "test-case",
  "thiserror 2.0.21",
  "tinyvec",
- "ultrahdr-core",
+ "ultrahdr-core 0.6.0 (git+https://github.com/imazen/ultrahdr?rev=f2ace4feb1a3c30ca03b9a6bc318a60d3826dc57)",
  "ultrahdr-rs",
  "wasm-bindgen",
  "wasm-bindgen-test",

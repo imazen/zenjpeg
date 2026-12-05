@@ -194,7 +194,7 @@ zencodec-io = { git = "https://github.com/imazen/zencodec", rev = "c03784b115d12
 zencodec-coroutine = { git = "https://github.com/imazen/zencodec", rev = "c03784b115d127b9c6e7a9a47bf7a1067cfe758c" }
 zenmeta = { git = "https://github.com/imazen/zencodec", rev = "c03784b115d127b9c6e7a9a47bf7a1067cfe758c" }
 zencodec-testkit = { git = "https://github.com/imazen/zencodec", rev = "c03784b115d127b9c6e7a9a47bf7a1067cfe758c" }
-ultrahdr-core = { git = "https://github.com/imazen/ultrahdr", rev = "78cfd831ee8a27645413e4a775b059974a8be217" }
+ultrahdr-core = { git = "https://github.com/imazen/ultrahdr", rev = "f2ace4feb1a3c30ca03b9a6bc318a60d3826dc57" }
 ultrahdr-rs = { path = "tools/ultrahdr-oracle-05" }
 
 linear-srgb = { git = "https://github.com/imazen/linear-srgb", rev = "2782cc6a2dbd4efaed95b6650f5f04a677be509e" }
