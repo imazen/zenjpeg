@@ -1,14 +1,10 @@
 //! Checked JPEG parameter composition and dimension-aware operating points.
 
 use alloc::borrow::Cow;
-use core::fmt::{self, Write as _};
-use core::hash::{Hash as _, Hasher as _};
-use std::hash::DefaultHasher;
 
 use zencodec::encode::{
     ConflictPolicy, ConflictResolution, CustomCodecParams, CustomParamsError,
-    DecodeComplexityOption, EncodeJob as _, EncoderConfig as _, Fidelity, ResolutionAdjustment,
-    ResolutionAxis,
+    DecodeComplexityOption, EncoderConfig as _, Fidelity, ResolutionAdjustment, ResolutionAxis,
 };
 
 use super::*;
@@ -187,16 +183,16 @@ pub(super) fn normalize_effort(native: i32) -> Effort {
     Effort::Fixed(Effort::normalize_from_range(native, EFFORT_RANGE))
 }
 
-fn effort_native(effort: Effort, image: Option<&ImageCharacteristics>) -> i32 {
-    match effort {
+fn effort_native(effort: Effort, image: Option<&ImageCharacteristics>) -> Option<i32> {
+    Some(match effort {
         Effort::CodecSpecific(native) => native,
         Effort::Adaptive(base) => Effort::map_level_to_range(
             image.map_or(base, |img| Effort::adaptive_level_for_image(base, img)),
             EFFORT_RANGE,
         ),
         Effort::Fixed(level) => Effort::map_level_to_range(level, EFFORT_RANGE),
-        _ => unreachable!("admitted JPEG effort"),
-    }
+        _ => return None,
+    })
 }
 
 pub(super) fn valid_geometry(image: &ImageCharacteristics) -> bool {
@@ -282,43 +278,6 @@ fn relative_file_size(config: &EncoderConfig, native_effort: Option<i32>) -> Opt
     Some(scan * huffman)
 }
 
-/// Feed the complete native configuration into a hasher without allocating a
-/// formatted copy, even for templates carrying large APP segments.
-struct ConfigHasher(DefaultHasher);
-
-impl fmt::Write for ConfigHasher {
-    fn write_str(&mut self, text: &str) -> fmt::Result {
-        self.0.write(text.as_bytes());
-        Ok(())
-    }
-}
-
-fn fingerprint(mut config: EncoderConfig, layout: PixelLayout) -> u64 {
-    // Native config fields derive Debug over their stored data. The explicit
-    // Huffman flag only controls builder precedence, which is resolved here.
-    config.explicit_huffman = false;
-    let mut hash = ConfigHasher(DefaultHasher::new());
-    "zenjpeg operating point".hash(&mut hash.0);
-    // The presence of a native metadata source also affects job admission.
-    let segments = config.segments.take();
-    segments.is_some().hash(&mut hash.0);
-    if let Some(segments) = segments {
-        segments.segments().len().hash(&mut hash.0);
-        for segment in segments.segments() {
-            segment.marker.hash(&mut hash.0);
-            segment.segment_type.hash(&mut hash.0);
-            segment.data.hash(&mut hash.0);
-        }
-        segments.mpf_images().len().hash(&mut hash.0);
-        for image in segments.mpf_images() {
-            image.image_type.type_code().hash(&mut hash.0);
-            image.data.hash(&mut hash.0);
-        }
-    }
-    write!(hash, "{layout:?} {config:?}").expect("hashing native JPEG configuration");
-    hash.0.finish()
-}
-
 impl JpegEncoderConfig {
     pub(super) fn native_effort(&self, image: Option<&ImageCharacteristics>) -> Option<i32> {
         if self.overrides.native_config {
@@ -326,10 +285,12 @@ impl JpegEncoderConfig {
         } else if let Some(preset) = self.overrides.preset {
             (0..=2).find(|&native| effort_preset(native) == preset)
         } else {
-            Some(self.selection.effort.map_or_else(
-                || self.effort.clamp(0, 2),
-                |effort| effort_native(effort, image),
-            ))
+            Some(
+                self.selection
+                    .effort
+                    .and_then(|effort| effort_native(effort, image))
+                    .unwrap_or_else(|| self.effort.clamp(0, 2)),
+            )
         }
     }
 
@@ -495,8 +456,10 @@ impl JpegEncoderConfig {
                     });
             }
         }
-        if let Some(request) = effort.or_else(|| legacy.map(Effort::CodecSpecific)) {
-            self.configure_effort(request, effort.is_none(), policy)?;
+        if let Some(request) = effort {
+            self.configure_effort(request, None, policy)?;
+        } else if let Some(native) = legacy {
+            self.configure_effort(Effort::CodecSpecific(native), Some(native), policy)?;
         }
 
         if let Some(quality) = params.alpha_quality() {
@@ -551,7 +514,7 @@ impl JpegEncoderConfig {
     fn configure_effort(
         &mut self,
         request: Effort,
-        legacy: bool,
+        legacy: Option<i32>,
         policy: ConflictPolicy,
     ) -> Result<(), EncodeParamsError> {
         use ResolutionAdjustment as Adjustment;
@@ -571,7 +534,7 @@ impl JpegEncoderConfig {
             }
             Effort::CodecSpecific(native) if (0..=2).contains(&native) => request,
             Effort::CodecSpecific(native)
-                if legacy || policy == ConflictPolicy::SnapToSupported =>
+                if legacy.is_some() || policy == ConflictPolicy::SnapToSupported =>
             {
                 self.selection.adjustments.push(Adjustment::Clamped {
                     axis: Axis,
@@ -582,7 +545,7 @@ impl JpegEncoderConfig {
             _ => return Err(EffortError::Unsupported.into()),
         };
         let matches_preset = !matches!(effort, Effort::Adaptive(_))
-            && self.overrides.preset == Some(effort_preset(effort_native(effort, None)));
+            && self.overrides.preset == effort_native(effort, None).map(effort_preset);
         if self.overrides.native_config || (self.overrides.preset.is_some() && !matches_preset) {
             let (side, adjustment) = policy.resolve_conflict(
                 Axis,
@@ -600,12 +563,8 @@ impl JpegEncoderConfig {
             self.overrides.preset = None;
             self.selection.custom.preset = None;
         }
-        if legacy {
-            self.effort = if let Effort::CodecSpecific(native) = request {
-                native
-            } else {
-                unreachable!()
-            };
+        if let Some(native) = legacy {
+            self.effort = native;
             self.selection.effort = None;
         } else {
             self.selection.effort = Some(effort);
@@ -618,28 +577,8 @@ impl JpegEncoderConfig {
         tier: DecodeComplexity,
         policy: ConflictPolicy,
     ) -> Result<Option<DecodeComplexity>, EncodeParamsError> {
-        let config = self.config_before_decode(self.native_effort(None));
-        let tier = match tier {
-            DecodeComplexity::Fastest
-            | DecodeComplexity::Fast
-            | DecodeComplexity::Normal
-            | DecodeComplexity::Unconstrained => tier,
-            _ if policy == ConflictPolicy::SnapToSupported => {
-                let options = self.decode_options();
-                let Some(option) = tier.snap_to_supported(&options) else {
-                    return Err(DecodeComplexityError::Unsupported.into());
-                };
-                self.selection
-                    .adjustments
-                    .push(ResolutionAdjustment::Snapped {
-                        axis: ResolutionAxis::DecodeComplexity,
-                        detail: "closest supported JPEG decode tier",
-                    });
-                option.tier()
-            }
-            _ => return Err(DecodeComplexityError::Unsupported.into()),
-        };
         if matches!(tier, DecodeComplexity::Fast | DecodeComplexity::Fastest) {
+            let config = self.config_before_decode(self.native_effort(None));
             for field in self.decode_conflicts(&config, tier).into_iter().flatten() {
                 let (side, adjustment) = policy.resolve_conflict(
                     ResolutionAxis::DecodeComplexity,
@@ -666,11 +605,7 @@ impl JpegEncoderConfig {
             });
         }
         let native = self.native_effort(Some(image));
-        let mut encoder = self
-            .clone()
-            .job()
-            .encoder()
-            .map_err(|error| EncodeParamsError::Codec(Box::new(error)))?;
+        let mut encoder = self.clone().job().into_encoder();
         encoder.resolve_dimensions(image.width(), image.height(), image.pixel_format());
         let layout = encoder
             .pixel_layout(image.pixel_format())
@@ -700,6 +635,7 @@ impl JpegEncoderConfig {
         let gray = image.pixel_format().layout().order() == zenpixels::ChannelOrder::Gray;
         let mut point = OperatingPoint::new(decode_tier(config))
             .with_decode_cost(decode_cost(config, gray))
+            .with_effective_fidelity(self.target_fidelity())
             .with_resolved_custom(custom)
             .with_adjustments(self.selection.adjustments.clone());
         if let Some(size) = relative_file_size(config, native) {
@@ -707,9 +643,6 @@ impl JpegEncoderConfig {
         }
         if let Some(request) = self.selection.requested_fidelity {
             point = point.with_requested_fidelity(request);
-        }
-        if let Some(effective) = self.resolved_target_fidelity() {
-            point = point.with_effective_fidelity(effective);
         }
         if let Some(request) = self.selection.requested_effort {
             point = point.with_requested_effort(request);
@@ -742,6 +675,33 @@ impl JpegEncoderConfig {
                 detail: "the selected JPEG configuration holds output until finish",
             });
         }
-        Ok(point.with_resolved_fingerprint(fingerprint(encoder.effective_config, layout)))
+        Ok(
+            point.with_resolved_fingerprint(crate::encode::fingerprint::resolved_fingerprint(
+                config, layout,
+            )),
+        )
+    }
+}
+
+#[cfg(test)]
+mod effort_tests {
+    use super::*;
+
+    #[test]
+    fn deterministic_work_units_have_no_native_preset() {
+        assert_eq!(effort_native(Effort::work(100), None), None);
+    }
+
+    #[test]
+    fn decode_complexity_reports_the_configured_constraint() {
+        let config = JpegEncoderConfig::new();
+        assert_eq!(config.decode_complexity(), None);
+        let constrained = config
+            .try_with_decode_complexity(DecodeComplexity::Fastest)
+            .unwrap();
+        assert_eq!(
+            constrained.decode_complexity(),
+            Some(DecodeComplexity::Fastest)
+        );
     }
 }

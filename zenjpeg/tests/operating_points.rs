@@ -522,7 +522,7 @@ fn fingerprints_distinguish_effective_output_settings_and_collapse_aliases() {
         assert!(!other.collapses_with(&point), "{distinct:?}");
     }
     let mut native = config.clone();
-    let restart = native.inner().clone().restart_mcu_rows(19);
+    let restart = native.inner().clone().force_baseline().restart_mcu_rows(19);
     *native.inner_mut() = restart.clone();
     let mut other = config;
     *other.inner_mut() = restart.restart_mcu_rows(20);
@@ -619,3 +619,6 @@ fn enumeration_selection_and_codec_set_match_the_concrete_encoder() {
         .is_err()
     );
 }
+
+#[path = "operating_points/coverage.rs"]
+mod coverage;

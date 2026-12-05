@@ -115,8 +115,10 @@ fn main() {
     }
     if let Some(out) = dec_out {
         let px: Vec<RGB8> = pixels
-            .chunks_exact(3)
-            .map(|c| RGB8::new(c[0], c[1], c[2]))
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|&[r, g, b]| RGB8::new(r, g, b))
             .collect();
         let r = imgref::Img::new(px, w, h);
         if let Err(e) = save_png(&out, r.as_ref()) {

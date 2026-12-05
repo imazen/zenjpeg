@@ -283,14 +283,23 @@ impl JpegEncoderConfig {
         cfg
     }
 
+    fn target_fidelity(&self) -> zencodec::encode::Fidelity {
+        use zencodec::encode::Fidelity;
+        match self.inner.get_quality() {
+            Quality::ApproxSsim2(s) => Fidelity::ssim2(s),
+            Quality::ApproxButteraugli(d) => Fidelity::butteraugli(d),
+            Quality::ApproxJpegli(q) => Fidelity::codec_quality(q),
+            // Mozjpeg / future variants → report on the codec quality scale.
+            other => Fidelity::codec_quality(other.to_internal()),
+        }
+    }
+
     fn config_before_decode(&self, effort: Option<i32>) -> EncoderConfig {
         let mut cfg = self.inner.clone();
-        if !self.overrides.native_config
-            && let Some(preset) = self
-                .overrides
-                .preset
-                .or_else(|| effort.map(operating_point::effort_preset))
-        {
+        if !self.overrides.native_config {
+            let preset = self.overrides.preset.unwrap_or_else(|| {
+                operating_point::effort_preset(effort.unwrap_or(self.effort.clamp(0, 2)))
+            });
             cfg = cfg.optimization(preset);
         }
         let stream = !self.overrides.native_config && self.overrides.prefer_streaming == Some(true);
@@ -420,14 +429,7 @@ impl zencodec::encode::EncoderConfig for JpegEncoderConfig {
     /// is never lossless, so this always returns a `Lossy` fidelity — read back
     /// from the inner [`Quality`], so a metric target round-trips as itself.
     fn resolved_target_fidelity(&self) -> Option<zencodec::encode::Fidelity> {
-        use zencodec::encode::Fidelity;
-        Some(match self.inner.get_quality() {
-            Quality::ApproxSsim2(s) => Fidelity::ssim2(s),
-            Quality::ApproxButteraugli(d) => Fidelity::butteraugli(d),
-            Quality::ApproxJpegli(q) => Fidelity::codec_quality(q),
-            // Mozjpeg / future variants → report on the codec quality scale.
-            other => Fidelity::codec_quality(other.to_internal()),
-        })
+        Some(self.target_fidelity())
     }
 
     /// `true`: fixed general-purpose Huffman tables and a sequential scan,
@@ -579,6 +581,22 @@ pub struct JpegEncodeJob {
     /// Image dimensions, set via `with_canvas_size`. When known, enables true
     /// streaming in `push_rows` → `finish` (no full-image accumulation).
     image_size: Option<(u32, u32)>,
+}
+
+impl JpegEncodeJob {
+    fn into_encoder(self) -> JpegEncoder {
+        let effective_config = self.config.config_for_job(None, self.limits);
+        JpegEncoder {
+            effective_config,
+            adaptive: self.config.uses_adaptive_effort().then_some(self.config),
+            pulse: self.pulse,
+            metadata: self.metadata,
+            metadata_requirement: self.metadata_requirement,
+            limits: self.limits,
+            policy: self.policy,
+            image_size: self.image_size,
+        }
+    }
 }
 
 impl core::fmt::Debug for JpegEncodeJob {
@@ -752,17 +770,7 @@ impl zencodec::encode::EncodeJob for JpegEncodeJob {
             )
             .into());
         }
-        let effective_config = self.config.config_for_job(None, self.limits);
-        Ok(JpegEncoder {
-            effective_config,
-            adaptive: self.config.uses_adaptive_effort().then_some(self.config),
-            pulse: self.pulse,
-            metadata: self.metadata,
-            metadata_requirement: self.metadata_requirement,
-            limits: self.limits,
-            policy: self.policy,
-            image_size: self.image_size,
-        })
+        Ok(self.into_encoder())
     }
 
     fn row_encoder(
