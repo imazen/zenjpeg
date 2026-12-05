@@ -89,6 +89,7 @@ pub struct ScanlineReader<'a> {
     strip: StripProcessor,
     native_strip: Vec<u8>,
     native_output: bool,
+    #[cfg(feature = "zencodec")]
     incremental_halo_pending: bool,
 
     // Current position
@@ -345,6 +346,7 @@ impl<'a> ScanlineReader<'a> {
             current_mcu_row: 0,
             native_strip: Vec::new(),
             native_output: false,
+            #[cfg(feature = "zencodec")]
             incremental_halo_pending: false,
             row_in_mcu: 0,
             mcu_row_decoded: false,
@@ -515,6 +517,7 @@ impl<'a> ScanlineReader<'a> {
             current_mcu_row: 0,
             native_strip: Vec::new(),
             native_output: false,
+            #[cfg(feature = "zencodec")]
             incremental_halo_pending: false,
             row_in_mcu: 0,
             mcu_row_decoded: false,
@@ -625,6 +628,7 @@ impl<'a> ScanlineReader<'a> {
             current_mcu_row: 0,
             native_strip: Vec::new(),
             native_output: false,
+            #[cfg(feature = "zencodec")]
             incremental_halo_pending: false,
             row_in_mcu: 0,
             mcu_row_decoded: false,
@@ -935,6 +939,7 @@ impl<'a> ScanlineReader<'a> {
             current_mcu_row: 0,
             native_strip: Vec::new(),
             native_output: false,
+            #[cfg(feature = "zencodec")]
             incremental_halo_pending: false,
             row_in_mcu: 0,
             mcu_row_decoded: false,
@@ -3254,6 +3259,7 @@ impl<'a> ScanlineReader<'a> {
         self.row_in_mcu = 0;
     }
 
+    #[cfg(feature = "zencodec")]
     pub(crate) fn write_decoded_native_strip(
         &mut self,
         dst: &mut zenpixels::PlanarViewMut<'_>,

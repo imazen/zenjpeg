@@ -27,6 +27,7 @@ pub(crate) struct RstScanResult {
 
 /// Incremental cursor over an append-only entropy prefix. Only a trailing FF
 /// may be re-examined when the marker code arrives in the next HTTP chunk.
+#[cfg(any(feature = "zencodec", test))]
 #[derive(Default, Debug)]
 pub(crate) struct IncrementalRstScanner {
     scanned_up_to: usize,
@@ -36,6 +37,7 @@ pub(crate) struct IncrementalRstScanner {
     total_markers: usize,
     marker_limit: Option<usize>,
 }
+#[cfg(any(feature = "zencodec", test))]
 impl IncrementalRstScanner {
     pub fn set_marker_limit(&mut self, limit: usize) {
         self.marker_limit = Some(limit);

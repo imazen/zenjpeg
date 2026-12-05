@@ -58,6 +58,7 @@ fn validate_metadata(config: &EncoderConfig, exif: Option<&super::exif::Exif>) -
 }
 
 impl BytesEncoder {
+    #[cfg(feature = "zencodec")]
     pub(crate) fn push_native_planar(
         &mut self,
         planes: &zenpixels::PlanarView<'_>,

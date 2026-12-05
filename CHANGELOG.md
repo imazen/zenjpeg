@@ -7,6 +7,9 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 ## [Unreleased]
 
+- Gate private native-streaming helpers with their adapter features while retaining parallel restart scanning and scanner unit tests; default-feature strict Clippy remains enforced.
+
+
 ### QUEUED BREAKING CHANGES
 
 - Reconstruct gain maps through the borrowed zenpixels 0.6 `ImageView`, with

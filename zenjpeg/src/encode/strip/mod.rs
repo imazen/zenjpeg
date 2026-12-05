@@ -1657,6 +1657,7 @@ impl StripProcessor {
     }
 
     /// Admit native code geometry and interpretation before mutating DCT/AQ state.
+    #[cfg(any(feature = "zencodec", feature = "parallel"))]
     pub(crate) fn validate_native_planar(
         &self,
         planes: &zenpixels::PlanarView<'_>,
@@ -1737,6 +1738,7 @@ impl StripProcessor {
     }
 
     /// Copy admitted code planes into existing DCT/AQ working strips.
+    #[cfg(any(feature = "zencodec", feature = "parallel"))]
     pub(crate) fn process_native_planar(
         &mut self,
         planes: &zenpixels::PlanarView<'_>,

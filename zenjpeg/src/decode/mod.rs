@@ -63,7 +63,8 @@ mod pool;
 mod precision;
 mod request;
 mod row_slice;
-pub(crate) mod rst_scan;
+pub(crate) #[cfg(any(feature = "zencodec", feature = "parallel", test))]
+mod rst_scan;
 mod scanline;
 #[cfg(feature = "__test-utils")]
 pub mod upsample;

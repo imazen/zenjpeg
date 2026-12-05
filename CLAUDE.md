@@ -724,6 +724,9 @@ sensitivity tables, and preset baselines.
 
 ## Known Bugs
 
+- Fixed: default-feature Clippy compiled private native planar and incremental helpers without their zencodec callers. Feature guards now follow ownership; parallel restart scanning and default scanner tests remain available.
+
+
 - HDR pixel 0.6 integration (2026-12-05): production pins reviewed core `f2ace4fe`, while the test oracle explicitly retains core `78cfd831` and pixels 0.5. A pixel 0.6 patch cannot satisfy the old core's pixel 0.5 bound. The borrowed ImageView adapter registers the same pending orientation on base and map. Resolved identities and the exact full-feature CI Clippy combination pass. Isolated qualification with Rust 1.100.1 passed 103 focused HDR tests and both external lossless-oracle tests (djpeg/jpegtran/exiftool); the pinned-nightly API regeneration/check also passed with packaging assertions intact. No test expectations, thresholds or feature gates changed.
 
 - Fixed pre-sampled planar streaming (2026-11-10): `YCbCrPlanarEncoder::push_subsampled` buffers arbitrary row counts and retains vertical chroma phase. Odd-start 420/440 pushes repeat the shared first chroma row; conflicting values and mid-strip sampling-mode switches are rejected before consuming input. Complete strips (packed or strided) take the direct zero-copy path; partial strips reuse one-strip storage. Gates: `just planar-streaming-check`, `just planar-streaming-i686`.

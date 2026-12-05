@@ -1034,6 +1034,7 @@ impl StreamingEncoder {
         Ok(())
     }
 
+    #[cfg(feature = "zencodec")]
     pub(crate) fn push_native_planar(&mut self, planes: &zenpixels::PlanarView<'_>) -> Result<()> {
         if self.rows_buffered != 0 || self.current_y >= self.height {
             return Err(Error::invalid_state("native strip out of sequence"));
