@@ -380,7 +380,7 @@ fn streaming_strip_facade_preserves_cancellation_and_packed_fallback() -> Result
     let mut y = 0;
     while let Some(s) = packed.next_strip()? {
         assert_eq!(s.start_y, y);
-        let p = s.strip.into_pixel_view()?;
+        let p = s.strip.into_pixel_view().ok_or("expected packed strip")?;
         for r in 0..p.height() {
             assert_eq!(p.row(r), reference.pixels().row(y + r));
         }
@@ -463,7 +463,7 @@ impl DecodeRowSink for Sink {
             return Err("deliberate strip refusal".into());
         }
         assert_eq!(meta.y, self.accepted);
-        let p = p.into_planar_view()?;
+        let p = p.into_planar_view().ok_or("expected planar strip")?;
         assert!(p.plane_by_role(PlaneRole::Y).is_some());
         self.accepted += p.height();
         Ok(())

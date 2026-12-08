@@ -10,28 +10,28 @@
 ## summary
 #
 #   pub modules                                 5
-#   pub types (struct/enum/trait/alias)        83
-#   pub consts/statics                          4
+#   pub types (struct/enum/trait/alias)        84
+#   pub consts/statics                         11
 #   free functions                             32
-#   inherent methods                          155
+#   inherent methods                          163
 #   struct fields                             158
 #   enum variants                             146
 #   re-exports                                 25
-#   trait roster entries (type × trait)       314
-#   auto-trait-complete types                  69
+#   trait roster entries (type × trait)       320
+#   auto-trait-complete types                  70
 #   auto-trait exceptions                      10
 #
 # per-module pub lines:
-#   (root)                           56
+#   (root)                           63
 #   container                       211
 #   decoder                           4
-#   encoder                          40
+#   encoder                          49
 #   layout                           67
 #   metadata                          1
 #   recompress                      156
 #   ultrahdr                         73
 
-## items (608 lines)
+## items (624 lines)
 
 #[non_exhaustive] pub enum container::metadata::ItemKind<'a>
 pub container::metadata::ItemKind::Adobe(container::metadata::Adobe)
@@ -273,6 +273,22 @@ pub fn encoder::BoundaryRdConfig::with_threshold(self, f32) -> Self
 pub fn encoder::EncoderConfig::boundary_rd(self, encoder::BoundaryRd) -> Self
 pub fn encoder::EncoderConfig::encode_bytes_parallel(&self, &[u8], u32, u32) -> encoder::Result<alloc::vec::Vec<u8>>
 pub fn encoder::EncoderConfig::parallel(self, encoder::ParallelEncoding) -> Self
+#[non_exhaustive] pub struct encoder::JpegCustomParams
+pub const fn encoder::JpegCustomParams::allow_16bit_quant_tables(&self) -> core::option::Option<bool>
+pub fn encoder::JpegCustomParams::with_allow_16bit_quant_tables(self, bool) -> Self
+pub const fn encoder::JpegCustomParams::color_mode(&self) -> core::option::Option<encoder::ColorMode>
+pub fn encoder::JpegCustomParams::with_color_mode(self, encoder::ColorMode) -> Self
+pub const fn encoder::JpegCustomParams::deringing(&self) -> core::option::Option<bool>
+pub fn encoder::JpegCustomParams::with_deringing(self, bool) -> Self
+pub fn encoder::JpegCustomParams::new() -> Self
+pub const fn encoder::JpegCustomParams::optimize_huffman(&self) -> core::option::Option<bool>
+pub fn encoder::JpegCustomParams::with_optimize_huffman(self, bool) -> Self
+pub const fn encoder::JpegCustomParams::preset(&self) -> core::option::Option<encoder::OptimizationPreset>
+pub fn encoder::JpegCustomParams::with_preset(self, encoder::OptimizationPreset) -> Self
+pub const fn encoder::JpegCustomParams::scan_mode(&self) -> core::option::Option<encoder::ProgressiveScanMode>
+pub fn encoder::JpegCustomParams::with_scan_mode(self, encoder::ProgressiveScanMode) -> Self
+pub const fn encoder::JpegCustomParams::trellis(&self) -> core::option::Option<bool>
+pub fn encoder::JpegCustomParams::with_trellis(self, bool) -> Self
 #[non_exhaustive] pub struct encoder::RetryPolicy
 pub fn encoder::RetryPolicy::max_retries(&self) -> u8
 pub fn encoder::RetryPolicy::new() -> Self
@@ -576,15 +592,15 @@ pub fn ultrahdr::UltraHdrExtras::is_ultrahdr(&self) -> bool
 pub fn ultrahdr::UltraHdrExtras::ultrahdr_metadata(&self) -> core::option::Option<encoder::Result<(ultrahdr_core::types::GainMapMetadata, core::option::Option<usize>)>>
 pub fn ultrahdr::create_gainmap_computer(u32, u32, &ultrahdr_core::gainmap::compute::GainMapConfig, zenpixels::color::Primaries) -> encoder::Result<ultrahdr_core::gainmap::streaming::RowEncoder>
 pub fn ultrahdr::create_hdr_reconstructor(u32, u32, &decoder::DecodedExtras, f32) -> encoder::Result<ultrahdr_core::gainmap::streaming::RowDecoder>
-pub fn ultrahdr::decode_ultrahdr(&[u8]) -> encoder::Result<zenpixels::raster::PixelBuf>
-pub fn ultrahdr::decode_ultrahdr_hdr(&[u8], f32, ultrahdr_core::gainmap::apply::HdrOutputFormat) -> encoder::Result<zenpixels::raster::PixelBuf>
-pub fn ultrahdr::encode_ultrahdr(&zenpixels::raster::PixelBuf, &ultrahdr_core::gainmap::compute::GainMapConfig, &ultrahdr_core::color::tonemap::ToneMapConfig, &encoder::EncoderConfig, f32, impl enough::Stop) -> encoder::Result<alloc::vec::Vec<u8>>
-pub fn ultrahdr::encode_ultrahdr_luma(&zenpixels::raster::PixelBuf) -> encoder::Result<alloc::vec::Vec<u8>>
-pub fn ultrahdr::encode_ultrahdr_with_curve<C: zentone::gainmap::LumaToneMap>(&zenpixels::raster::PixelBuf, &C, &ultrahdr_core::gainmap::compute::GainMapConfig, &encoder::EncoderConfig, f32, impl enough::Stop) -> encoder::Result<alloc::vec::Vec<u8>>
-pub fn ultrahdr::encode_ultrahdr_with_tonemapper(&zenpixels::raster::PixelBuf, &ultrahdr_core::color::tonemap::AdaptiveTonemapper, &ultrahdr_core::gainmap::compute::GainMapConfig, &encoder::EncoderConfig, f32, impl enough::Stop) -> encoder::Result<alloc::vec::Vec<u8>>
-pub fn ultrahdr::encode_with_gainmap(&zenpixels::raster::PixelBuf, &ultrahdr_core::types::GainMap, &ultrahdr_core::types::GainMapMetadata, &encoder::EncoderConfig, f32, impl enough::Stop) -> encoder::Result<alloc::vec::Vec<u8>>
-pub fn ultrahdr::encode_with_gainmap_format(&zenpixels::raster::PixelBuf, &ultrahdr_core::types::GainMap, &ultrahdr_core::types::GainMapMetadata, &encoder::EncoderConfig, f32, ultrahdr_core::types::GainMapEncodingFormat, impl enough::Stop) -> encoder::Result<alloc::vec::Vec<u8>>
-pub fn ultrahdr::encode_with_gainmap_metadata(&zenpixels::raster::PixelBuf, &ultrahdr_core::types::GainMap, &ultrahdr_core::types::GainMapMetadata, &encoder::EncoderConfig, f32, ultrahdr_core::types::GainMapEncodingFormat, &zencodec::metadata::Metadata, &zencodec::metadata::MetadataPolicy, impl enough::Stop) -> encoder::Result<alloc::vec::Vec<u8>>
+pub fn ultrahdr::decode_ultrahdr(&[u8]) -> encoder::Result<zenpixels::pixel::buf::PixelBuf>
+pub fn ultrahdr::decode_ultrahdr_hdr(&[u8], f32, ultrahdr_core::gainmap::apply::HdrOutputFormat) -> encoder::Result<zenpixels::pixel::buf::PixelBuf>
+pub fn ultrahdr::encode_ultrahdr(&zenpixels::pixel::buf::PixelBuf, &ultrahdr_core::gainmap::compute::GainMapConfig, &ultrahdr_core::color::tonemap::ToneMapConfig, &encoder::EncoderConfig, f32, impl enough::Stop) -> encoder::Result<alloc::vec::Vec<u8>>
+pub fn ultrahdr::encode_ultrahdr_luma(&zenpixels::pixel::buf::PixelBuf) -> encoder::Result<alloc::vec::Vec<u8>>
+pub fn ultrahdr::encode_ultrahdr_with_curve<C: zentone::gainmap::LumaToneMap>(&zenpixels::pixel::buf::PixelBuf, &C, &ultrahdr_core::gainmap::compute::GainMapConfig, &encoder::EncoderConfig, f32, impl enough::Stop) -> encoder::Result<alloc::vec::Vec<u8>>
+pub fn ultrahdr::encode_ultrahdr_with_tonemapper(&zenpixels::pixel::buf::PixelBuf, &ultrahdr_core::color::tonemap::AdaptiveTonemapper, &ultrahdr_core::gainmap::compute::GainMapConfig, &encoder::EncoderConfig, f32, impl enough::Stop) -> encoder::Result<alloc::vec::Vec<u8>>
+pub fn ultrahdr::encode_with_gainmap(&zenpixels::pixel::buf::PixelBuf, &ultrahdr_core::types::GainMap, &ultrahdr_core::types::GainMapMetadata, &encoder::EncoderConfig, f32, impl enough::Stop) -> encoder::Result<alloc::vec::Vec<u8>>
+pub fn ultrahdr::encode_with_gainmap_format(&zenpixels::pixel::buf::PixelBuf, &ultrahdr_core::types::GainMap, &ultrahdr_core::types::GainMapMetadata, &encoder::EncoderConfig, f32, ultrahdr_core::types::GainMapEncodingFormat, impl enough::Stop) -> encoder::Result<alloc::vec::Vec<u8>>
+pub fn ultrahdr::encode_with_gainmap_metadata(&zenpixels::pixel::buf::PixelBuf, &ultrahdr_core::types::GainMap, &ultrahdr_core::types::GainMapMetadata, &encoder::EncoderConfig, f32, ultrahdr_core::types::GainMapEncodingFormat, &zencodec::metadata::Metadata, &zencodec::metadata::MetadataPolicy, impl enough::Stop) -> encoder::Result<alloc::vec::Vec<u8>>
 pub fn ultrahdr::generate_gainmap_xmp(&zenpixels::color::GainMapMetadata) -> core::result::Result<alloc::string::String, container::xmp::XmpError>
 pub fn ultrahdr::generate_primary_xmp(usize) -> alloc::string::String
 pub fn ultrahdr::generate_xmp(&zenpixels::color::GainMapMetadata, usize) -> core::result::Result<alloc::string::String, container::xmp::XmpError>
@@ -610,7 +626,7 @@ pub struct JpegEncodeJob
 pub fn JpegEncodeJob::native_row_encoder_header_bound(self, &zencodec::encode_plan::EncodeDeclaration, &zencodec::info::ImageInfo, zencodec::metadata::MetadataPolicy, usize) -> core::result::Result<JpegHeaderBoundNativeEncoder, whereat::at::At<zencodec::error::CodecError>>
 pub struct JpegEncoder
 pub struct JpegEncoderConfig
-pub fn JpegEncoderConfig::encode(&self, zenpixels::raster::PixelView<'_>) -> core::result::Result<zencodec::output::EncodeOutput, whereat::at::At<zencodec::error::CodecError>>
+pub fn JpegEncoderConfig::encode(&self, zenpixels::pixel::view::PixelView<'_>) -> core::result::Result<zencodec::output::EncodeOutput, whereat::at::At<zencodec::error::CodecError>>
 pub fn JpegEncoderConfig::from_preset(&str, f32) -> core::option::Option<Self>
 pub fn JpegEncoderConfig::grayscale(f32) -> Self
 pub fn JpegEncoderConfig::inner(&self) -> &encoder::EncoderConfig
@@ -627,8 +643,8 @@ pub fn JpegHeaderBoundNativeEncoder::consume_output(&mut self, usize)
 pub fn JpegHeaderBoundNativeEncoder::finish_verified(self, &zencodec::output_info::OutputInfo, &zencodec::info::ImageInfo) -> core::result::Result<zencodec::output::EncodeOutput, whereat::at::At<zencodec::error::CodecError>>
 pub fn JpegHeaderBoundNativeEncoder::last_stream_workers(&self) -> usize
 pub fn JpegHeaderBoundNativeEncoder::pending_output(&self) -> &[u8]
-pub fn JpegHeaderBoundNativeEncoder::push_planar(&mut self, zenpixels::raster::PlanarView<'_>) -> core::result::Result<(), whereat::at::At<zencodec::error::CodecError>>
-pub fn JpegHeaderBoundNativeEncoder::push_planar_batch(&mut self, &[zenpixels::raster::PlanarView<'_>], usize) -> core::result::Result<(), whereat::at::At<zencodec::error::CodecError>>
+pub fn JpegHeaderBoundNativeEncoder::push_planar(&mut self, zenpixels::planar::PlanarView<'_>) -> core::result::Result<(), whereat::at::At<zencodec::error::CodecError>>
+pub fn JpegHeaderBoundNativeEncoder::push_planar_batch(&mut self, &[zenpixels::planar::PlanarView<'_>], usize) -> core::result::Result<(), whereat::at::At<zencodec::error::CodecError>>
 pub fn JpegHeaderBoundNativeEncoder::validate_completion(&mut self, &zencodec::output_info::OutputInfo, &zencodec::info::ImageInfo) -> core::result::Result<(), whereat::at::At<zencodec::error::CodecError>>
 pub struct JpegIncrementalDecoder
 pub fn JpegIncrementalDecoder::last_decode_workers(&self) -> usize
@@ -638,11 +654,11 @@ pub fn JpegIncrementalDecoder::with_native_planar(self) -> core::result::Result<
 pub fn JpegIncrementalDecoder::with_stream_threads(self, usize, f64, usize) -> core::result::Result<Self, whereat::at::At<zencodec::error::CodecError>>
 pub struct JpegRowEncoder
 pub fn JpegRowEncoder::last_stream_workers(&self) -> usize
-pub fn JpegRowEncoder::push_planar_batch(&mut self, &[zenpixels::raster::PlanarView<'_>], usize) -> core::result::Result<(), whereat::at::At<zencodec::error::CodecError>>
+pub fn JpegRowEncoder::push_planar_batch(&mut self, &[zenpixels::planar::PlanarView<'_>], usize) -> core::result::Result<(), whereat::at::At<zencodec::error::CodecError>>
 pub struct JpegStreamingDecoder<'a>
 pub fn JpegStreamingDecoder<'_>::with_native_planar(self) -> core::result::Result<Self, whereat::at::At<zencodec::error::CodecError>>
 
-## trait impls (81 types)
+## trait impls (82 types)
 
 CmykHandling: Clone, Copy, Debug, Default, Eq, PartialEq
 JpegDecodeJob: Debug, zencodec::traits::decoding::DecodeJob<'a>
@@ -691,6 +707,7 @@ decoder::DecodedExtras: ultrahdr::UltraHdrExtras
 encoder::BoundaryRd: Clone, Copy, Debug, Default, PartialEq
 encoder::BoundaryRdConfig: Clone, Copy, Debug, Default, PartialEq
 encoder::Error: From<ultrahdr_core::types::Error>
+encoder::JpegCustomParams: Clone, Debug, Default, Eq, PartialEq, zencodec::operating_point::CustomCodecParams
 encoder::NeighborScope: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
 encoder::ParallelEncoding: Clone, Copy, Debug, Default, Eq, PartialEq
 encoder::RetryPolicy: Clone, Copy, Debug, Default, PartialEq
@@ -728,7 +745,7 @@ zenpixels::orientation::Orientation: From<layout::FlipAxis>, From<layout::Rotati
 
 ## auto traits
 
-69 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+70 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 JpegDecodeJob: !RefUnwindSafe !UnwindSafe
 JpegDecoder<'a>: !RefUnwindSafe !UnwindSafe
 JpegDecoderConfig: !RefUnwindSafe !UnwindSafe

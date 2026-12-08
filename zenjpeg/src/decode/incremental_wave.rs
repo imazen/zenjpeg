@@ -504,7 +504,7 @@ mod restart_coverage_tests {
         dst.as_view()
             .planes()
             .iter()
-            .map(|p| p.data().to_vec())
+            .map(|p| p.as_strided().expect("contiguous plane").0.to_vec())
             .collect()
     }
     fn invalid(error: Error, reason: &'static str) {

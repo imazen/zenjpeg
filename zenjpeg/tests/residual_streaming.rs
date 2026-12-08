@@ -577,7 +577,7 @@ fn residual_native_decoder_reservations_are_fallible_before_output() -> Result<(
         let strip = reader.next_native_strip();
         if locus.is_some() {
             assert_eq!(
-                strip.err().expect("strip allocation failure").kind(),
+                strip.expect_err("strip allocation failure").kind(),
                 &ErrorKind::AllocationFailed {
                     bytes: strip_bytes,
                     context: "native planar strip"

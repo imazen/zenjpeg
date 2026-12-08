@@ -156,7 +156,7 @@ impl DecodeRowSink for TranscodeSink {
         Ok(())
     }
     fn push_strip(&mut self, _: BatchMeta, p: zenpixels::Strip<'_>) -> Result<(), SinkError> {
-        let planes = p.into_planar_view()?;
+        let planes = p.into_planar_view().ok_or("expected planar strip")?;
         let enc = self.native.as_mut().ok_or("planes before begin")?;
         let height = planes.height();
         let vf = planes
@@ -459,7 +459,10 @@ mod tests {
         );
         let mut rows = 0;
         while let Some(strip) = reader.next_strip()? {
-            let planes = strip.strip.into_planar_view()?;
+            let planes = strip
+                .strip
+                .into_planar_view()
+                .ok_or("expected planar strip")?;
             assert!(planes.plane_by_role(zenpixels::PlaneRole::Y).is_some());
             assert!(planes.plane_by_role(zenpixels::PlaneRole::Cb).is_none());
             rows += planes.height();
@@ -604,12 +607,12 @@ mod tests {
                 PlaneFormat::new(PlaneRole::Cb, SampleType::U8).with_subsampling(hf, vf),
                 PlaneFormat::new(PlaneRole::Cr, SampleType::U8).with_subsampling(hf, vf),
             ];
-            let mut frame = PlanarBuf::new(w, h, &formats)?
+            let mut frame = PlanarBuf::new_zeroed(w, h, &formats, zenpixels::RowAlign::Tight)?
                 .with_color(ColorSpace::SRGB)
                 .with_matrix_coefficients(MatrixCoefficients::BT601)
                 .with_range_override(SignalRange::Full);
             for i in 0..3 {
-                let mut p = frame.plane_view_mut(i).unwrap();
+                let p = &mut frame.planes_mut()[i];
                 for y in 0..p.height() {
                     for (x, v) in p.row_mut(y).iter_mut().enumerate() {
                         *v = if i == 0 {
@@ -623,7 +626,11 @@ mod tests {
             let sh = 8 * vf as u32;
             let strips: Vec<_> = (0..h)
                 .step_by(sh as usize)
-                .map(|y| frame.sub_rows(y, sh.min(h - y)).unwrap())
+                .map(|y| {
+                    frame
+                        .crop_view(zenpixels::PixelRect::new(0, y, w, sh.min(h - y)))
+                        .unwrap()
+                })
                 .collect();
             for dri in [1, 4] {
                 let cfg = config(82.0, sampling, dri);

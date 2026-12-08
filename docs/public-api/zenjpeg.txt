@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjpeg.txt 2020 lines (supported surface) | zenjpeg.features.txt 700 added (features: boundary-rd,controlled-decode,extended-jpeg,extended-metadata,inventory,layout,metadata,metadata-rewrite,moxcms,parallel,recompress,recompress-expert,ultrahdr,web-sys,zencodec) | zenjpeg.internal.txt 3593 lines (1033 hidden + 7211 excluded-feature)
+# files: zenjpeg.txt 2020 lines (supported surface) | zenjpeg.features.txt 717 added (features: boundary-rd,controlled-decode,extended-jpeg,extended-metadata,inventory,layout,metadata,metadata-rewrite,moxcms,parallel,recompress,recompress-expert,ultrahdr,web-sys,zencodec) | zenjpeg.internal.txt 3600 lines (1034 hidden + 7217 excluded-feature)
 
 ## summary
 #
@@ -978,7 +978,7 @@ pub fn decoder::ScanlineReader<'a>::is_buffered(&self) -> bool
 pub fn decoder::ScanlineReader<'a>::is_finished(&self) -> bool
 pub fn decoder::ScanlineReader<'a>::is_grayscale(&self) -> bool
 pub fn decoder::ScanlineReader<'a>::luma_rows_per_mcu(&self) -> usize
-pub fn decoder::ScanlineReader<'a>::next_native_strip(&mut self) -> encoder::Result<core::option::Option<zenpixels::raster::PlanarView<'_>>>
+pub fn decoder::ScanlineReader<'a>::next_native_strip(&mut self) -> encoder::Result<core::option::Option<zenpixels::planar::PlanarView<'_>>>
 pub fn decoder::ScanlineReader<'a>::num_components(&self) -> u8
 pub fn decoder::ScanlineReader<'a>::read_rows_bgr8(&mut self, imgref::ImgRefMut<'_, u8>) -> encoder::Result<usize>
 pub fn decoder::ScanlineReader<'a>::read_rows_bgra8(&mut self, imgref::ImgRefMut<'_, u8>) -> encoder::Result<usize>

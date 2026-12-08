@@ -19,14 +19,14 @@ fn planar(w: u32, h: u32, packed_role: Option<PlaneRole>, packing: BitPacking) -
             *f = f.try_with_packing(packing).unwrap();
         }
     }
-    let mut out = PlanarBuf::new_aligned(w, h, &formats, zenpixels::RowAlign::Cache64)
+    let mut out = PlanarBuf::new_zeroed(w, h, &formats, zenpixels::RowAlign::Cache64)
         .unwrap()
         .with_color(ColorSpace::SRGB)
         .with_range_override(SignalRange::Full)
         .with_matrix_coefficients(MatrixCoefficients::BT601)
         .with_chroma_siting(ChromaSiting::Center);
     for i in 0..3 {
-        let mut p = out.plane_view_mut(i).unwrap();
+        let p = &mut out.planes_mut()[i];
         for y in 0..p.height() {
             for (x, v) in p.row_mut(y).iter_mut().enumerate() {
                 *v = ((x * 31 + y as usize * 17 + i * 43) % 256) as u8;
@@ -120,8 +120,8 @@ fn audit_native_phase_refusal_and_aligned_strided_crop_success() -> Result<(), E
     let aligned = p.crop_view(zenpixels::PixelRect::new(2, 2, 17, 16))?;
     let mut tight = planar(17, 16, None, BitPacking::Full);
     for i in 0..3 {
-        let src = aligned.planes()[i].as_view();
-        let mut dst = tight.plane_view_mut(i).unwrap();
+        let src = aligned.planes()[i];
+        let dst = &mut tight.planes_mut()[i];
         for y in 0..src.height() {
             dst.row_mut(y).copy_from_slice(src.row(y));
         }
