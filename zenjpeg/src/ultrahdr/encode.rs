@@ -376,16 +376,9 @@ fn extract_hdr_row_rgba_linear(hdr: &PixelBuffer, y: u32, out: &mut [f32]) {
     let desc = slice.format();
     let format = desc.layout();
     let transfer = transfer(desc);
-    let (data_cow, stride) = match slice.as_strided() {
-        Some((b, st)) => (alloc::borrow::Cow::Borrowed(b), st),
-        None => (
-            slice.to_contiguous_bytes().expect("ultrahdr banded copy"),
-            slice.row_bytes(),
-        ),
-    };
-    let data = data_cow.as_ref();
+    let data = slice.row(y);
     let width = slice.width() as usize;
-    let row_off = y as usize * stride;
+    let row_off = 0usize;
 
     let linearize = |c: f32| -> f32 {
         match transfer {
@@ -542,20 +535,13 @@ fn curve_input_scale_nits(hdr: &PixelBuffer) -> f32 {
 /// we don't need a private duplicate (#71).
 fn linear_f32_to_srgb_rgba8(sdr_linear: &PixelBuffer) -> Result<PixelBuffer> {
     let slice = sdr_linear.as_view();
-    let (bytes_cow, stride) = match slice.as_strided() {
-        Some((b, st)) => (alloc::borrow::Cow::Borrowed(b), st),
-        None => (
-            slice.to_contiguous_bytes().expect("banded copy"),
-            slice.row_bytes(),
-        ),
-    };
     let width = slice.width();
     let height = slice.height();
-    let bytes = bytes_cow.as_ref();
 
     let mut out = Vec::with_capacity((width as usize) * (height as usize) * 4);
-    for y in 0..height as usize {
-        let row_start = y * stride;
+    for y in 0..height {
+        let bytes = slice.row(y);
+        let row_start = 0usize;
         for x in 0..width as usize {
             let idx = row_start + x * 16;
             let r =
@@ -945,8 +931,14 @@ fn encode_sdr_base(
     let mut encoder = config_with_segments.encode_from_bytes(sdr.width(), sdr.height(), layout)?;
 
     let view = sdr.as_view();
-    let (bytes, stride) = view.as_strided().expect("single-slab ultrahdr sdr");
-    encoder.push(bytes, view.height() as usize, stride, stop)?;
+    for band in view.bands() {
+        encoder.push(
+            band.as_bytes(),
+            band.height() as usize,
+            band.stride_bytes(),
+            &stop,
+        )?;
+    }
     encoder.finish()
 }
 
@@ -1150,5 +1142,71 @@ mod tests {
         }
         assert!(curve.map_luma(4.0) > white);
         assert!((curve.map_luma(0.05) - Bt2446C::new(1000.0, 203.0).map_luma(0.05)).abs() > 0.1);
+    }
+}
+
+#[cfg(test)]
+mod banded_ultrahdr_tests {
+    use super::*;
+    use crate::encoder::ChromaSubsampling;
+
+    #[test]
+    fn banded_hdr_and_sdr_encode_matches_single_slab() {
+        let (w, h) = (16u32, 16u32);
+        let fmt = zenpixels::PixelFormat::RGBAF32_LINEAR;
+        let mut hdr_slab = PixelBuffer::new(w, h, fmt.clone()).unwrap();
+        let mut hdr_banded =
+            PixelBuffer::new_banded(w, h, fmt, zenpixels::BandSizing::RowsPerBand(5)).unwrap();
+        assert!(hdr_banded.as_strided().is_none());
+        for y in 0..h {
+            let mut row = Vec::with_capacity((w as usize) * 16);
+            for x in 0..w {
+                let r = (x as f32 / 15.0) * 2.5;
+                let g = (y as f32 / 15.0) * 1.5;
+                let b = 0.25f32;
+                let a = 1.0f32;
+                for v in [r, g, b, a] {
+                    row.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            hdr_slab.as_view_mut().row_mut(y).copy_from_slice(&row);
+            hdr_banded.as_view_mut().row_mut(y).copy_from_slice(&row);
+        }
+
+        // Exercise encode_ultrahdr (calls linear_f32_to_srgb_rgba8 + encode_with_gainmap)
+        let enc_cfg = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter);
+        let gm_cfg = GainMapConfig::default();
+        let tm_cfg = ToneMapConfig::default();
+        let j_slab =
+            encode_ultrahdr(&hdr_slab, &gm_cfg, &tm_cfg, &enc_cfg, 75.0, Unstoppable).unwrap();
+        let j_band =
+            encode_ultrahdr(&hdr_banded, &gm_cfg, &tm_cfg, &enc_cfg, 75.0, Unstoppable).unwrap();
+        assert_eq!(j_slab, j_band);
+
+        // Exercise encode_ultrahdr_luma (calls extract_hdr_row_rgba_linear)
+        let l_slab = encode_ultrahdr_luma(&hdr_slab).unwrap();
+        let l_band = encode_ultrahdr_luma(&hdr_banded).unwrap();
+        assert_eq!(l_slab, l_band);
+
+        // Exercise linear_f32_to_srgb_rgba8 + encode_sdr_base directly on banded buffers
+        let sdr_from_band = linear_f32_to_srgb_rgba8(&hdr_banded).unwrap();
+        let mut sdr_banded = PixelBuffer::new_banded(
+            w,
+            h,
+            sdr_from_band.format().clone(),
+            zenpixels::BandSizing::RowsPerBand(5),
+        )
+        .unwrap();
+        sdr_banded
+            .as_view_mut()
+            .copy_from(sdr_from_band.as_view())
+            .unwrap();
+        assert!(sdr_banded.as_strided().is_none());
+        let (gm, meta) = compute_gainmap(&hdr_banded, &sdr_banded, &gm_cfg, Unstoppable).unwrap();
+        let w_slab =
+            encode_with_gainmap(&sdr_from_band, &gm, &meta, &enc_cfg, 75.0, Unstoppable).unwrap();
+        let w_band =
+            encode_with_gainmap(&sdr_banded, &gm, &meta, &enc_cfg, 75.0, Unstoppable).unwrap();
+        assert_eq!(w_slab, w_band);
     }
 }
