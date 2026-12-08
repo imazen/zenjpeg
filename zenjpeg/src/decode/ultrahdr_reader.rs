@@ -385,7 +385,7 @@ impl<'a> UltraHdrReader<'a> {
                 GainMapApplier::new(
                     GainMapLayer::new(zenpixels::PixelFormat::RGB8_SRGB, width, height),
                     GainMapLayer::new(gm_desc, gm_w, gm_h),
-                    *metadata,
+                    metadata.clone(),
                     None,
                     &config,
                 )

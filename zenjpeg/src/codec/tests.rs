@@ -35,7 +35,7 @@ mod api_tests {
     use rgb::{Gray, Rgb, Rgba};
     use zencodec::encode::{EncodeJob as _, Encoder as _, EncoderConfig as _};
 
-    fn view<P: zenpixels::PixelType>(img: imgref::ImgRef<'_, P>) -> PixelView<'_> {
+    fn view<P: zenpixels::PixelElement>(img: imgref::ImgRef<'_, P>) -> PixelView<'_> {
         let spec = zencodec::helpers::codec_spec(P::LAYOUT)
             .with_transfer(if P::LAYOUT.sample() == zenpixels::SampleType::U8 {
                 zenpixels::Transfer::Srgb
@@ -43,12 +43,12 @@ mod api_tests {
                 zenpixels::Transfer::Linear
             })
             .unwrap();
-        PixelView::new_with_format_cow(
+        PixelView::new(
             bytemuck::cast_slice(img.buf()),
             img.width() as u32,
             img.height() as u32,
             img.stride() * P::LAYOUT.bytes_per_pixel(),
-            zenpixels::FormatCow::from_owned(spec),
+            spec,
         )
         .unwrap()
     }
@@ -511,7 +511,7 @@ mod api_tests {
 
         let mut borrowed_pixels = Vec::new();
         while let Some((_y, batch)) = borrowed_stream.next_batch().unwrap() {
-            borrowed_pixels.extend_from_slice(batch.as_strided_bytes());
+            borrowed_pixels.extend_from_slice(batch.as_strided().unwrap().0);
         }
 
         // Now decode with Cow::Owned — the key test
@@ -529,7 +529,7 @@ mod api_tests {
         let mut total_rows = 0u32;
         while let Some((y, batch)) = owned_stream.next_batch().unwrap() {
             assert_eq!(y, total_rows);
-            owned_pixels.extend_from_slice(batch.as_strided_bytes());
+            owned_pixels.extend_from_slice(batch.as_strided().unwrap().0);
             total_rows += batch.height();
         }
         assert_eq!(total_rows, 32);
@@ -1115,12 +1115,12 @@ mod api_tests {
             ) -> Result<PixelViewMut<'_>, SinkError> {
                 let start = strip.y as usize * self.stride;
                 let end = start + strip.height as usize * self.stride;
-                PixelViewMut::new_with_format_cow(
+                PixelViewMut::new(
                     &mut self.buf[start..end],
                     self.width,
                     strip.height,
                     self.stride,
-                    zenpixels::FormatCow::from_owned(format.clone()),
+                    format.clone(),
                 )
                 .map_err(|e| Box::new(e) as SinkError)
             }
@@ -1223,14 +1223,7 @@ mod api_tests {
         ] {
             let format = PixelFormat::new(layout, color.clone()).unwrap();
             let raw = alloc::vec![180u8; 8 * 8 * 4];
-            let view = PixelView::new_with_format_cow(
-                &raw,
-                8,
-                8,
-                8 * 4,
-                zenpixels::FormatCow::from_owned(format),
-            )
-            .unwrap();
+            let view = PixelView::new(&raw, 8, 8, 8 * 4, format).unwrap();
             let encoded = JpegEncoderConfig::new()
                 .with_calibrated_quality(85.0)
                 .job()
@@ -1680,14 +1673,8 @@ mod push_decode_stride_tests {
                 0
             };
             let slice = &mut self.data[row_start..row_start + needed];
-            zenpixels::PixelViewMut::new_with_format_cow(
-                slice,
-                width,
-                height,
-                self.stride,
-                zenpixels::FormatCow::from_owned(descriptor.clone()),
-            )
-            .map_err(|e| -> SinkError { format!("{e}").into() })
+            zenpixels::PixelViewMut::new(slice, width, height, self.stride, descriptor.clone())
+                .map_err(|e| -> SinkError { format!("{e}").into() })
         }
     }
 
@@ -1984,8 +1971,8 @@ mod incremental_decode_tests {
     use super::*;
     use core::num::NonZeroU32;
     use zencodec::decode::{
-        Decode as _, DecodeJob as _, DecodeRowSink, DecoderConfig as _, DynDecoderConfig, Event,
-        IncrementalDecode, Input, OutputInfo, RowStrip, SinkError,
+        Decode as _, DecodeJob as _, DecodeRowSink, DecoderConfig as _, DeferredColorDelivery,
+        DynDecoderConfig, Event, IncrementalDecode, Input, OutputInfo, RowStrip, SinkError,
     };
 
     struct CollectSink {
@@ -1995,6 +1982,7 @@ mod incremental_decode_tests {
         pixels: Vec<u8>,
         max_rows: u32,
         finished: bool,
+        deferred: bool,
     }
 
     impl CollectSink {
@@ -2006,6 +1994,7 @@ mod incremental_decode_tests {
                 pixels: Vec::new(),
                 max_rows,
                 finished: false,
+                deferred: false,
             }
         }
     }
@@ -2023,6 +2012,30 @@ mod incremental_decode_tests {
             self.pixels = vec![0u8; width as usize * height as usize * bpp];
             self.format = Some(format);
             Ok(())
+        }
+
+        fn begin_deferred_color(
+            &mut self,
+            w: u32,
+            h: u32,
+            delivery: DeferredColorDelivery,
+            provisional: ZenPixelFormat,
+            _: &zencodec::ImageInfo,
+        ) -> Result<bool, SinkError> {
+            if !self.deferred || delivery != DeferredColorDelivery::Packed {
+                return Ok(false);
+            }
+            self.begin(w, h, provisional)?;
+            Ok(true)
+        }
+
+        fn finish_deferred_color(
+            &mut self,
+            output: &OutputInfo,
+            _: &zencodec::ImageInfo,
+        ) -> Result<(), SinkError> {
+            self.format = Some(output.native_format.clone());
+            self.finish()
         }
 
         fn max_buffer_rows(&self) -> NonZeroU32 {
@@ -2075,7 +2088,15 @@ mod incremental_decode_tests {
         chunk_size: usize,
         sink_max_rows: u32,
     ) -> (CollectSink, OutputInfo, bool) {
-        let mut sink = CollectSink::new(sink_max_rows);
+        drive_incremental_with_sink(dec, data, chunk_size, CollectSink::new(sink_max_rows))
+    }
+
+    fn drive_incremental_with_sink(
+        dec: &mut dyn IncrementalDecode<Error = At<CodecError>>,
+        data: &[u8],
+        chunk_size: usize,
+        mut sink: CollectSink,
+    ) -> (CollectSink, OutputInfo, bool) {
         let mut emitted_before_eof = false;
         let mut cursor = 0usize;
         let mut delivered = 0usize;
@@ -2158,7 +2179,15 @@ mod incremental_decode_tests {
                 .with_orientation(zencodec::OrientationHint::Preserve)
                 .into_incremental_decoder(&[ZenPixelFormat::RGB8_SRGB])
                 .unwrap();
-            let (sink, done, before_eof) = drive_incremental(&mut inc, &jpeg, chunk_size, 16);
+            let (sink, done, before_eof) = drive_incremental_with_sink(
+                &mut inc,
+                &jpeg,
+                chunk_size,
+                CollectSink {
+                    deferred: true,
+                    ..CollectSink::new(16)
+                },
+            );
             assert_eq!(done.width, 128);
             assert_eq!(done.height, 128);
             assert_eq!(
@@ -2322,7 +2351,14 @@ mod incremental_decode_tests {
 
     #[test]
     fn incremental_restart_markers_post_scan_exif_rgbf32_and_limits_match_oneshot() {
+        use archmage::testing::{
+            CompileTimePolicy, for_each_token_permutation, lock_token_testing,
+        };
         use zencodec::decode::Decode as _;
+
+        // Other unit tests change process-wide SIMD dispatch. Compare both routes
+        // under the same dispatch for encoding, one-shot decoding and incremental decoding.
+        let _dispatch = lock_token_testing();
 
         // 1) Baseline with DRI restart markers (restart_interval = 1) streams before EOF
         let pixels = make_pattern_rgb(64, 48);
@@ -2357,7 +2393,15 @@ mod incremental_decode_tests {
                 .with_orientation(zencodec::OrientationHint::Preserve)
                 .into_incremental_decoder(&[ZenPixelFormat::RGB8_SRGB])
                 .unwrap();
-            let (sink, _, before_eof) = drive_incremental(&mut inc, &dri_jpeg, chunk_size, 8);
+            let (sink, _, before_eof) = drive_incremental_with_sink(
+                &mut inc,
+                &dri_jpeg,
+                chunk_size,
+                CollectSink {
+                    deferred: true,
+                    ..CollectSink::new(8)
+                },
+            );
             assert_eq!(sink.pixels, dri_ref, "DRI chunk_size={chunk_size}");
             if chunk_size <= 64 {
                 assert!(before_eof, "DRI baseline should emit before EOF");
@@ -2406,26 +2450,29 @@ mod incremental_decode_tests {
         );
 
         // 3) RGBF32 preference stays exact RGBF32 (never upgraded to RGBAF32)
-        let rgbf32_oneshot = JpegDecoderConfig::new()
-            .job()
-            .decoder(Cow::Borrowed(&base_48x32), &[ZenPixelFormat::RGBF32_LINEAR])
-            .unwrap()
-            .decode()
-            .unwrap();
-        assert_eq!(
-            rgbf32_oneshot.pixels().format().clone(),
-            ZenPixelFormat::RGBF32_LINEAR
-        );
-        let mut inc_f32 = JpegDecoderConfig::new()
-            .job()
-            .into_incremental_decoder(&[ZenPixelFormat::RGBF32_LINEAR])
-            .unwrap();
-        let (sink_f32, done_f32, _) = drive_incremental(&mut inc_f32, &base_48x32, 31, 5);
-        assert_eq!(done_f32.native_format, ZenPixelFormat::RGBF32_LINEAR);
-        assert_eq!(
-            sink_f32.pixels,
-            rgbf32_oneshot.pixels().as_contiguous_bytes().unwrap()
-        );
+        let _ = for_each_token_permutation(CompileTimePolicy::Warn, |dispatch| {
+            let rgbf32_oneshot = JpegDecoderConfig::new()
+                .job()
+                .decoder(Cow::Borrowed(&base_48x32), &[ZenPixelFormat::RGBF32_LINEAR])
+                .unwrap()
+                .decode()
+                .unwrap();
+            assert_eq!(
+                rgbf32_oneshot.pixels().format(),
+                &ZenPixelFormat::RGBF32_LINEAR
+            );
+            let mut inc_f32 = JpegDecoderConfig::new()
+                .job()
+                .into_incremental_decoder(&[ZenPixelFormat::RGBF32_LINEAR])
+                .unwrap();
+            let (sink_f32, done_f32, _) = drive_incremental(&mut inc_f32, &base_48x32, 31, 5);
+            assert_eq!(done_f32.native_format, ZenPixelFormat::RGBF32_LINEAR);
+            assert_eq!(
+                sink_f32.pixels,
+                rgbf32_oneshot.pixels().as_contiguous_bytes().unwrap(),
+                "RGBF32 dispatch {dispatch}"
+            );
+        });
 
         // 4) Resource limits enforced on BOTH streaming and config-selected buffered paths
         let tiny_w = ResourceLimits::none().with_max_width(16);

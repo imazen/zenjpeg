@@ -594,3 +594,98 @@ mod audit_budget_tests {
         assert_eq!(scan.memory_bytes(), 0);
     }
 }
+
+#[cfg(test)]
+mod restart_coverage_tests {
+    use super::*;
+    use crate::error::ErrorKind;
+
+    #[test]
+    fn split_simd_boundary_fill_stuffing_and_terminator_keep_exact_offsets() {
+        let mut bytes = vec![0x11; 96];
+        bytes[30..33].copy_from_slice(&[255, 255, 210]);
+        bytes[63..65].copy_from_slice(&[255, 0]);
+        bytes[80..82].copy_from_slice(&[255, 211]);
+        bytes[94..96].copy_from_slice(&[255, 217]);
+        for result in [
+            scan_rst_markers_scalar_reusing(&bytes, Vec::new()),
+            scan_rst_markers(&bytes, 0),
+        ] {
+            assert_eq!(
+                result
+                    .markers
+                    .iter()
+                    .map(|m| (m.offset, m.rst_num))
+                    .collect::<Vec<_>>(),
+                [(31, 2), (80, 3)]
+            );
+            assert_eq!(result.entropy_end, 94);
+            assert_eq!(
+                compute_segments(&result.markers, result.entropy_end),
+                (vec![0, 33, 82], vec![31, 80, 94])
+            );
+        }
+        for chunk in [1, 2, 7, 31, 32, 33, 64, 96] {
+            let mut scanner = IncrementalRstScanner::default();
+            for end in (chunk..bytes.len())
+                .step_by(chunk)
+                .chain(core::iter::once(bytes.len()))
+            {
+                scanner.update_bounded(&bytes[..end], 0, 4096).unwrap();
+            }
+            assert_eq!(
+                scanner
+                    .markers
+                    .iter()
+                    .map(|m| (m.offset, m.rst_num))
+                    .collect::<Vec<_>>(),
+                [(31, 2), (80, 3)]
+            );
+            assert_eq!(scanner.entropy_end, Some(94));
+            let charge = scanner.memory_bytes();
+            bytes.extend_from_slice(&[255, 212]);
+            scanner.update_bounded(&bytes, 0, 0).unwrap();
+            assert_eq!(scanner.entropy_end, Some(94));
+            assert_eq!(scanner.markers.len(), 2);
+            assert_eq!(scanner.memory_bytes(), charge);
+            bytes.truncate(96);
+        }
+    }
+
+    #[test]
+    fn declared_zero_markers_and_memory_refuse_before_retained_growth() {
+        let mut scanner = IncrementalRstScanner::default();
+        scanner.set_marker_limit(0);
+        scanner.update_bounded(&[], 0, 0).unwrap();
+        let error = scanner.update_bounded(&[255, 208], 0, 4096).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ErrorKind::InvalidJpegData {
+                reason: "surplus restart markers for declared image"
+            }
+        ));
+        assert_eq!(scanner.memory_bytes(), 0);
+        assert!(scanner.markers.is_empty());
+        assert_eq!(scanner.total_markers, 0);
+        let mut scanner = IncrementalRstScanner::default();
+        let charge = 2 * core::mem::size_of::<RstMarkerPos>() as u64;
+        let error = scanner
+            .update_bounded(&[255, 208], 0, charge - 1)
+            .unwrap_err();
+        assert!(
+            matches!(error.kind(), ErrorKind::ResourceLimitExceeded { kind: zencodec::errors::LimitKind::Memory, actual, limit } if *actual == charge && *limit == charge - 1)
+        );
+        assert_eq!(scanner.memory_bytes(), 0);
+        assert!(scanner.markers.is_empty());
+        scanner.update_bounded(&[255, 208], 0, charge).unwrap();
+        assert_eq!(scanner.markers[0].offset, 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "append-only scan prefix required")]
+    fn an_unfinished_prefix_cannot_shrink() {
+        let mut scanner = IncrementalRstScanner::default();
+        scanner.update(&[1, 2, 3]);
+        scanner.update(&[1, 2]);
+    }
+}

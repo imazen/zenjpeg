@@ -1,6 +1,6 @@
 # Sequential JPEG over full-duplex HTTP
 
-This excluded Tokio tool compares whole-frame buffered, borrowed RGB strips,
+This excluded Tokio tool compares whole-frame buffered, packed RGB delivery,
 and native Y/Cb/Cr strips. The server accepts chunked HTTP/1.1 POST requests and
 writes chunked JPEG responses while the upload continues. Pending encoded bytes
 are borrowed across socket writes. Each codec batch yields to Tokio so ready
@@ -28,6 +28,14 @@ Native lending
 and packed reads are distinct modes: packed reads after native selection fail.
 The current native input is u8; IDCT i16 samples are clamped/packed once into a
 reusable native batch, then widened into existing f32 DCT/AQ working storage.
+The native sink explicitly opts into deferred color. It writes ICC, EXIF and
+XMP from the validated primary header, lends native code planes, and verifies
+final source interpretation and retained metadata before decoder Done and waits for Done before
+writing the final EOI. Incomplete header ICC and unsupported ancillary records
+are refused. A late conflict stops the incomplete response. The packed measure
+uses the ordinary authoritative descriptor and waits for EOF; it does not
+measure an early packed transcode.
+
 The seam itself copies no pixels and performs no RGB conversion or resampling.
 RGB pipelines keep `PixelView` delivery or strided caller-buffer reconstruction.
 Triangle chroma upsampling retains a bounded one-MCU lookahead, including the

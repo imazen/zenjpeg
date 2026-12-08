@@ -100,7 +100,7 @@ fn audit_native_phase_refusal_and_aligned_strided_crop_success() -> Result<(), E
         ))?;
         let before = enc.pending_output().to_vec();
         let result = if batch {
-            enc.push_planar_batch(&[odd.clone()], 3)
+            enc.push_planar_batch(std::slice::from_ref(&odd), 3)
         } else {
             enc.push_planar(odd.clone())
         };
@@ -201,7 +201,9 @@ fn transcode(bytes: &[u8], threads: usize, chunk: usize) -> Result<(Vec<u8>, usi
         out.extend_from_slice(sink.pending());
         let n = sink.pending().len();
         sink.consume(n);
-        if matches!(p.event, Event::Done(_)) {
+        if let Event::Done(output) = p.event {
+            sink.complete(&output)?;
+            out.extend_from_slice(sink.pending());
             break;
         }
     }

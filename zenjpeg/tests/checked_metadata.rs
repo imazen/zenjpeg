@@ -30,8 +30,7 @@ fn pixels(data: &[u8]) -> PixelView<'_> {
         },
     )
     .unwrap();
-    PixelView::new_with_format_cow(data, 16, 17, 48, zenpixels::FormatCow::from_owned(desc))
-        .unwrap()
+    PixelView::new(data, 16, 17, 48, desc).unwrap()
 }
 fn assert_retained(bytes: &[u8], expected: &Metadata) {
     let info = JpegDecoderConfig::new().probe_full_metadata(bytes).unwrap();

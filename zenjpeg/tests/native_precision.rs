@@ -345,6 +345,47 @@ fn native_samples_and_converted_outputs() {
     check_constant_outputs(&constant_jpeg(12, false, 0, 0), 12);
 }
 
+#[test]
+fn native_strip_admission_refuses_predictive_gray_without_consuming_samples() {
+    let jpeg = constant_jpeg(8, true, 1, 0);
+    let reader = Decoder::new().scanline_reader(&jpeg);
+    if !cfg!(feature = "extended-jpeg") {
+        let error = reader.err().expect("core-only JPEG must refuse SOF3");
+        assert!(
+            matches!(
+                error.kind(),
+                zenjpeg::decoder::ErrorKind::UnsupportedFeature {
+                    feature: "this JPEG requires extended-jpeg"
+                }
+            ),
+            "{error}"
+        );
+        return;
+    }
+    let mut reader = reader.unwrap();
+    assert_eq!(reader.sample_precision(), 8);
+    assert_eq!(reader.current_row(), 0);
+    let error = reader.enable_native_planar().unwrap_err();
+    assert!(
+        matches!(
+            error.kind(),
+            zenjpeg::decoder::ErrorKind::UnsupportedFeature {
+                feature: "native strip requires sequential 8-bit YCbCr/Gray without transform"
+            }
+        ),
+        "{error}"
+    );
+    assert_eq!(reader.current_row(), 0);
+    let mut row = [u16::MAX; 17];
+    assert_eq!(
+        reader
+            .read_rows_gray16(ImgRefMut::new(&mut row, 17, 1))
+            .unwrap(),
+        1
+    );
+    assert_eq!(row, [128; 17]);
+}
+
 fn check_constant_outputs(jpeg: &[u8], bits: u8) {
     let config = Decoder::new().output_format(PixelFormat::Gray);
     let value = 1u16 << (bits - 1);

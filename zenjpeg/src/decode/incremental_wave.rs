@@ -279,17 +279,8 @@ impl IncrementalNativeWave {
             start = m.offset + 2;
             last_offset = m.offset;
         }
-        let y_len = threads * self.state.pixel_rows_per_seg * self.state.width;
-        let c_len = threads * self.state.chroma_rows_per_seg() * self.state.chroma_width();
-        for (v, len) in [
-            (&mut self.y, y_len),
-            (&mut self.cb, c_len),
-            (&mut self.cr, c_len),
-        ] {
-            v.try_reserve_exact(len.saturating_sub(v.len()))
-                .map_err(|_| Error::allocation_failed(len * 2, "native wave"))?;
-            v.resize(len, 0);
-        }
+        // Construction sized these buffers for wave_size and admission bounded
+        // threads by it. The kernel fills the active prefixes and skips gray chroma.
         let (rows, crows) = self.state.decode_wave_planar_impl(
             scan,
             first,
@@ -304,7 +295,11 @@ impl IncrementalNativeWave {
             zenpixels::PlaneRole::Cb,
             zenpixels::PlaneRole::Cr,
         ] {
-            let Some(p) = dst.plane_by_role_mut(role) else {
+            let Some(p) = dst
+                .planes_mut()
+                .iter_mut()
+                .find(|p| p.format().role() == role)
+            else {
                 continue;
             };
             let (src, stride, n) = match role {
@@ -344,7 +339,7 @@ mod audit_tests {
     use crate::decode::parser::JpegParser;
     use crate::decode::rst_scan::scan_rst_markers;
     use crate::encoder::{ChromaSubsampling, EncoderConfig, HuffmanStrategy, PixelLayout};
-    fn source(height: u32) -> Vec<u8> {
+    pub(super) fn source(height: u32) -> Vec<u8> {
         let rgb: Vec<_> = (0..16 * height * 3)
             .map(|i| ((i * 73 + i / 11 * 19) % 256) as u8)
             .collect();
@@ -355,7 +350,11 @@ mod audit_tests {
             .encode_bytes(&rgb, 16, height, PixelLayout::Rgb8Srgb)
             .unwrap()
     }
-    fn wave(bytes: &[u8], threads: usize, strict: Strictness) -> (IncrementalNativeWave, usize) {
+    pub(super) fn wave(
+        bytes: &[u8],
+        threads: usize,
+        strict: Strictness,
+    ) -> (IncrementalNativeWave, usize) {
         let mut p = JpegParser::new(bytes, u64::MAX, None).unwrap();
         p.read_header().unwrap();
         let scan = p.into_scan_data(false).unwrap();
@@ -367,9 +366,9 @@ mod audit_tests {
             start,
         )
     }
-    fn output() -> zenpixels::PlanarBuf {
+    pub(super) fn output() -> zenpixels::PlanarBuf {
         use zenpixels::{PlaneFormat, PlaneRole, SampleType};
-        zenpixels::PlanarBuf::new(
+        zenpixels::PlanarBuf::new_zeroed(
             16,
             48,
             &[
@@ -377,6 +376,7 @@ mod audit_tests {
                 PlaneFormat::new(PlaneRole::Cb, SampleType::U8).with_subsampling(2, 2),
                 PlaneFormat::new(PlaneRole::Cr, SampleType::U8).with_subsampling(2, 2),
             ],
+            zenpixels::RowAlign::Tight,
         )
         .unwrap()
     }
@@ -471,5 +471,378 @@ mod audit_tests {
                 "modulo-eight wrap {strict:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod restart_coverage_tests {
+    use super::audit_tests::{output, source, wave};
+    use super::*;
+    use crate::decode::parser::JpegParser;
+    use crate::decode::rst_scan::scan_rst_markers;
+    use crate::encoder::{ChromaSubsampling, EncoderConfig, HuffmanStrategy, PixelLayout};
+    use crate::error::ErrorKind;
+
+    fn checked_source(height: u32) -> Vec<u8> {
+        let bytes = source(height);
+        independent_read(&bytes, 16, height);
+        bytes
+    }
+    fn independent_read(bytes: &[u8], width: u32, height: u32) -> Vec<u8> {
+        let mut oracle = jpeg_decoder::Decoder::new(std::io::Cursor::new(bytes));
+        let pixels = oracle
+            .decode()
+            .expect("independent jpeg-decoder must accept the fixture");
+        let info = oracle.info().unwrap();
+        assert_eq!(
+            (u32::from(info.width), u32::from(info.height)),
+            (width, height)
+        );
+        pixels
+    }
+    fn snapshot(dst: &zenpixels::PlanarBuf) -> Vec<Vec<u8>> {
+        dst.as_view()
+            .planes()
+            .iter()
+            .map(|p| p.data().to_vec())
+            .collect()
+    }
+    fn invalid(error: Error, reason: &'static str) {
+        assert!(
+            matches!(error.kind(), ErrorKind::InvalidJpegData { reason: actual } if *actual == reason),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn ineligible_restart_geometry_falls_back_before_wave_allocation() {
+        for (width, height, rows, threads) in [(16, 64, 1, 1), (16, 64, 0, 2), (16, 160, 9, 2)] {
+            let bytes = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
+                .progressive(false)
+                .huffman(HuffmanStrategy::Fixed)
+                .restart_mcu_rows_exact(rows)
+                .encode_bytes(
+                    &vec![128; (width * height * 3) as usize],
+                    width,
+                    height,
+                    PixelLayout::Rgb8Srgb,
+                )
+                .unwrap();
+            independent_read(&bytes, width, height);
+            let mut parser = JpegParser::new(&bytes, u64::MAX, None).unwrap();
+            parser.read_header().unwrap();
+            let scan = parser.into_scan_data(false).unwrap();
+            assert!(
+                IncrementalNativeWave::new(&scan, threads, IdctMethod::Libjpeg, Strictness::Strict)
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(
+                IncrementalNativeWave::working_memory_bytes(&scan, threads),
+                0
+            );
+        }
+        // A real, parsed DRI declaration can be non-row-aligned. Entropy is not
+        // decoded here: this deliberately altered header must select serial handling.
+        let mut bytes = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
+            .progressive(false)
+            .huffman(HuffmanStrategy::Fixed)
+            .restart_mcu_rows_exact(1)
+            .encode_bytes(&vec![128; 32 * 64 * 3], 32, 64, PixelLayout::Rgb8Srgb)
+            .unwrap();
+        independent_read(&bytes, 32, 64);
+        let dri = bytes
+            .windows(4)
+            .position(|w| w == [255, 221, 0, 4])
+            .unwrap();
+        bytes[dri + 4..dri + 6].copy_from_slice(&3u16.to_be_bytes());
+        let mut parser = JpegParser::new(&bytes, u64::MAX, None).unwrap();
+        parser.read_header().unwrap();
+        let scan = parser.into_scan_data(false).unwrap();
+        assert_eq!(scan.restart_interval, 3);
+        assert!(
+            IncrementalNativeWave::new(&scan, 2, IdctMethod::Libjpeg, Strictness::Strict)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(IncrementalNativeWave::working_memory_bytes(&scan, 2), 0);
+    }
+
+    #[test]
+    fn completed_misaligned_and_partial_opening_windows_keep_their_distinct_results() {
+        let input = checked_source(64);
+        let (w, start) = wave(&input, 2, Strictness::Strict);
+        let scan = &input[start..];
+        let markers = scan_rst_markers(scan, 0).markers;
+        assert_eq!(w.ready(scan, &markers, scan.len(), 64).unwrap(), 0);
+        invalid(
+            w.ready(scan, &markers, 0, 64).unwrap_err(),
+            "restart wave outside declared image",
+        );
+        assert_eq!(w.interval(), 1);
+        assert_eq!(w.cols(), 1);
+        assert_eq!(w.ready(&[], &[], 0, 64).unwrap(), 0);
+        invalid(
+            w.ready(&[], &[], 0, 65).unwrap_err(),
+            "restart wave outside declared image",
+        );
+        invalid(
+            w.ready(&[], &[], 0, 1).unwrap_err(),
+            "restart wave outside declared image",
+        );
+        for bytes in [
+            &[][..],
+            &[1],
+            &[255],
+            &[255, 255],
+            &[255, 0],
+            &[255, 255, 0],
+        ] {
+            assert_eq!(w.ready(bytes, &[], 0, 16).unwrap(), 0, "{bytes:?}");
+        }
+    }
+
+    #[test]
+    fn zero_unready_and_oversized_worker_counts_refuse_without_writes() {
+        let input = checked_source(64);
+        for (available, threads) in [(3, 0), (1, 2), (3, 3)] {
+            let (mut w, start) = wave(&input, 2, Strictness::Strict);
+            let scan = &input[start..];
+            let markers = scan_rst_markers(scan, 0).markers;
+            let mut dst = output();
+            let before = snapshot(&dst);
+            let starts = w.state.seg_starts.clone();
+            let ends = w.state.seg_ends.clone();
+            let error = w
+                .decode(
+                    scan,
+                    &markers[..available],
+                    0,
+                    0,
+                    threads,
+                    &mut dst.as_view_mut(),
+                    &enough::Unstoppable,
+                )
+                .unwrap_err();
+            invalid(error, "invalid restart wave segment count");
+            assert_eq!(snapshot(&dst), before);
+            assert_eq!(w.state.seg_starts, starts);
+            assert_eq!(w.state.seg_ends, ends);
+        }
+    }
+
+    #[test]
+    fn stale_boundaries_and_corrupt_chunk_bytes_refuse_before_tables_or_pixels() {
+        let input = checked_source(64);
+        let (_, start) = wave(&input, 2, Strictness::Balanced);
+        let original = &input[start..];
+        let markers = scan_rst_markers(original, 0).markers;
+        // Keep genuine marker records, then offer a truncated/replaced chunk or
+        // reordered boundary slice at this private seam. No internal state is forged.
+        for case in 0..4 {
+            let (mut w, _) = wave(&input, 2, Strictness::Balanced);
+            let mut scan = original.to_vec();
+            let mut selected = markers[..2].to_vec();
+            match case {
+                0 => scan.truncate(markers[0].offset),
+                1 => scan[markers[0].offset] = 0,
+                2 => scan[markers[0].offset + 1] = 217,
+                _ => selected.reverse(),
+            }
+            let mut dst = output();
+            let before = snapshot(&dst);
+            let starts = w.state.seg_starts.clone();
+            let ends = w.state.seg_ends.clone();
+            let error = w
+                .decode(
+                    &scan,
+                    &selected,
+                    0,
+                    0,
+                    2,
+                    &mut dst.as_view_mut(),
+                    &enough::Unstoppable,
+                )
+                .unwrap_err();
+            invalid(error, "invalid restart boundary offset");
+            assert_eq!(snapshot(&dst), before, "case={case}");
+            assert_eq!(w.state.seg_starts, starts);
+            assert_eq!(w.state.seg_ends, ends);
+        }
+    }
+
+    #[test]
+    fn opening_fill_bytes_preserve_independent_pixels_and_native_wave_boundaries() {
+        let input = checked_source(64);
+        let (mut baseline, start) = wave(&input, 2, Strictness::Strict);
+        let scan = &input[start..];
+        let markers = scan_rst_markers(scan, 0).markers;
+        let mut expected = output();
+        let (_, rows) = baseline
+            .decode(
+                scan,
+                &markers,
+                markers[0].offset,
+                16,
+                2,
+                &mut expected.as_view_mut(),
+                &enough::Unstoppable,
+            )
+            .unwrap();
+        assert_eq!(rows, 32);
+
+        // JPEG permits FF fill before the opening RST. The scanner retains the
+        // final FF, while serial continuation still points at the first FF.
+        let mut filled = input.clone();
+        filled.insert(start + markers[0].offset, 255);
+        assert_eq!(
+            independent_read(&filled, 16, 64),
+            independent_read(&input, 16, 64),
+        );
+        let (mut w, start) = wave(&filled, 2, Strictness::Strict);
+        let scan = &filled[start..];
+        let markers = scan_rst_markers(scan, 0).markers;
+        let pos = markers[0].offset - 1;
+        assert_eq!(&scan[pos..pos + 3], &[255, 255, 208]);
+        assert_eq!(w.ready(scan, &markers, pos, 16).unwrap(), 2);
+        let mut actual = output();
+        let result = w
+            .decode(
+                scan,
+                &markers,
+                pos,
+                16,
+                2,
+                &mut actual.as_view_mut(),
+                &enough::Unstoppable,
+            )
+            .unwrap();
+        assert_eq!(result, (markers[2].offset - pos, 32));
+        assert_eq!(snapshot(&actual), snapshot(&expected));
+    }
+
+    #[test]
+    fn corrupt_restart_number_refuses_before_segment_tables_and_pixels() {
+        let input = checked_source(64);
+        let (mut w, start) = wave(&input, 2, Strictness::Strict);
+        let mut scan = input[start..].to_vec();
+        let original = scan_rst_markers(&scan, 0).markers;
+        scan[original[0].offset + 1] = 211;
+        let markers = scan_rst_markers(&scan, 0).markers;
+        assert_eq!(markers[0].rst_num, 3);
+        let mut dst = output();
+        let before = snapshot(&dst);
+        let starts = w.state.seg_starts.clone();
+        let ends = w.state.seg_ends.clone();
+        let error = w
+            .decode(
+                &scan,
+                &markers,
+                0,
+                0,
+                2,
+                &mut dst.as_view_mut(),
+                &enough::Unstoppable,
+            )
+            .unwrap_err();
+        invalid(error, "restart marker sequence mismatch");
+        assert_eq!(snapshot(&dst), before);
+        assert_eq!(w.state.seg_starts, starts);
+        assert_eq!(w.state.seg_ends, ends);
+    }
+
+    #[test]
+    fn gray_native_wave_matches_independent_constant_samples_without_chroma_planes() {
+        let bytes = EncoderConfig::grayscale(90.0)
+            .progressive(false)
+            .huffman(HuffmanStrategy::Fixed)
+            .restart_mcu_rows_exact(1)
+            .encode_bytes(&vec![128; 16 * 64], 16, 64, PixelLayout::Gray8Srgb)
+            .unwrap();
+        let oracle = independent_read(&bytes, 16, 64);
+        assert_eq!(oracle, vec![128; 16 * 64]);
+        let mut parser = JpegParser::new(&bytes, u64::MAX, None).unwrap();
+        parser.read_header().unwrap();
+        let parsed = parser.into_scan_data(true).unwrap();
+        let start = parsed.scan_data_start;
+        let mut w = IncrementalNativeWave::new(&parsed, 2, IdctMethod::Libjpeg, Strictness::Strict)
+            .unwrap()
+            .unwrap();
+        let scan = &bytes[start..];
+        let markers = scan_rst_markers(scan, 0).markers;
+        let mut dst = zenpixels::PlanarBuf::new_zeroed(
+            16,
+            16,
+            &[zenpixels::PlaneFormat::new(
+                zenpixels::PlaneRole::Y,
+                zenpixels::SampleType::U8,
+            )],
+            zenpixels::RowAlign::Tight,
+        )
+        .unwrap();
+        let (consumed, rows) = w
+            .decode(
+                scan,
+                &markers[..2],
+                0,
+                0,
+                2,
+                &mut dst.as_view_mut(),
+                &enough::Unstoppable,
+            )
+            .unwrap();
+        assert_eq!((consumed, rows), (markers[1].offset, 16));
+        assert_eq!(dst.planes().len(), 1);
+        let plane = dst.plane_by_role(zenpixels::PlaneRole::Y).unwrap();
+        let actual: Vec<u8> = (0..16).flat_map(|y| plane.row(y).iter().copied()).collect();
+        assert_eq!(actual, oracle[..16 * 16]);
+    }
+
+    #[test]
+    fn parsed_header_without_quantization_tables_propagates_constructor_error() {
+        let mut bytes = checked_source(64);
+        // Walk the encoder's actual header and remove DQT segments. Parsing the
+        // resulting malformed header, rather than editing ParsedScanData, reaches
+        // the constructor's missing-table defense through its real input seam.
+        let mut at = 2;
+        let mut removed = 0;
+        while bytes[at + 1] != 218 {
+            assert_eq!(bytes[at], 255);
+            let len = u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]) as usize;
+            if bytes[at + 1] == 219 {
+                bytes.drain(at..at + 2 + len);
+                removed += 1;
+            } else {
+                at += 2 + len;
+            }
+        }
+        assert!(removed > 0);
+        assert!(
+            jpeg_decoder::Decoder::new(std::io::Cursor::new(&bytes))
+                .decode()
+                .is_err()
+        );
+        let mut parser = JpegParser::new(&bytes, u64::MAX, None).unwrap();
+        parser.read_header().unwrap();
+        let parsed = parser.into_scan_data(false).unwrap();
+        let result =
+            IncrementalNativeWave::new(&parsed, 2, IdctMethod::Libjpeg, Strictness::Strict);
+        let Err(error) = result else {
+            panic!("missing DQT must refuse native wave construction")
+        };
+        assert!(matches!(
+            error.kind(),
+            ErrorKind::InternalError {
+                reason: "missing quantization table"
+            }
+        ));
+    }
+
+    #[test]
+    fn capacity_overflow_is_reported_without_large_allocation() {
+        let error = zeroed::<u64>(usize::MAX).unwrap_err();
+        assert!(
+            matches!(error.kind(), ErrorKind::AllocationFailed { bytes, context: "native wave storage" } if *bytes == usize::MAX)
+        );
     }
 }

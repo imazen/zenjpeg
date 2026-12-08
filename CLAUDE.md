@@ -2177,7 +2177,70 @@ oracles and benchmarks. `codec-profile` isolates native streaming allocations
 from full-frame source generation and quality oracles. See its README for
 admission bounds and `benchmarks/seq_http_streaming_2026-12-05.md` for measurements.
 
+## Known Bugs: late JPEG color and native header completion
+
+A baseline header is provisional until the primary EOI. Incremental sinks
+must explicitly admit unresolved color, or the decoder retains the accepted
+prefix for an EOF decode. Final deferred descriptors use the captured primary
+metadata; buffered completion reports the transform actually applied.
+The header-bound native writer qualifies ICC, EXIF and XMP carriers without
+editing the scan or appending corrective markers. It freezes source color and
+retained metadata independently and exposes EOI only after verified completion.
+The HTTP driver aborts partial output if late records conflict.
+See zenjpeg/src/codec/incremental-native-planar.md.
+
+## Reviewed restart boundary witnesses (2026-12-06)
+
+The restart_coverage_tests modules in decode/rst_scan.rs and
+decode/incremental_wave.rs exercise actual marker windows, invalid admission,
+no-write refusals, FF-fill equivalence, flat Gray samples and allocation
+capacity overflow. The independently reviewed patch preserves production
+prefixes and every existing assertion. Allocation failures and residual
+admitted-state invariants remain distinct from executable success witnesses;
+no defenses or coverage exclusions are removed by these tests.
+
+## Native admission/delivery coverage (2026-12-06)
+
+`tests/native_streaming/failures.rs` exercises reachable interpretation,
+plane-role, geometry, sequencing, sink and direct-loan refusals. Each relevant
+boundary retains a valid counterpart, pending-output checks, exact byte/row
+comparisons or independent decoder reads. Public carriers reject unpaired
+chroma before the JPEG adapter; tests do not manufacture that representation.
+Earlier U8 admission also makes later per-plane sample-type checks defensive.
+
+Coverage qualification uses the existing CI manifest projection and its
+retained effective lock, not a claim of the complete committed locked graph.
+Selected native git identities match the hosted compile log; cached hosted
+registry identities and the full hosted lock are not all available to prove
+equivalence. The committed manifests/lock and coverage gates remain unchanged.
+Terminal metadata/finalization, opaque-ICC policy and allocation-failure seams
+remain separate review boundaries. The finite-rate dead check was independently
+reviewed and removed as the bounded follow-up below.
+
 ## Known Bugs: sequential stream qualification findings (fixed 2026-12-05)
+
+Package coverage does not select the excluded `tools/seq-http-stream`
+workspace. `tests/native_streaming.rs` now compiles its codec-only shared
+library and existing eleven witnesses as a package integration test, without
+the HTTP benchmark binary or duplicate fixture/assertion copies. It also
+checks measured stream-control and adaptive-policy boundary gaps. Coverage
+thresholds, exclusions and checkers are unchanged.
+
+The independently approved finite-rate follow-up (2026-12-06, after restart
+integration `131bc97d`) removes only the unreachable non-finite arrival-rate
+return in `streaming.rs`. The zero-duration return remains. A positive Duration
+converts to strictly more than 2^-30 seconds and at most 2^65 seconds; on
+supported 16/32/64-bit targets `bytes as f64` lies in [0, 2^64], including the
+round-up of 64-bit usize::MAX. The nonnegative quotient, including rounding,
+is less than 2^94 and therefore finite. Zero bytes yield zero. This proof also
+covers Wasm and is independent of the previous EWMA state. Division, EWMA
+arithmetic/order, APIs, thresholds and every test assertion remain unchanged;
+no fabricated numerical input or test-only behavior is used. The unchanged
+`streaming::tests::network_rate_and_restart_admission_are_independent` and
+`streaming::tests::empty_and_invalid_measurements_remain_bounded` each pass
+with exact-name selection under the existing rich feature profile. The branch checker also
+does not recognize combined `cfg(all(test, ...))` module attributes; report
+those test identities separately without weakening the existing gate.
 
 - Fancy incremental RGB formerly fell back to EOF. It now holds one MCU row
   of chroma halo and preserves every pixel across 1/7/127/4096-byte input chunks,

@@ -253,3 +253,248 @@ mod scope_tests {
         }
     }
 }
+
+/// Keep the negotiated physical layout while source interpretation is unresolved.
+pub(super) fn provisional_format(format: &PixelFormat) -> Result<PixelFormat, crate::error::Error> {
+    use zenpixels::{ChannelOrder, ColorSpace, Primaries, SignalRange, Transfer};
+    let alpha = format.color().alpha();
+    let color = if format.layout().order() == ChannelOrder::Gray {
+        ColorSpace::Gray {
+            transfer: Transfer::Unknown,
+            range: SignalRange::Full,
+            alpha,
+            diffuse_white: None,
+        }
+    } else {
+        ColorSpace::Rgb {
+            primaries: Primaries::Unknown,
+            transfer: Transfer::Unknown,
+            range: SignalRange::Full,
+            alpha,
+            diffuse_white: None,
+        }
+    };
+    PixelFormat::new(format.layout(), color)
+        .map_err(|err| crate::error::Error::icc_error(alloc::format!("{err}")))
+}
+
+/// Validate the raw carrier set before exposing a header snapshot or final facts.
+/// The convenience metadata projection alone can omit bad, duplicate or
+/// unsupported records. Marker payloads are borrowed from the charged capture.
+pub(super) fn validate_native_carriers(
+    markers: &[u8],
+    info: &ImageInfo,
+    final_scan: bool,
+    stop: &dyn enough::Stop,
+) -> crate::error::Result<()> {
+    use crate::container::marker::{MarkerKind, iter};
+    use crate::error::Error;
+
+    let invalid = || Error::invalid_jpeg_data("invalid or conflicting native JPEG metadata");
+    let mut icc = [None; 256];
+    let mut icc_count = None;
+    let mut exif = None;
+    let mut xmp = None;
+    #[cfg(feature = "metadata")]
+    let mut coding_record = false;
+    let mut jfif = false;
+    let mut adobe = false;
+    let mut scans = 0;
+    let mut eoi = false;
+    for marker in iter(markers) {
+        stop.check()?;
+        let bytes = marker.payload;
+        match marker.kind {
+            MarkerKind::Sos => {
+                scans += 1;
+                if !final_scan {
+                    break;
+                }
+            }
+            MarkerKind::Eoi => eoi = true,
+            MarkerKind::App(0)
+                if scans == 0
+                    && !jfif
+                    && bytes.starts_with(b"JFIF\0")
+                    && bytes.len() == 14
+                    && bytes[12..] == [0, 0] =>
+            {
+                jfif = true;
+            }
+            MarkerKind::App(14)
+                if scans == 0 && !adobe && bytes.starts_with(b"Adobe") && bytes.len() == 12 =>
+            {
+                adobe = true;
+            }
+            MarkerKind::App(1) if bytes.starts_with(b"Exif\0\0") => {
+                let tiff = &bytes[6..];
+                if exif.replace(tiff).is_some() || zenmeta::exif::Exif::parse(tiff).is_none() {
+                    return Err(invalid());
+                }
+            }
+            MarkerKind::App(1) if bytes.starts_with(b"http://ns.adobe.com/xap/1.0/\0") => {
+                let xml = &bytes[b"http://ns.adobe.com/xap/1.0/\0".len()..];
+                if xml.is_empty()
+                    || core::str::from_utf8(xml).is_err()
+                    || xmp.replace(xml).is_some()
+                {
+                    return Err(invalid());
+                }
+            }
+            MarkerKind::App(2) if bytes.starts_with(b"ICC_PROFILE\0") => {
+                let [seq, count, payload @ ..] = &bytes[12..] else {
+                    return Err(invalid());
+                };
+                if *seq == 0
+                    || seq > count
+                    || payload.is_empty()
+                    || icc_count.is_some_and(|old| old != *count)
+                    || icc[usize::from(*seq)].replace(payload).is_some()
+                {
+                    return Err(invalid());
+                }
+                icc_count = Some(*count);
+            }
+            // The encoder's own validated parameter record describes the
+            // encoded scan. Re-encoding generates a new coding record.
+            #[cfg(feature = "metadata")]
+            MarkerKind::App(15)
+                if scans == 0
+                    && !coding_record
+                    && crate::detect::record::EncodeRecord::from_payload(bytes).is_some_and(
+                        |mut record| {
+                            record.verify_against(markers);
+                            record.verified && record.to_payload() == bytes
+                        },
+                    ) =>
+            {
+                coding_record = true;
+            }
+            MarkerKind::App(_) | MarkerKind::Com => {
+                return Err(Error::unsupported_feature(
+                    "unsupported native JPEG ancillary record",
+                ));
+            }
+            _ => {}
+        }
+    }
+    if scans != 1
+        || (final_scan && !eoi)
+        || exif != info.embedded_metadata.exif.as_deref()
+        || xmp != info.embedded_metadata.xmp.as_deref()
+    {
+        return Err(invalid());
+    }
+    match (icc_count, info.source_color.icc_profile.as_deref()) {
+        (None, None) => {}
+        (Some(count), Some(profile)) => {
+            zenpixels::validate_icc_structure(profile).map_err(|_| invalid())?;
+            let mut remaining = profile;
+            for part in &icc[1..=usize::from(count)] {
+                remaining = remaining
+                    .strip_prefix(part.ok_or_else(invalid)?)
+                    .ok_or_else(invalid)?;
+            }
+            if !remaining.is_empty() {
+                return Err(invalid());
+            }
+        }
+        _ => return Err(invalid()),
+    }
+    let probe = crate::container::probe(markers, crate::container::Wants::ULTRAHDR_DETECT);
+    if probe.gainmap_presence() != crate::container::GainMapPresence::None {
+        return Err(Error::unsupported_feature(
+            "native JPEG cannot preserve a gain map",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod native_carrier_tests {
+    use super::{to_image_info, validate_native_carriers};
+    use crate::container::{MarkerKind, marker};
+    use crate::decode::DecodeConfig;
+    use crate::error::ErrorKind;
+
+    fn segment(out: &mut Vec<u8>, mark: u8, prefix: &[u8], payload: &[u8]) {
+        out.extend_from_slice(&[0xff, mark]);
+        out.extend_from_slice(
+            &u16::try_from(2 + prefix.len() + payload.len())
+                .unwrap()
+                .to_be_bytes(),
+        );
+        out.extend_from_slice(prefix);
+        out.extend_from_slice(payload);
+    }
+
+    #[test]
+    fn native_carrier_validator_checks_marker_and_info_agreement() {
+        let base = include_bytes!("../../tests/testdata/non_interleaved/int420_88x54.jpg");
+        let mut exif = zenmeta::exif::Exif::new(zenmeta::exif::TextEncoding::Ascii);
+        exif.set_orientation(zencodec::Orientation::Rotate90);
+        let exif_bytes = exif.to_bytes();
+        let xmp = b"<x>native-carrier witness</x>";
+        let zenpixels_convert::icc_profiles::SynthesizedIcc::Profile(profile) =
+            zenpixels_convert::icc_profiles::SynthesizedIcc::for_cicp(zencodec::Cicp::new(
+                12, 13, 0, true,
+            ))
+        else {
+            panic!("expected an actual Display P3 profile");
+        };
+        let with_profile = |icc: &[u8]| {
+            let mut data = base[..2].to_vec();
+            segment(&mut data, 0xe1, b"Exif\0\0", &exif_bytes);
+            segment(&mut data, 0xe1, b"http://ns.adobe.com/xap/1.0/\0", xmp);
+            segment(&mut data, 0xe2, b"ICC_PROFILE\0\x01\x01", icc);
+            data.extend_from_slice(&base[2..]);
+            data
+        };
+        let data = with_profile(&profile);
+        let info = to_image_info(&DecodeConfig::new().read_info(&data).unwrap());
+        assert_eq!(
+            info.embedded_metadata.exif.as_deref(),
+            Some(exif_bytes.as_slice())
+        );
+        assert_eq!(info.embedded_metadata.xmp.as_deref(), Some(xmp.as_slice()));
+        assert_eq!(
+            info.source_color.icc_profile.as_deref(),
+            Some(profile.as_ref())
+        );
+        validate_native_carriers(&data, &info, true, &enough::Unstoppable).unwrap();
+
+        let sos = marker::iter(&data)
+            .find(|span| span.kind == MarkerKind::Sos)
+            .unwrap();
+        let entropy_end = data.strip_suffix(&[0xff, 0xd9]).unwrap();
+        let mut second_scan = entropy_end.to_vec();
+        segment(&mut second_scan, 0xda, &[], sos.payload);
+        second_scan.extend_from_slice(&[0xff, 0xd9]);
+        let short_icc = with_profile(&profile[..profile.len() - 1]);
+        exif.set_orientation(zencodec::Orientation::Rotate180);
+        let other_exif = info.clone().with_exif(exif.to_bytes());
+        let other_xmp = info.clone().with_xmp(b"<x>different XMP</x>".to_vec());
+
+        // Only the fields passed to this private validator are changed.
+        // These mismatches are not evidence of inconsistent parser output.
+        for (case, markers, reported) in [
+            ("additional SOS", second_scan.as_slice(), &info),
+            ("missing EOI", entropy_end, &info),
+            ("different EXIF", data.as_slice(), &other_exif),
+            ("different XMP", data.as_slice(), &other_xmp),
+            ("short matching ICC prefix", short_icc.as_slice(), &info),
+        ] {
+            let error = validate_native_carriers(markers, reported, true, &enough::Unstoppable)
+                .unwrap_err();
+            assert!(
+                matches!(
+                    error.kind(),
+                    ErrorKind::InvalidJpegData {
+                        reason: "invalid or conflicting native JPEG metadata"
+                    }
+                ),
+                "{case}: {error}"
+            );
+        }
+    }
+}

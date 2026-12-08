@@ -55,9 +55,6 @@ impl AdaptiveStreamThreads {
             return;
         }
         let rate = bytes as f64 / elapsed.as_secs_f64();
-        if !rate.is_finite() {
-            return;
-        }
         self.incoming_bytes_per_sec = if self.observed {
             self.incoming_bytes_per_sec * 0.75 + rate * 0.25
         } else {

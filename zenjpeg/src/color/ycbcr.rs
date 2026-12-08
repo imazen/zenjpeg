@@ -506,9 +506,9 @@ fn ycbcr_planes_f32_to_rgb_f32_impl(
         let y_off = y + offset;
 
         // YCbCr to RGB with FMA, level shift, normalize — no clamping
-        let r = cr_to_r.mul_add_relaxed(cr, y_off) * scale;
-        let g = cb_to_g.mul_add_relaxed(cb, cr_to_g.mul_add_relaxed(cr, y_off)) * scale;
-        let b = cb_to_b.mul_add_relaxed(cb, y_off) * scale;
+        let r = cr_to_r.mul_add_fused(cr, y_off) * scale;
+        let g = cb_to_g.mul_add_fused(cb, cr_to_g.mul_add_fused(cr, y_off)) * scale;
+        let b = cb_to_b.mul_add_fused(cb, y_off) * scale;
 
         let r_arr = r.to_array();
         let g_arr = g.to_array();
@@ -3313,5 +3313,126 @@ mod tests {
         });
         eprintln!("turbo converter dispatch parity: {report}");
         assert!(report.permutations_run >= 2, "expected ≥2 SIMD tiers");
+    }
+}
+
+#[cfg(test)]
+mod fused_matrix_tests {
+    use super::ycbcr_planes_f32_to_rgb_f32;
+    use archmage::testing::{CompileTimePolicy, for_each_token_permutation, lock_token_testing};
+
+    #[test]
+    fn bt601_f32_body_and_tail_match_independent_fused_bits() {
+        // Centered JPEG planes and normalized RGB bits from an independent
+        // fmaf reference. The first two inputs witness the old green rounding
+        // difference and a red Knusperli RGB8 rounding boundary.
+        let cases = [
+            (
+                [0xc2fe_19be, 0x40c0_d9e2, 0xbfff_46e0],
+                [0xbbed_42b0, 0x3a9a_3298, 0x3d3a_ca92],
+            ),
+            (
+                [0xc2fb_bb54, 0, 0x3fd8_0000],
+                [0x3c90_9090, 0x3b6e_c309, 0x3c09_1e9f],
+            ),
+            ([0xc300_0000, 0, 0], [0, 0, 0]),
+            (
+                [0xc30c_0000, 0x4188_0000, 0xc1c8_0000],
+                [0xbe3c_f024, 0x374b_2f30, 0x3d91_8f83],
+            ),
+            (
+                [0x42fe_0000, 0x42a0_0000, 0xc2e0_0000],
+                [0x3ec4_b870, 0x3f9a_543c, 0x3fc7_2871],
+            ),
+            (
+                [0xc2ea_999a, 0x3f80_0054, 0xbf40_0002],
+                [0x3d1a_fb3a, 0x3d2e_f25e, 0x3d48_55b5],
+            ),
+            (
+                [0x3e00_0000, 0xc2a1_8000, 0x42b5_8000],
+                [0x3f80_2dd0, 0x3eb6_ed46, 0xbd70_5ce5],
+            ),
+            (
+                [0x41c3_0000, 0xbf60_0000, 0x3e80_0000],
+                [0x3f19_530e, 0x3f19_187b, 0x3f17_6a7d],
+            ),
+        ];
+        let _dispatch = lock_token_testing();
+        let _ = for_each_token_permutation(CompileTimePolicy::Warn, |tier| {
+            for phase in 0..cases.len() {
+                let [y, cb, cr]: [[f32; 31]; 3] = core::array::from_fn(|plane| {
+                    core::array::from_fn(|i| {
+                        f32::from_bits(cases[(i + phase) % cases.len()].0[plane])
+                    })
+                });
+                for len in 0..=31 {
+                    let mut output = [f32::NAN; 93];
+                    ycbcr_planes_f32_to_rgb_f32(
+                        &y[..len],
+                        &cb[..len],
+                        &cr[..len],
+                        &mut output[..3 * len],
+                    );
+                    for (i, pixel) in output[..3 * len].as_chunks::<3>().0.iter().enumerate() {
+                        assert_eq!(
+                            [pixel[0].to_bits(), pixel[1].to_bits(), pixel[2].to_bits()],
+                            cases[(i + phase) % cases.len()].1,
+                            "{tier}: length {len}, phase {phase}, pixel {i}"
+                        );
+                    }
+                }
+            }
+        });
+        let to_code = |bits| (f32::from_bits(bits) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+        assert_eq!(to_code(cases[1].1[0]), 4);
+        assert_eq!(to_code(0x3c90_9091), 5);
+    }
+
+    #[test]
+    fn knusperli_rgb8_uses_the_same_matrix_across_dispatch() {
+        use crate::decode::{DeblockMode, DecodeConfig};
+        use crate::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout};
+        let _dispatch = lock_token_testing();
+        let width = 64;
+        let height = 64;
+        let data: Vec<_> = (0..width * height)
+            .flat_map(|i| {
+                let x = i % width;
+                let y = i / width;
+                [
+                    (3 * x + y) as u8,
+                    (x + 2 * y + 35) as u8,
+                    (x + 3 * y + 18) as u8,
+                ]
+            })
+            .collect();
+        let jpeg = EncoderConfig::ycbcr(10.0, ChromaSubsampling::Quarter)
+            .progressive(false)
+            .encode_bytes(&data, width as u32, height as u32, PixelLayout::Rgb8Srgb)
+            .unwrap();
+        let mut reference = None;
+        let _ = for_each_token_permutation(CompileTimePolicy::Warn, |tier| {
+            let decode = |mode| {
+                DecodeConfig::new()
+                    .num_threads(1)
+                    .deblock(mode)
+                    .decode(&jpeg, enough::Unstoppable)
+                    .unwrap()
+            };
+            let off = decode(DeblockMode::Off);
+            let filtered = decode(DeblockMode::Knusperli);
+            let pixels = filtered.pixels_u8().unwrap();
+            assert_eq!(pixels.len(), width * height * 3);
+            assert_ne!(
+                pixels,
+                off.pixels_u8().unwrap(),
+                "Knusperli must run: {tier}"
+            );
+            if let Some(want) = reference.as_deref() {
+                assert_eq!(pixels, want, "{tier}");
+            } else {
+                reference = Some(pixels.to_vec());
+            }
+        });
     }
 }

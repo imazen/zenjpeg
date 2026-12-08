@@ -207,7 +207,9 @@ async fn serve(stream: TcpStream) -> Result<(), Error> {
             // Ready sockets need not yield. Bound codec work per poll so a
             // busy connection cannot postpone another connection's first strip.
             tokio::task::yield_now().await;
-            if matches!(p.event, Event::Done(_)) {
+            if let Event::Done(output) = p.event {
+                sink.complete(&output)?;
+                drain(&mut w, &mut sink).await?;
                 done = true;
                 break;
             }
@@ -507,7 +509,9 @@ async fn main() -> Result<(), Error> {
                     cal_out.extend_from_slice(cal_sink.pending());
                     let n = cal_sink.pending().len();
                     cal_sink.consume(n);
-                    if matches!(p.event, Event::Done(_)) {
+                    if let Event::Done(output) = p.event {
+                        cal_sink.complete(&output)?;
+                        cal_out.extend_from_slice(cal_sink.pending());
                         break;
                     }
                 }

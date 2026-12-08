@@ -333,13 +333,23 @@ pub(crate) fn apply_gain_map_to_buf(
         .ok_or_else(|| Error::decode_error("gain-map stride overflow".to_string()))?;
     let gm_view = zenpixels::PixelView::new(gm_data, gm_width, gm_height, gm_stride, &gm_desc)
         .map_err(|error| Error::decode_error(alloc::format!("gain-map view: {error}")))?;
-    let image = zenpixels::ImageView::with_gain_map(
-        base.as_view().with_orientation(orientation),
-        gm_view.with_orientation(orientation),
-        *metadata,
-        None,
-    )
-    .map_err(|error| Error::decode_error(alloc::format!("gain-map image view: {error}")))?;
+    let base_view = base.as_view().with_orientation(orientation);
+    let gm_oriented = gm_view.with_orientation(orientation);
+    let registration = if base_view.size() == gm_oriented.size() {
+        zenpixels::GridRegistration::CoSited
+    } else {
+        zenpixels::GridRegistration::Proportional
+    };
+    let groups = [zenpixels::PlaneGroupView::new(
+        zenpixels::GroupRole::GainMap {
+            metadata: metadata.clone(),
+            alternate_color: None,
+        },
+        registration,
+        gm_oriented,
+    )];
+    let image = zenpixels::ImageView::with_groups(base_view, &groups)
+        .map_err(|error| Error::decode_error(alloc::format!("gain-map image view: {error}")))?;
 
     let policy = zenpixels_convert::ConvertPolicy::working_linear()
         .with_gamut(zenpixels_convert::GamutPolicy::PreserveExtended)
@@ -962,6 +972,60 @@ mod tests {
         assert_eq!(
             got.channel(0).max_gain_stops(),
             xmp.channel(0).max_gain_stops()
+        );
+    }
+
+    #[test]
+    fn gain_map_rejects_unavailable_alternate_color_with_matching_orientation() {
+        use crate::error::ErrorKind;
+        use zenpixels::{GainMapColorSpace, Orientation};
+
+        let base = PixelBuffer::from_bytes(
+            vec![11, 80, 181, 162, 70, 23],
+            2,
+            1,
+            zenpixels::PixelFormat::RGB8_SRGB,
+        )
+        .unwrap();
+        let common = metadata(2.0, 2.0);
+        let alternate = GainMapMetadata::new(
+            common.channels().clone(),
+            common.base_hdr_headroom(),
+            common.alternate_hdr_headroom(),
+            GainMapColorSpace::Alternate,
+        )
+        .unwrap();
+        let apply = |metadata: &GainMapMetadata, orientation| {
+            apply_gain_map_to_buf(
+                &base,
+                &[71, 175],
+                2,
+                1,
+                1,
+                metadata,
+                None,
+                Some(zenpixels::PixelFormat::RGBF32_LINEAR),
+                orientation,
+                &Unstoppable,
+            )
+        };
+        let error = apply(&alternate, Orientation::Rotate90)
+            .expect_err("alternate color requires a declared alternate color space");
+        assert!(
+            matches!(
+                error.kind(),
+                ErrorKind::DecodeError(reason) if reason.starts_with("gain-map image view:")
+            ),
+            "{error}"
+        );
+        let straight = apply(&common, Orientation::Identity).unwrap();
+        let rotated = apply(&common, Orientation::Rotate90).unwrap();
+        assert_eq!((straight.width(), straight.height()), (2, 1));
+        assert_eq!((rotated.width(), rotated.height()), (1, 2));
+        assert_eq!(rotated.format(), straight.format());
+        assert_eq!(
+            rotated.as_view().as_contiguous_bytes().unwrap(),
+            straight.as_view().as_contiguous_bytes().unwrap()
         );
     }
 }

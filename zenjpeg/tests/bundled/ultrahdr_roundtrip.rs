@@ -116,10 +116,7 @@ fn test_hdr_reconstruction() {
     let sdr = decode_ultrahdr_hdr(&jpeg, 1.0, HdrOutputFormat::LinearFloat).unwrap();
     let hdr = decode_ultrahdr_hdr(&jpeg, 4.0, HdrOutputFormat::LinearFloat).unwrap();
     assert_eq!((hdr.width(), hdr.height()), (32, 24));
-    assert_ne!(
-        hdr.as_view().as_strided_bytes(),
-        sdr.as_view().as_strided_bytes()
-    );
+    assert_ne!(hdr.as_strided().unwrap().0, sdr.as_strided().unwrap().0);
     assert!(
         hdr.as_view()
             .row_as::<f32>(12)
@@ -773,7 +770,9 @@ fn hdr_peak(jpeg: &[u8]) -> f32 {
     use zenjpeg::ultrahdr::{HdrOutputFormat, decode_ultrahdr_hdr};
     let hdr = decode_ultrahdr_hdr(jpeg, 8.0, HdrOutputFormat::LinearFloat).expect("HDR decode");
     hdr.as_view()
-        .as_strided_bytes()
+        .as_strided()
+        .unwrap()
+        .0
         .as_chunks::<4>()
         .0
         .iter()
@@ -1017,7 +1016,7 @@ fn strip_app1_xmp(jpeg: &[u8]) -> Vec<u8> {
 fn create_test_hdr_in(primaries: UhdrColorGamut) -> UhdrRawImage {
     let hdr = create_test_hdr(64, 64);
     pixel_buffer_from_vec(
-        hdr.as_view().as_strided_bytes().to_vec(),
+        hdr.as_strided().unwrap().0.to_vec(),
         64,
         64,
         UhdrPixelFormat::RGBAF32,
@@ -1031,7 +1030,7 @@ fn create_test_hdr_in(primaries: UhdrColorGamut) -> UhdrRawImage {
 fn create_test_sdr_in(primaries: UhdrColorGamut) -> UhdrRawImage {
     let sdr = create_test_sdr(64, 64);
     pixel_buffer_from_vec(
-        sdr.as_view().as_strided_bytes().to_vec(),
+        sdr.as_strided().unwrap().0.to_vec(),
         64,
         64,
         UhdrPixelFormat::RGBA8,
@@ -1339,8 +1338,8 @@ fn codec_hdr_matches_native_for_iso_aliases_and_wide_gamut() {
         }
         assert_eq!(actual.pixels().format(), expected.format(), "file {index}");
         assert_eq!(
-            actual.pixels().as_strided_bytes(),
-            expected.as_view().as_strided_bytes(),
+            actual.pixels().as_strided().unwrap().0,
+            expected.as_strided().unwrap().0,
             "file {index}"
         );
     }
@@ -1440,8 +1439,8 @@ fn codec_hdr_color_conversion_follows_gainmap_application() {
     }
     assert_eq!(got.pixels().format(), &descriptor);
     assert_eq!(
-        got.pixels().as_strided_bytes(),
-        expected.as_view().as_strided_bytes()
+        got.pixels().as_strided().unwrap().0,
+        expected.as_strided().unwrap().0
     );
 }
 
@@ -1571,7 +1570,7 @@ fn bt709_base_with_another_transfer_is_not_left_untagged() {
     let sdr = create_test_sdr_in(UhdrColorGamut::Bt709);
     let (gm, meta) = compute_gainmap(&hdr, &sdr, &GainMapConfig::default(), &Unstoppable).unwrap();
     let linear = pixel_buffer_from_vec(
-        sdr.as_view().as_strided_bytes().to_vec(),
+        sdr.as_strided().unwrap().0.to_vec(),
         64,
         64,
         UhdrPixelFormat::RGBA8,

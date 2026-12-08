@@ -376,8 +376,14 @@ fn extract_hdr_row_rgba_linear(hdr: &PixelBuffer, y: u32, out: &mut [f32]) {
     let desc = slice.format();
     let format = desc.layout();
     let transfer = transfer(desc);
-    let stride = slice.stride_bytes();
-    let data = slice.as_strided_bytes();
+    let (data_cow, stride) = match slice.as_strided() {
+        Some((b, st)) => (alloc::borrow::Cow::Borrowed(b), st),
+        None => (
+            slice.to_contiguous_bytes().expect("ultrahdr banded copy"),
+            slice.row_bytes(),
+        ),
+    };
+    let data = data_cow.as_ref();
     let width = slice.width() as usize;
     let row_off = y as usize * stride;
 
@@ -536,10 +542,16 @@ fn curve_input_scale_nits(hdr: &PixelBuffer) -> f32 {
 /// we don't need a private duplicate (#71).
 fn linear_f32_to_srgb_rgba8(sdr_linear: &PixelBuffer) -> Result<PixelBuffer> {
     let slice = sdr_linear.as_view();
-    let stride = slice.stride_bytes();
+    let (bytes_cow, stride) = match slice.as_strided() {
+        Some((b, st)) => (alloc::borrow::Cow::Borrowed(b), st),
+        None => (
+            slice.to_contiguous_bytes().expect("banded copy"),
+            slice.row_bytes(),
+        ),
+    };
     let width = slice.width();
     let height = slice.height();
-    let bytes = slice.as_strided_bytes();
+    let bytes = bytes_cow.as_ref();
 
     let mut out = Vec::with_capacity((width as usize) * (height as usize) * 4);
     for y in 0..height as usize {
@@ -933,12 +945,8 @@ fn encode_sdr_base(
     let mut encoder = config_with_segments.encode_from_bytes(sdr.width(), sdr.height(), layout)?;
 
     let view = sdr.as_view();
-    encoder.push(
-        view.as_strided_bytes(),
-        view.height() as usize,
-        view.stride_bytes(),
-        stop,
-    )?;
+    let (bytes, stride) = view.as_strided().expect("single-slab ultrahdr sdr");
+    encoder.push(bytes, view.height() as usize, stride, stop)?;
     encoder.finish()
 }
 

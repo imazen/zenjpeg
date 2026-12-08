@@ -1,10 +1,10 @@
 #![forbid(unsafe_code)]
 use zencodec::{
-    decode::{BatchMeta, DecodeRowSink, SinkError},
+    decode::{BatchMeta, DecodeRowSink, DeferredColorDelivery, OutputInfo, SinkError},
     encode::{EncodeDeclaration, EncodeJob, EncoderConfig, RowEncoder},
 };
 use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig as NativeConfig, HuffmanStrategy};
-use zenjpeg::{JpegEncoderConfig, JpegRowEncoder};
+use zenjpeg::{JpegEncoderConfig, JpegHeaderBoundNativeEncoder, JpegRowEncoder};
 use zenpixels::{PixelFormat, PixelView, PixelViewMut};
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -21,6 +21,8 @@ pub fn config(q: f32, sampling: ChromaSubsampling, dri: u16) -> JpegEncoderConfi
 pub struct TranscodeSink {
     config: JpegEncoderConfig,
     pub encoder: Option<JpegRowEncoder>,
+    native: Option<JpegHeaderBoundNativeEncoder>,
+    completion: Option<(OutputInfo, zencodec::ImageInfo)>,
     pub tail: Vec<u8>,
     pub strips: usize,
     pub finished: bool,
@@ -32,6 +34,8 @@ impl TranscodeSink {
         Self {
             config,
             encoder: None,
+            native: None,
+            completion: None,
             tail: Vec::new(),
             strips: 0,
             finished: false,
@@ -40,21 +44,43 @@ impl TranscodeSink {
         }
     }
     pub fn pending(&self) -> &[u8] {
+        if let Some(native) = &self.native {
+            return native.pending_output();
+        }
         self.encoder
             .as_ref()
             .map_or(&self.tail, |e| e.pending_output())
     }
     pub fn consume(&mut self, n: usize) {
-        if let Some(e) = &mut self.encoder {
+        if let Some(native) = &mut self.native {
+            native.consume_output(n);
+        } else if let Some(e) = &mut self.encoder {
             e.consume_output(n)
         } else {
             self.tail.drain(..n.min(self.tail.len()));
         }
     }
+    /// Complete only after receiving the matching decoder Done event.
+    pub fn complete(&mut self, done: &OutputInfo) -> Result<(), Error> {
+        if let Some(native) = self.native.take() {
+            let (output, info) = self
+                .completion
+                .take()
+                .ok_or("missing deferred completion")?;
+            if &output != done {
+                return Err("decoder Done disagrees with deferred completion".into());
+            }
+            self.tail = native.finish_verified(done, &info)?.into_vec();
+            self.finished = true;
+        } else if !self.finished {
+            return Err("decoder Done before sink completion".into());
+        }
+        Ok(())
+    }
 }
 impl DecodeRowSink for TranscodeSink {
     fn begin(&mut self, w: u32, h: u32, f: PixelFormat) -> Result<(), SinkError> {
-        if self.encoder.is_some() {
+        if self.encoder.is_some() || self.native.is_some() || self.finished {
             return Err("duplicate begin".into());
         }
         let enc = self
@@ -69,6 +95,50 @@ impl DecodeRowSink for TranscodeSink {
         self.encoder = Some(enc);
         Ok(())
     }
+    fn begin_deferred_color(
+        &mut self,
+        width: u32,
+        height: u32,
+        delivery: DeferredColorDelivery,
+        provisional: PixelFormat,
+        header: &zencodec::ImageInfo,
+    ) -> Result<bool, SinkError> {
+        if delivery != DeferredColorDelivery::NativePlanar {
+            return Ok(false);
+        }
+        if self.encoder.is_some() || self.native.is_some() || self.finished {
+            return Err("duplicate begin".into());
+        }
+        let format = zencodec::helpers::pixel_format_for_decoded_pixels(
+            provisional.layout(),
+            &header.source_color,
+            None,
+        )?;
+        self.native = Some(self.config.clone().job().native_row_encoder_header_bound(
+            &EncodeDeclaration::new(width, height, format),
+            header,
+            zencodec::MetadataPolicy::PreserveExact,
+            1024 * 1024,
+        )?);
+        Ok(true)
+    }
+
+    fn finish_deferred_color(
+        &mut self,
+        output: &OutputInfo,
+        info: &zencodec::ImageInfo,
+    ) -> Result<(), SinkError> {
+        if self.completion.is_some() {
+            return Err("unexpected native completion".into());
+        }
+        self.native
+            .as_mut()
+            .ok_or("unexpected native completion")?
+            .validate_completion(output, info)?;
+        self.completion = Some((output.clone(), info.clone()));
+        Ok(())
+    }
+
     fn provide_next_buffer(
         &mut self,
         _: zencodec::decode::RowStrip,
@@ -87,7 +157,7 @@ impl DecodeRowSink for TranscodeSink {
     }
     fn push_strip(&mut self, _: BatchMeta, p: zenpixels::Strip<'_>) -> Result<(), SinkError> {
         let planes = p.into_planar_view()?;
-        let enc = self.encoder.as_mut().ok_or("planes before begin")?;
+        let enc = self.native.as_mut().ok_or("planes before begin")?;
         let height = planes.height();
         let vf = planes
             .plane_by_role(zenpixels::PlaneRole::Cb)
@@ -417,7 +487,9 @@ mod tests {
             output.extend_from_slice(sink.pending());
             let n = sink.pending().len();
             sink.consume(n);
-            if matches!(p.event, Event::Done(_)) {
+            if let Event::Done(done) = p.event {
+                sink.complete(&done)?;
+                output.extend_from_slice(sink.pending());
                 break;
             }
         }
@@ -495,12 +567,17 @@ mod tests {
                             let n = sink.pending().len();
                             sink.consume(n);
                         }
-                        if matches!(progress.event, Event::Done(_)) {
+                        if let Event::Done(done) = progress.event {
+                            sink.complete(&done)?;
+                            output.extend_from_slice(sink.pending());
                             break;
                         }
                     }
                     assert!(sink.finished);
-                    assert!(early, "must emit before EOF");
+                    assert_eq!(
+                        early, planar,
+                        "only the admitted native writer emits before EOF"
+                    );
                     let decoded = oracle(&output, w, h)?;
                     assert!(score(&reference, &decoded, w, h)?.is_finite());
                 }
@@ -627,7 +704,9 @@ mod tests {
                         out.extend_from_slice(sink.pending());
                         let n = sink.pending().len();
                         sink.consume(n);
-                        if matches!(p.event, Event::Done(_)) {
+                        if let Event::Done(done) = p.event {
+                            sink.complete(&done)?;
+                            out.extend_from_slice(sink.pending());
                             break;
                         }
                     }
@@ -659,6 +738,25 @@ mod tests {
             next: u32,
         }
         impl DecodeRowSink for Compare<'_> {
+            fn begin_deferred_color(
+                &mut self,
+                _: u32,
+                _: u32,
+                delivery: DeferredColorDelivery,
+                _: PixelFormat,
+                _: &zencodec::ImageInfo,
+            ) -> Result<bool, SinkError> {
+                Ok(delivery == DeferredColorDelivery::Packed)
+            }
+            fn finish_deferred_color(
+                &mut self,
+                output: &OutputInfo,
+                _: &zencodec::ImageInfo,
+            ) -> Result<(), SinkError> {
+                assert_eq!(&output.native_format, self.expected.format());
+                self.finish()
+            }
+
             fn provide_next_buffer(
                 &mut self,
                 _: zencodec::decode::RowStrip,
@@ -782,6 +880,25 @@ mod tests {
             }
         }
         impl DecodeRowSink for Direct<'_> {
+            fn begin_deferred_color(
+                &mut self,
+                _: u32,
+                _: u32,
+                delivery: DeferredColorDelivery,
+                _: PixelFormat,
+                _: &zencodec::ImageInfo,
+            ) -> Result<bool, SinkError> {
+                Ok(delivery == DeferredColorDelivery::Packed)
+            }
+            fn finish_deferred_color(
+                &mut self,
+                output: &OutputInfo,
+                _: &zencodec::ImageInfo,
+            ) -> Result<(), SinkError> {
+                assert_eq!(&output.native_format, self.expected.format());
+                self.finish()
+            }
+
             fn prefers_direct_write(&self) -> bool {
                 true
             }

@@ -8,7 +8,8 @@ use imgref::ImgRefMut;
 use whereat::At;
 use zencodec::Pulse;
 use zencodec::decode::{
-    BatchMeta, DecodeRowSink, Event, IncrementalDecode, Input, InputRequest, Progress, StepError,
+    BatchMeta, DecodeRowSink, DeferredColorDelivery, Event, IncrementalDecode, Input, InputRequest,
+    Progress, StepError,
 };
 use zencodec::{CodecError, ImageInfo, ResourceLimits};
 use zenpixels::{ChannelOrder, PixelBuf, PixelFormat, SampleType};
@@ -17,7 +18,7 @@ use crate::decode::parser::JpegParser;
 use crate::decode::{DeblockMode, DecodeConfig, OutputTarget, ScanlineReader};
 use crate::error::Error;
 
-use super::decode::{JpegDecoderConfig, build_decode_config, will_auto_orient};
+use super::decode::{JpegDecoderConfig, build_decode_config, select_decode_descriptor};
 use super::info::{decode_descriptor, to_image_info};
 
 /// Incremental JPEG decoder implementing [`zencodec::decode::IncrementalDecode`].
@@ -26,7 +27,8 @@ use super::info::{decode_descriptor, to_image_info};
 /// decoding and yielding scanlines/batches as soon as sufficient data has been pushed.
 ///
 /// Interleaved 8-bit sequential (baseline) YCbCr/Grayscale JPEGs stream MCU row by MCU row
-/// directly from incoming chunks with preserved orientation and standard 8-bit output.
+/// directly from incoming chunks when the sink admits deferred color. Legacy sinks
+/// receive authoritative rows after buffered decode at EOF.
 /// [`ChromaUpsampling::Triangle`] retains one MCU row of chroma lookahead.
 /// Progressive, arithmetic, non-interleaved,
 /// 12-bit, CMYK, XYB, auto-oriented, cropped, and gain-map decodes buffer
@@ -53,6 +55,7 @@ pub struct JpegIncrementalDecoder {
     buffered_whole_file: bool,
     buffered_output: Option<PixelBuf>,
     buffered_y: u32,
+    orientation_applied: zencodec::Orientation,
 
     // Streaming scanline reader (baseline single-scan MCU-row mode)
     reader: Option<ScanlineReader<'static>>,
@@ -197,6 +200,9 @@ impl JpegIncrementalDecoder {
             Some(n) => n,
             None => normalize_unlimited_limit(config.inner.max_memory),
         };
+        // Decode policies are applied by the buffered job. Keep policy-bearing
+        // jobs out of incremental header parsing and native strip admission.
+        let force_buffered = force_buffered || policy.is_some();
         Self {
             config,
             limits,
@@ -215,6 +221,7 @@ impl JpegIncrementalDecoder {
             buffered_whole_file: force_buffered,
             buffered_output: None,
             buffered_y: 0,
+            orientation_applied: zencodec::Orientation::Identity,
             reader: None,
             mcu_height: 8,
             current_row: 0,
@@ -260,8 +267,8 @@ impl JpegIncrementalDecoder {
     /// multi-scan color or transformed jobs return `UnsupportedFeature`.
     /// No DRI, unaligned DRI or DRI above eight MCU rows keeps native strips but
     /// uses serial entropy decoding. Multi-worker waves need `parallel`.
-    /// Sink `begin` has a logical packed descriptor, not native subsampling:
-    /// preconfigure matching encode sampling or start lazily at the first strip.
+    /// The sink must accept `DeferredColorDelivery::NativePlanar` explicitly.
+    /// Its provisional packed descriptor does not replace native grid validation.
     pub fn with_native_planar(mut self) -> Result<Self, At<CodecError>> {
         if self.total_input_bytes != 0 || self.buffered_whole_file {
             return Err(Error::unsupported_feature(
@@ -358,12 +365,24 @@ impl JpegIncrementalDecoder {
 
     /// Try parsing the header and initializing the streaming scanline reader,
     /// or switch cleanly to whole-file buffered decode for non-streamable JPEGs.
-    fn try_parse_header(&mut self, is_eof: bool) -> Result<bool, At<CodecError>> {
+    fn try_parse_header(
+        &mut self,
+        is_eof: bool,
+        stop: &dyn Stop,
+        admit: impl FnOnce(
+            u32,
+            u32,
+            DeferredColorDelivery,
+            PixelFormat,
+            &ImageInfo,
+        ) -> Result<bool, zencodec::decode::SinkError>,
+    ) -> Result<bool, StepError<At<CodecError>>> {
+        let preserve = super::decode::metadata_preserve(self.policy.as_ref());
         let mut parser = match JpegParser::with_strictness(
             &self.header_buf,
             self.effective_max_pixels,
             self.effective_max_memory,
-            None,
+            Some(&preserve),
             self.config.inner.strictness,
             self.config.inner.alloc_pref,
         ) {
@@ -371,43 +390,44 @@ impl JpegIncrementalDecoder {
             Err(e) if !is_eof && (self.header_buf.len() < 2 || e.is_truncated()) => {
                 return Ok(false);
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(native_step_error(e.into())),
         };
 
         match parser.read_header() {
             Ok(()) => {
-                let header = parser.info();
+                let (width, height, precision) = parser.frame_geometry();
                 self.limits
-                    .check_dimensions(header.dimensions.width, header.dimensions.height)
-                    .map_err(Error::from)?;
-                let pixels = u64::from(header.dimensions.width)
-                    .saturating_mul(u64::from(header.dimensions.height));
+                    .check_dimensions(width, height)
+                    .map_err(|e| native_step_error(Error::from(e).into()))?;
+                let pixels = u64::from(width).saturating_mul(u64::from(height));
                 if pixels > self.effective_max_pixels {
-                    return Err(Error::resource_limit_exceeded(
-                        zencodec::errors::LimitKind::Pixels,
-                        pixels,
-                        self.effective_max_pixels,
-                    )
-                    .into());
+                    return Err(native_step_error(
+                        Error::resource_limit_exceeded(
+                            zencodec::errors::LimitKind::Pixels,
+                            pixels,
+                            self.effective_max_pixels,
+                        )
+                        .into(),
+                    ));
                 }
-                let info = to_image_info(&header);
-                let format = decode_descriptor(
-                    &self.preferred,
-                    &header,
-                    self.config.inner.correct_color.as_ref(),
-                )?;
+                // Provisional delivery needs only the layout. Reading parser
+                // metadata here would cache partial ICC/XMP before the SOS walk.
+                let format =
+                    select_decode_descriptor(&self.preferred, parser.num_components, precision);
                 if self.native_planar
                     && format.layout().order()
-                        != if header.num_components == 1 {
+                        != if parser.num_components == 1 {
                             ChannelOrder::Gray
                         } else {
                             ChannelOrder::Rgb
                         }
                 {
-                    return Err(Error::unsupported_feature(
-                        "native strips require the source's unconverted descriptor",
-                    )
-                    .into());
+                    return Err(native_step_error(
+                        Error::unsupported_feature(
+                            "native strips require the source's unconverted descriptor",
+                        )
+                        .into(),
+                    ));
                 }
                 let format_streamable = format.layout().sample() == SampleType::U8
                     && matches!(
@@ -424,10 +444,12 @@ impl JpegIncrementalDecoder {
 
                 if !can_stream_baseline {
                     if self.native_planar {
-                        return Err(Error::unsupported_feature(
-                            "native planar input is not sequential 8-bit JPEG",
-                        )
-                        .into());
+                        return Err(native_step_error(
+                            Error::unsupported_feature(
+                                "native planar input is not sequential 8-bit JPEG",
+                            )
+                            .into(),
+                        ));
                     }
                     self.metadata = crate::container::marker::MetadataCapture::new();
                     self.buffered_whole_file = true;
@@ -436,14 +458,28 @@ impl JpegIncrementalDecoder {
                 }
 
                 let is_grayscale = parser.num_components == 1;
-                match parser.into_scan_data(is_grayscale) {
-                    Ok(scan_data) => {
+                match parser.into_scan_data_with_info(is_grayscale, self.native_planar) {
+                    Ok((scan_data, header)) => {
+                        if self.native_planar
+                            && !matches!(
+                                scan_data.color_model,
+                                crate::decode::color_model::ColorModel::Gray
+                                    | crate::decode::color_model::ColorModel::YCbCr
+                            )
+                        {
+                            return Err(native_step_error(
+                                Error::unsupported_feature(
+                                    "native JPEG strips require a Gray or YCbCr coded source",
+                                )
+                                .into(),
+                            ));
+                        }
                         if !is_grayscale && !scan_data.interleaved {
                             if self.native_planar {
-                                return Err(Error::unsupported_feature(
+                                return Err(native_step_error(Error::unsupported_feature(
                                     "native planar streaming requires an interleaved color scan",
                                 )
-                                .into());
+                                .into()));
                             }
                             self.metadata = crate::container::marker::MetadataCapture::new();
                             self.buffered_whole_file = true;
@@ -486,17 +522,67 @@ impl JpegIncrementalDecoder {
                                 .saturating_add(self.header_buf.capacity() as u64);
                             let needed = retained.saturating_add(charge);
                             if needed > self.effective_max_memory {
-                                return Err(Error::resource_limit_exceeded(
-                                    zencodec::errors::LimitKind::Memory,
-                                    needed,
-                                    self.effective_max_memory,
-                                )
-                                .into());
+                                return Err(native_step_error(
+                                    Error::resource_limit_exceeded(
+                                        zencodec::errors::LimitKind::Memory,
+                                        needed,
+                                        self.effective_max_memory,
+                                    )
+                                    .into(),
+                                ));
                             }
                             // This charge remains live through subsequent scan/metadata growth.
                             // It precedes restart tables, worker strips and batch allocations.
                             self.native_charge = charge;
                         }
+                        let info = to_image_info(&header);
+                        if self.native_planar {
+                            super::info::validate_native_carriers(
+                                &self.header_buf[..scan_data_start],
+                                &info,
+                                false,
+                                stop,
+                            )
+                            .map_err(|e| native_step_error(e.into()))?;
+                        }
+                        let format = super::info::provisional_format(&format)
+                            .map_err(|e| native_step_error(e.into()))?;
+                        stop.check().map_err(StepError::Cancelled)?;
+                        let delivery = if self.native_planar {
+                            DeferredColorDelivery::NativePlanar
+                        } else {
+                            DeferredColorDelivery::Packed
+                        };
+                        let output_bytes = if self.native_planar && !is_grayscale {
+                            let chroma_width =
+                                u64::from(width).div_ceil(u64::from(scan_data.h_samp[0]));
+                            let chroma_height =
+                                u64::from(height).div_ceil(u64::from(scan_data.v_samp[0]));
+                            pixels + 2 * chroma_width * chroma_height
+                        } else {
+                            pixels * format.layout().bytes_per_pixel() as u64
+                        };
+                        self.limits
+                            .check_output_size(output_bytes)
+                            .map_err(|e| native_step_error(Error::from(e).into()))?;
+                        let accepted = admit(width, height, delivery, format.clone(), &info)
+                            .map_err(StepError::Sink)?;
+                        stop.check().map_err(StepError::Cancelled)?;
+                        if !accepted {
+                            if self.native_planar {
+                                return Err(native_step_error(
+                                    Error::unsupported_feature(
+                                        "sink declined deferred native JPEG delivery",
+                                    )
+                                    .into(),
+                                ));
+                            }
+                            self.metadata = crate::container::marker::MetadataCapture::new();
+                            self.buffered_whole_file = true;
+                            self.header_parsed = true;
+                            return Ok(true);
+                        }
+                        self.begun = true;
                         #[cfg(feature = "parallel")]
                         if self.native_planar {
                             self.native_wave =
@@ -505,7 +591,8 @@ impl JpegIncrementalDecoder {
                                     self.stream_max_threads,
                                     self.config.inner.effective_idct_method(),
                                     self.config.inner.strictness,
-                                )?;
+                                )
+                                .map_err(|e| native_step_error(e.into()))?;
                         }
                         let mut reader = ScanlineReader::from_scan_data_cow(
                             scan_data,
@@ -515,7 +602,8 @@ impl JpegIncrementalDecoder {
                             OutputTarget::Srgb8,
                             DeblockMode::Off,
                             self.config.inner.alloc_pref,
-                        )?;
+                        )
+                        .map_err(|e| native_step_error(e.into()))?;
 
                         reader.set_incremental_restart_recovery(
                             self.config.inner.strictness.recovers_data_errors(),
@@ -530,13 +618,16 @@ impl JpegIncrementalDecoder {
                                 other,
                                 self.effective_max_memory,
                                 "incremental JPEG scan tail",
-                            )?;
+                            )
+                            .map_err(native_step_error)?;
                             self.pending_scan
                                 .extend_from_slice(&self.header_buf[scan_data_start..]);
                         }
                         self.header_buf = Vec::new();
                         if self.native_planar {
-                            reader.enable_native_planar()?;
+                            reader
+                                .enable_native_planar()
+                                .map_err(|e| native_step_error(e.into()))?;
                             use zenpixels::{PlaneFormat, PlaneRole, SampleType};
                             let sampling = reader.subsampling();
                             let formats = [
@@ -552,17 +643,19 @@ impl JpegIncrementalDecoder {
                             ];
                             let rows = batch_rows;
                             self.native_batch = Some(
-                                zenpixels::PlanarBuf::new(
+                                zenpixels::PlanarBuf::new_zeroed(
                                     width,
                                     rows,
                                     &formats[..if is_grayscale { 1 } else { 3 }],
+                                    zenpixels::RowAlign::Tight,
                                 )
                                 .map_err(|_| {
                                     Error::allocation_failed(
                                         width as usize * rows as usize * 3,
                                         "native batch",
                                     )
-                                })?
+                                })
+                                .map_err(|e| native_step_error(e.into()))?
                                 .with_color(format.color().clone())
                                 .with_matrix_coefficients(zenpixels::MatrixCoefficients::BT601)
                                 .with_range_override(zenpixels::SignalRange::Full),
@@ -578,7 +671,8 @@ impl JpegIncrementalDecoder {
                         );
 
                         let mcu_height = reader.luma_rows_per_mcu();
-                        cfg.apply_crop(&mut reader, width, height, mcu_height)?;
+                        cfg.apply_crop(&mut reader, width, height, mcu_height)
+                            .map_err(|e| native_step_error(e.into()))?;
 
                         self.info = Some(info);
                         self.format = Some(format);
@@ -588,11 +682,11 @@ impl JpegIncrementalDecoder {
                         Ok(true)
                     }
                     Err(e) if !is_eof && e.is_truncated() => Ok(false),
-                    Err(e) => Err(e.into()),
+                    Err(e) => Err(native_step_error(e.into())),
                 }
             }
             Err(e) if !is_eof && e.is_truncated() => Ok(false),
-            Err(e) => Err(e.into()),
+            Err(e) => Err(native_step_error(e.into())),
         }
     }
 
@@ -601,8 +695,9 @@ impl JpegIncrementalDecoder {
         chunk: &[u8],
         is_eof: bool,
         stop: &dyn Stop,
-    ) -> Result<(), At<CodecError>> {
-        stop.check().map_err(Error::from)?;
+        sink: &mut dyn DecodeRowSink,
+    ) -> Result<(), StepError<At<CodecError>>> {
+        stop.check().map_err(StepError::Cancelled)?;
 
         if self.is_complete {
             return Ok(());
@@ -617,7 +712,8 @@ impl JpegIncrementalDecoder {
                     self.total_input_bytes,
                     self.limits.max_input_bytes.unwrap_or(0),
                 )
-            })?;
+            })
+            .map_err(|e| native_step_error(e.into()))?;
 
         if is_eof {
             self.is_eof = true;
@@ -626,7 +722,8 @@ impl JpegIncrementalDecoder {
         if !self.buffered_whole_file {
             let other = self.retained_except_metadata();
             self.metadata
-                .push_bounded(chunk, other, self.effective_max_memory)?;
+                .push_bounded(chunk, other, self.effective_max_memory)
+                .map_err(|e| native_step_error(e.into()))?;
         }
 
         // Phase 1: Header or Whole-File Accumulation
@@ -638,9 +735,12 @@ impl JpegIncrementalDecoder {
                 other,
                 self.effective_max_memory,
                 "incremental JPEG header",
-            )?;
+            )
+            .map_err(native_step_error)?;
             self.header_buf.extend_from_slice(chunk);
-            if !self.try_parse_header(is_eof)? {
+            if !self.try_parse_header(is_eof, stop, |w, h, delivery, format, info| {
+                sink.begin_deferred_color(w, h, delivery, format, info)
+            })? {
                 return Ok(());
             }
         } else if !self.buffered_whole_file {
@@ -651,7 +751,8 @@ impl JpegIncrementalDecoder {
                 other,
                 self.effective_max_memory,
                 "incremental JPEG scan",
-            )?;
+            )
+            .map_err(native_step_error)?;
             self.pending_scan.extend_from_slice(chunk);
         } else {
             let other = self.retained_except_header();
@@ -661,7 +762,8 @@ impl JpegIncrementalDecoder {
                 other,
                 self.effective_max_memory,
                 "incremental JPEG whole-file buffer",
-            )?;
+            )
+            .map_err(native_step_error)?;
             self.header_buf.extend_from_slice(chunk);
         }
 
@@ -683,15 +785,28 @@ impl JpegIncrementalDecoder {
                     job = job.with_crop_hint(zenpixels::PixelRect::new(x, y, w, h));
                 }
                 if let Some(policy) = self.policy {
-                    job = job.try_with_policy(policy).map_err(Error::from)?;
+                    job = job
+                        .try_with_policy(policy)
+                        .map_err(|e| native_step_error(Error::from(e).into()))?;
                 }
                 if let Some(stop_tok) = self.stop.clone() {
                     job = job.with_pulse(stop_tok);
                 }
                 let data = core::mem::take(&mut self.header_buf);
+                let completion_config = build_decode_config(
+                    &self.config.inner,
+                    &self.limits,
+                    self.crop_hint,
+                    self.orientation,
+                    self.policy.as_ref(),
+                );
+                self.orientation_applied = super::decode::lossless_to_orientation(
+                    completion_config.compute_effective_transform_from_data(&data),
+                );
                 let out = job
-                    .decoder(Cow::Owned(data), &self.preferred)?
-                    .decode_with_stop(Some(stop))?;
+                    .decoder(Cow::Owned(data), &self.preferred)
+                    .and_then(|decoder| decoder.decode_with_stop(Some(stop)))
+                    .map_err(native_step_error)?;
                 let fmt = out.pixels().format().clone();
                 let info = out.info().clone();
                 self.info = Some(info);
@@ -702,7 +817,7 @@ impl JpegIncrementalDecoder {
             return Ok(());
         }
 
-        self.update_restart_scan()?;
+        self.update_restart_scan().map_err(native_step_error)?;
 
         // Phase 3: Baseline Streaming
         if !(self.native_planar && self.stream_max_threads > 1)
@@ -710,7 +825,10 @@ impl JpegIncrementalDecoder {
             && let Some(ref mut reader) = self.reader
         {
             let slice = &self.pending_scan[self.pending_scan_pos..];
-            if let Some(bytes) = reader.decode_mcu_row_slice(slice, self.is_eof, stop)? {
+            if let Some(bytes) = reader
+                .decode_mcu_row_slice(slice, self.is_eof, stop)
+                .map_err(|e| native_step_error(e.into()))?
+            {
                 self.pending_scan_pos += bytes;
                 self.mcu_row_ready = true;
             }
@@ -1071,8 +1189,7 @@ impl JpegIncrementalDecoder {
                 }
                 let accepted = self.next_accept_len(input.bytes.len());
                 let eof = input.total_len == Some(input.offset + accepted as u64);
-                self.push_chunk(&input.bytes[..accepted], eof, &combined)
-                    .map_err(native_step_error)?;
+                self.push_chunk(&input.bytes[..accepted], eof, &combined, sink)?;
                 consumed = accepted;
                 self.request = [InputRequest::AtLeast {
                     offset: self.total_input_bytes,
@@ -1142,14 +1259,9 @@ impl JpegIncrementalDecoder {
         // Streaming MCU-row strip delivery from `self.row_buf`.
         if self.pending_rows > 0 {
             let info = self.info.as_ref().unwrap();
-            let (width, height) = (info.width, info.height);
+            let width = info.width;
             let format = self.format.as_ref().unwrap().clone();
-            if !self.begun {
-                sink.begin(width, height, format.clone())
-                    .map_err(StepError::Sink)?;
-                self.begun = true;
-                self.check(pulse)?;
-            }
+            debug_assert!(self.begun, "streaming rows require deferred admission");
             let rows = self.pending_rows.min(sink.max_buffer_rows().get());
             if self.pending_direct {
                 let row_bytes = width as usize * format.layout().bytes_per_pixel();
@@ -1164,13 +1276,9 @@ impl JpegIncrementalDecoder {
                         Error::invalid_state("sink direct buffer disagrees with request").into(),
                     ));
                 }
-                let stride = dst.stride_bytes();
-                let out = ImgRefMut::new_stride(
-                    dst.as_strided_bytes_mut(),
-                    row_bytes,
-                    rows as usize,
-                    stride,
-                );
+                let (dst_bytes, stride) =
+                    dst.as_strided_mut().expect("single-slab incremental dst");
+                let out = ImgRefMut::new_stride(dst_bytes, row_bytes, rows as usize, stride);
                 let count = read_u8_rows(
                     self.reader.as_mut().unwrap(),
                     out,
@@ -1219,15 +1327,12 @@ impl JpegIncrementalDecoder {
                     .native_batch
                     .as_ref()
                     .unwrap()
+                    .as_view()
                     .sub_rows(0, rows)
                     .map_err(|_| {
                         native_step_error(Error::internal("native batch geometry").into())
                     })?;
-                let strip = zenpixels::RasterView::from(planes)
-                    .into_strip()
-                    .map_err(|_| {
-                        native_step_error(Error::internal("native strip geometry").into())
-                    })?;
+                let strip = zenpixels::Strip::Planar(planes);
                 sink.push_strip(BatchMeta::final_rows(self.pending_y), strip)
                     .map_err(StepError::Sink)?;
             } else {
@@ -1297,7 +1402,12 @@ impl JpegIncrementalDecoder {
                         return Ok(Progress::need(consumed));
                     }
                 }
-                if self.metadata.done() {
+                if !self.metadata.done() {
+                    return Err(native_step_error(
+                        Error::truncated_data("deferred JPEG color requires primary EOI").into(),
+                    ));
+                }
+                {
                     let meta_cfg = build_decode_config(
                         &self.config.inner,
                         &self.limits,
@@ -1308,22 +1418,39 @@ impl JpegIncrementalDecoder {
                     let full = meta_cfg
                         .read_full_info_preserving(
                             self.metadata.bytes(),
-                            &crate::decode::PreserveConfig::all(),
+                            &super::decode::metadata_preserve(self.policy.as_ref()),
                             &combined,
                         )
                         .map_err(|e| native_step_error(e.into()))?;
-                    let mut info = to_image_info(&full);
-                    if will_auto_orient(self.orientation) {
-                        info.orientation = zencodec::Orientation::Identity;
+                    let info = to_image_info(&full);
+                    if self.native_planar {
+                        super::info::validate_native_carriers(
+                            self.metadata.bytes(),
+                            &info,
+                            true,
+                            &combined,
+                        )
+                        .map_err(|e| native_step_error(e.into()))?;
                     }
+                    self.format = Some(
+                        decode_descriptor(&self.preferred, &full, None)
+                            .map_err(|e| native_step_error(e.into()))?,
+                    );
                     self.info = Some(info);
                 }
             }
-            sink.finish().map_err(StepError::Sink)?;
             self.check(pulse)?;
             let info = self.info.as_ref().unwrap();
             let format = self.format.as_ref().unwrap().clone();
-            let done = zencodec::decode::OutputInfo::full_decode(info.width, info.height, format);
+            let done = zencodec::decode::OutputInfo::full_decode(info.width, info.height, format)
+                .with_orientation_applied(self.orientation_applied);
+            if self.buffered_whole_file {
+                sink.finish().map_err(StepError::Sink)?;
+            } else {
+                sink.finish_deferred_color(&done, info)
+                    .map_err(StepError::Sink)?;
+            }
+            self.check(pulse)?;
             self.done = Some(done.clone());
             return Ok(Progress::new(consumed, Event::Done(done)));
         }
@@ -1386,6 +1513,25 @@ mod audit_memory_tests {
     use zencodec::errors::{ErrorCategory, LimitKind, ResourceError};
     struct Discard;
     impl DecodeRowSink for Discard {
+        fn begin_deferred_color(
+            &mut self,
+            _: u32,
+            _: u32,
+            delivery: DeferredColorDelivery,
+            _: PixelFormat,
+            _: &ImageInfo,
+        ) -> Result<bool, zencodec::decode::SinkError> {
+            Ok(delivery == DeferredColorDelivery::NativePlanar)
+        }
+
+        fn finish_deferred_color(
+            &mut self,
+            _: &zencodec::decode::OutputInfo,
+            _: &ImageInfo,
+        ) -> Result<(), zencodec::decode::SinkError> {
+            Ok(())
+        }
+
         fn provide_next_buffer(
             &mut self,
             _: zencodec::decode::RowStrip,
@@ -1426,6 +1572,67 @@ mod audit_memory_tests {
         let offset = scan.scan_data_start;
         (bytes, charge, offset)
     }
+    #[test]
+    fn native_working_budget_refuses_before_admission_and_allows_a_complete_frame() {
+        let (input, charge, _) = fixture();
+        let start = |budget| {
+            let mut cfg = JpegDecoderConfig::new();
+            *cfg.inner_mut() = cfg.inner().clone().num_threads(1);
+            cfg.job()
+                .with_limits(ResourceLimits::none().with_max_memory(budget))
+                .with_orientation(zencodec::OrientationHint::Preserve)
+                .into_incremental_decoder(&[])
+                .unwrap()
+                .with_native_planar()
+                .unwrap()
+                .with_stream_threads(3, 100.0, 1)
+                .unwrap()
+        };
+
+        let mut refused = start(charge - 1);
+        let mut sink = Discard;
+        let error = refused
+            .step(
+                Input::new(0, &input).with_total_len(input.len() as u64),
+                &mut sink,
+                None,
+            )
+            .unwrap_err();
+        let StepError::Codec(error) = error else {
+            panic!("expected a codec memory limit")
+        };
+        assert_eq!(
+            error.error().category(),
+            ErrorCategory::Resource(ResourceError::Limits(LimitKind::Memory))
+        );
+        assert!(!refused.begun);
+
+        let mut decoder = start(charge + 4 * input.len() as u64 + 8192);
+        let mut pos = 0;
+        let mut decoded_rows = 0;
+        assert_eq!(decoder.ready_restart_segments(), 0);
+        for _ in 0..input.len() + 16 {
+            let progress = decoder
+                .step(
+                    Input::new(pos as u64, &input[pos..]).with_total_len(input.len() as u64),
+                    &mut sink,
+                    None,
+                )
+                .unwrap();
+            pos += progress.consumed;
+            match progress.event {
+                Event::Rows { rows, .. } => decoded_rows += rows,
+                Event::Done(info) => {
+                    assert_eq!((info.width, info.height, decoded_rows), (16, 64, 64));
+                    assert_eq!(pos, input.len());
+                    return;
+                }
+                _ => {}
+            }
+        }
+        panic!("admitted native frame failed to complete within the input bound");
+    }
+
     #[test]
     fn audit_native_charge_survives_scan_and_metadata_growth() {
         let (input, charge, offset) = fixture();
@@ -1503,7 +1710,11 @@ mod native_admission_tests {
             .with_native_planar()
             .unwrap();
         decoder.header_buf.extend_from_slice(bytes);
-        let error = decoder.try_parse_header(true).unwrap_err();
+        let error = decoder
+            .try_parse_header(true, &enough::Unstoppable, |_, _, _, _, _| {
+                panic!("invalid scan must refuse before admission")
+            })
+            .unwrap_err();
         assert!(
             error
                 .to_string()
@@ -1515,5 +1726,179 @@ mod native_admission_tests {
         assert!(decoder.buffered_output.is_none());
         assert!(decoder.native_batch.is_none());
         assert_eq!(decoder.native_charge, 0);
+    }
+}
+
+#[cfg(test)]
+mod native_byte_schedule_tests {
+    use super::*;
+    use crate::container::{MarkerKind, marker};
+    use crate::encode::exif::Exif;
+    use crate::encoder::{EncoderConfig, HuffmanStrategy, PixelLayout};
+    use zencodec::decode::{DecodeJob, DecoderConfig, OutputInfo, RowStrip, SinkError};
+    use zenpixels::{PixelViewMut, PlaneRole, Strip};
+
+    #[derive(Default)]
+    struct GraySink {
+        pixels: Vec<u8>,
+        admitted: bool,
+        finished: Option<(OutputInfo, ImageInfo)>,
+    }
+
+    impl DecodeRowSink for GraySink {
+        fn begin_deferred_color(
+            &mut self,
+            width: u32,
+            _: u32,
+            delivery: DeferredColorDelivery,
+            _: PixelFormat,
+            _: &ImageInfo,
+        ) -> Result<bool, SinkError> {
+            assert!(!self.admitted);
+            assert_eq!(width, 8);
+            assert_eq!(delivery, DeferredColorDelivery::NativePlanar);
+            self.admitted = true;
+            Ok(true)
+        }
+
+        fn provide_next_buffer(
+            &mut self,
+            _: RowStrip,
+            _: &PixelFormat,
+        ) -> Result<PixelViewMut<'_>, SinkError> {
+            panic!("expected only native strips")
+        }
+
+        fn push_strip(&mut self, meta: BatchMeta, strip: Strip<'_>) -> Result<(), SinkError> {
+            assert!(self.admitted && self.finished.is_none());
+            assert_eq!(meta.y as usize * 8, self.pixels.len());
+            let planes = strip.into_planar_view().ok_or("expected planar strip")?;
+            assert_eq!(planes.width(), 8);
+            assert_eq!(planes.planes().len(), 1);
+            let luma = planes.plane_by_role(PlaneRole::Y).unwrap();
+            for row in 0..luma.height() {
+                self.pixels.extend_from_slice(luma.row(row));
+            }
+            Ok(())
+        }
+
+        fn finish_deferred_color(
+            &mut self,
+            info: &OutputInfo,
+            image: &ImageInfo,
+        ) -> Result<(), SinkError> {
+            assert!(self.finished.is_none());
+            self.finished = Some((info.clone(), image.clone()));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn native_gray_rows_can_finish_before_split_eoi() {
+        let height = 40;
+        let mut cfg = JpegDecoderConfig::new();
+        *cfg.inner_mut() = cfg.inner().clone().num_threads(1);
+        let exif = Exif::build()
+            .copyright("native byte schedule")
+            .to_bytes()
+            .unwrap();
+        let mut encoder = EncoderConfig::grayscale(90.0)
+            .progressive(false)
+            .huffman(HuffmanStrategy::Fixed)
+            .request()
+            .exif(Exif::raw(exif.clone()))
+            .encode_from_bytes(8, height, PixelLayout::Gray8Srgb)
+            .unwrap();
+        encoder
+            .push_packed(&[128; 8 * 40], enough::Unstoppable)
+            .unwrap();
+        let input = encoder.finish().unwrap();
+        let entropy_end = input.strip_suffix(&[0xff, 0xd9]).unwrap().len();
+        let sos = marker::iter(&input)
+            .find(|m| m.kind == MarkerKind::Sos)
+            .unwrap();
+        let scan_start = sos.offset + 4 + sos.payload.len();
+        let mut bytes = input[..entropy_end].to_vec();
+        bytes.extend_from_slice(&[0xff, 0xff, 0xd9]);
+        let one_shot = JpegDecoderConfig::decode(&cfg, &bytes).unwrap();
+        assert_eq!(
+            one_shot.info().embedded_metadata.exif.as_deref(),
+            Some(exif.as_slice())
+        );
+        let mut oracle = jpeg_decoder::Decoder::new(bytes.as_slice());
+        let expected = oracle.decode().unwrap();
+        assert_eq!(one_shot.pixels().as_contiguous_bytes().unwrap(), expected);
+        let mut decoder = cfg
+            .job()
+            .with_orientation(zencodec::OrientationHint::Preserve)
+            .into_incremental_decoder(&[])
+            .unwrap()
+            .with_native_planar()
+            .unwrap();
+        let mut sink = GraySink::default();
+        assert_eq!(entropy_end - scan_start, 4);
+        let mut pos = 0;
+        let mut step = |end: usize, decoder: &mut JpegIncrementalDecoder, sink: &mut GraySink| {
+            let before = decoder.pending_scan.len();
+            let mut input = Input::new(pos as u64, &bytes[pos..end]);
+            if end == bytes.len() {
+                input = input.with_total_len(bytes.len() as u64);
+            }
+            let progress = decoder.step(input, sink, None).unwrap();
+            let next = pos + progress.consumed;
+            assert!(next <= end);
+            let appended = next.max(scan_start) - pos.max(scan_start);
+            pos = next;
+            let drained = before + appended - decoder.pending_scan.len();
+            (progress, drained)
+        };
+
+        let (header, drained) = step(scan_start, &mut decoder, &mut sink);
+        assert_eq!((header.consumed, drained), (scan_start, 0));
+        assert!(matches!(header.event, Event::Need));
+        let (prefix, drained) = step(entropy_end - 1, &mut decoder, &mut sink);
+        assert_eq!((prefix.consumed, drained), (3, 0));
+        assert!(matches!(prefix.event, Event::Need));
+        assert!(sink.pixels.is_empty());
+
+        // The final entropy byte fills the reservoir. Subsequent stripes
+        // require neither additional input nor any scan-buffer compaction.
+        for y in (0..height).step_by(8) {
+            let (progress, drained) = step(entropy_end, &mut decoder, &mut sink);
+            assert_eq!(
+                (progress.consumed, drained),
+                if y == 0 { (1, 4) } else { (0, 0) }
+            );
+            assert!(matches!(progress.event, Event::Rows { meta, rows: 8 } if meta.y == y));
+            assert!(decoder.rst_scanner.entropy_end.is_none());
+            assert!(!decoder.metadata.done() && sink.finished.is_none());
+        }
+        assert_eq!(sink.pixels, expected);
+        let (need, drained) = step(entropy_end, &mut decoder, &mut sink);
+        assert_eq!((need.consumed, drained), (0, 0));
+        assert!(matches!(need.event, Event::Need));
+        assert!(decoder.is_complete);
+
+        // Send the extra FF, marker FF and EOI code as three arrivals.
+        for end in [entropy_end + 1, entropy_end + 2] {
+            let (progress, drained) = step(end, &mut decoder, &mut sink);
+            assert_eq!((progress.consumed, drained), (1, 0));
+            assert!(matches!(progress.event, Event::Need));
+            assert!(decoder.rst_scanner.entropy_end.is_none());
+            assert!(!decoder.metadata.done() && sink.finished.is_none());
+        }
+        let (last, drained) = step(bytes.len(), &mut decoder, &mut sink);
+        assert_eq!((last.consumed, drained), (1, 0));
+        assert_eq!(pos, bytes.len());
+        assert!(decoder.rst_scanner.entropy_end.is_some() && decoder.metadata.done());
+        let Event::Done(info) = last.event else {
+            panic!("EOI must complete deferred delivery");
+        };
+        let (final_info, image) = sink.finished.unwrap();
+        assert_eq!(info, final_info);
+        assert_eq!((info.width, info.height), (8, height));
+        assert_eq!(&info.native_format, one_shot.pixels().format());
+        assert_eq!(&image, one_shot.info());
+        assert_eq!(sink.pixels, expected);
     }
 }

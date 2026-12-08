@@ -44,7 +44,7 @@ is set before accepting bytes:
 
 Fixed-Huffman sequential output enables parallel entropy encoding. Keep source
 sampling, configure `restart_mcu_rows_exact(output_dri_rows)`, and submit complete
-MCU strips with `JpegRowEncoder::push_planar_batch(views, worker_limit)`. DCT/AQ
+MCU strips with `JpegHeaderBoundNativeEncoder::push_planar_batch(views, worker_limit)`. DCT/AQ
 stays ordered. `with_stream_threads` configures the decoder's batch policy; it
 does not configure or dispatch the separate encoder. No input DRI can still
 feed parallel output segments after enough pixels arrive.
@@ -59,34 +59,60 @@ consuming only a successfully written prefix. On any codec or I/O error, abort
 the partial response. The iterator must end when the HTTP body ends; an empty
 chunk by itself is not EOF.
 
-`begin` stores the packed logical declaration. The first native strip exposes
-actual sampling, so this sink starts its encoder lazily, then forwards that same
-strip. `EncoderSink` starts at `begin` instead: use it when sampling is already
-known and the encoder has been configured to match.
+The sink validates final facts against the emitted header in the deferred
+completion callback. The driver releases the EOI tail after a matching
+`Event::Done`.
+This example is scoped to primary ICC, EXIF and XMP, with fixed 4:2:0 sampling.
+Whole-container preservation and arbitrary late metadata require complete-input
+validation. Native admission refuses source resolution and any profile discard
+that would change color interpretation. A conflict after early output requires
+aborting the response body.
 
 ```rust
 use std::{error::Error, io::{self, Write}, time::Duration};
 use zencodec::decode::{
-    BatchMeta, DecodeJob, DecodeRowSink, DecoderConfig, Event, IncrementalDecode,
-    Input, RowStrip, SinkError,
+    BatchMeta, DecodeJob, DecodeRowSink, DecoderConfig, DeferredColorDelivery,
+    Event, IncrementalDecode, Input, OutputInfo, RowStrip, SinkError,
 };
-use zencodec::encode::{EncodeDeclaration, EncodeJob, EncoderConfig as _, RowEncoder};
-use zencodec::OrientationHint;
-use zenjpeg::{JpegDecoderConfig, JpegEncoderConfig, JpegRowEncoder};
+use zencodec::encode::{EncodeDeclaration, EncoderConfig as _};
+use zencodec::{ImageInfo, MetadataPolicy, OrientationHint};
+use zenjpeg::{JpegDecoderConfig, JpegEncoderConfig, JpegHeaderBoundNativeEncoder};
 use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, HuffmanStrategy};
 use zenpixels::{PixelFormat, PixelViewMut, PlaneRole, Strip};
 
 #[derive(Default)]
 struct NativeSink {
-    declaration: Option<EncodeDeclaration>,
-    encoder: Option<JpegRowEncoder>,
+    encoder: Option<JpegHeaderBoundNativeEncoder>,
+    completion: Option<(OutputInfo, ImageInfo)>,
 }
 impl DecodeRowSink for NativeSink {
-    fn begin(&mut self, w: u32, h: u32, f: PixelFormat) -> Result<(), SinkError> {
-        if self.declaration.is_some() {
-            return Err("duplicate begin".into());
-        }
-        self.declaration = Some(EncodeDeclaration::new(w, h, f));
+    fn begin_deferred_color(
+        &mut self, w: u32, h: u32, delivery: DeferredColorDelivery,
+        provisional: PixelFormat, header: &ImageInfo,
+    ) -> Result<bool, SinkError> {
+        if delivery != DeferredColorDelivery::NativePlanar { return Ok(false); }
+        if self.encoder.is_some() { return Err("duplicate begin".into()); }
+        let format = zencodec::helpers::pixel_format_for_decoded_pixels(
+            provisional.layout(), &header.source_color, None,
+        )?;
+        let mut config = JpegEncoderConfig::new();
+        *config.inner_mut() = EncoderConfig::ycbcr(82.0, ChromaSubsampling::Quarter)
+            .progressive(false).huffman(HuffmanStrategy::Fixed)
+            .restart_mcu_rows_exact(1);
+        self.encoder = Some(config.job().native_row_encoder_header_bound(
+            &EncodeDeclaration::new(w, h, format), header,
+            MetadataPolicy::PreserveExact, 1024 * 1024,
+        )?);
+        Ok(true)
+    }
+
+    fn finish_deferred_color(&mut self, output: &OutputInfo, info: &ImageInfo)
+        -> Result<(), SinkError>
+    {
+        if self.completion.is_some() { return Err("duplicate completion".into()); }
+        self.encoder.as_mut().ok_or("missing encoder")?
+            .validate_completion(output, info)?;
+        self.completion = Some((output.clone(), info.clone()));
         Ok(())
     }
     fn provide_next_buffer(&mut self, _: RowStrip, _: &PixelFormat)
@@ -96,30 +122,8 @@ impl DecodeRowSink for NativeSink {
     }
     fn push_strip(&mut self, _: BatchMeta, strip: Strip<'_>) -> Result<(), SinkError> {
         let planes = strip.into_planar_view()?;
-        let (hf, vf) = planes.plane_by_role(PlaneRole::Cb)
-            .map_or((1, 1), |p| {
-                let (h, v) = p.format().subsampling();
-                (h.get(), v.get())
-            });
-        if self.encoder.is_none() {
-            let native = if planes.planes().len() == 1 {
-                EncoderConfig::grayscale(82.0)
-            } else {
-                let sampling = match (hf, vf) {
-                    (1, 1) => ChromaSubsampling::None,
-                    (2, 1) => ChromaSubsampling::HalfHorizontal,
-                    (1, 2) => ChromaSubsampling::HalfVertical,
-                    (2, 2) => ChromaSubsampling::Quarter,
-                    _ => return Err("unsupported native sampling".into()),
-                };
-                EncoderConfig::ycbcr(82.0, sampling)
-            };
-            let mut config = JpegEncoderConfig::new();
-            *config.inner_mut() = native.progressive(false)
-                .huffman(HuffmanStrategy::Fixed).restart_mcu_rows_exact(1);
-            let declaration = self.declaration.as_ref().ok_or("strip before begin")?;
-            self.encoder = Some(config.job().row_encoder(declaration)?);
-        }
+        let vf = planes.plane_by_role(PlaneRole::Cb)
+            .map_or(1, |p| p.format().subsampling().1.get());
         let strip_height = 8 * u32::from(vf);
         let views = (0..planes.height()).step_by(strip_height as usize)
             .map(|y| planes.sub_rows(y, strip_height.min(planes.height() - y)))
@@ -152,9 +156,9 @@ fn transcode_http_body<'a>(
         .with_stream_threads(6, 20_000_000.0, 1)?;
     let mut sink = NativeSink::default();
     let mut offset = 0_u64;
-    let mut done = false;
+    let mut done = None;
     for (chunk, arrival_interval) in chunks {
-        if done { return Err("body payload after JPEG completion".into()); }
+        if done.is_some() { return Err("body payload after JPEG completion".into()); }
         decoder.observe_arrival(chunk.len(), arrival_interval);
         let mut used = 0;
         loop {
@@ -163,7 +167,7 @@ fn transcode_http_body<'a>(
             offset += p.consumed as u64;
             sink.drain(writer)?;
             match p.event {
-                Event::Done(_) => { done = true; break; }
+                Event::Done(output) => { done = Some(output); break; }
                 Event::Need if used == chunk.len() => break,
                 Event::Need if p.consumed == 0 => return Err("input made no progress".into()),
                 _ => {} // rows/metadata can require a zero-byte resume
@@ -172,18 +176,21 @@ fn transcode_http_body<'a>(
         if used != chunk.len() { return Err("unconsumed body payload".into()); }
     }
     // Unknown Content-Length becomes known only when the HTTP body ends.
-    while !done {
+    while done.is_none() {
         let eof = Input::new(offset, &[]).with_total_len(offset);
         let p = decoder.step(eof, &mut sink, None)?;
         sink.drain(writer)?;
         match p.event {
-            Event::Done(_) => done = true,
+            Event::Done(output) => done = Some(output),
             Event::Need => return Err("JPEG incomplete at body EOF".into()),
             _ => {}
         }
     }
     let encoder = sink.encoder.take().ok_or("no native strips received")?;
-    let tail = encoder.finish()?; // refuses finish patches on a forward destination
+    let done = done.ok_or("decoder did not finish")?;
+    let (staged, info) = sink.completion.take().ok_or("missing deferred completion")?;
+    if staged != done { return Err("decoder completion disagreement".into()); }
+    let tail = encoder.finish_verified(&done, &info)?;
     writer.write_all(tail.data())?;
     Ok(())
 }

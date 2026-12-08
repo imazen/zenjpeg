@@ -132,6 +132,8 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 
 # Native-only dev dependencies (don't compile for WASM)
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+zencodec-io = { version = "0.1.0", features = ["tokio"] }
+tokio = { version = "1", features = ["rt", "macros"] }
 # C++ jpegli FFI for parity benchmarks (uses jpegli_* symbols directly)
 zenjpeg-bench-utils = { path = "../zenjpeg-bench-utils", default-features = false, features = ["cjpegli-ffi"] }
 # mozjpeg/libjpeg-turbo with NASM SIMD for decode speed comparison

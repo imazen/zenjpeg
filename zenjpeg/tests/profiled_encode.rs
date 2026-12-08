@@ -119,9 +119,7 @@ fn profile_tagged_bytes_match_legacy_packing_and_strided_rows_exactly() {
 fn profile_tagged_bytes_refuse_missing_discarded_and_conflicting_interpretation() {
     let desc = descriptor(PixelFormat::RGB8_SRGB, ADOBE_RGB);
     let raw = [17, 31, 61].repeat(16);
-    let pixels = |d| {
-        PixelView::new_with_format_cow(&raw, 4, 4, 12, zenpixels::FormatCow::from_owned(d)).unwrap()
-    };
+    let pixels = |d| PixelView::new(&raw, 4, 4, 12, d).unwrap();
     let job = || {
         JpegEncoderConfig::new()
             .job()

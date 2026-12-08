@@ -110,14 +110,7 @@ impl DecodeRowSink for Sink {
         let start = y as usize * stride;
         let end = start + height as usize * stride;
         let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut self.buffer[start..end]);
-        Ok(PixelViewMut::new_with_format_cow(
-            bytes,
-            width,
-            height,
-            stride * 2,
-            zenpixels::FormatCow::from_owned(descriptor.clone()),
-        )
-        .unwrap())
+        Ok(PixelViewMut::new(bytes, width, height, stride * 2, descriptor.clone()).unwrap())
     }
 
     fn finish(&mut self) -> Result<(), SinkError> {

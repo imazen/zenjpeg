@@ -334,7 +334,8 @@ mod codec;
 #[cfg(feature = "zencodec")]
 pub use codec::{
     CmykHandling, JpegDecodeJob, JpegDecoder, JpegDecoderConfig, JpegEncodeJob, JpegEncoder,
-    JpegEncoderConfig, JpegIncrementalDecoder, JpegRowEncoder, JpegStreamingDecoder,
+    JpegEncoderConfig, JpegHeaderBoundNativeEncoder, JpegIncrementalDecoder, JpegRowEncoder,
+    JpegStreamingDecoder,
 };
 
 // zennode pipeline node definitions (EncodeJpeg, DecodeJpeg)

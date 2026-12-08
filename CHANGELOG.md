@@ -7,6 +7,28 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 ## [Unreleased]
 
+- Finalize incremental JPEG color against primary-image metadata at EOI.
+  Deferred packed collectors can receive early rows. Legacy sinks receive
+  the authoritative descriptor after buffered decode.
+- Add a header-bound native planar writer. Early output uses the ordinary
+  checked header, and decoder completion must match its color and retained
+  metadata before the writer returns EOI.
+
+- Remove the independently proven unreachable arrival-rate finite check after
+  restart integration (`131bc97d`); retain zero-duration handling and unchanged
+  adaptive scheduling arithmetic and assertions.
+
+- Extend restart scanner/native-wave admission and delivery witnesses with
+  independent decode, exact planar/marker comparisons and unchanged refusals.
+
+- Exercise native grid/declaration refusals, sequencing and batch fallbacks,
+  strip cancellation, sink errors and direct-buffer mismatches with paired
+  valid outputs and unchanged codec/oracle assertions.
+
+- Run the existing native, batch, Gray, adaptive and fancy-row streaming
+  witnesses in package coverage, sharing their exact samples, stride checks
+  and independent decoder oracles with the standalone tool.
+
 - CI fetches public dependencies without a personal-token URL rewrite, preserving all platform and parity jobs.
 
 
@@ -58,6 +80,13 @@ All notable changes to zenjpeg are documented here. Earlier history
   marker capacities charged during subsequent input/metadata growth; bound
   marker allocation before reserve. Widen exact DRI products before checked
   u16 narrowing. Pin the pixel source to git `31d2025e`. (`4d38d79e`)
+### Added
+
+- The `zencodec` adapter resolves shared effort and decode-complexity requests
+  for JPEG. It supports adaptive presets, baseline output with optimized or
+  fixed Huffman tables, and `encoder::JpegCustomParams` for JPEG-specific
+  settings. Operating points report effective settings and can be replayed
+  through concrete and type-erased jobs.
 
 ### Performance
 

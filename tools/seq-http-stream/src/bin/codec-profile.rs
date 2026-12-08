@@ -48,7 +48,9 @@ fn main() -> Result<(), Error> {
             bytes += std::hint::black_box(sink.pending()).len();
             let n = sink.pending().len();
             sink.consume(n);
-            if matches!(p.event, Event::Done(_)) {
+            if let Event::Done(output) = p.event {
+                sink.complete(&output)?;
+                bytes += sink.pending().len();
                 break;
             }
         }

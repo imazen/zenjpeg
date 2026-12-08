@@ -5,9 +5,9 @@
 //! synthetic noise / complex / checkerboard, one 64×64 tiny) and checks:
 //!
 //! 1. **Fingerprint contract** — equal fingerprint ⇒ byte-identical
-//!    output, on real encodes of the documented alias pairs (including
-//!    the `speed_mode` exclusion, attacked on high-entropy noise), plus
-//!    a distinct-fingerprint negative control.
+//!    output, on real encodes of the documented alias pairs. The checks
+//!    include distinct fingerprints for different trellis search modes and
+//!    parity with zencodec operating points when that feature is enabled.
 //! 2. **No inert step** — every curated scalar step changes output
 //!    bytes vs the default stratum somewhere in the subset, and the
 //!    within-axis probe pairs (λ₂ 16.0 vs 17.0, delta-DC vs default
@@ -22,7 +22,7 @@
 //! Run:
 //! ```bash
 //! GIT_COMMIT=$(git rev-parse --short HEAD) cargo run --release \
-//!   --example sweep_validate --features __expert -- \
+//!   --example sweep_validate --features __expert,zencodec -- \
 //!   --out benchmarks/sweep_validate_$(date +%F).tsv
 //! ```
 //!
@@ -34,9 +34,7 @@ use std::io::Write as _;
 
 use rgb::ComponentBytes;
 use zenjpeg::decoder::Decoder;
-use zenjpeg::encode::sweep::{
-    QualityGrid, SweepAxes, SweepBuilder, fingerprint, trellis_auto_shape, trellis_lambda,
-};
+use zenjpeg::encode::sweep::{QualityGrid, SweepAxes, SweepBuilder, fingerprint, trellis_lambda};
 use zenjpeg::encode::trellis::{TrellisConfig, TrellisSpeedMode};
 use zenjpeg::encode::{ChromaSubsampling, EncoderConfig, PixelLayout, QuantTableConfig};
 use zenjpeg_bench_utils::{
@@ -85,12 +83,14 @@ fn ssim2(orig: &RgbImage, jpeg: &[u8]) -> Result<f64, String> {
     };
     let to_linear = |bytes: &[u8]| {
         let px: Vec<[f32; 3]> = bytes
-            .chunks_exact(3)
-            .map(|c| {
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|&[r, g, b]| {
                 [
-                    srgb_u8_to_linear(c[0]),
-                    srgb_u8_to_linear(c[1]),
-                    srgb_u8_to_linear(c[2]),
+                    srgb_u8_to_linear(r),
+                    srgb_u8_to_linear(g),
+                    srgb_u8_to_linear(b),
                 ]
             })
             .collect();
@@ -138,7 +138,45 @@ struct Measure {
     ssim2: f64,
 }
 
+#[cfg(feature = "zencodec")]
+fn check_operating_point_fingerprint() {
+    use zencodec::encode::{DecodeComplexity, Effort, EncodeParams, EncoderConfig as _};
+    use zencodec::estimate::ImageCharacteristics;
+    use zenjpeg::JpegEncoderConfig;
+    use zenjpeg::encode::internal_params::InternalParams;
+    use zenjpeg::encoder::OptimizationPreset;
+    use zenpixels::PixelFormat;
+
+    let params = EncodeParams::new()
+        .with_effort(Effort::BALANCED)
+        .with_decode_complexity(DecodeComplexity::Fast);
+    let image = ImageCharacteristics::new(65, 49, PixelFormat::RGB8_SRGB);
+    let point = JpegEncoderConfig::new()
+        .try_resolve_operating_point_with(&params, &image)
+        .expect("resolve baseline JPEG operating point");
+    let native = EncoderConfig::ycbcr(85, ChromaSubsampling::Quarter)
+        .optimization(OptimizationPreset::HybridProgressive)
+        .force_baseline();
+    #[cfg(feature = "parallel")]
+    let native = native.parallel(zenjpeg::encoder::ParallelEncoding::Auto);
+    assert_eq!(point.resolved_fingerprint(), Some(fingerprint(&native)));
+    let mut overrides = InternalParams::default();
+    overrides.pre_blur = Some(0.4);
+    assert_ne!(
+        point.resolved_fingerprint(),
+        Some(fingerprint(&native.with_internal_params(overrides)))
+    );
+}
+
+#[cfg(all(test, feature = "zencodec"))]
+#[test]
+fn operating_point_fingerprint_matches_sweep() {
+    check_operating_point_fingerprint();
+}
+
 fn main() {
+    #[cfg(feature = "zencodec")]
+    check_operating_point_fingerprint();
     let out_path = {
         let args: Vec<String> = std::env::args().collect();
         args.iter()
@@ -513,7 +551,7 @@ fn main() {
     // Fingerprint contract on real encodes.
     // ------------------------------------------------------------------
     let photo = &images[0].1;
-    let noise = &images[3].1;
+    let noise = &images[4].1;
     let byte_pair = |what: &str,
                      a: &EncoderConfig,
                      b: &EncoderConfig,
@@ -551,11 +589,10 @@ fn main() {
     };
     println!();
     byte_pair(
-        "auto_optimize vs explicit trellis(14.5)+progressive @q85",
+        "auto_optimize vs the hybrid progressive preset @q85",
         &EncoderConfig::ycbcr(85, ChromaSubsampling::Quarter).auto_optimize(true),
         &EncoderConfig::ycbcr(85, ChromaSubsampling::Quarter)
-            .progressive(true)
-            .trellis(trellis_auto_shape()),
+            .optimization(zenjpeg::encoder::OptimizationPreset::HybridProgressive),
         photo,
         true,
         &mut hard_failures,
@@ -569,11 +606,15 @@ fn main() {
         &mut hard_failures,
     );
     byte_pair(
-        "Glassa q70 vs q90 (anchor clamp)",
+        "Glassa q70 vs q90 (anchor clamp, APP15 disabled)",
         &EncoderConfig::ycbcr(70, ChromaSubsampling::Quarter)
-            .quant_table_config(QuantTableConfig::GlassaLowBpp),
+            .quant_table_config(QuantTableConfig::GlassaLowBpp)
+            .aq_enabled(false)
+            .encode_record(false),
         &EncoderConfig::ycbcr(90, ChromaSubsampling::Quarter)
-            .quant_table_config(QuantTableConfig::GlassaLowBpp),
+            .quant_table_config(QuantTableConfig::GlassaLowBpp)
+            .aq_enabled(false)
+            .encode_record(false),
         photo,
         true,
         &mut hard_failures,

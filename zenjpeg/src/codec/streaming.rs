@@ -215,17 +215,15 @@ impl zencodec::decode::StreamingDecode for JpegStreamingDecoder<'_> {
             let planes = planes
                 .with_color(self.descriptor.color().clone())
                 .with_origin(&self.origin);
-            let strip = zenpixels::RasterView::from(planes)
-                .into_strip()
-                .map_err(|_| Error::internal("native strip geometry"))?;
+            let strip = zenpixels::Strip::Planar(planes);
             Ok(Some(zenpixels::StripEntry { start_y, strip }))
         } else {
             self.next_batch().map(|batch| {
                 batch.map(|(start_y, pixels)| zenpixels::StripEntry {
                     start_y,
-                    strip: zenpixels::RasterView::from(pixels)
-                        .into_strip()
-                        .expect("contiguous PixelView"),
+                    strip: zenpixels::Strip::Packed(
+                        pixels.bands().next().expect("contiguous PixelView"),
+                    ),
                 })
             })
         }

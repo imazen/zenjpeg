@@ -1291,6 +1291,11 @@ impl<'a> JpegParser<'a> {
     // Info extraction
     // =========================================================================
 
+    #[cfg(feature = "zencodec")]
+    pub(crate) fn frame_geometry(&self) -> (u32, u32, u8) {
+        (self.width, self.height, self.precision)
+    }
+
     pub(crate) fn info(&self) -> JpegInfo {
         let color_space = self.color_model.color_space();
         let is_xyb = self.color_model == ColorModel::Xyb;
@@ -1339,6 +1344,39 @@ impl<'a> JpegParser<'a> {
     /// This bundles all the parser fields needed by `ScanlineReader::new()`,
     /// including the colour model decided at SOF.
     pub(crate) fn into_scan_data(mut self, is_grayscale: bool) -> Result<ParsedScanData<'a>> {
+        let scan = self.find_scan_info()?;
+        self.into_parsed_scan_data(is_grayscale, scan)
+    }
+
+    #[cfg(feature = "zencodec")]
+    pub(crate) fn into_scan_data_with_info(
+        mut self,
+        is_grayscale: bool,
+        require_stable_color: bool,
+    ) -> Result<(ParsedScanData<'a>, JpegInfo)> {
+        let scan = self.find_scan_info()?;
+        if require_stable_color {
+            let components = &self.components[..self.num_components as usize];
+            let icc_is_xyb = self
+                .icc_profile
+                .as_deref()
+                .is_some_and(crate::color::icc::is_xyb_profile);
+            if ColorModel::decide(components, self.color_markers, icc_is_xyb) != self.color_model {
+                return Err(Error::unsupported_feature(
+                    "native JPEG color model changes before the first scan",
+                ));
+            }
+        }
+        // The scan walk also collects APP markers after SOF and before SOS.
+        let info = self.info();
+        Ok((self.into_parsed_scan_data(is_grayscale, scan)?, info))
+    }
+
+    fn into_parsed_scan_data(
+        self,
+        is_grayscale: bool,
+        scan_info: ScanInfo,
+    ) -> Result<ParsedScanData<'a>> {
         // Extract sampling factors
         let h_samp = if is_grayscale {
             [
@@ -1386,8 +1424,6 @@ impl<'a> JpegParser<'a> {
             ]
         };
 
-        // Find SOS marker to get table mapping and scan data position
-        let scan_info = self.find_scan_info()?;
         // The SOS peek at SOF decided `interleaved`, and with it the route
         // that led here; it walks the same markers with the same rule
         // (`is_standalone_marker`), so it saw this scan. Refuse rather than

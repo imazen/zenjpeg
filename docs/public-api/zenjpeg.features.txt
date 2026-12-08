@@ -10,19 +10,19 @@
 ## summary
 #
 #   pub modules                                 5
-#   pub types (struct/enum/trait/alias)        82
+#   pub types (struct/enum/trait/alias)        83
 #   pub consts/statics                          4
 #   free functions                             32
-#   inherent methods                          147
+#   inherent methods                          155
 #   struct fields                             158
 #   enum variants                             146
 #   re-exports                                 25
 #   trait roster entries (type × trait)       314
 #   auto-trait-complete types                  69
-#   auto-trait exceptions                       9
+#   auto-trait exceptions                      10
 #
 # per-module pub lines:
-#   (root)                           47
+#   (root)                           56
 #   container                       211
 #   decoder                           4
 #   encoder                          40
@@ -31,7 +31,7 @@
 #   recompress                      156
 #   ultrahdr                         73
 
-## items (599 lines)
+## items (608 lines)
 
 #[non_exhaustive] pub enum container::metadata::ItemKind<'a>
 pub container::metadata::ItemKind::Adobe(container::metadata::Adobe)
@@ -607,6 +607,7 @@ pub fn JpegDecoderConfig::probe_header(&self, &[u8]) -> core::result::Result<zen
 pub fn JpegDecoderConfig::with_cmyk_handling(self, CmykHandling) -> Self
 pub fn JpegDecoderConfig::with_deblock(self, decoder::DeblockMode) -> Self
 pub struct JpegEncodeJob
+pub fn JpegEncodeJob::native_row_encoder_header_bound(self, &zencodec::encode_plan::EncodeDeclaration, &zencodec::info::ImageInfo, zencodec::metadata::MetadataPolicy, usize) -> core::result::Result<JpegHeaderBoundNativeEncoder, whereat::at::At<zencodec::error::CodecError>>
 pub struct JpegEncoder
 pub struct JpegEncoderConfig
 pub fn JpegEncoderConfig::encode(&self, zenpixels::raster::PixelView<'_>) -> core::result::Result<zencodec::output::EncodeOutput, whereat::at::At<zencodec::error::CodecError>>
@@ -621,6 +622,14 @@ pub fn JpegEncoderConfig::with_progressive(self, bool) -> Self
 pub fn JpegEncoderConfig::with_sharp_yuv(self, bool) -> Self
 pub fn JpegEncoderConfig::with_subsampling(self, encoder::ChromaSubsampling) -> Self
 pub fn JpegEncoderConfig::ycbcr(f32, encoder::ChromaSubsampling) -> Self
+pub struct JpegHeaderBoundNativeEncoder
+pub fn JpegHeaderBoundNativeEncoder::consume_output(&mut self, usize)
+pub fn JpegHeaderBoundNativeEncoder::finish_verified(self, &zencodec::output_info::OutputInfo, &zencodec::info::ImageInfo) -> core::result::Result<zencodec::output::EncodeOutput, whereat::at::At<zencodec::error::CodecError>>
+pub fn JpegHeaderBoundNativeEncoder::last_stream_workers(&self) -> usize
+pub fn JpegHeaderBoundNativeEncoder::pending_output(&self) -> &[u8]
+pub fn JpegHeaderBoundNativeEncoder::push_planar(&mut self, zenpixels::raster::PlanarView<'_>) -> core::result::Result<(), whereat::at::At<zencodec::error::CodecError>>
+pub fn JpegHeaderBoundNativeEncoder::push_planar_batch(&mut self, &[zenpixels::raster::PlanarView<'_>], usize) -> core::result::Result<(), whereat::at::At<zencodec::error::CodecError>>
+pub fn JpegHeaderBoundNativeEncoder::validate_completion(&mut self, &zencodec::output_info::OutputInfo, &zencodec::info::ImageInfo) -> core::result::Result<(), whereat::at::At<zencodec::error::CodecError>>
 pub struct JpegIncrementalDecoder
 pub fn JpegIncrementalDecoder::last_decode_workers(&self) -> usize
 pub fn JpegIncrementalDecoder::observe_arrival(&mut self, usize, core::time::Duration)
@@ -725,6 +734,7 @@ JpegDecoder<'a>: !RefUnwindSafe !UnwindSafe
 JpegDecoderConfig: !RefUnwindSafe !UnwindSafe
 JpegEncodeJob: !RefUnwindSafe !UnwindSafe
 JpegEncoder: !RefUnwindSafe !UnwindSafe
+JpegHeaderBoundNativeEncoder: !RefUnwindSafe !Sync !UnwindSafe
 JpegIncrementalDecoder: !RefUnwindSafe !UnwindSafe
 JpegRowEncoder: !RefUnwindSafe !Sync !UnwindSafe
 JpegStreamingDecoder<'a>: !RefUnwindSafe !UnwindSafe

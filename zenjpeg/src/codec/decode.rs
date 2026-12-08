@@ -252,7 +252,6 @@ impl zencodec::decode::DecoderConfig for JpegDecoderConfig {
             orientation: zencodec::OrientationHint::default(),
             policy: None,
             gain_map_render: zencodec::gainmap::GainMapRender::default(),
-            cached_header: None,
         }
     }
 }
@@ -274,8 +273,6 @@ pub struct JpegDecodeJob {
     /// How an Ultra HDR gain-map image is rendered (BaseOnly / ReconstructHdr /
     /// Components). Default `BaseOnly`.
     gain_map_render: zencodec::gainmap::GainMapRender,
-    /// Cached header info from probe(). Avoids re-parsing in push_decoder_native.
-    cached_header: Option<crate::decode::JpegInfo>,
 }
 
 impl core::fmt::Debug for JpegDecodeJob {
@@ -288,7 +285,6 @@ impl core::fmt::Debug for JpegDecodeJob {
             .field("orientation", &self.orientation)
             .field("policy", &self.policy)
             .field("gain_map_render", &self.gain_map_render)
-            .field("has_cached_header", &self.cached_header.is_some())
             .finish()
     }
 }
@@ -509,21 +505,12 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
     }
 
     fn push_decoder(
-        mut self,
+        self,
         data: Cow<'a, [u8]>,
         sink: &mut dyn zencodec::decode::DecodeRowSink,
         preferred: &[ZenPixelFormat],
     ) -> Result<OutputInfo, Self::Error> {
-        {
-            // Pre-cache the header so push_decoder_native can reuse it
-            // instead of calling read_info() again.
-            if self.cached_header.is_none()
-                && let Ok(info) = read_job_info(&self.config.inner, &data, self.policy.as_ref())
-            {
-                self.cached_header = Some(info);
-            }
-            push_decoder_native(self, data, sink, preferred)
-        }
+        push_decoder_native(self, data, sink, preferred)
     }
 
     fn streaming_decoder(
@@ -656,7 +643,6 @@ impl JpegDecodeJob {
             )
             && self.config.inner.output_target == crate::decode::OutputTarget::Srgb8
             && self.config.inner.deblock_mode == crate::decode::DeblockMode::Off
-            && self.policy.is_none()
             && !preferred.iter().any(|p| {
                 p.layout().sample() != zenpixels::SampleType::U8
                     || !matches!(
@@ -756,7 +742,7 @@ impl JpegDecodeJob {
 /// Peak memory is reduced from full image size to one MCU-row strip
 /// (typically 8 or 16 rows × width × bytes-per-pixel).
 fn push_decoder_native<'a>(
-    mut job: JpegDecodeJob,
+    job: JpegDecodeJob,
     data: Cow<'a, [u8]>,
     sink: &mut dyn zencodec::decode::DecodeRowSink,
     preferred: &[ZenPixelFormat],
@@ -781,23 +767,41 @@ fn push_decoder_native<'a>(
         job.policy.as_ref(),
     );
 
-    // Reuse cached header from push_decoder (avoids re-parsing).
-    // Falls back to read_info if cache miss (shouldn't happen in normal flow).
-    let mut header = match job.cached_header.take() {
-        Some(h) => h,
-        None => read_job_info(&job.config.inner, data_ref, job.policy.as_ref())?,
-    };
-    if cfg.preserve.exif {
-        header.exif = crate::decode::first_exif_segment(data_ref).map(|s| s.payload.to_vec());
+    let stop = job
+        .stop
+        .as_ref()
+        .map_or(&enough::Unstoppable as &dyn enough::Stop, |s| s);
+    if cfg!(feature = "moxcms")
+        && cfg.correct_color.is_some()
+        && job
+            .policy
+            .as_ref()
+            .is_some_and(|p| p.allow_icc == Some(false))
+    {
+        stop.check().map_err(Error::from)?;
+        return Err(Error::policy_rejected("push color correction requires ICC extraction").into());
     }
+    let header = match cfg.read_full_info_preserving(
+        data_ref,
+        &metadata_preserve(job.policy.as_ref()),
+        stop,
+    ) {
+        Ok(info) => info,
+        // Preserve the existing permissive truncated-input decode route.
+        Err(error) if error.is_truncated() && !cfg.strictness.is_strict() => {
+            read_job_info(&cfg, data_ref, job.policy.as_ref())?
+        }
+        Err(error) => return Err(error.into()),
+    };
     job.check_progressive_policy(header.mode)?;
+    let transform = cfg.compute_effective_transform_from_data(data_ref);
 
     // Raw CMYK output for 4-component JPEGs: the streaming ScanlineReader has
     // no raw-CMYK output path, so fall back to the buffered Decode::decode()
     // path (which honors CmykHandling::Passthrough via PixelFormat::Cmyk)
     // and hand the full frame to the sink in one strip.
     if matches!(job.config.cmyk_handling, CmykHandling::Passthrough) && header.num_components == 4 {
-        return push_decoder_via_full_decode(job, data, sink);
+        return push_decoder_via_full_decode(job, data, sink, lossless_to_orientation(transform));
     }
 
     // ── Direct fast path ──────────────────────────────────────────────────
@@ -810,11 +814,23 @@ fn push_decoder_native<'a>(
     //   - The duplicate header parse inside `cfg.scanline_reader()`
     let descriptor =
         decode_descriptor(preferred, &header, job.config.inner.correct_color.as_ref())?;
+    // The direct buffer and scanline routes do not promise that a requested
+    // ICC transform was applied. Refuse before lending any output storage.
+    if cfg!(feature = "moxcms")
+        && cfg.correct_color.is_some()
+        && !header.is_xyb
+        && header.icc_profile.is_some()
+        && descriptor.layout().order().is_rgb_family()
+    {
+        return Err(Error::unsupported_feature(
+            "ICC conversion is unavailable for push JPEG decoding",
+        )
+        .into());
+    }
     let mut begun = false;
     if let Some(direct_format) = direct_path_pixel_format(&descriptor, header.num_components)
         && job.crop_hint.is_none()
-        && cfg.compute_effective_transform_from_data(data_ref)
-            == crate::lossless::LosslessTransform::None
+        && transform == crate::lossless::LosslessTransform::None
         && !matches!(
             cfg.deblock_mode,
             crate::decode::DeblockMode::Knusperli | crate::decode::DeblockMode::Auto
@@ -914,8 +930,7 @@ fn push_decoder_native<'a>(
                 &descriptor,
             )
             .map_err(wrap)?;
-        let dst_stride = dst.stride_bytes();
-        let dst_bytes = dst.as_strided_bytes_mut();
+        let (dst_bytes, dst_stride) = dst.as_strided_mut().expect("single-slab sink row buffer");
 
         let count = match (ch_type, ch_layout) {
             (SampleType::U8, ChannelOrder::Gray) => {
@@ -993,14 +1008,7 @@ fn push_decoder_native<'a>(
 
     let mut out = OutputInfo::full_decode(width as u32, height as u32, descriptor);
 
-    // Report orientation if auto-orient was applied
-    if will_auto_orient(job.orientation)
-        && let Some(ref exif) = header.exif
-        && let Some(orient_val) = crate::lossless::parse_exif_orientation(exif)
-    {
-        let orient = zencodec::Orientation::from_exif(orient_val).unwrap_or_default();
-        out = out.with_orientation_applied(orient);
-    }
+    out = out.with_orientation_applied(lossless_to_orientation(transform));
 
     if let Some((x, y, cw, ch)) = job.crop_hint {
         out = out.with_crop_applied([x, y, cw, ch]);
@@ -1071,8 +1079,7 @@ fn push_decoder_direct<'a>(
     let mut dst = sink
         .provide_next_buffer(zencodec::decode::RowStrip::new(0, w, h), &descriptor)
         .map_err(wrap)?;
-    let dst_stride = dst.stride_bytes();
-    let dst_bytes = dst.as_strided_bytes_mut();
+    let (dst_bytes, dst_stride) = dst.as_strided_mut().expect("single-slab sink row buffer");
     let decode_into_result = cfg.decode_streaming_into(
         data_ref,
         format,
@@ -1087,15 +1094,7 @@ fn push_decoder_direct<'a>(
         drop(dst);
         sink.finish().map_err(wrap)?;
 
-        let mut out = OutputInfo::full_decode(w, h, descriptor);
-        if will_auto_orient(job.orientation)
-            && let Some(ref exif) = header.exif
-            && let Some(orient_val) = crate::lossless::parse_exif_orientation(exif)
-        {
-            let orient = zencodec::Orientation::from_exif(orient_val).unwrap_or_default();
-            out = out.with_orientation_applied(orient);
-        }
-        return Ok(out);
+        return Ok(OutputInfo::full_decode(w, h, descriptor));
     }
 
     // Fallback: cfg.decode() handles all modes safely.
@@ -1113,8 +1112,7 @@ fn push_decoder_direct<'a>(
     let out_h = decoded_h.min(h);
     let fb_row_bytes = out_w as usize * decoded_bpp;
 
-    let dst_stride = dst.stride_bytes();
-    let dst_bytes = dst.as_strided_bytes_mut();
+    let (dst_bytes, dst_stride) = dst.as_strided_mut().expect("single-slab sink row buffer");
 
     for y in 0..out_h as usize {
         let src_start = y * decoded_stride;
@@ -1128,15 +1126,7 @@ fn push_decoder_direct<'a>(
 
     sink.finish().map_err(wrap)?;
 
-    let mut out = OutputInfo::full_decode(w, h, descriptor);
-    if will_auto_orient(job.orientation)
-        && let Some(ref exif) = header.exif
-        && let Some(orient_val) = crate::lossless::parse_exif_orientation(exif)
-    {
-        let orient = zencodec::Orientation::from_exif(orient_val).unwrap_or_default();
-        out = out.with_orientation_applied(orient);
-    }
-    Ok(out)
+    Ok(OutputInfo::full_decode(w, h, descriptor))
 }
 
 /// Fallback push_decoder path for raw CMYK output (4-component JPEGs).
@@ -1150,6 +1140,7 @@ fn push_decoder_via_full_decode<'a>(
     job: JpegDecodeJob,
     data: Cow<'a, [u8]>,
     sink: &mut dyn zencodec::decode::DecodeRowSink,
+    applied: zencodec::Orientation,
 ) -> Result<OutputInfo, At<CodecError>> {
     use zencodec::decode::{Decode as _, DecodeJob as _};
 
@@ -1161,7 +1152,6 @@ fn push_decoder_via_full_decode<'a>(
     // and the JPEG is 4-component). Both calls already return the envelope.
     let decoder = job.decoder(data, &[])?;
     let output = decoder.decode()?;
-    let info = output.info().clone();
     let pixels = output.pixels();
     let descriptor = pixels.format().clone();
     let w = pixels.width();
@@ -1183,11 +1173,7 @@ fn push_decoder_via_full_decode<'a>(
     }
     sink.finish().map_err(wrap)?;
 
-    let mut out = OutputInfo::full_decode(w, h, descriptor);
-    if info.orientation != zencodec::Orientation::Identity {
-        out = out.with_orientation_applied(info.orientation);
-    }
-    Ok(out)
+    Ok(OutputInfo::full_decode(w, h, descriptor).with_orientation_applied(applied))
 }
 
 /// Whether the given orientation hint means we should auto-orient during decode.
@@ -1202,7 +1188,7 @@ pub(super) fn will_auto_orient(hint: zencodec::OrientationHint) -> bool {
 }
 
 /// Build a DecodeConfig with limit overrides and hints applied.
-fn metadata_preserve(
+pub(super) fn metadata_preserve(
     policy: Option<&zencodec::decode::DecodePolicy>,
 ) -> crate::decode::PreserveConfig {
     let mut preserve = crate::decode::PreserveConfig::all();
@@ -2082,8 +2068,9 @@ fn reconstructed_max_rgb(
 
 /// Map the decoder's lossless transform to the equivalent `Orientation`
 /// (both follow EXIF display semantics — `Rotate90` is 90° clockwise).
-#[cfg(feature = "ultrahdr")]
-fn lossless_to_orientation(t: crate::lossless::LosslessTransform) -> zencodec::Orientation {
+pub(super) fn lossless_to_orientation(
+    t: crate::lossless::LosslessTransform,
+) -> zencodec::Orientation {
     use crate::lossless::LosslessTransform as T;
     use zencodec::Orientation as O;
     match t {

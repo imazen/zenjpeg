@@ -678,7 +678,7 @@ impl StreamingEncoder {
     /// stream-through mode: up to a strip of rows waits to fill the strip
     /// (an MCU row), and the strip processor quantizes each iMCU one strip
     /// later, once adaptive quantization has seen the rows below it.
-    #[cfg(feature = "zencodec")]
+    #[cfg(all(test, feature = "zencodec"))]
     pub(crate) fn output_lag_rows(&self) -> u32 {
         let pending_strips = if self.processor.has_extra_aq_lookahead() {
             3
@@ -1079,6 +1079,7 @@ impl StreamingEncoder {
         let hf = self.config.subsampling.h_samp_factor_luma() as usize;
         let vf = self.config.subsampling.v_samp_factor_luma() as usize;
         let cols = self.width.div_ceil(8 * hf);
+        // Startup aligns each nonzero interval to the stored MCU geometry.
         let dri = self.config.restart_interval as usize;
         let state = self.streaming.as_mut().unwrap();
         let rows = self
@@ -1088,7 +1089,6 @@ impl StreamingEncoder {
             .div_ceil(self.width.div_ceil(8) * vf);
         if threads == 1
             || dri == 0
-            || dri % cols != 0
             || state.entropy_state.mcu_idx % dri != 0
             || rows / (dri / cols) < 2
         {
@@ -3094,5 +3094,142 @@ mod tests {
         assert_eq!(jpeg[1], 0xD8, "{label}: missing SOI");
         assert_eq!(jpeg[jpeg.len() - 2], 0xFF, "{label}: missing EOI");
         assert_eq!(jpeg[jpeg.len() - 1], 0xD9, "{label}: missing EOI");
+    }
+}
+
+#[cfg(all(test, feature = "zencodec", feature = "parallel"))]
+mod restart_geometry_tests {
+    use super::*;
+    use crate::container::{MarkerKind, marker};
+    use crate::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout};
+    use crate::types::PixelFormat;
+    use zenpixels::{
+        MatrixCoefficients, PlanarBuf, PlaneFormat, PlaneRole, SampleType, SignalRange,
+    };
+
+    fn dri(bytes: &[u8]) -> Option<u16> {
+        marker::iter(bytes)
+            .find(|m| m.kind == MarkerKind::Dri)
+            .map(|m| u16::from_be_bytes(m.payload.try_into().unwrap()))
+    }
+
+    #[test]
+    fn started_restart_geometry_normalizes_and_clamps() {
+        let width = 25;
+        let height = 24;
+        for (gray, requested, expected) in [(false, 5, 4), (true, 5, 4), (true, 3, 0)] {
+            let mut started = StreamingEncoder::new(width, height)
+                .subsampling(Subsampling::S420)
+                .pixel_format(if gray {
+                    PixelFormat::Gray
+                } else {
+                    PixelFormat::Rgb
+                })
+                .huffman(HuffmanStrategy::Fixed)
+                .restart_interval(requested)
+                .start()
+                .unwrap();
+            assert_eq!(started.config.mcu_cols(), if gray { 4 } else { 2 });
+            assert_eq!(started.config.restart_interval, expected);
+            let count = width as usize * height as usize * if gray { 1 } else { 3 };
+            started
+                .push_rows(&vec![128; count], height as usize)
+                .unwrap();
+            let jpeg = started.finish().unwrap();
+            assert_eq!(dri(&jpeg), (expected > 0).then_some(expected));
+            let mut oracle = jpeg_decoder::Decoder::new(jpeg.as_slice());
+            assert_eq!(oracle.decode().unwrap(), vec![128; count]);
+            let info = oracle.info().unwrap();
+            assert_eq!(
+                (u32::from(info.width), u32::from(info.height)),
+                (width, height)
+            );
+        }
+
+        let gray = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+            .progressive(false)
+            .huffman(HuffmanStrategy::Fixed);
+        let error = gray
+            .clone()
+            .restart_mcu_rows_exact(u16::MAX)
+            .encode_from_bytes(width, height, PixelLayout::Gray8Srgb)
+            .err()
+            .expect("the actual four-column geometry overflows exact DRI");
+        assert!(
+            error
+                .to_string()
+                .contains("exact restart interval exceeds JPEG DRI")
+        );
+        let jpeg = gray
+            .restart_mcu_rows(u16::MAX)
+            .encode_bytes(&[128; 25 * 24], width, height, PixelLayout::Gray8Srgb)
+            .unwrap();
+        assert_eq!(dri(&jpeg), Some(65_532));
+        let mut oracle = jpeg_decoder::Decoder::new(jpeg.as_slice());
+        assert_eq!(oracle.decode().unwrap(), [128; 25 * 24]);
+    }
+
+    #[test]
+    fn native_gray_workers_match_serial_for_full_and_short_final_waves() {
+        let make = |height| {
+            let mut plane = PlanarBuf::new_zeroed(
+                25,
+                height,
+                &[PlaneFormat::new(PlaneRole::Y, SampleType::U8)],
+                zenpixels::RowAlign::Tight,
+            )
+            .unwrap()
+            .with_range_override(SignalRange::Full)
+            .with_matrix_coefficients(MatrixCoefficients::BT601);
+            let mut y = plane.planes_mut()[0].as_view_mut();
+            for row in 0..height {
+                for (x, sample) in y.row_mut(row).iter_mut().enumerate() {
+                    *sample = ((x * 23 + row as usize * 19 + height as usize * 17) % 256) as u8;
+                }
+            }
+            plane
+        };
+        for last_rows in [8u32, 3] {
+            let height = 32 + last_rows;
+            let build = || {
+                StreamingEncoder::new(25, height)
+                    .subsampling(Subsampling::S420)
+                    .pixel_format(PixelFormat::Gray)
+                    .huffman(HuffmanStrategy::Fixed)
+                    .aq_enabled(false)
+                    .restart_interval(5)
+                    .start()
+                    .unwrap()
+            };
+            let full = make(8);
+            let last = make(last_rows);
+            let strips = [
+                full.as_view(),
+                full.as_view(),
+                full.as_view(),
+                full.as_view(),
+                last.as_view(),
+            ];
+            let mut serial = build();
+            for strip in &strips {
+                serial.push_native_planar(strip).unwrap();
+            }
+            let mut parallel = build();
+            parallel.push_native_planar_batch(&strips[..3], 3).unwrap();
+            assert!(parallel.last_stream_workers() > 1);
+            parallel.push_native_planar_batch(&strips[3..], 3).unwrap();
+            let want = serial.finish().unwrap();
+            let got = parallel.finish().unwrap();
+            assert_eq!(got, want, "final strip height {last_rows}");
+            assert_eq!(dri(&got), Some(4));
+            let mut oracle = jpeg_decoder::Decoder::new(got.as_slice());
+            let decoded = oracle.decode().unwrap();
+            assert_eq!(decoded.len(), 25 * height as usize);
+            let info = oracle.info().unwrap();
+            assert_eq!(
+                (u32::from(info.width), u32::from(info.height)),
+                (25, height)
+            );
+        }
     }
 }

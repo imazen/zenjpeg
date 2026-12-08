@@ -80,3 +80,40 @@ fn ordinary_multiscan_incremental_decode_remains_supported() {
         assert_eq!(sink.bytes(), reference, "chunk={chunk}");
     }
 }
+
+// Ported from the public sansio branch ed93870e. Both collector modes
+// exercise the same current Tokio driver and exact one-shot pixel oracle.
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn tokio_async_read_source_preserves_decoder_pixels() {
+    use zencodec_io::tokio_io::{AsyncReadSource, Inline, decode_async};
+
+    let bytes = generate_test_jpeg(64, 64);
+    let reference = expected(&bytes);
+    for opt_in in [false, true] {
+        let decoder = JpegDecoderConfig::new()
+            .job()
+            .with_orientation(zencodec::OrientationHint::Preserve)
+            .into_incremental_decoder(&[])
+            .unwrap();
+        let mut source = AsyncReadSource::new(bytes.as_slice());
+        let mut sink = zencodec_io::CollectSink::new();
+        if opt_in {
+            sink = sink.with_deferred_color().unwrap();
+        }
+        let (info, sink) = decode_async(
+            decoder,
+            sink,
+            &mut source,
+            Inline,
+            zencodec_io::DriveOptions::new(0, 512),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!((info.width, info.height), (64, 64));
+        assert!(sink.finished());
+        assert_eq!(sink.pixel_format().as_ref(), Some(&info.native_format));
+        assert_eq!(sink.bytes(), reference);
+    }
+}

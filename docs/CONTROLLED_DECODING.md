@@ -158,6 +158,12 @@ covers 132/132 changed production branch outcomes and 369/369 changed executable
 source lines relative to `0d1ac7f7`. These are changed-code measurements, not
 whole-decoder coverage. No production error paths are excluded.
 
+Install the coverage parser with
+`python3 -m pip install -r scripts/coverage-requirements.txt` in a virtual
+environment. Run the checkers against the same checkout that generated the
+exports. Both measure production source spans, including generic instances
+called by unit tests. They exclude only source proved test-only by Rust syntax.
+
 Run `ZENJPEG_BRANCH_REPORT=<absolute-path>.json just controlled-branch-coverage`,
 then `python3 scripts/check-native-branches.py origin/main <absolute-path>.json
 --require-complete` and `python3 scripts/check-component-coverage.py origin/main

@@ -382,12 +382,12 @@ impl zencodec::decode::DecodeRowSink for CollectSink {
         let (y, width, height) = (strip.y, strip.width, strip.height);
         let start = y as usize * self.stride;
         let end = start + height as usize * self.stride;
-        zenpixels::PixelViewMut::new_with_format_cow(
+        zenpixels::PixelViewMut::new(
             &mut self.data[start..end],
             width,
             height,
             self.stride,
-            zenpixels::FormatCow::from_owned(descriptor.clone()),
+            descriptor.clone(),
         )
         .map_err(|e| -> zencodec::decode::SinkError { e.to_string().into() })
     }

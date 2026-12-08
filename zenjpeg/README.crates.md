@@ -217,6 +217,12 @@ Gray, without crop, color correction, Knusperli or gain-map rendering.
 Progressive, multi-scan color and incompatible color/depth jobs return
 `UnsupportedFeature`. No input DRI, unaligned DRI or DRI above eight MCU rows
 still emits native `PlanarView` strips using T=1 serial entropy decode.
+The sink must accept deferred native color. Use
+`JpegHeaderBoundNativeEncoder` for conditional header-stable output and
+validate final metadata in the deferred callback and wait for decoder Done
+before writing EOI. Legacy packed
+sinks receive authoritative rows after buffering through EOF.
+
 
 | `with_stream_threads` argument | Meaning |
 |---|---|
@@ -227,7 +233,7 @@ still emits native `PlanarView` strips using T=1 serial entropy decode.
 Call `observe_arrival(new_payload_bytes, elapsed_arrival_interval)` once per
 arrival, excluding codec CPU time. Configure the separate encoder for matching
 sampling, sequential fixed Huffman and exact output DRI, then call
-`JpegRowEncoder::push_planar_batch` on complete MCU strips to enable parallel
+`JpegHeaderBoundNativeEncoder::push_planar_batch` on complete MCU strips to enable parallel
 restart entropy encoding. Decoder worker settings do not configure the encoder.
 
 For unknown Content-Length, advance the absolute `Input` offset by
