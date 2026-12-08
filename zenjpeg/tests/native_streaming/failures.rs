@@ -100,10 +100,24 @@ fn declaration_width_and_color_refusals_preserve_pending_output() -> Result<(), 
 #[test]
 fn grid_interpretation_and_plane_role_refusals_are_atomic() -> Result<(), Error> {
     let good = planar(17, 16, &formats());
-    let mut subsampled_y = formats();
-    subsampled_y[0] = subsampled_y[0].with_subsampling(2, 1);
-    let mut vertically_subsampled_y = formats();
-    vertically_subsampled_y[0] = vertically_subsampled_y[0].with_subsampling(1, 2);
+    // All-subsampled layouts (no 1x1 plane) are rejected by the carrier itself.
+    let mut all_subsampled_h = formats();
+    all_subsampled_h[0] = all_subsampled_h[0].with_subsampling(2, 1);
+    assert!(PlanarBuf::new_zeroed(17, 16, &all_subsampled_h, zenpixels::RowAlign::Tight).is_err());
+    let mut all_subsampled_v = formats();
+    all_subsampled_v[0] = all_subsampled_v[0].with_subsampling(1, 2);
+    assert!(PlanarBuf::new_zeroed(17, 16, &all_subsampled_v, zenpixels::RowAlign::Tight).is_err());
+    // Pair subsampled Y with 1x1 chroma so the carrier is valid and JPEG refuses subsampled Y.
+    let subsampled_y = [
+        PlaneFormat::new(PlaneRole::Y, SampleType::U8).with_subsampling(2, 1),
+        PlaneFormat::new(PlaneRole::Cb, SampleType::U8),
+        PlaneFormat::new(PlaneRole::Cr, SampleType::U8),
+    ];
+    let vertically_subsampled_y = [
+        PlaneFormat::new(PlaneRole::Y, SampleType::U8).with_subsampling(1, 2),
+        PlaneFormat::new(PlaneRole::Cb, SampleType::U8),
+        PlaneFormat::new(PlaneRole::Cr, SampleType::U8),
+    ];
     let mut wrong_cb_width = formats();
     wrong_cb_width[1] = wrong_cb_width[1].with_subsampling(1, 2);
     let mut wrong_cb_height = formats();
