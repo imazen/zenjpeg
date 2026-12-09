@@ -26,13 +26,11 @@ recompression. Safe SIMD on x86-64 (AVX2/AVX-512) and aarch64 (NEON) via
 [archmage](https://github.com/imazen/archmage) tokens. `#![forbid(unsafe_code)]`,
 no C dependencies.
 
-> **Note:** This crate was previously published as `jpegli-rs`. If migrating, update imports from `use jpegli::` to `use zenjpeg::`.
-
 ## Quick Start
 
 ```toml
 [dependencies]
-zenjpeg = "0.8"
+zenjpeg = "0.9"
 ```
 
 ### Encode
@@ -153,15 +151,15 @@ breaking changes.
 ```toml
 # Encode + decode (most common)
 [dependencies]
-zenjpeg = "0.8"
+zenjpeg = "0.9"
 
 # High-performance server (parallel encode + decode)
 [dependencies]
-zenjpeg = { version = "0.8", features = ["parallel"] }
+zenjpeg = { version = "0.9", features = ["parallel"] }
 
 # Color-managed decode (XYB, ICC profiles)
 [dependencies]
-zenjpeg = { version = "0.8", features = ["moxcms"] }
+zenjpeg = { version = "0.9", features = ["moxcms"] }
 ```
 
 ## Encoder
@@ -494,7 +492,7 @@ so this case needs `enough` as a direct dependency:
 
 ```toml
 [dependencies]
-zenjpeg = "0.8"
+zenjpeg = "0.9"
 enough = "0.4"
 ```
 
@@ -669,6 +667,11 @@ runtime — no compile-time target flags required. Supported instruction sets:
 - Scalar fallback on all other targets
 
 CI runs on Ubuntu x86-64, Ubuntu ARM64, macOS ARM64, macOS Intel, Windows x86-64, Windows ARM64, and i686 (via `cross`).
+
+## Migrating from jpegli-rs
+
+This crate was previously published as `jpegli-rs`. Update imports from
+`use jpegli::` to `use zenjpeg::`.
 
 ## Development
 
