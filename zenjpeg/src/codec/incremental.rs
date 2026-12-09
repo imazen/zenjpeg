@@ -400,16 +400,7 @@ impl JpegIncrementalDecoder {
                     .check_dimensions(width, height)
                     .map_err(|e| native_step_error(Error::from(e).into()))?;
                 let pixels = u64::from(width).saturating_mul(u64::from(height));
-                if pixels > self.effective_max_pixels {
-                    return Err(native_step_error(
-                        Error::resource_limit_exceeded(
-                            zencodec::errors::LimitKind::Pixels,
-                            pixels,
-                            self.effective_max_pixels,
-                        )
-                        .into(),
-                    ));
-                }
+                check_effective_max_pixels(pixels, self.effective_max_pixels)?;
                 // Provisional delivery needs only the layout. Reading parser
                 // metadata here would cache partial ICC/XMP before the SOS walk.
                 let format =
@@ -980,7 +971,7 @@ impl JpegIncrementalDecoder {
 
         if direct {
             let mut rows = reader.direct_rows_before_halo();
-            if rows == 0 && reader.incremental_needs_halo() {
+            if rows == 0 {
                 let Some(bytes) = reader.prepare_incremental_halo(
                     &self.pending_scan[self.pending_scan_pos..],
                     self.is_eof,
@@ -1490,6 +1481,16 @@ fn incremental_geometry_error<E>(_: E) -> At<CodecError> {
 
 fn incremental_step_geometry_error<E>(err: E) -> StepError<At<CodecError>> {
     native_step_error(incremental_geometry_error(err))
+}
+
+fn check_effective_max_pixels(pixels: u64, limit: u64) -> Result<(), StepError<At<CodecError>>> {
+    if pixels > limit {
+        return Err(native_step_error(
+            Error::resource_limit_exceeded(zencodec::errors::LimitKind::Pixels, pixels, limit)
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 fn check_direct_row_count(count: usize, expected: u32) -> Result<(), StepError<At<CodecError>>> {
@@ -2023,9 +2024,12 @@ mod native_byte_schedule_tests {
         }
         assert_eq!(sink.buf.len(), 16 * 16 * 3);
 
-        // 3. Direct row-count mismatch, geometry error helpers, and read_u8_rows unsupported arm.
+        // 3. Pixel-limit helper, direct row-count mismatch, error helpers, and read_u8_rows unsupported arm.
+        assert!(check_effective_max_pixels(16, 16).is_ok());
+        assert!(check_effective_max_pixels(17, 16).is_err());
         assert!(check_direct_row_count(8, 8).is_ok());
         assert!(check_direct_row_count(7, 8).is_err());
+        let _ = native_step_error_from(Error::internal("test"));
         let pixel_err =
             zenpixels::PixelView::new(&[] as &[u8], 1, 1, 3, &PixelFormat::RGB8_SRGB).unwrap_err();
         let _ = incremental_step_geometry_error(pixel_err);

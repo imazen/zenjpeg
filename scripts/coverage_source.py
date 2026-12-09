@@ -269,6 +269,14 @@ class Source:
                 declaration = node.type in DECLARATIONS or (
                     node.type == "mod_item" and node.child_by_field_name("body") is None
                 )
+                if not declaration and node.type == "attribute_item":
+                    sib = node.next_named_sibling
+                    while sib is not None and sib.type in (TRIVIA | {"attribute_item"}):
+                        sib = sib.next_named_sibling
+                    if sib is not None and not sib.has_error:
+                        declaration = sib.type in DECLARATIONS or (
+                            sib.type == "mod_item" and sib.child_by_field_name("body") is None
+                        )
                 if not node.has_error and (declaration or node.type in TRIVIA):
                     break
                 node = node.parent

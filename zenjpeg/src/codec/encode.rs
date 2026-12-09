@@ -2896,9 +2896,11 @@ mod encoder_invariant_tests {
         let short = start(cfg.job()).unwrap();
         assert!(marker::iter(short.pending_output()).any(|m| m.kind == MarkerKind::Sos));
 
-        // Progressive configs must be rejected by header_bound_native_encoder.
-        let progressive =
-            JpegEncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter).with_progressive(true);
+        // Progressive configs (with fixed Huffman so the progressive arm is reached)
+        // must be rejected by header_bound_native_encoder.
+        let progressive = JpegEncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+            .with_huffman(HuffmanStrategy::Fixed)
+            .with_progressive(true);
         let prog_err = start(progressive.job())
             .err()
             .expect("progressive config must refuse native header-bound encoder");

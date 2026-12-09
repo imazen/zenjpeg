@@ -2163,7 +2163,6 @@ fn decode_gain_map_components(
 #[cfg(test)]
 mod push_fallback_tests {
     use super::*;
-    use crate::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout};
     use zencodec::decode::{DecodeJob, DecodeRowSink, DecoderConfig, RowStrip};
 
     struct VecSink {
@@ -2215,12 +2214,8 @@ mod push_fallback_tests {
     }
 
     #[test]
-    fn push_decoder_handles_progressive_fallback() {
-        let src = vec![96u8; 16 * 16 * 3];
-        let jpeg = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
-            .progressive(true)
-            .encode_bytes(&src, 16, 16, PixelLayout::Rgb8Srgb)
-            .unwrap();
+    fn push_decoder_handles_non_interleaved_direct_fallback() {
+        let jpeg = include_bytes!("../../tests/testdata/non_interleaved/ni420_88x54.jpg");
         let mut sink = VecSink {
             buf: Vec::new(),
             width: 0,
@@ -2231,13 +2226,13 @@ mod push_fallback_tests {
         let info = JpegDecoderConfig::new()
             .job()
             .push_decoder(
-                Cow::Borrowed(&jpeg),
+                Cow::Borrowed(jpeg.as_slice()),
                 &mut sink,
                 &[zenpixels::PixelFormat::RGB8_SRGB],
             )
             .unwrap();
         assert!(sink.finished);
-        assert_eq!((info.width, info.height), (16, 16));
-        assert_eq!(sink.buf.len(), 16 * 16 * 3);
+        assert_eq!((info.width, info.height), (88, 54));
+        assert_eq!(sink.buf.len(), 88 * 54 * 3);
     }
 }
