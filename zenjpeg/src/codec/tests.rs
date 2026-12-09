@@ -1209,13 +1209,13 @@ mod api_tests {
 
         let icc = zenpixels_convert::icc_profiles::ADOBE_RGB;
         let meta = Metadata::default().with_icc(icc);
-        let color = ColorSpace::Rgb {
-            primaries: Primaries::Unknown,
-            transfer: Transfer::Unknown,
-            range: zenpixels::SignalRange::Full,
-            alpha: zenpixels::AlphaMode::Undefined,
-            diffuse_white: None,
-        };
+        let color = ColorSpace::rgb(
+            Primaries::Unknown,
+            Transfer::Unknown,
+            zenpixels::SignalRange::Full,
+            zenpixels::AlphaMode::Undefined,
+            None,
+        );
 
         for (label, layout) in [
             ("RGBX8", SampleLayout::RGBX8),

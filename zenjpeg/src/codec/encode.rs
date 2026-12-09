@@ -1262,12 +1262,12 @@ fn profile_of(spec: &PixelFormat) -> Option<&Arc<[u8]>> {
 }
 
 fn icc_carrier(profile: &Arc<[u8]>, gray: bool) -> ColorSpace {
-    ColorSpace::Icc {
-        profile: Arc::clone(profile),
-        color_channels: if gray { 1 } else { 3 },
-        alpha: zenpixels::AlphaMode::None,
-        intent: zenpixels::RenderingIntent::RelativeColorimetric,
-    }
+    ColorSpace::icc(
+        Arc::clone(profile),
+        if gray { 1 } else { 3 },
+        zenpixels::AlphaMode::None,
+        zenpixels::RenderingIntent::RelativeColorimetric,
+    )
 }
 
 fn identify_icc(profile: &[u8]) -> Option<(Primaries, Transfer)> {
@@ -1345,12 +1345,12 @@ impl LinearCms {
         let target_icc = working_icc(synthesized)?;
         let target = PixelFormat::new(
             descriptor.layout(),
-            ColorSpace::Icc {
-                profile: target_icc,
-                color_channels: if layout.is_grayscale() { 1 } else { 3 },
-                alpha: descriptor.color().alpha(),
-                intent: zenpixels::RenderingIntent::RelativeColorimetric,
-            },
+            ColorSpace::icc(
+                target_icc,
+                if layout.is_grayscale() { 1 } else { 3 },
+                descriptor.color().alpha(),
+                zenpixels::RenderingIntent::RelativeColorimetric,
+            ),
         )
         .map_err(|error| Error::icc_error(alloc::format!("{error}")))?;
         use zenpixels_convert::CmsBackend as _;
@@ -2599,12 +2599,12 @@ mod tests {
         assert!(identify_icc(&safe).is_some());
         let spec = PixelFormat::new(
             zenpixels::SampleLayout::RGBF32,
-            ColorSpace::Icc {
-                profile: Arc::from(safe),
-                color_channels: 3,
-                alpha: zenpixels::AlphaMode::None,
-                intent: zenpixels::RenderingIntent::RelativeColorimetric,
-            },
+            ColorSpace::icc(
+                Arc::from(safe),
+                3,
+                zenpixels::AlphaMode::None,
+                zenpixels::RenderingIntent::RelativeColorimetric,
+            ),
         )
         .unwrap();
         assert!(

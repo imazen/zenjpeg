@@ -107,12 +107,12 @@ fn icc(jpeg: &[u8]) -> Option<Vec<u8>> {
 /// An RGB profile zenpixels cannot identify (identification hashes the bytes
 /// after the header): Display P3 with its last byte changed.
 fn icc_color(bytes: Vec<u8>) -> ColorSpace {
-    ColorSpace::Icc {
-        profile: bytes.into(),
-        color_channels: 3,
-        alpha: zenpixels::AlphaMode::None,
-        intent: zenpixels::RenderingIntent::RelativeColorimetric,
-    }
+    ColorSpace::icc(
+        bytes.into(),
+        3,
+        zenpixels::AlphaMode::None,
+        zenpixels::RenderingIntent::RelativeColorimetric,
+    )
 }
 
 fn unidentified() -> Vec<u8> {

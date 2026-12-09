@@ -448,11 +448,7 @@ fn deep_raw_cmyk_leaves_as_f32_unless_cmyk8_is_named() {
 
         let inverted = PixelFormat::new(
             zenpixels::SampleLayout::CMYK8_INVERTED,
-            zenpixels::ColorSpace::Cmyk {
-                inverted: true,
-                alpha: zenpixels::AlphaMode::None,
-                icc: None,
-            },
+            zenpixels::ColorSpace::cmyk(true, zenpixels::AlphaMode::None, None),
         )
         .unwrap();
         let narrowed = decode(&data, core::slice::from_ref(&inverted));

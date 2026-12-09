@@ -43,12 +43,12 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         "srgb" => PixelFormat::RGB8_SRGB,
         "p3-icc" => PixelFormat::new(
             p3.layout(),
-            ColorSpace::Icc {
-                profile: zenpixels_convert::icc_profiles::DISPLAY_P3_V4.into(),
-                color_channels: 3,
-                alpha: zenpixels::AlphaMode::None,
-                intent: zenpixels::RenderingIntent::RelativeColorimetric,
-            },
+            ColorSpace::icc(
+                zenpixels_convert::icc_profiles::DISPLAY_P3_V4.into(),
+                3,
+                zenpixels::AlphaMode::None,
+                zenpixels::RenderingIntent::RelativeColorimetric,
+            ),
         )?,
         "p3-descriptor" => p3,
         _ => return Err("expected srgb, p3-icc or p3-descriptor".into()),

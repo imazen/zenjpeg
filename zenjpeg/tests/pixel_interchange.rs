@@ -337,12 +337,12 @@ fn linear_gray_codes_keep_their_gray_icc_carrier() {
     };
     let spec = PixelFormat::new(
         SampleLayout::GRAY8,
-        ColorSpace::Icc {
-            profile: Arc::from(profile.as_ref()),
-            color_channels: 1,
-            alpha: AlphaMode::None,
-            intent: RenderingIntent::RelativeColorimetric,
-        },
+        ColorSpace::icc(
+            Arc::from(profile.as_ref()),
+            1,
+            AlphaMode::None,
+            RenderingIntent::RelativeColorimetric,
+        ),
     )
     .unwrap();
     let samples = [72u8; 64];

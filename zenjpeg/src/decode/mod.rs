@@ -205,7 +205,6 @@ fn orientation_to_transform(o: zenpixels::Orientation) -> crate::lossless::Lossl
         Orientation::Rotate270 => LosslessTransform::Rotate270,
         Orientation::Transpose => LosslessTransform::Transpose,
         Orientation::Transverse => LosslessTransform::Transverse,
-        _ => LosslessTransform::None,
     }
 }
 

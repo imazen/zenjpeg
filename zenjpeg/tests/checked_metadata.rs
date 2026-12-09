@@ -22,12 +22,12 @@ fn record() -> Metadata {
 fn pixels(data: &[u8]) -> PixelView<'_> {
     let desc = PixelFormat::new(
         zenpixels::SampleLayout::RGB8,
-        ColorSpace::Icc {
-            profile: Arc::from(ADOBE_RGB),
-            color_channels: 3,
-            alpha: AlphaMode::None,
-            intent: RenderingIntent::RelativeColorimetric,
-        },
+        ColorSpace::icc(
+            Arc::from(ADOBE_RGB),
+            3,
+            AlphaMode::None,
+            RenderingIntent::RelativeColorimetric,
+        ),
     )
     .unwrap();
     PixelView::new(data, 16, 17, 48, desc).unwrap()
@@ -354,12 +354,12 @@ fn later_conflicting_color_declaration_refuses_before_header() {
         .job()
         .try_with_metadata_policy(record(), MetadataPolicy::PreserveExact)
         .unwrap();
-    let conflicting = ColorSpace::Icc {
-        profile: Arc::from(DISPLAY_P3_V4),
-        color_channels: 3,
-        alpha: AlphaMode::None,
-        intent: RenderingIntent::RelativeColorimetric,
-    };
+    let conflicting = ColorSpace::icc(
+        Arc::from(DISPLAY_P3_V4),
+        3,
+        AlphaMode::None,
+        RenderingIntent::RelativeColorimetric,
+    );
     let declaration = EncodeDeclaration::new(16, 17, PixelFormat::RGB8_SRGB)
         .with_color(conflicting)
         .unwrap();

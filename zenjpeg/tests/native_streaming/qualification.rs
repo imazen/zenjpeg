@@ -203,12 +203,12 @@ fn row_plan_and_tiny_native_header_agree_with_ordinary_jpeg_output() -> Result<(
     let mut reader = zenjpeg::decoder::Decoder::new()
         .num_threads(1)
         .scanline_reader(&data)?;
-    let provisional = zenpixels::ColorSpace::Gray {
-        transfer: zenpixels::Transfer::Unknown,
-        range: zenpixels::SignalRange::Full,
-        alpha: declaration.pixel_format.color().alpha(),
-        diffuse_white: None,
-    };
+    let provisional = zenpixels::ColorSpace::gray(
+        zenpixels::Transfer::Unknown,
+        zenpixels::SignalRange::Full,
+        declaration.pixel_format.color().alpha(),
+        None,
+    );
     while let Some(strip) = reader.next_native_strip()? {
         // The deferred writer accepts the Gray codes with provisional color.
         // The original source descriptor is committed below with completion.

@@ -322,10 +322,7 @@ pub(crate) fn apply_gain_map_to_buf(
     };
     let gm_desc = zenpixels::PixelFormat::new(
         gm_layout,
-        zenpixels::ColorSpace::Untagged {
-            total_channels: gm_channels,
-            alpha: zenpixels::AlphaMode::None,
-        },
+        zenpixels::ColorSpace::untagged(gm_channels, zenpixels::AlphaMode::None),
     )
     .map_err(|error| Error::decode_error(alloc::format!("{error}")))?;
     let gm_stride = (gm_width as usize)
@@ -341,10 +338,7 @@ pub(crate) fn apply_gain_map_to_buf(
         zenpixels::GridRegistration::Proportional
     };
     let groups = [zenpixels::PlaneGroupView::new(
-        zenpixels::GroupRole::GainMap {
-            metadata: metadata.clone(),
-            alternate_color: None,
-        },
+        zenpixels::GroupRole::gain_map(metadata.clone(), None),
         registration,
         gm_oriented,
     )];
@@ -520,12 +514,12 @@ pub(crate) fn prepare_base_pixels_with_stop(
     let target = pixels.format();
     let source_spec = zenpixels::PixelFormat::new(
         target.layout(),
-        zenpixels::ColorSpace::Icc {
-            profile: alloc::sync::Arc::from(icc),
-            color_channels: 3,
-            alpha: target.color().alpha(),
-            intent: zenpixels::RenderingIntent::RelativeColorimetric,
-        },
+        zenpixels::ColorSpace::icc(
+            alloc::sync::Arc::from(icc),
+            3,
+            target.color().alpha(),
+            zenpixels::RenderingIntent::RelativeColorimetric,
+        ),
     )
     .map_err(|error| Error::icc_error(alloc::format!("{error}")))?;
     let transform = zenpixels_convert::MoxCms

@@ -259,20 +259,15 @@ pub(super) fn provisional_format(format: &PixelFormat) -> Result<PixelFormat, cr
     use zenpixels::{ChannelOrder, ColorSpace, Primaries, SignalRange, Transfer};
     let alpha = format.color().alpha();
     let color = if format.layout().order() == ChannelOrder::Gray {
-        ColorSpace::Gray {
-            transfer: Transfer::Unknown,
-            range: SignalRange::Full,
-            alpha,
-            diffuse_white: None,
-        }
+        ColorSpace::gray(Transfer::Unknown, SignalRange::Full, alpha, None)
     } else {
-        ColorSpace::Rgb {
-            primaries: Primaries::Unknown,
-            transfer: Transfer::Unknown,
-            range: SignalRange::Full,
+        ColorSpace::rgb(
+            Primaries::Unknown,
+            Transfer::Unknown,
+            SignalRange::Full,
             alpha,
-            diffuse_white: None,
-        }
+            None,
+        )
     };
     PixelFormat::new(format.layout(), color)
         .map_err(|err| crate::error::Error::icc_error(alloc::format!("{err}")))

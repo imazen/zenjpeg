@@ -363,10 +363,7 @@ impl<'a> UltraHdrReader<'a> {
             };
             zenpixels::PixelFormat::new(
                 layout,
-                zenpixels::ColorSpace::Untagged {
-                    total_channels: channels,
-                    alpha: zenpixels::AlphaMode::None,
-                },
+                zenpixels::ColorSpace::untagged(channels, zenpixels::AlphaMode::None),
             )
             .map_err(|e| Error::decode_error(alloc::format!("{e}")))
         };

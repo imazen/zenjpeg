@@ -22,12 +22,12 @@ fn active_icc(spec: PixelFormat, profile: impl Into<Arc<[u8]>>) -> PixelFormat {
     let alpha = spec.color().alpha();
     PixelFormat::new(
         spec.layout(),
-        ColorSpace::Icc {
-            profile: profile.into(),
-            color_channels: 3,
+        ColorSpace::icc(
+            profile.into(),
+            3,
             alpha,
-            intent: zenpixels::RenderingIntent::RelativeColorimetric,
-        },
+            zenpixels::RenderingIntent::RelativeColorimetric,
+        ),
     )
     .unwrap()
 }
@@ -385,13 +385,13 @@ fn profile_bytes_refuse_color_carrier_removal_and_cicp_override() {
 /// which became dead code when `zenpixels 0.5` split `Rgbx`/`Bgrx` variants).
 #[test]
 fn profile_tagged_unknown_rgbx_and_bgrx_encode_with_retained_icc() {
-    let color = ColorSpace::Rgb {
-        primaries: Primaries::Unknown,
-        transfer: Transfer::Unknown,
-        range: zenpixels::SignalRange::Full,
-        alpha: zenpixels::AlphaMode::Undefined,
-        diffuse_white: None,
-    };
+    let color = ColorSpace::rgb(
+        Primaries::Unknown,
+        Transfer::Unknown,
+        zenpixels::SignalRange::Full,
+        zenpixels::AlphaMode::Undefined,
+        None,
+    );
     let meta = zenmeta::metadata::filter(
         &Metadata::none().with_icc(ADOBE_RGB),
         &MetadataPolicy::PreserveExact,

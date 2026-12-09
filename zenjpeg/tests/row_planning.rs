@@ -16,12 +16,12 @@ use zenpixels::{ColorSpace, PixelFormat, PixelView};
 use zenpixels_convert::icc_profiles::DISPLAY_P3_V4;
 
 fn p3_icc() -> ColorSpace {
-    ColorSpace::Icc {
-        profile: DISPLAY_P3_V4.into(),
-        color_channels: 3,
-        alpha: zenpixels::AlphaMode::None,
-        intent: zenpixels::RenderingIntent::RelativeColorimetric,
-    }
+    ColorSpace::icc(
+        DISPLAY_P3_V4.into(),
+        3,
+        zenpixels::AlphaMode::None,
+        zenpixels::RenderingIntent::RelativeColorimetric,
+    )
 }
 
 fn declaration(

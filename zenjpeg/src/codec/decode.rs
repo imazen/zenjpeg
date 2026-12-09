@@ -2149,10 +2149,7 @@ fn decode_gain_map_components(
     };
     let desc = ZenPixelFormat::new(
         layout,
-        zenpixels::ColorSpace::Untagged {
-            total_channels: channels,
-            alpha: zenpixels::AlphaMode::None,
-        },
+        zenpixels::ColorSpace::untagged(channels, zenpixels::AlphaMode::None),
     )
     .map_err(|error| Error::decode_error(alloc::format!("{error}")))?;
     let pixels = PixelBuf::from_bytes(data, width, height, desc)
