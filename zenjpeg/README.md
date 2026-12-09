@@ -1,14 +1,8 @@
 # zenjpeg [![CI](https://img.shields.io/github/actions/workflow/status/imazen/zenjpeg/ci.yml?style=flat-square&label=CI)](https://github.com/imazen/zenjpeg/actions/workflows/ci.yml) [![crates.io](https://img.shields.io/crates/v/zenjpeg?style=flat-square)](https://crates.io/crates/zenjpeg) [![lib.rs](https://img.shields.io/crates/v/zenjpeg?style=flat-square&label=lib.rs&color=blue)](https://lib.rs/crates/zenjpeg) [![docs.rs](https://img.shields.io/docsrs/zenjpeg?style=flat-square)](https://docs.rs/zenjpeg) [![MSRV](https://img.shields.io/badge/MSRV-1.93-blue?style=flat-square)](https://doc.rust-lang.org/cargo/reference/manifest.html#the-rust-version-field) [![license](https://img.shields.io/crates/l/zenjpeg?style=flat-square)](#license)
 
-zenjpeg is a pure-Rust JPEG encoder and decoder with perceptual optimization. It
-began as a port of [jpegli](https://github.com/google/jpegli)
-(Bruse, Versari, Szabadka and Alakuijala) from the JPEG XL project and, after several rewrites, adds streaming single-pass
-encode and decode with bounded memory, parallel encode/decode, adaptive
-quantization, optional trellis quantization, an optional XYB perceptual color
-space, UltraHDR gain maps, lossless DCT-domain transforms, and JPEG→JPEG
-recompression. Safe SIMD on x86-64 (AVX2/AVX-512) and aarch64 (NEON) via
-[archmage](https://github.com/imazen/archmage) tokens. `#![forbid(unsafe_code)]`,
-no C dependencies.
+Pure-Rust JPEG encoder and decoder with perceptual optimization, streaming encode and decode with bounded memory, adaptive and trellis quantization, XYB color, UltraHDR gain maps, lossless DCT-domain transforms, and JPEG-to-JPEG recompression.
+
+Originated as a port of [jpegli](https://github.com/google/jpegli) (Bruse, Versari, Szabadka, and Alakuijala) from the JPEG XL project and rewritten with safe SIMD dispatch (`#![forbid(unsafe_code)]`, zero C dependencies) and parallel encode/decode.
 
 ## Quick Start
 

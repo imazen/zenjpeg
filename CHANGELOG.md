@@ -7,6 +7,10 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-09
+
+- Adopt published crates.io `zenpixels 0.6`, `zenpixels-convert 0.6.1`, `zencodec 0.2`, `zencodec-io 0.1`, `zencodec-coroutine 0.1`, `zenmeta 0.1`, `linear-srgb 0.7.1`, `garb 0.3.0`, `zentone 0.2.0`, `zenresize 0.4.0`, `enough 0.4.5`, `whereat 0.1.5`, `how-far 0.1.0`, and `ultrahdr-core 0.7.0`.
+- Bump companion `zenyuv` crate to `0.2.0` (strided plane API + pre-release polish).
 - Finalize incremental JPEG color against primary-image metadata at EOI.
   Deferred packed collectors can receive early rows. Legacy sinks receive
   the authoritative descriptor after buffered decode.

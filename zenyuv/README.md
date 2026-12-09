@@ -1,6 +1,8 @@
 # zenyuv ![CI](https://img.shields.io/github/actions/workflow/status/imazen/zenjpeg/ci.yml?style=flat-square&label=CI) ![crates.io](https://img.shields.io/crates/v/zenyuv?style=flat-square) [![lib.rs](https://img.shields.io/crates/v/zenyuv?style=flat-square&label=lib.rs&color=blue)](https://lib.rs/crates/zenyuv) ![docs.rs](https://img.shields.io/docsrs/zenyuv?style=flat-square) ![license](https://img.shields.io/crates/l/zenyuv?style=flat-square)
 
-SIMD-optimized YUV/YCbCr color matrix conversion for BT.601, BT.709, and BT.2020. Safe Rust (`#![forbid(unsafe_code)]`), `no_std + alloc`, with native AVX2, NEON, and WASM SIMD128 kernels via [archmage](https://lib.rs/crates/archmage) token-based dispatch. Dual-licensed MIT/Apache-2.0.
+Fast YUV and YCbCr color matrix conversion for BT.601, BT.709, and BT.2020, including 4:4:4, 4:2:0, and Sharp YUV encoding in pure Rust.
+
+`#![forbid(unsafe_code)]`, `no_std + alloc`, with runtime SIMD dispatch on x86-64, aarch64, and WASM SIMD128. Dual-licensed MIT/Apache-2.0.
 
 ## Usage
 

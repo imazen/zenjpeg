@@ -95,24 +95,14 @@ impl IncrementalRstScanner {
                 "surplus restart markers for declared image",
             ));
         }
-        let target = self
-            .markers
-            .len()
-            .checked_add(n)
-            .ok_or_else(|| Error::invalid_jpeg_data("restart marker count overflow"))?;
+        let target = checked_marker_target(self.markers.len(), n)?;
         let marker_cap = self.markers.capacity().max(target);
         let scratch_cap = self.scratch.capacity().max(n);
         let projected = other.saturating_add(
             ((marker_cap + scratch_cap) as u64)
                 .saturating_mul(core::mem::size_of::<RstMarkerPos>() as u64),
         );
-        if projected > max_memory {
-            return Err(Error::resource_limit_exceeded(
-                zencodec::errors::LimitKind::Memory,
-                projected,
-                max_memory,
-            ));
-        }
+        check_marker_memory(projected, max_memory)?;
         self.markers
             .try_reserve_exact(target.saturating_sub(self.markers.len()))
             .map_err(|_| {
@@ -130,13 +120,7 @@ impl IncrementalRstScanner {
                 )
             })?;
         let actual = other.saturating_add(self.memory_bytes());
-        if actual > max_memory {
-            return Err(Error::resource_limit_exceeded(
-                zencodec::errors::LimitKind::Memory,
-                actual,
-                max_memory,
-            ));
-        }
+        check_marker_memory(actual, max_memory)?;
         self.total_markers += n;
         let mut scan =
             scan_rst_markers_reusing(&bytes[start..], core::mem::take(&mut self.scratch));
@@ -688,4 +672,35 @@ mod restart_coverage_tests {
         scanner.update(&[1, 2, 3]);
         scanner.update(&[1, 2]);
     }
+
+    #[test]
+    fn checked_marker_target_rejects_overflow() {
+        assert_eq!(checked_marker_target(4, 3).unwrap(), 7);
+        let err = checked_marker_target(usize::MAX, 1).unwrap_err();
+        assert!(matches!(
+            err.kind(),
+            ErrorKind::InvalidJpegData {
+                reason: "restart marker count overflow"
+            }
+        ));
+    }
+}
+
+#[cfg(any(feature = "zencodec", test))]
+fn checked_marker_target(current: usize, added: usize) -> crate::error::Result<usize> {
+    current
+        .checked_add(added)
+        .ok_or_else(|| crate::error::Error::invalid_jpeg_data("restart marker count overflow"))
+}
+
+#[cfg(any(feature = "zencodec", test))]
+fn check_marker_memory(actual: u64, max_memory: u64) -> crate::error::Result<()> {
+    if actual > max_memory {
+        return Err(crate::error::Error::resource_limit_exceeded(
+            zencodec::errors::LimitKind::Memory,
+            actual,
+            max_memory,
+        ));
+    }
+    Ok(())
 }

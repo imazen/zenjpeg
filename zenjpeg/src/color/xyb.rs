@@ -1059,17 +1059,15 @@ fn mixed_cube_v8<T: magetypes::simd::backends::F32x8Convert>(
     v * v * v
 }
 
-/// Vector form of `linear_srgb::default::linear_to_srgb` (linear-srgb
-/// c103c1ce, rational_poly.rs). Keep the f32 sqrt, f64 fused Horner evaluation,
-/// f32 narrowing and C0-continuous toe: an f32 polynomial changes pixel rounding.
+/// Vector form of `linear_srgb::default::linear_to_srgb` (linear-srgb 0.7.1,
+/// `lanes.rs` / `rational_poly.rs`). Keep the f32 sqrt, f32 fused Horner
+/// evaluation, and C0-continuous toe so vector and scalar stay bit-identical.
 /// The tests compare the complete float result with that scalar dependency.
 #[inline(always)]
 fn linear_to_srgb_v8<T>(token: T, linear: GenericF32x8<T>) -> GenericF32x8<T>
 where
     T: magetypes::simd::backends::F32x8Convert + magetypes::simd::backends::F64x4Backend,
 {
-    use magetypes::simd::generic::f64x4;
-    // Coefficients are f32 in the dependency, promoted exactly to f64.
     let p = [
         -1.356_440_97e-2f32,
         9.336_896_24e-2,
@@ -1087,31 +1085,17 @@ where
     let zero = GenericF32x8::splat_t(token, 0.0);
     let one = GenericF32x8::splat_t(token, 1.0);
     let a = GenericF32x8::blend(linear.simd_le(zero), zero, linear.min(one));
-    let roots = a.sqrt().to_array();
-    let mut power = [0.0f32; 8];
-    for (src, dst) in roots
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(power.as_chunks_mut::<4>().0)
-    {
-        let x = f64x4::from_array_t(token, src.map(f64::from));
-        let splat = |v: f32| f64x4::splat_t(token, f64::from(v));
-        let mut yp = splat(p[4]);
-        let mut yq = splat(q[4]);
-        for i in (0..4).rev() {
-            yp = yp.mul_add_fused(x, splat(p[i]));
-            yq = yq.mul_add_fused(x, splat(q[i]));
-        }
-        *dst = (yp / yq).to_array().map(|v| v as f32);
+    let x = a.sqrt();
+    let splat = |v: f32| GenericF32x8::splat_t(token, v);
+    let mut yp = splat(p[4]);
+    let mut yq = splat(q[4]);
+    for i in (0..4).rev() {
+        yp = yp.mul_add_fused(x, splat(p[i]));
+        yq = yq.mul_add_fused(x, splat(q[i]));
     }
-    let power = GenericF32x8::from_array_t(token, power);
-    let toe = a * GenericF32x8::splat_t(token, 12.92);
-    let result = GenericF32x8::blend(
-        a.simd_le(GenericF32x8::splat_t(token, 0.003_041_282_6)),
-        toe,
-        power,
-    );
+    let power = yp / yq;
+    let toe = a * splat(12.92);
+    let result = GenericF32x8::blend(a.simd_le(splat(0.003_041_282_6)), toe, power);
     let result = GenericF32x8::blend(a.simd_ge(one), one, result);
     // Scalar clamp retains NaN, unlike a backend's min/max instructions.
     GenericF32x8::blend(linear.simd_eq(linear), result, linear)

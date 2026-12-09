@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-09
+
+### Changed
+
+- Adopt published crates.io `zenpixels 0.6`, `zenpixels-convert 0.6.1`, `zencodec 0.2`, `zencodec-io 0.1`, `zencodec-coroutine 0.1`, `zenmeta 0.1`, `linear-srgb 0.7.1`, `garb 0.3.0`, `zentone 0.2.0`, `zenresize 0.4.0`, `enough 0.4.5`, `whereat 0.1.5`, `how-far 0.1.0`, `ultrahdr-core 0.7.0`, and `zenyuv 0.2.0`.
+- Reconstruct Ultra HDR gain maps through the borrowed `zenpixels 0.6` `ImageView`, sharing `assemble_ultrahdr_jpeg` with compatibility callers.
+- Align XYB `linear_to_srgb_v8` with `linear-srgb 0.7.1` (`f32` fused Horner) for 0-bit scalar/SIMD parity across all tiers.
+- Add native planar incremental streaming decode/encode with bounded memory and deferred EOI color finalization.
+
 ### Added
 
 - Incremental (sans-I/O) decode: `dyn_incremental_decoder` returns

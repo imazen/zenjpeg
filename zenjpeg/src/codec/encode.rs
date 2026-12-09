@@ -2895,5 +2895,38 @@ mod encoder_invariant_tests {
         );
         let short = start(cfg.job()).unwrap();
         assert!(marker::iter(short.pending_output()).any(|m| m.kind == MarkerKind::Sos));
+
+        // Progressive configs must be rejected by header_bound_native_encoder.
+        let progressive =
+            JpegEncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter).with_progressive(true);
+        let prog_err = start(progressive.job())
+            .err()
+            .expect("progressive config must refuse native header-bound encoder");
+        assert!(
+            prog_err
+                .to_string()
+                .contains("incompatible header-bound native JPEG job")
+        );
+
+        // Banded (non-strided) PixelView takes the per-row fallback in push_rows.
+        let mut banded = zenpixels::PixelBuf::new_banded(
+            16,
+            16,
+            zenpixels::PixelFormat::RGB8_SRGB,
+            zenpixels::BandSizing::RowsPerBand(5),
+        )
+        .unwrap();
+        assert!(banded.as_strided().is_none());
+        for y in 0..16 {
+            banded.as_view_mut().row_mut(y).fill((y * 15) as u8);
+        }
+        let banded_decl = EncodeDeclaration::new(16, 16, zenpixels::PixelFormat::RGB8_SRGB);
+        let mut stream_enc = JpegEncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+            .job()
+            .row_encoder(&banded_decl)
+            .unwrap();
+        stream_enc.push_rows(banded.as_view()).unwrap();
+        let banded_out = stream_enc.finish().unwrap();
+        assert!(!banded_out.data().is_empty());
     }
 }

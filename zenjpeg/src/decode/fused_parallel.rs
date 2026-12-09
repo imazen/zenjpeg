@@ -3190,11 +3190,9 @@ impl WaveParallelState {
                 })
             };
             let result = if let Some(buffers) = owned_scratch {
-                let mut scratch = buffers
-                    .get(i)
-                    .ok_or_else(|| Error::invalid_state("native worker index"))?
+                let mut scratch = buffers[i]
                     .lock()
-                    .map_err(|_| Error::internal("native worker scratch poisoned"))?;
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 decode(&mut scratch)
             } else {
                 NATIVE_WAVE_SCRATCH.with_borrow_mut(decode)

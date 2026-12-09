@@ -2159,3 +2159,85 @@ fn decode_gain_map_components(
         .map(Some)
         .map_err(|err| Error::decode_error(alloc::format!("gain-map components: {err}")))
 }
+
+#[cfg(test)]
+mod push_fallback_tests {
+    use super::*;
+    use crate::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout};
+    use zencodec::decode::{DecodeJob, DecodeRowSink, DecoderConfig, RowStrip};
+
+    struct VecSink {
+        buf: Vec<u8>,
+        width: u32,
+        height: u32,
+        format: Option<zenpixels::PixelFormat>,
+        finished: bool,
+    }
+
+    impl DecodeRowSink for VecSink {
+        fn begin(
+            &mut self,
+            width: u32,
+            height: u32,
+            format: zenpixels::PixelFormat,
+        ) -> Result<(), zencodec::decode::SinkError> {
+            self.width = width;
+            self.height = height;
+            self.buf =
+                vec![0u8; width as usize * height as usize * format.layout().bytes_per_pixel()];
+            self.format = Some(format);
+            Ok(())
+        }
+
+        fn provide_next_buffer(
+            &mut self,
+            strip: RowStrip,
+            _format: &zenpixels::PixelFormat,
+        ) -> Result<zenpixels::PixelViewMut<'_>, zencodec::decode::SinkError> {
+            let format = self.format.as_ref().unwrap();
+            let stride = self.width as usize * format.layout().bytes_per_pixel();
+            let start = strip.y as usize * stride;
+            let len = strip.height as usize * stride;
+            zenpixels::PixelViewMut::new(
+                &mut self.buf[start..start + len],
+                strip.width,
+                strip.height,
+                stride,
+                format,
+            )
+            .map_err(zencodec::decode::SinkError::from)
+        }
+
+        fn finish(&mut self) -> Result<(), zencodec::decode::SinkError> {
+            self.finished = true;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn push_decoder_handles_progressive_fallback() {
+        let src = vec![96u8; 16 * 16 * 3];
+        let jpeg = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+            .progressive(true)
+            .encode_bytes(&src, 16, 16, PixelLayout::Rgb8Srgb)
+            .unwrap();
+        let mut sink = VecSink {
+            buf: Vec::new(),
+            width: 0,
+            height: 0,
+            format: None,
+            finished: false,
+        };
+        let info = JpegDecoderConfig::new()
+            .job()
+            .push_decoder(
+                Cow::Borrowed(&jpeg),
+                &mut sink,
+                &[zenpixels::PixelFormat::RGB8_SRGB],
+            )
+            .unwrap();
+        assert!(sink.finished);
+        assert_eq!((info.width, info.height), (16, 16));
+        assert_eq!(sink.buf.len(), 16 * 16 * 3);
+    }
+}

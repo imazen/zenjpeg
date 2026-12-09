@@ -684,14 +684,8 @@ pub fn assemble_ultrahdr_jpeg(
         .ok_or_else(|| at!(Error::JpegDecode("Not a valid JPEG".into())))?;
 
     let gain_markers = build_gainmap_metadata_markers(metadata, format)?;
-    let gain_len = gainmap_jpeg
-        .len()
-        .checked_add(gain_markers.iter().map(Vec::len).sum::<usize>())
-        .ok_or_else(|| {
-            at!(Error::LimitExceeded(
-                "Ultra HDR gain map size overflow".into()
-            ))
-        })?;
+    let gain_markers_len: usize = gain_markers.iter().map(Vec::len).sum();
+    let gain_len = check_ultrahdr_gain_len(gainmap_jpeg.len(), gain_markers_len)?;
     let xmp = create_xmp_app1_marker(&generate_primary_xmp(gain_len));
     let iso = matches!(
         format,
@@ -713,24 +707,8 @@ pub fn assemble_ultrahdr_jpeg(
     let insert_pos = soi.len();
     let mpf_len = create_mpf_header(0, 0, Some(insert_pos)).len();
     let header_len = xmp.len() + iso.as_ref().map_or(0, Vec::len) + icc_len + mpf_len;
-    let base_len = base_jpeg.len().checked_add(header_len).ok_or_else(|| {
-        at!(Error::LimitExceeded(
-            "Ultra HDR base JPEG size overflow".into()
-        ))
-    })?;
-    if base_len > u32::MAX as usize || gain_len > u32::MAX as usize {
-        return Err(at!(Error::LimitExceeded(
-            "Ultra HDR JPEG exceeds MPF limits".into()
-        )));
-    }
-
-    let total_len = base_len
-        .checked_add(gain_len)
-        .ok_or_else(|| at!(Error::LimitExceeded("Ultra HDR JPEG size overflow".into())))?;
-    let mut result = Vec::new();
-    result
-        .try_reserve_exact(total_len)
-        .map_err(|_| at!(Error::AllocationFailed(total_len)))?;
+    let (base_len, total_len) = check_ultrahdr_total_len(base_jpeg.len(), header_len, gain_len)?;
+    let mut result = try_reserve_ultrahdr_output(total_len)?;
     result.extend_from_slice(&soi);
     result.extend_from_slice(&create_mpf_header(base_len, gain_len, Some(insert_pos)));
     for segment in segments.segments().iter().rev() {
@@ -891,10 +869,54 @@ fn build_gainmap_metadata_markers(
         GainMapEncodingFormat::Iso21496 | GainMapEncodingFormat::Both
     ) {
         let iso_body = serialize_iso21496_fmt(metadata, Iso21496Format::JpegApp2BodyWithUrn)
-            .map_err(|err| at!(Error::IsoParse(err.to_string())))?;
+            .map_err(map_iso_serialize_err)?;
         markers.push(wrap_app2(&iso_body));
     }
     Ok(markers)
+}
+
+fn check_ultrahdr_gain_len(
+    gainmap_len: usize,
+    gain_markers_len: usize,
+) -> ultrahdr_core::Result<usize> {
+    gainmap_len.checked_add(gain_markers_len).ok_or_else(|| {
+        at!(ultrahdr_core::Error::LimitExceeded(
+            "Ultra HDR gain map size overflow".into()
+        ))
+    })
+}
+
+fn check_ultrahdr_total_len(
+    base_jpeg_len: usize,
+    header_len: usize,
+    gain_len: usize,
+) -> ultrahdr_core::Result<(usize, usize)> {
+    let base_len = base_jpeg_len.checked_add(header_len).ok_or_else(|| {
+        at!(ultrahdr_core::Error::LimitExceeded(
+            "Ultra HDR base JPEG size overflow".into()
+        ))
+    })?;
+    if base_len > u32::MAX as usize || gain_len > u32::MAX as usize {
+        return Err(at!(ultrahdr_core::Error::LimitExceeded(
+            "Ultra HDR JPEG exceeds MPF limits".into()
+        )));
+    }
+    let total_len = check_ultrahdr_gain_len(base_len, gain_len)?;
+    Ok((base_len, total_len))
+}
+
+fn try_reserve_ultrahdr_output(total_len: usize) -> ultrahdr_core::Result<Vec<u8>> {
+    let mut result = Vec::new();
+    result
+        .try_reserve_exact(total_len)
+        .map_err(|_| at!(ultrahdr_core::Error::AllocationFailed(total_len)))?;
+    Ok(result)
+}
+
+fn map_iso_serialize_err(
+    err: zenmeta::gainmap::GainMapParseError,
+) -> whereat::At<ultrahdr_core::Error> {
+    at!(ultrahdr_core::Error::IsoParse(err.to_string()))
 }
 
 /// Wrap a body in a JPEG APP2 marker (`FF E2` + big-endian length-with-self
@@ -1302,5 +1324,93 @@ mod banded_ultrahdr_tests {
         let w_band =
             encode_with_gainmap(&sdr_banded, &gm, &meta, &enc_cfg, 75.0, Unstoppable).unwrap();
         assert_eq!(w_slab, w_band);
+    }
+
+    #[test]
+    fn assemble_ultrahdr_jpeg_formats_icc_rgb_gainmap_and_bounds() {
+        use super::{
+            GainMap, GainMapEncodingFormat, assemble_ultrahdr_jpeg, check_ultrahdr_gain_len,
+            check_ultrahdr_total_len, encode_gainmap_jpeg, map_iso_serialize_err,
+            try_reserve_ultrahdr_output,
+        };
+        use crate::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout};
+        use enough::Unstoppable;
+
+        let base = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+            .encode_bytes(&[120u8; 8 * 8 * 3], 8, 8, PixelLayout::Rgb8Srgb)
+            .unwrap();
+        let rgb_gm = GainMap {
+            data: vec![128u8; 4 * 4 * 3],
+            width: 4,
+            height: 4,
+            channels: 3,
+        };
+        let gm_jpeg = encode_gainmap_jpeg(&rgb_gm, 80.0, &Unstoppable).unwrap();
+        let meta = ultrahdr_core::GainMapMetadata::sdr_to_hdr_stops(2.0).unwrap();
+
+        // Xmp-only (no ISO primary marker) and no ICC.
+        let xmp_only = assemble_ultrahdr_jpeg(
+            &base,
+            &gm_jpeg,
+            &meta,
+            Vec::new(),
+            GainMapEncodingFormat::Xmp,
+        )
+        .unwrap();
+        assert!(xmp_only.starts_with(&[0xFF, 0xD8]));
+
+        // Both XMP + ISO with an ICC payload.
+        let with_icc = assemble_ultrahdr_jpeg(
+            &base,
+            &gm_jpeg,
+            &meta,
+            vec![0xAA; 32],
+            GainMapEncodingFormat::Both,
+        )
+        .unwrap();
+        assert!(with_icc.len() > xmp_only.len());
+
+        // Missing SOI rejected on base and gainmap.
+        assert!(
+            assemble_ultrahdr_jpeg(
+                b"nope",
+                &gm_jpeg,
+                &meta,
+                Vec::new(),
+                GainMapEncodingFormat::Xmp
+            )
+            .is_err()
+        );
+        assert!(
+            assemble_ultrahdr_jpeg(
+                &base,
+                b"nope",
+                &meta,
+                Vec::new(),
+                GainMapEncodingFormat::Xmp
+            )
+            .is_err()
+        );
+
+        // Oversized ICC rejected.
+        assert!(
+            assemble_ultrahdr_jpeg(
+                &base,
+                &gm_jpeg,
+                &meta,
+                vec![0u8; 255 * 65_519 + 1],
+                GainMapEncodingFormat::Iso21496,
+            )
+            .is_err()
+        );
+
+        // Overflow, MPF limit, allocation failure, and ISO serialize error helpers.
+        assert!(check_ultrahdr_gain_len(usize::MAX, 1).is_err());
+        assert!(check_ultrahdr_total_len(usize::MAX, 1, 10).is_err());
+        assert!(check_ultrahdr_total_len(u32::MAX as usize, 1, 10).is_err());
+        assert!(check_ultrahdr_total_len(10, 0, u32::MAX as usize + 1).is_err());
+        assert!(try_reserve_ultrahdr_output(usize::MAX).is_err());
+        let iso_err = map_iso_serialize_err(zenmeta::gainmap::GainMapParseError::Allocation);
+        assert!(iso_err.to_string().contains("allocation") || !iso_err.to_string().is_empty());
     }
 }

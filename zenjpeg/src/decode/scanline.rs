@@ -3343,14 +3343,13 @@ impl<'a> ScanlineReader<'a> {
         }
         self.current_row += h;
         self.advance_mcu_row();
-        let map_err = |_| Error::internal("native planar geometry");
         let y = PlaneView::from_samples(
             &self.native_strip[..ylen],
             w as u32,
             h as u32,
             PlaneFormat::new(PlaneRole::Y, SampleType::U8),
         )
-        .map_err(map_err)?;
+        .map_err(native_planar_geometry_error)?;
         let planes = if gray {
             PlanarView::new(w as u32, h as u32, &[y])
         } else {
@@ -3362,17 +3361,17 @@ impl<'a> ScanlineReader<'a> {
                 ch as u32,
                 fmt(PlaneRole::Cb),
             )
-            .map_err(map_err)?;
+            .map_err(native_planar_geometry_error)?;
             let cr = PlaneView::from_samples(
                 &self.native_strip[ylen + clen..],
                 cw as u32,
                 ch as u32,
                 fmt(PlaneRole::Cr),
             )
-            .map_err(map_err)?;
+            .map_err(native_planar_geometry_error)?;
             PlanarView::new(w as u32, h as u32, &[y, cb, cr])
         }
-        .map_err(map_err)?;
+        .map_err(native_planar_geometry_error)?;
         Ok(planes
             .with_color(if gray {
                 zenpixels::ColorSpace::GRAY_SRGB
@@ -5974,5 +5973,30 @@ fn cropped_entropy_readers_skip_beyond_mcu_lookbehind() {
         );
         assert!(reader.is_finished());
         assert_eq!(output, expected, "slice reader = {slice}");
+    }
+}
+
+fn native_planar_geometry_error<E>(_: E) -> Error {
+    Error::internal("native planar geometry")
+}
+
+#[cfg(test)]
+mod native_planar_geometry_tests {
+    #[test]
+    fn native_planar_geometry_error_maps_pixel_error_to_internal() {
+        let pixel_err = zenpixels::PlaneView::from_samples(
+            &[] as &[u8],
+            1,
+            1,
+            zenpixels::PlaneFormat::new(zenpixels::PlaneRole::Y, zenpixels::SampleType::U8),
+        )
+        .unwrap_err();
+        let err = super::native_planar_geometry_error(pixel_err);
+        assert!(matches!(
+            err.kind(),
+            crate::error::ErrorKind::InternalError {
+                reason: "native planar geometry"
+            }
+        ));
     }
 }

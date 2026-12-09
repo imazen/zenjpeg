@@ -6,6 +6,7 @@ Unrecognized syntax, production-capable cfgs and mixed spans remain measured.
 from bisect import bisect_right
 from itertools import accumulate
 from pathlib import Path
+import platform
 import re
 import subprocess
 
@@ -18,6 +19,14 @@ SCOPES = {"source_file", "declaration_list", "block"}
 STATEMENTS = {"expression_statement", "let_declaration", "macro_invocation"}
 DECLARATIONS = {"use_declaration", "extern_crate_declaration"}
 EITHER = {False, True}
+HOST_ARCH = {
+    "x86_64": b'"x86_64"',
+    "amd64": b'"x86_64"',
+    "aarch64": b'"aarch64"',
+    "arm64": b'"aarch64"',
+    "i686": b'"x86"',
+    "i386": b'"x86"',
+}.get(platform.machine().lower())
 
 
 def arguments(tree):
@@ -80,7 +89,54 @@ def requires_test(item):
     return cfg_values(predicates[0], False) == {False} and True in cfg_values(predicates[0], True)
 
 
-def test_spans(node):
+def cfg_host_arch_values(tokens):
+    """Evaluate cfg predicates with host target_arch known and everything else unknown."""
+    if (
+        HOST_ARCH is not None
+        and len(tokens) == 3
+        and tokens[0].text == b"target_arch"
+        and tokens[1].text == b"="
+    ):
+        return {tokens[2].text == HOST_ARCH}
+    if len(tokens) != 2 or tokens[1].type != "token_tree":
+        return EITHER
+    operator = tokens[0].text
+    if not tokens[1].text.startswith(b"("):
+        return EITHER
+    children = [cfg_host_arch_values(group) for group in arguments(tokens[1])]
+    if operator == b"all":
+        possible = set()
+        if all(True in child for child in children):
+            possible.add(True)
+        if any(False in child for child in children):
+            possible.add(False)
+        return possible
+    if operator == b"any":
+        possible = set()
+        if all(False in child for child in children):
+            possible.add(False)
+        if any(True in child for child in children):
+            possible.add(True)
+        return possible
+    if operator == b"not" and len(children) == 1:
+        return {not value for value in children[0]}
+    return EITHER
+
+
+def uncompiled_for_host_arch(item):
+    attribute = next((node for node in item.named_children if node.type == "attribute"), None)
+    if attribute is None or attribute.named_children[0].text != b"cfg":
+        return False
+    tree = attribute.child_by_field_name("arguments")
+    if tree is None:
+        return False
+    predicates = arguments(tree)
+    if len(predicates) != 1 or not predicates[0]:
+        return False
+    return cfg_host_arch_values(predicates[0]) == {False}
+
+
+def excluded_spans(node, predicate):
     """Yield outermost proved spans. Macro token trees are opaque Rust syntax."""
     if node.type in {"macro_invocation", "macro_definition", "token_tree"}:
         return
@@ -89,14 +145,14 @@ def test_spans(node):
         return
     if node.type not in SCOPES:
         for child in node.named_children:
-            yield from test_spans(child)
+            yield from excluded_spans(child, predicate)
         return
 
     # Inner cfg on a crate or an inline module applies to the whole body.
     if node.type == "source_file" or (
         node.type == "declaration_list" and node.parent.type == "mod_item"
     ):
-        if not node.has_error and any(child.type == "inner_attribute_item" and requires_test(child)
+        if not node.has_error and any(child.type == "inner_attribute_item" and predicate(child)
                                       for child in node.named_children):
             yield node.start_byte, node.end_byte
             return
@@ -109,11 +165,15 @@ def test_spans(node):
             attributes.append(child)
             continue
         owned = child.type.endswith("_item") or child.type in STATEMENTS
-        if owned and not child.has_error and any(requires_test(attr) for attr in attributes):
+        if owned and not child.has_error and any(predicate(attr) for attr in attributes):
             yield attributes[0].start_byte, child.end_byte
         else:
-            yield from test_spans(child)
+            yield from excluded_spans(child, predicate)
         attributes.clear()
+
+
+def test_spans(node):
+    return excluded_spans(node, requires_test)
 
 
 def function_segments(syntax):
@@ -150,6 +210,8 @@ class Source:
         self.syntax = Parser(RUST).parse(b"\n".join(self.lines)).root_node
         self.spans = list(test_spans(self.syntax))
         self.starts = [start for start, _ in self.spans]
+        self.arch_spans = list(excluded_spans(self.syntax, uncompiled_for_host_arch))
+        self.arch_starts = [start for start, _ in self.arch_spans]
 
     def offset(self, line, column):
         if not 1 <= line <= len(self.lines) or not 1 <= column <= len(self.lines[line - 1]) + 1:
@@ -184,9 +246,20 @@ class Source:
         index = bisect_right(self.offsets, offset) - 1
         return f"{index + 1}:{offset - self.offsets[index] + 1}"
 
+    def uncompiled_arch_line(self, line):
+        start, end = self.line_extent(line)
+        index = bisect_right(self.arch_starts, start) - 1
+        if index >= 0 and start < self.arch_spans[index][1] and end <= self.arch_spans[index][1]:
+            return self.arch_spans[index]
+        return None
+
     def production_lines(self, lines):
         for line in lines:
-            if not self.lines[line - 1].strip() or self.test_line(line):
+            if (
+                not self.lines[line - 1].strip()
+                or self.test_line(line)
+                or self.uncompiled_arch_line(line)
+            ):
                 continue
             start, end = self.line_extent(line)
             node = self.syntax.named_descendant_for_byte_range(start, end)

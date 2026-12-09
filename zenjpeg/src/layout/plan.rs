@@ -279,7 +279,6 @@ fn map_pixel(orient: Orientation, sx: u32, sy: u32, w: u32, h: u32) -> (u32, u32
         Orientation::FlipV => (sx, h - 1 - sy),
         Orientation::Rotate270 => (sy, w - 1 - sx),
         Orientation::Transverse => (h - 1 - sy, w - 1 - sx),
-        _ => (sx, sy),
     }
 }
 

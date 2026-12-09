@@ -546,7 +546,7 @@ impl JpegIncrementalDecoder {
                             .map_err(|e| native_step_error(e.into()))?;
                         }
                         let format = super::info::provisional_format(&format)
-                            .map_err(|e| native_step_error(e.into()))?;
+                            .map_err(native_step_error_from)?;
                         stop.check().map_err(StepError::Cancelled)?;
                         let delivery = if self.native_planar {
                             DeferredColorDelivery::NativePlanar
@@ -603,7 +603,7 @@ impl JpegIncrementalDecoder {
                             DeblockMode::Off,
                             self.config.inner.alloc_pref,
                         )
-                        .map_err(|e| native_step_error(e.into()))?;
+                        .map_err(native_step_error_from)?;
 
                         reader.set_incremental_restart_recovery(
                             self.config.inner.strictness.recovers_data_errors(),
@@ -627,7 +627,7 @@ impl JpegIncrementalDecoder {
                         if self.native_planar {
                             reader
                                 .enable_native_planar()
-                                .map_err(|e| native_step_error(e.into()))?;
+                                .map_err(native_step_error_from)?;
                             use zenpixels::{PlaneFormat, PlaneRole, SampleType};
                             let sampling = reader.subsampling();
                             let formats = [
@@ -672,7 +672,7 @@ impl JpegIncrementalDecoder {
 
                         let mcu_height = reader.luma_rows_per_mcu();
                         cfg.apply_crop(&mut reader, width, height, mcu_height)
-                            .map_err(|e| native_step_error(e.into()))?;
+                            .map_err(native_step_error_from)?;
 
                         self.info = Some(info);
                         self.format = Some(format);
@@ -787,7 +787,7 @@ impl JpegIncrementalDecoder {
                 if let Some(policy) = self.policy {
                     job = job
                         .try_with_policy(policy)
-                        .map_err(|e| native_step_error(Error::from(e).into()))?;
+                        .map_err(native_step_error_from)?;
                 }
                 if let Some(stop_tok) = self.stop.clone() {
                     job = job.with_pulse(stop_tok);
@@ -884,7 +884,7 @@ impl JpegIncrementalDecoder {
                         self.info.as_ref().unwrap().width,
                         rows as u32,
                     ))
-                    .map_err(|_| Error::internal("parallel native batch geometry"))?;
+                    .map_err(incremental_geometry_error)?;
                 let (consumed, rows) = wave.decode(
                     &self.pending_scan,
                     &self.rst_scanner.markers,
@@ -961,7 +961,7 @@ impl JpegIncrementalDecoder {
                         reader.width(),
                         rows as u32,
                     ))
-                    .map_err(|_| Error::internal("native batch crop"))?;
+                    .map_err(incremental_geometry_error)?;
                 filled += reader.write_decoded_native_strip(&mut dst)?;
                 self.mcu_row_ready = false;
                 if filled >= target_rows || reader.is_finished() {
@@ -1233,9 +1233,9 @@ impl JpegIncrementalDecoder {
             if remaining > 0 {
                 let rows = remaining.min(sink.max_buffer_rows().get());
                 let y = self.buffered_y;
-                let rows_view = view.sub_rows(y, rows).map_err(|_| {
-                    StepError::Codec(Error::internal("buffered strip geometry").into())
-                })?;
+                let rows_view = view
+                    .sub_rows(y, rows)
+                    .map_err(incremental_step_geometry_error)?;
                 sink.push_rows(BatchMeta::final_rows(y), rows_view)
                     .map_err(StepError::Sink)?;
                 self.check(pulse)?;
@@ -1285,12 +1285,8 @@ impl JpegIncrementalDecoder {
                     format.layout().sample(),
                     format.layout().order(),
                 )
-                .map_err(|e| native_step_error(e.into()))?;
-                if count != rows as usize {
-                    return Err(native_step_error(
-                        Error::internal("short direct strip reconstruction").into(),
-                    ));
-                }
+                .map_err(native_step_error_from)?;
+                check_direct_row_count(count, rows)?;
                 self.current_row += rows;
                 self.pending_y += rows;
                 self.pending_rows -= rows;
@@ -1329,18 +1325,14 @@ impl JpegIncrementalDecoder {
                     .unwrap()
                     .as_view()
                     .sub_rows(0, rows)
-                    .map_err(|_| {
-                        native_step_error(Error::internal("native batch geometry").into())
-                    })?;
+                    .map_err(incremental_step_geometry_error)?;
                 let strip = zenpixels::Strip::Planar(planes);
                 sink.push_strip(BatchMeta::final_rows(self.pending_y), strip)
                     .map_err(StepError::Sink)?;
             } else {
                 let view =
                     zenpixels::PixelView::new(&self.row_buf[start..], width, rows, stride, &format)
-                        .map_err(|_| {
-                            native_step_error(Error::internal("incremental strip geometry").into())
-                        })?;
+                        .map_err(incremental_step_geometry_error)?;
                 sink.push_rows(BatchMeta::final_rows(self.pending_y), view)
                     .map_err(StepError::Sink)?;
             }
@@ -1434,7 +1426,7 @@ impl JpegIncrementalDecoder {
                     }
                     self.format = Some(
                         decode_descriptor(&self.preferred, &full, None)
-                            .map_err(|e| native_step_error(e.into()))?,
+                            .map_err(native_step_error_from)?,
                     );
                     self.info = Some(info);
                 }
@@ -1486,6 +1478,27 @@ fn native_step_error(error: At<CodecError>) -> StepError<At<CodecError>> {
     } else {
         StepError::Codec(error)
     }
+}
+
+fn native_step_error_from<E: Into<Error>>(error: E) -> StepError<At<CodecError>> {
+    native_step_error(error.into().into())
+}
+
+fn incremental_geometry_error<E>(_: E) -> At<CodecError> {
+    Error::internal("incremental strip geometry").into()
+}
+
+fn incremental_step_geometry_error<E>(err: E) -> StepError<At<CodecError>> {
+    native_step_error(incremental_geometry_error(err))
+}
+
+fn check_direct_row_count(count: usize, expected: u32) -> Result<(), StepError<At<CodecError>>> {
+    if count != expected as usize {
+        return Err(native_step_error(
+            Error::internal("short direct strip reconstruction").into(),
+        ));
+    }
+    Ok(())
 }
 
 fn read_u8_rows(
@@ -1900,5 +1913,125 @@ mod native_byte_schedule_tests {
         assert_eq!(&info.native_format, one_shot.pixels().format());
         assert_eq!(&image, one_shot.info());
         assert_eq!(sink.pixels, expected);
+    }
+
+    #[test]
+    fn incremental_pixel_limit_non_halo_direct_and_error_helpers() {
+        use crate::decode::Decoder;
+        use crate::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout};
+
+        // 4:4:4 baseline JPEG: no chroma halo needed on direct incremental decode.
+        let src = vec![110u8; 16 * 16 * 3];
+        let jpeg = EncoderConfig::ycbcr(85.0, ChromaSubsampling::None)
+            .progressive(false)
+            .encode_bytes(&src, 16, 16, PixelLayout::Rgb8Srgb)
+            .unwrap();
+
+        struct DirectRgbSink {
+            buf: Vec<u8>,
+            width: u32,
+            height: u32,
+            format: Option<PixelFormat>,
+        }
+        impl DecodeRowSink for DirectRgbSink {
+            fn begin_deferred_color(
+                &mut self,
+                width: u32,
+                height: u32,
+                delivery: DeferredColorDelivery,
+                format: PixelFormat,
+                _: &ImageInfo,
+            ) -> Result<bool, zencodec::decode::SinkError> {
+                if delivery != DeferredColorDelivery::Packed {
+                    return Ok(false);
+                }
+                self.width = width;
+                self.height = height;
+                self.buf =
+                    vec![0u8; width as usize * height as usize * format.layout().bytes_per_pixel()];
+                self.format = Some(format);
+                Ok(true)
+            }
+            fn provide_next_buffer(
+                &mut self,
+                strip: zencodec::decode::RowStrip,
+                _format: &PixelFormat,
+            ) -> Result<zenpixels::PixelViewMut<'_>, zencodec::decode::SinkError> {
+                let format = self.format.as_ref().unwrap();
+                let stride = self.width as usize * format.layout().bytes_per_pixel();
+                let start = strip.y as usize * stride;
+                let len = strip.height as usize * stride;
+                zenpixels::PixelViewMut::new(
+                    &mut self.buf[start..start + len],
+                    strip.width,
+                    strip.height,
+                    stride,
+                    format,
+                )
+                .map_err(zencodec::decode::SinkError::from)
+            }
+            fn finish_deferred_color(
+                &mut self,
+                _: &zencodec::decode::OutputInfo,
+                _: &ImageInfo,
+            ) -> Result<(), zencodec::decode::SinkError> {
+                Ok(())
+            }
+        }
+
+        // 1. Config max_pixels triggers effective_max_pixels guard before admission.
+        let mut limited_cfg = JpegDecoderConfig::new();
+        *limited_cfg.inner_mut() = limited_cfg.inner().clone().max_pixels(16);
+        let mut limited_dec = limited_cfg
+            .job()
+            .into_incremental_decoder(&[PixelFormat::RGB8_SRGB])
+            .unwrap();
+        let mut sink = DirectRgbSink {
+            buf: Vec::new(),
+            width: 0,
+            height: 0,
+            format: None,
+        };
+        let err = limited_dec
+            .step(
+                Input::new(0, &jpeg).with_total_len(jpeg.len() as u64),
+                &mut sink,
+                None,
+            )
+            .unwrap_err();
+        assert!(matches!(err, StepError::Codec(_)), "{err:?}");
+
+        // 2. Non-halo 4:4:4 direct incremental decode completes without halo lookahead.
+        let mut direct_dec = JpegDecoderConfig::new()
+            .job()
+            .into_incremental_decoder(&[PixelFormat::RGB8_SRGB])
+            .unwrap();
+        let mut pos = 0;
+        let mut done = false;
+        while !done {
+            let progress = direct_dec
+                .step(
+                    Input::new(pos as u64, &jpeg[pos..]).with_total_len(jpeg.len() as u64),
+                    &mut sink,
+                    None,
+                )
+                .unwrap();
+            pos += progress.consumed;
+            if matches!(progress.event, Event::Done(_)) {
+                done = true;
+            }
+        }
+        assert_eq!(sink.buf.len(), 16 * 16 * 3);
+
+        // 3. Direct row-count mismatch, geometry error helpers, and read_u8_rows unsupported arm.
+        assert!(check_direct_row_count(8, 8).is_ok());
+        assert!(check_direct_row_count(7, 8).is_err());
+        let pixel_err =
+            zenpixels::PixelView::new(&[] as &[u8], 1, 1, 3, &PixelFormat::RGB8_SRGB).unwrap_err();
+        let _ = incremental_step_geometry_error(pixel_err);
+        let mut reader = Decoder::new().scanline_reader(&jpeg).unwrap();
+        let mut row_buf = vec![0u8; 16 * 3];
+        let out = ImgRefMut::new(&mut row_buf, 16 * 3, 1);
+        assert!(read_u8_rows(&mut reader, out, SampleType::F32, ChannelOrder::Rgb).is_err());
     }
 }

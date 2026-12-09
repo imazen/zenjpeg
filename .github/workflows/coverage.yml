@@ -95,9 +95,10 @@ jobs:
         run: |
           git ls-files -z -- zenjpeg/src/ | xargs -0 sha256sum > coverage-source.sha256
           cargo llvm-cov clean --workspace
-          timeout --kill-after=15s 20m cargo llvm-cov --branch --no-report -p zenjpeg --lib --features "parallel,moxcms,ultrahdr,zencodec,controlled-decode,inventory,__test-utils"
-          timeout --kill-after=15s 55m cargo llvm-cov --branch --no-report -p zenjpeg --tests --features "parallel,moxcms,ultrahdr,zencodec,controlled-decode,inventory,__test-utils" -- --skip ignored 2>&1 | tee "$RUNNER_TEMP/jpeg-coverage-tests.log"
+          timeout --kill-after=15s 20m cargo llvm-cov --branch --no-report -p zenjpeg --lib --features "parallel,moxcms,ultrahdr,zencodec,controlled-decode,inventory,__test-utils,boundary-rd,__expert"
+          timeout --kill-after=15s 55m cargo llvm-cov --branch --no-report -p zenjpeg --tests --features "parallel,moxcms,ultrahdr,zencodec,controlled-decode,inventory,__test-utils,boundary-rd,__expert" -- --skip ignored 2>&1 | tee "$RUNNER_TEMP/jpeg-coverage-tests.log"
           timeout --kill-after=15s 10m python3 scripts/residual-allocation-coverage.py run "$RUNNER_TEMP/jpeg-coverage-tests.log" "$RUNNER_TEMP/jpeg-residual-coverage.json"
+          timeout --kill-after=15s 5m cargo llvm-cov --branch --no-report -p zenjpeg --lib --features inventory -- codec::incremental::native_byte_schedule_tests::native_gray_rows_can_finish_before_split_eoi
           timeout --kill-after=15s 20m cargo llvm-cov --branch --no-report -p zenjpeg --features inventory --test native_precision -- --ignored
           ZENJPEG_TURBO_BIN="$ZENJPEG_COMPONENT_ORACLE_DIR/build" timeout --kill-after=15s 20m cargo llvm-cov --branch --no-report -p zenjpeg --features inventory --test multicomponent -- --ignored ten_component_oracle_matrix
           timeout --kill-after=15s 20m cargo llvm-cov --branch --no-report -p zenjpeg --features inventory --test multicomponent

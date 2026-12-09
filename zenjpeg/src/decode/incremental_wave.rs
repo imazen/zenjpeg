@@ -150,15 +150,15 @@ impl IncrementalNativeWave {
     pub fn rows_per_segment(&self) -> usize {
         self.state.pixel_rows_per_seg
     }
-    pub fn ready(
+    fn ready_cursor(
         &self,
         scan: &[u8],
         markers: &[RstMarkerPos],
         pos: usize,
         first_y: usize,
-    ) -> Result<usize> {
+    ) -> Result<(usize, usize, Option<u8>)> {
         if first_y == self.state.height && !markers.iter().any(|m| m.offset > pos) {
-            return Ok(0);
+            return Ok((0, pos, None));
         }
         if first_y >= self.state.height || first_y % self.rows_per_segment() != 0 {
             return Err(Error::invalid_jpeg_data(
@@ -168,20 +168,24 @@ impl IncrementalNativeWave {
         let first = first_y / self.rows_per_segment();
         // An opening marker can have FF fill bytes: its recorded offset is
         // the final FF, while the serial cursor can point at the first FF.
-        let opening = if first > 0 {
+        let (opening, opening_code) = if first > 0 {
             let mut at = pos;
             if scan.get(at) != Some(&255) {
-                return Ok(0); // serial restart handling owns incomplete boundaries
+                return Ok((0, pos, None)); // serial restart handling owns incomplete boundaries
             }
             while scan.get(at + 1) == Some(&255) {
                 at += 1;
             }
-            if !scan.get(at + 1).is_some_and(|b| (208..=215).contains(b)) {
-                return Ok(0);
-            }
-            at
+            let Some(code) = scan
+                .get(at + 1)
+                .copied()
+                .filter(|b| (208..=215).contains(b))
+            else {
+                return Ok((0, pos, None));
+            };
+            (at, Some(code))
         } else {
-            pos
+            (pos, None)
         };
         let ready = markers.iter().filter(|m| m.offset > opening).count();
         // Every parallel segment needs a closing RST; the last image segment
@@ -189,7 +193,16 @@ impl IncrementalNativeWave {
         if ready > self.state.num_segments.saturating_sub(first + 1) {
             return Err(Error::invalid_jpeg_data("surplus restart boundaries"));
         }
-        Ok(ready)
+        Ok((ready, opening, opening_code))
+    }
+    pub fn ready(
+        &self,
+        scan: &[u8],
+        markers: &[RstMarkerPos],
+        pos: usize,
+        first_y: usize,
+    ) -> Result<usize> {
+        Ok(self.ready_cursor(scan, markers, pos, first_y)?.0)
     }
     fn validate_number(&self, observed: u8, expected: usize) -> Result<()> {
         if observed != (expected & 7) as u8 && !self.state.permissive_rst {
@@ -207,40 +220,20 @@ impl IncrementalNativeWave {
         dst: &mut zenpixels::PlanarViewMut<'_>,
         stop: &dyn enough::Stop,
     ) -> Result<(usize, usize)> {
-        let ready = self.ready(scan, markers, pos, first_y)?;
+        let (ready, opening, opening_code) = self.ready_cursor(scan, markers, pos, first_y)?;
         if threads == 0 || threads > ready || threads > self.state.wave_size {
             return Err(Error::invalid_jpeg_data(
                 "invalid restart wave segment count",
             ));
         }
         let first = first_y / self.state.pixel_rows_per_seg;
-        let end = first
-            .checked_add(threads)
-            .filter(|&end| end <= self.state.num_segments)
-            .ok_or_else(|| Error::invalid_jpeg_data("restart wave table range"))?;
-        if end * self.rows_per_segment() > self.state.height {
-            return Err(Error::invalid_jpeg_data(
-                "restart wave exceeds declared height",
-            ));
-        }
-        let mut start = pos;
-        let mut opening = pos;
-        if first > 0 {
-            if scan.get(start) != Some(&255) {
-                return Err(Error::invalid_jpeg_data("missing opening restart marker"));
-            }
-            while scan.get(start + 1) == Some(&255) {
-                start += 1;
-            }
-            let code = scan
-                .get(start + 1)
-                .copied()
-                .filter(|b| (208..=215).contains(b))
-                .ok_or_else(|| Error::invalid_jpeg_data("missing opening restart marker"))?;
+        let mut start = if let Some(code) = opening_code {
             self.validate_number(code - 208, first - 1)?;
-            opening = start;
-            start += 2;
-        }
+            opening + 2
+        } else {
+            pos
+        };
+        let initial_start = start;
         // Validate the entire wave before changing segment tables or pixels.
         for (i, m) in markers
             .iter()
@@ -257,16 +250,7 @@ impl IncrementalNativeWave {
             self.validate_number(m.rst_num, first + i)?;
             start = m.offset + 2;
         }
-        start = if first > 0 {
-            // opening marker may contain fill bytes
-            let mut at = pos;
-            while scan.get(at + 1) == Some(&255) {
-                at += 1;
-            }
-            at + 2
-        } else {
-            pos
-        };
+        start = initial_start;
         let mut last_offset = pos;
         for (i, m) in markers
             .iter()

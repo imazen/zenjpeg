@@ -37,7 +37,6 @@ fn orientation_to_lossless(o: Orientation) -> Option<LosslessTransform> {
         Orientation::Rotate270 => LosslessTransform::Rotate270,
         Orientation::Transpose => LosslessTransform::Transpose,
         Orientation::Transverse => LosslessTransform::Transverse,
-        _ => return None, // Non-exhaustive enum — unknown variant
     })
 }
 

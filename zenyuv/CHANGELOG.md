@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-09
+
 ### Changed
 
 - Upgrade `archmage` and `magetypes` to `0.9.33`.

@@ -491,5 +491,19 @@ mod native_carrier_tests {
                 "{case}: {error}"
             );
         }
+
+        // Non-gray, non-RGB layout fails ColorSpace/layout compatibility in provisional_format.
+        let gray_alpha = zenpixels::PixelFormat::new(
+            zenpixels::SampleLayout::GRAYA8,
+            zenpixels::ColorSpace::gray(
+                zenpixels::Transfer::Srgb,
+                zenpixels::SignalRange::Full,
+                zenpixels::AlphaMode::Straight,
+                None,
+            ),
+        )
+        .unwrap();
+        let err = super::provisional_format(&gray_alpha).unwrap_err();
+        assert!(matches!(err.kind(), ErrorKind::IccError { .. }), "{err}");
     }
 }

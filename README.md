@@ -16,15 +16,9 @@
   </picture>
 </a>
 
-zenjpeg is a pure-Rust JPEG encoder and decoder with perceptual optimization. It
-began as a port of [jpegli](https://github.com/google/jpegli)
-(Bruse, Versari, Szabadka and Alakuijala) from the JPEG XL project and, after several rewrites, adds streaming single-pass
-encode and decode with bounded memory, parallel encode/decode, adaptive
-quantization, optional trellis quantization, an optional XYB perceptual color
-space, UltraHDR gain maps, lossless DCT-domain transforms, and JPEG→JPEG
-recompression. Safe SIMD on x86-64 (AVX2/AVX-512) and aarch64 (NEON) via
-[archmage](https://github.com/imazen/archmage) tokens. `#![forbid(unsafe_code)]`,
-no C dependencies.
+Pure-Rust JPEG encoder and decoder with perceptual optimization, streaming encode and decode with bounded memory, adaptive and trellis quantization, XYB color, UltraHDR gain maps, lossless DCT-domain transforms, and JPEG-to-JPEG recompression.
+
+Originated as a port of [jpegli](https://github.com/google/jpegli) (Bruse, Versari, Szabadka, and Alakuijala) from the JPEG XL project and rewritten with safe SIMD dispatch (`#![forbid(unsafe_code)]`, zero C dependencies) and parallel encode/decode.
 
 ## Quick Start
 

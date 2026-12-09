@@ -350,22 +350,22 @@
     "xyb-deep/BQuarter/Rgb16Linear/q40": {
       "cases": 96,
       "independent_turbo": false,
-      "rgb_sha256": "554647ef79a10d0a24c6b52da1eae1a1789d1894b568493d26d2b1472a5bd738"
+      "rgb_sha256": "4f4c8cf39b3848255cae26147066a2fd456ae79a40c2066228202a14a11e178c"
     },
     "xyb-deep/BQuarter/RgbF32Linear/q40": {
       "cases": 96,
       "independent_turbo": false,
-      "rgb_sha256": "020383ff67e6c6159377d9e006c86d2f854fc2206341ab2808b016abc630b3fe"
+      "rgb_sha256": "3aa8521b2b197993a4276aba15e62f9ecf8b3b5081686f831beb0379793bb035"
     },
     "xyb-deep/Full/Rgb16Linear/q40": {
       "cases": 96,
       "independent_turbo": false,
-      "rgb_sha256": "9f088d71263f3e773a468a6f298630caed074ea4a89dbdc2acced2f2bf390f2a"
+      "rgb_sha256": "1b7fd752503003ed1760d17522956453e4b81e32c8bfa83ab0382bb232ebca9f"
     },
     "xyb-deep/Full/RgbF32Linear/q40": {
       "cases": 96,
       "independent_turbo": false,
-      "rgb_sha256": "46239eb91431e9f6c12b86ce49e57546abd090493ac0f4ae8c674ccb22751179"
+      "rgb_sha256": "508e9e0a9e587b88c149984a580abc4be50901e8fc63180d1c022cd1b1962a24"
     },
     "ycbcr/HalfHorizontal/Box/q100/progressivefalse": {
       "cases": 96,
