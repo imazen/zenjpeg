@@ -19,6 +19,7 @@ use ultrahdr_core::{
     gainmap::{GainMapConfig, RowEncoder, compute_gain_row, compute_gainmap},
     pixel_buffer_from_vec,
 };
+use whereat::at;
 use zenmeta::gainmap::{
     ISO_21496_1_PRIMARY_APP2_BODY, Iso21496Format,
     serialize_iso21496_metadata as serialize_iso21496_fmt,
@@ -629,7 +630,8 @@ pub fn encode_with_gainmap_format(
     let gainmap_jpeg = encode_gainmap_jpeg(gainmap, gainmap_quality, &stop)?;
     stop.check()?;
 
-    let metadata_markers = build_gainmap_metadata_markers(metadata, metadata_format)?;
+    let metadata_markers = build_gainmap_metadata_markers(metadata, metadata_format)
+        .map_err(ultrahdr_to_zenjpeg_error)?;
     let mut gainmap_final = gainmap_jpeg;
     for marker in metadata_markers.iter().rev() {
         gainmap_final = inject_marker_after_soi(&gainmap_final, marker)?;
@@ -657,6 +659,94 @@ pub fn encode_with_gainmap_format(
     }
 
     encode_sdr_base(sdr, encoder_config, segments, stop)
+}
+
+/// Assemble pre-encoded JPEGs into an Ultra HDR container without recompression.
+///
+/// The primary gets a GContainer directory, the supplied ICC profile, and
+/// an MPF index. The secondary receives the selected gain-map metadata.
+pub fn assemble_ultrahdr_jpeg(
+    base_jpeg: &[u8],
+    gainmap_jpeg: &[u8],
+    metadata: &GainMapMetadata,
+    icc: Vec<u8>,
+    format: GainMapEncodingFormat,
+) -> ultrahdr_core::Result<Vec<u8>> {
+    use crate::container::mpf::create_mpf_header;
+    use ultrahdr_core::Error;
+
+    let soi = [0xFF, 0xD8];
+    let base = base_jpeg
+        .strip_prefix(&soi)
+        .ok_or_else(|| at!(Error::JpegDecode("Not a valid JPEG".into())))?;
+    let gain = gainmap_jpeg
+        .strip_prefix(&soi)
+        .ok_or_else(|| at!(Error::JpegDecode("Not a valid JPEG".into())))?;
+
+    let gain_markers = build_gainmap_metadata_markers(metadata, format)?;
+    let gain_len = gainmap_jpeg
+        .len()
+        .checked_add(gain_markers.iter().map(Vec::len).sum::<usize>())
+        .ok_or_else(|| {
+            at!(Error::LimitExceeded(
+                "Ultra HDR gain map size overflow".into()
+            ))
+        })?;
+    let xmp = create_xmp_app1_marker(&generate_primary_xmp(gain_len));
+    let iso = matches!(
+        format,
+        GainMapEncodingFormat::Iso21496 | GainMapEncodingFormat::Both
+    )
+    .then(|| wrap_app2(ISO_21496_1_PRIMARY_APP2_BODY));
+    // ICC chunk indexes are one byte and each chunk carries 65,519 data bytes.
+    if icc.len() > 255 * 65_519 {
+        return Err(at!(Error::LimitExceeded(
+            "ICC exceeds JPEG APP2 chunk limits".into()
+        )));
+    }
+    let segments = EncoderSegments::new().set_icc(icc);
+    let icc_len = segments
+        .segments()
+        .iter()
+        .map(|segment| segment.data.len() + 4)
+        .sum::<usize>();
+    let insert_pos = soi.len();
+    let mpf_len = create_mpf_header(0, 0, Some(insert_pos)).len();
+    let header_len = xmp.len() + iso.as_ref().map_or(0, Vec::len) + icc_len + mpf_len;
+    let base_len = base_jpeg.len().checked_add(header_len).ok_or_else(|| {
+        at!(Error::LimitExceeded(
+            "Ultra HDR base JPEG size overflow".into()
+        ))
+    })?;
+    if base_len > u32::MAX as usize || gain_len > u32::MAX as usize {
+        return Err(at!(Error::LimitExceeded(
+            "Ultra HDR JPEG exceeds MPF limits".into()
+        )));
+    }
+
+    let total_len = base_len
+        .checked_add(gain_len)
+        .ok_or_else(|| at!(Error::LimitExceeded("Ultra HDR JPEG size overflow".into())))?;
+    let mut result = Vec::new();
+    result
+        .try_reserve_exact(total_len)
+        .map_err(|_| at!(Error::AllocationFailed(total_len)))?;
+    result.extend_from_slice(&soi);
+    result.extend_from_slice(&create_mpf_header(base_len, gain_len, Some(insert_pos)));
+    for segment in segments.segments().iter().rev() {
+        result.extend_from_slice(&wrap_app2(&segment.data));
+    }
+    if let Some(iso) = iso {
+        result.extend_from_slice(&iso);
+    }
+    result.extend_from_slice(&xmp);
+    result.extend_from_slice(base);
+    result.extend_from_slice(&soi);
+    for marker in gain_markers {
+        result.extend_from_slice(&marker);
+    }
+    result.extend_from_slice(gain);
+    Ok(result)
 }
 
 /// Encode a precomputed gain map while applying an explicit source-metadata policy.
@@ -785,13 +875,15 @@ fn tonemap_to_pixel_buffer(hdr: &PixelBuffer, target_gamut: ColorPrimaries) -> R
 fn build_gainmap_metadata_markers(
     metadata: &GainMapMetadata,
     format: GainMapEncodingFormat,
-) -> Result<Vec<Vec<u8>>> {
+) -> ultrahdr_core::Result<Vec<Vec<u8>>> {
+    use ultrahdr_core::Error;
     let mut markers = Vec::with_capacity(2);
     if matches!(
         format,
         GainMapEncodingFormat::Xmp | GainMapEncodingFormat::Both
     ) {
-        let xmp = generate_gainmap_xmp(metadata).map_err(ultrahdr_to_zenjpeg_error)?;
+        let xmp =
+            generate_gainmap_xmp(metadata).map_err(|err| at!(Error::XmpParse(err.to_string())))?;
         markers.push(create_xmp_app1_marker(&xmp));
     }
     if matches!(
@@ -799,7 +891,7 @@ fn build_gainmap_metadata_markers(
         GainMapEncodingFormat::Iso21496 | GainMapEncodingFormat::Both
     ) {
         let iso_body = serialize_iso21496_fmt(metadata, Iso21496Format::JpegApp2BodyWithUrn)
-            .map_err(ultrahdr_to_zenjpeg_error)?;
+            .map_err(|err| at!(Error::IsoParse(err.to_string())))?;
         markers.push(wrap_app2(&iso_body));
     }
     Ok(markers)
@@ -839,18 +931,20 @@ fn inject_marker_after_soi(jpeg: &[u8], marker: &[u8]) -> Result<Vec<u8>> {
     Ok(result)
 }
 
-/// Encode the gain map as a grayscale JPEG.
-fn encode_gainmap_jpeg(gainmap: &GainMap, quality: f32, stop: &impl Stop) -> Result<Vec<u8>> {
-    let config = EncoderConfig::grayscale(quality);
-    let mut encoder = config.encode_from_bytes(
-        gainmap.width,
-        gainmap.height,
-        if gainmap.channels == 1 {
-            PixelLayout::Gray8Srgb
-        } else {
-            PixelLayout::Rgb8Srgb
-        },
-    )?;
+/// Encode an 8-bit gain map as JPEG. RGB gain maps use 4:4:4 to preserve
+/// independent channel gains at full resolution.
+pub fn encode_gainmap_jpeg(gainmap: &GainMap, quality: f32, stop: &impl Stop) -> Result<Vec<u8>> {
+    use crate::encoder::ChromaSubsampling;
+
+    let (config, layout) = if gainmap.channels == 3 {
+        (
+            EncoderConfig::ycbcr(quality, ChromaSubsampling::None),
+            PixelLayout::Rgb8Srgb,
+        )
+    } else {
+        (EncoderConfig::grayscale(quality), PixelLayout::Gray8Srgb)
+    };
+    let mut encoder = config.encode_from_bytes(gainmap.width, gainmap.height, layout)?;
     encoder.push_packed(&gainmap.data, stop)?;
     encoder.finish()
 }

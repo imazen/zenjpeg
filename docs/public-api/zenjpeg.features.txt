@@ -12,7 +12,7 @@
 #   pub modules                                 5
 #   pub types (struct/enum/trait/alias)        84
 #   pub consts/statics                         11
-#   free functions                             32
+#   free functions                             34
 #   inherent methods                          163
 #   struct fields                             158
 #   enum variants                             146
@@ -29,9 +29,9 @@
 #   layout                           67
 #   metadata                          1
 #   recompress                      156
-#   ultrahdr                         73
+#   ultrahdr                         75
 
-## items (624 lines)
+## items (626 lines)
 
 #[non_exhaustive] pub enum container::metadata::ItemKind<'a>
 pub container::metadata::ItemKind::Adobe(container::metadata::Adobe)
@@ -590,10 +590,12 @@ pub trait ultrahdr::UltraHdrExtras
 pub fn ultrahdr::UltraHdrExtras::decode_gainmap(&self) -> core::option::Option<encoder::Result<ultrahdr_core::types::GainMap>>
 pub fn ultrahdr::UltraHdrExtras::is_ultrahdr(&self) -> bool
 pub fn ultrahdr::UltraHdrExtras::ultrahdr_metadata(&self) -> core::option::Option<encoder::Result<(ultrahdr_core::types::GainMapMetadata, core::option::Option<usize>)>>
+pub fn ultrahdr::assemble_ultrahdr_jpeg(&[u8], &[u8], &ultrahdr_core::types::GainMapMetadata, alloc::vec::Vec<u8>, ultrahdr_core::types::GainMapEncodingFormat) -> ultrahdr_core::types::Result<alloc::vec::Vec<u8>>
 pub fn ultrahdr::create_gainmap_computer(u32, u32, &ultrahdr_core::gainmap::compute::GainMapConfig, zenpixels::color::Primaries) -> encoder::Result<ultrahdr_core::gainmap::streaming::RowEncoder>
 pub fn ultrahdr::create_hdr_reconstructor(u32, u32, &decoder::DecodedExtras, f32) -> encoder::Result<ultrahdr_core::gainmap::streaming::RowDecoder>
 pub fn ultrahdr::decode_ultrahdr(&[u8]) -> encoder::Result<zenpixels::pixel::buf::PixelBuf>
 pub fn ultrahdr::decode_ultrahdr_hdr(&[u8], f32, ultrahdr_core::gainmap::apply::HdrOutputFormat) -> encoder::Result<zenpixels::pixel::buf::PixelBuf>
+pub fn ultrahdr::encode_gainmap_jpeg(&ultrahdr_core::types::GainMap, f32, &impl enough::Stop) -> encoder::Result<alloc::vec::Vec<u8>>
 pub fn ultrahdr::encode_ultrahdr(&zenpixels::pixel::buf::PixelBuf, &ultrahdr_core::gainmap::compute::GainMapConfig, &ultrahdr_core::color::tonemap::ToneMapConfig, &encoder::EncoderConfig, f32, impl enough::Stop) -> encoder::Result<alloc::vec::Vec<u8>>
 pub fn ultrahdr::encode_ultrahdr_luma(&zenpixels::pixel::buf::PixelBuf) -> encoder::Result<alloc::vec::Vec<u8>>
 pub fn ultrahdr::encode_ultrahdr_with_curve<C: zentone::gainmap::LumaToneMap>(&zenpixels::pixel::buf::PixelBuf, &C, &ultrahdr_core::gainmap::compute::GainMapConfig, &encoder::EncoderConfig, f32, impl enough::Stop) -> encoder::Result<alloc::vec::Vec<u8>>

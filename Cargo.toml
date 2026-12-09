@@ -108,7 +108,8 @@ zentone = { version = ">=0.1.0, <0.3.0", default-features = false }
 
 # Our ultrahdr crates
 ultrahdr-rs = "0.4.1"
-ultrahdr-core = { version = "0.6.0", default-features = false }
+# Downstream relay builds patch in 0.7 while this workspace stays on its 0.6 pin.
+ultrahdr-core = { version = ">=0.6.0, <0.8.0", default-features = false }
 
 # Resize pipeline. Constraint solver (FitMode) and EXIF-orientation bridge
 # both live in zenresize 0.3+. zenlayout is no longer used anywhere in this
