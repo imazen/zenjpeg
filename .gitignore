@@ -10,6 +10,7 @@ worktrees/
 
 # Profiling artifacts
 *.svg
+!assets/icon.svg
 *.json.gz
 *_profile.json
 .cache/
