@@ -80,7 +80,7 @@ For an image of `width × height`, with `cw = ceil(width/2)` and `ch = ceil(heig
 | `cb` | `width * height` | `cw * ch` |
 | `cr` | `width * height` | `cw * ch` |
 
-- Methods take `width` and `height` explicitly; buffer lengths are validated with `assert!(buf.len() >= required)`. **Undersized buffers panic in these methods; the `try_` forms return `YuvError::BufferTooSmall`.** Over-sized buffers are fine (only the leading `required` bytes are written).
+- `YuvContext` methods take strided `ImgRef`/`ImgRefMut` planes and return `Result<(), At<YuvError>>`, validating plane dimensions and strides up front and writing nothing on refusal. Over-sized buffers with larger strides are fine (row padding is neither read nor written).
 - **Odd dimensions round up** for chroma: a 5-wide image has `cw = 3` chroma columns; a 5-tall image has `ch = 3` chroma rows. Size your `cb`/`cr` planes with `ceil`, not integer-truncating division, or you will panic on odd-dimension images.
 - These are not streaming APIs -- one call converts the whole image (or the whole strip) you pass in.
 
@@ -106,7 +106,7 @@ JPEG always uses `Matrix::Bt601`; WebP's VP8 uses `Range::Limited`. Pick the pai
 
 ## Decode (YCbCr -> RGB)
 
-Decode kernels (4:4:4, 4:2:0 nearest + bilinear, 4:2:2, and 4:0:0/grayscale) exist in the source and write packed **R, G, B** output (same byte order as the encode input). **They are not part of the public 0.1.x API yet** -- the inverse path is on the Phase 3 roadmap and the functions are currently crate-internal. If you need YCbCr -> RGB today, use the `yuv` crate; this section will list the public decode entry points once they land. The relevant internal names (for tracking) are `yuv444_to_rgb`, `yuv420_to_rgb`, `yuv420_to_rgb_bilinear`, `yuv422_to_rgb`, and `yuv400_to_rgb` (each with a `_with(range, matrix)` variant).
+Decode kernels (4:4:4, 4:2:0 nearest + bilinear, 4:2:2, and 4:0:0/grayscale) exist in the source and write packed **R, G, B** output (same byte order as the encode input). **They are not part of the public 0.2.x API yet** -- the inverse path is on the Phase 3 roadmap and the functions are currently crate-internal. If you need YCbCr -> RGB today, use the `yuv` crate; this section will list the public decode entry points once they land. The relevant internal names (for tracking) are `yuv444_to_rgb`, `yuv420_to_rgb`, `yuv420_to_rgb_bilinear`, `yuv422_to_rgb`, and `yuv400_to_rgb` (each with a `_with(range, matrix)` variant).
 
 ## Performance
 

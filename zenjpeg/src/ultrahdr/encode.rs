@@ -1285,5 +1285,7 @@ mod banded_ultrahdr_tests {
         .unwrap();
         assert_eq!(primaries(&untagged_fmt), Primaries::Unknown);
         assert_eq!(transfer(&untagged_fmt), Transfer::Unknown);
+        let untagged_sdr = PixelBuf::new(4, 4, untagged_fmt).unwrap();
+        assert!(base_icc_profile(&untagged_sdr).unwrap().is_none());
     }
 }
