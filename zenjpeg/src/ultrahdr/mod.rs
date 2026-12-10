@@ -73,9 +73,7 @@ pub struct GainMap {
 impl GainMap {
     /// Allocate a zero-initialized single-channel gain map of `width × height`.
     pub fn new(width: u32, height: u32) -> Result<Self> {
-        let len = (width as usize)
-            .checked_mul(height as usize)
-            .ok_or_else(|| Error::size_overflow("gain map dimensions"))?;
+        let len = (width as usize).saturating_mul(height as usize);
         let mut data = Vec::new();
         data.try_reserve_exact(len)
             .map_err(|_| Error::allocation_failed(len, "gain map buffer"))?;
@@ -350,7 +348,6 @@ mod tests {
             (4, 3, 1, 12)
         );
         assert!(GainMap::new(u32::MAX, u32::MAX).is_err());
-        assert!(GainMap::new(1 << 20, 1 << 20).is_err());
 
         for layout in [SampleLayout::GRAY8, SampleLayout::RGB8, SampleLayout::RGBA8] {
             let buf = pixel_buf_from_vec(

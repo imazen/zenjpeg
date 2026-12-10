@@ -670,9 +670,7 @@ pub fn encode_with_gainmap_metadata(
 /// Tonemap HDR to a target-gamut sRGB8 `PixelBuf` via `zenpixels-convert` BT.2446A.
 fn tonemap_to_pixel_buffer(hdr: &PixelBuf, target_gamut: Primaries) -> Result<PixelBuf> {
     use zenpixels_convert::{Bt2446A, ConvertPolicy, PixelConvertExt as _};
-    let dst_fmt = zenpixels::PixelFormat::RGBA8_SRGB
-        .with_primaries(target_gamut)
-        .map_err(|e| Error::icc_error(alloc::format!("{e}")))?;
+    let dst_fmt = super::pixel_format_for(SampleLayout::RGBA8, target_gamut, Transfer::Srgb)?;
     let policy = ConvertPolicy::display_sdr_bt2408()
         .with_tone_mapper(alloc::sync::Arc::new(Bt2446A::pipeline_managed()));
     hdr.convert_to(&dst_fmt, &policy)
@@ -1260,5 +1258,32 @@ mod banded_ultrahdr_tests {
             )
             .is_err()
         );
+
+        // Non-RGBA8/RGB8 SDR base is rejected by encode_sdr_base.
+        let gray_sdr = PixelBuf::new(4, 4, zenpixels::PixelFormat::GRAY8_SRGB).unwrap();
+        assert!(
+            encode_with_gainmap(
+                &gray_sdr,
+                &mc_gm,
+                &meta,
+                &EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter),
+                75.0,
+                Unstoppable,
+            )
+            .is_err()
+        );
+
+        // primaries() and transfer() return Unknown for non-RGB / untagged color spaces.
+        assert_eq!(
+            primaries(&zenpixels::PixelFormat::GRAY8_SRGB),
+            Primaries::Unknown
+        );
+        let untagged_fmt = zenpixels::PixelFormat::new(
+            SampleLayout::RGB8,
+            zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+        )
+        .unwrap();
+        assert_eq!(primaries(&untagged_fmt), Primaries::Unknown);
+        assert_eq!(transfer(&untagged_fmt), Transfer::Unknown);
     }
 }

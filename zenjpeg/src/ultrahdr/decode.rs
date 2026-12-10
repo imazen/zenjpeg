@@ -327,6 +327,7 @@ pub fn decode_ultrahdr(bytes: &[u8]) -> Result<PixelBuf> {
 /// Single-rounded linear display boost for full reconstruction at the gain
 /// map's encoded alternate headroom (`2^alternate_hdr_headroom`, clamped to
 /// ≥ 1.0). Matches ISO 21496-1 without depending on `ultrahdr-core`.
+#[cfg(feature = "zencodec")]
 #[inline]
 #[must_use]
 pub(crate) fn full_reconstruction_boost(metadata: &GainMapMetadata) -> f32 {
@@ -426,13 +427,14 @@ pub fn apply_gainmap(
                 rgba.extend_from_slice(&[v, v, v, 0xFF]);
             }
         }
-        expanded = PixelBuf::from_bytes(
+        expanded = pixel_buf_from_vec(
             rgba,
             sdr.width(),
             sdr.height(),
-            zenpixels::PixelFormat::RGBA8_SRGB,
-        )
-        .map_err(|_| Error::internal("grayscale base RGBA8 expansion failed"))?;
+            SampleLayout::RGBA8,
+            Primaries::Bt709,
+            Transfer::Srgb,
+        )?;
         &expanded
     } else {
         sdr
@@ -444,16 +446,14 @@ pub fn apply_gainmap(
     let destination_format = match format {
         HdrOutputFormat::LinearFloat => None,
         HdrOutputFormat::LinearF16 => Some(
-            zenpixels::PixelFormat::RGBAF16_LINEAR
-                .with_primaries(primaries)
-                .map_err(|e| Error::icc_error(alloc::format!("{e}")))?
+            super::pixel_format_for(SampleLayout::RGBAF16, primaries, Transfer::Linear)?
                 .with_diffuse_white(zenpixels::DiffuseWhite::BT2408),
         ),
-        HdrOutputFormat::Srgb8 => Some(
-            zenpixels::PixelFormat::RGBA8_SRGB
-                .with_primaries(primaries)
-                .map_err(|e| Error::icc_error(alloc::format!("{e}")))?,
-        ),
+        HdrOutputFormat::Srgb8 => Some(super::pixel_format_for(
+            SampleLayout::RGBA8,
+            primaries,
+            Transfer::Srgb,
+        )?),
     };
     apply_gain_map_to_buf(
         base,
@@ -475,14 +475,13 @@ pub fn decode_ultrahdr_hdr(
     format: HdrOutputFormat,
 ) -> Result<PixelBuf> {
     let decoded = Decoder::new().decode(bytes, Unstoppable)?;
-    let extras = decoded
+    let (metadata, _) = decoded
         .extras()
-        .ok_or_else(|| Error::decode_error("decoded JPEG has no extras".to_string()))?;
-    let (metadata, _) = extras
-        .ultrahdr_metadata()
+        .and_then(DecodedExtras::ultrahdr_metadata)
         .ok_or_else(|| Error::decode_error("not an Ultra HDR image".to_string()))??;
-    let gainmap = extras
-        .decode_gainmap()
+    let gainmap = decoded
+        .extras()
+        .and_then(DecodedExtras::decode_gainmap)
         .ok_or_else(|| Error::decode_error("not an Ultra HDR image".to_string()))??;
 
     let sdr = decode_result_to_pixel_buffer(decoded)?;
@@ -1137,5 +1136,75 @@ mod tests {
         let mc_dec = Decoder::new().decode(&mc_jpeg, Unstoppable).unwrap();
         let mut mc_rec = create_hdr_reconstructor(4, 4, mc_dec.extras().unwrap(), 4.0).unwrap();
         assert_eq!(mc_rec.process_rows(&[0.5; 4 * 3], 1).unwrap().len(), 16);
+
+        // Non-RGB ColorSpace (untagged RGB8) falls back to BT.709 primaries in apply_gainmap.
+        let untagged_fmt = zenpixels::PixelFormat::new(
+            SampleLayout::RGB8,
+            zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+        )
+        .unwrap();
+        let untagged_sdr = PixelBuf::from_bytes(vec![128u8; 48], 4, 4, untagged_fmt).unwrap();
+        assert!(
+            apply_gainmap(
+                &untagged_sdr,
+                &gm,
+                &meta,
+                4.0,
+                HdrOutputFormat::LinearFloat,
+                Unstoppable,
+            )
+            .is_err()
+        );
+
+        // decode_ultrahdr_hdr errors when metadata or secondary gainmap is absent.
+        let plain_sdr =
+            crate::encoder::EncoderConfig::ycbcr(85.0, crate::encoder::ChromaSubsampling::Quarter)
+                .encode_bytes(
+                    &[128u8; 4 * 4 * 3],
+                    4,
+                    4,
+                    crate::encoder::PixelLayout::Rgb8Srgb,
+                )
+                .unwrap();
+        assert!(decode_ultrahdr_hdr(&plain_sdr, 4.0, HdrOutputFormat::LinearFloat).is_err());
+
+        let xmp_only_no_gm =
+            crate::encoder::EncoderConfig::ycbcr(85.0, crate::encoder::ChromaSubsampling::Quarter)
+                .with_segments(
+                    crate::encoder::EncoderSegments::new()
+                        .set_xmp(&crate::container::xmp::generate_gainmap_xmp(&meta).unwrap()),
+                )
+                .encode_bytes(
+                    &[128u8; 4 * 4 * 3],
+                    4,
+                    4,
+                    crate::encoder::PixelLayout::Rgb8Srgb,
+                )
+                .unwrap();
+        assert!(decode_ultrahdr_hdr(&xmp_only_no_gm, 4.0, HdrOutputFormat::LinearFloat).is_err());
+
+        // decode_result_to_pixel_buffer covers Rgba, Gray, and unsupported output formats.
+        let dec_rgba = Decoder::new()
+            .output_format(JpegPixelFormat::Rgba)
+            .decode(&plain_sdr, Unstoppable)
+            .unwrap();
+        let buf_rgba = decode_result_to_pixel_buffer(dec_rgba).unwrap();
+        assert_eq!(buf_rgba.format().layout(), SampleLayout::RGBA8);
+
+        let gray_jpeg = crate::encoder::EncoderConfig::grayscale(85.0)
+            .encode_bytes(&[128u8; 16], 4, 4, crate::encoder::PixelLayout::Gray8Srgb)
+            .unwrap();
+        let dec_gray = Decoder::new()
+            .output_format(JpegPixelFormat::Gray)
+            .decode(&gray_jpeg, Unstoppable)
+            .unwrap();
+        let buf_gray = decode_result_to_pixel_buffer(dec_gray).unwrap();
+        assert_eq!(buf_gray.format().layout(), SampleLayout::GRAY8);
+
+        // base_color maps XYB ICC profiles to BT.709 / sRGB.
+        assert_eq!(
+            base_color(Some(&crate::foundation::consts::XYB_ICC_PROFILE)).unwrap(),
+            (Primaries::Bt709, Transfer::Srgb)
+        );
     }
 }
