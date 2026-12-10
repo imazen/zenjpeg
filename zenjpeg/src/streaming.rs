@@ -22,6 +22,64 @@
 //! ```
 use core::time::Duration;
 
+/// Configuration for bounded parallel batching in [`JpegIncrementalDecoder::with_stream_threads`](crate::JpegIncrementalDecoder::with_stream_threads).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct StreamThreadConfig {
+    max_threads: usize,
+    single_thread_bytes_per_sec: f64,
+    output_dri_rows: usize,
+}
+
+impl StreamThreadConfig {
+    /// Create a stream-thread configuration capped at `max_threads` (`1..=64`),
+    /// with rate-driven scaling disabled (`f64::INFINITY`) and `output_dri_rows = 1`.
+    #[must_use]
+    pub const fn new(max_threads: usize) -> Self {
+        Self {
+            max_threads,
+            single_thread_bytes_per_sec: f64::INFINITY,
+            output_dri_rows: 1,
+        }
+    }
+
+    /// Set the measured single-worker compressed-input JPEG throughput in bytes/sec.
+    ///
+    /// Calibrate locally; values around `15_000_000.0..50_000_000.0` illustrate the
+    /// intended unit/scale. Nonpositive/nonfinite values disable rate-driven scaling
+    /// conservatively while still allowing backlog-driven parallelism.
+    #[must_use]
+    pub const fn with_single_thread_bytes_per_sec(mut self, bytes_per_sec: f64) -> Self {
+        self.single_thread_bytes_per_sec = bytes_per_sec;
+        self
+    }
+
+    /// Set the output restart-interval batch cadence in MCU rows (`1..=8`).
+    #[must_use]
+    pub const fn with_output_dri_rows(mut self, output_dri_rows: usize) -> Self {
+        self.output_dri_rows = output_dri_rows;
+        self
+    }
+
+    /// Configured maximum worker threads (`1..=64`).
+    #[must_use]
+    pub const fn max_threads(&self) -> usize {
+        self.max_threads
+    }
+
+    /// Configured measured single-worker compressed-input throughput in bytes/sec.
+    #[must_use]
+    pub const fn single_thread_bytes_per_sec(&self) -> f64 {
+        self.single_thread_bytes_per_sec
+    }
+
+    /// Configured output restart-interval cadence in MCU rows (`1..=8`).
+    #[must_use]
+    pub const fn output_dri_rows(&self) -> usize {
+        self.output_dri_rows
+    }
+}
+
 /// Select workers from complete restart segments, ingress speed and backlog.
 /// This policy never makes a non-restart entropy stream independently decodable.
 #[derive(Clone, Debug)]
@@ -115,7 +173,14 @@ mod tests {
     use super::*;
     #[test]
     fn network_rate_and_restart_admission_are_independent() {
-        let mut p = AdaptiveStreamThreads::new(6, 100.0);
+        let cfg = StreamThreadConfig::new(6)
+            .with_single_thread_bytes_per_sec(100.0)
+            .with_output_dri_rows(2);
+        assert_eq!(cfg.max_threads(), 6);
+        assert_eq!(cfg.single_thread_bytes_per_sec(), 100.0);
+        assert_eq!(cfg.output_dri_rows(), 2);
+        let mut p =
+            AdaptiveStreamThreads::new(cfg.max_threads(), cfg.single_thread_bytes_per_sec());
         p.observe_arrival(40, Duration::from_secs(1));
         assert_eq!(p.decode_workers(12, 12, 6, 0), 1);
         assert_eq!(p.decode_workers(12, 12, 6, 4), 4);

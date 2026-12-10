@@ -70,6 +70,7 @@ impl BytesEncoder {
     }
 
     #[cfg(feature = "parallel")]
+    #[cfg_attr(not(feature = "zencodec"), allow(dead_code))]
     pub(crate) fn push_native_planar_batch(
         &mut self,
         planes: &[zenpixels::PlanarView<'_>],
@@ -81,6 +82,7 @@ impl BytesEncoder {
     }
 
     #[cfg(feature = "parallel")]
+    #[cfg_attr(not(feature = "zencodec"), allow(dead_code))]
     pub(crate) fn last_stream_workers(&self) -> usize {
         self.inner.last_stream_workers()
     }

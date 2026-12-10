@@ -49,9 +49,12 @@ fn incremental_stream_controls_refuse_invalid_bounds_and_late_changes() {
     };
     for (threads, rows) in [(0, 1), (65, 1), (1, 0), (1, 9)] {
         let error = decoder()
-            .with_stream_threads(threads, 100.0, rows)
-            .err()
-            .expect("invalid stream bounds must refuse before input");
+            .with_stream_threads(
+                zenjpeg::StreamThreadConfig::new(threads)
+                    .with_single_thread_bytes_per_sec(100.0)
+                    .with_output_dri_rows(rows),
+            )
+            .expect_err("invalid stream bounds must refuse before input");
         assert!(
             error
                 .to_string()
@@ -73,10 +76,11 @@ fn incremental_stream_controls_refuse_invalid_bounds_and_late_changes() {
         let error = if native_selection {
             decoder.with_native_planar()
         } else {
-            decoder.with_stream_threads(1, 100.0, 1)
+            decoder.with_stream_threads(
+                zenjpeg::StreamThreadConfig::new(1).with_single_thread_bytes_per_sec(100.0),
+            )
         }
-        .err()
-        .expect("stream controls cannot change after accepted input");
+        .expect_err("stream controls cannot change after accepted input");
         assert!(error.to_string().contains(if native_selection {
             "native planar streaming requires an untransformed sequential job"
         } else {

@@ -152,8 +152,7 @@ fn gray_source_icc_drop_refuses_without_reinterpreting_tone_curve() -> Result<()
     let error = row_config()
         .job()
         .native_row_encoder_header_bound(&declaration, &info, MetadataPolicy::Custom(fields), 4096)
-        .err()
-        .expect("the gray transfer function requires its profile");
+        .expect_err("the gray transfer function requires its profile");
     assert!(
         error
             .to_string()
@@ -260,8 +259,7 @@ fn policy_suppression_buffers_packed_rows_and_blocks_native_admission() -> Resul
         let error = job()?
             .into_incremental_decoder(&[])?
             .with_native_planar()
-            .err()
-            .expect("native policy cannot authorize a partial metadata snapshot");
+            .expect_err("native policy cannot authorize a partial metadata snapshot");
         assert!(
             error
                 .to_string()
@@ -357,8 +355,7 @@ fn native_writer_plan_refuses_incompatible_job_declarations_and_nonjpeg_metadata
         |job: zenjpeg::JpegEncodeJob, decl: &EncodeDeclaration, info: &ImageInfo, what: &str| {
             let error = job
                 .native_row_encoder_header_bound(decl, info, MetadataPolicy::PreserveExact, 4096)
-                .err()
-                .expect("incompatible header-bound request");
+                .expect_err("incompatible header-bound request");
             assert!(error.to_string().contains(what), "{error}");
         };
 
@@ -437,8 +434,7 @@ fn native_writer_plan_refuses_incompatible_job_declarations_and_nonjpeg_metadata
             MetadataPolicy::PreserveExact,
             4096,
         )
-        .err()
-        .expect("JPEG has no CICP carrier");
+        .expect_err("JPEG has no CICP carrier");
     assert!(error.to_string().contains("metadata_retention"), "{error}");
     Ok(())
 }
@@ -580,8 +576,7 @@ fn native_writer_refuses_synthesized_icc_when_cicp_retention_is_disabled() -> Re
             MetadataPolicy::Custom(fields),
             4096,
         )
-        .err()
-        .expect("the planned ICC must be identical to the retention plan");
+        .expect_err("the planned ICC must be identical to the retention plan");
     assert!(
         error
             .to_string()
@@ -1029,8 +1024,7 @@ fn residual_writer_rejects_sequence_supplements_and_preexisting_checked_metadata
                 MetadataPolicy::PreserveExact,
                 4096,
             )
-            .err()
-            .expect("unsupported public scope must refuse before returning a writer");
+            .expect_err("unsupported public scope must refuse before returning a writer");
         assert!(
             error
                 .to_string()
@@ -1042,8 +1036,7 @@ fn residual_writer_rejects_sequence_supplements_and_preexisting_checked_metadata
         .try_with_metadata_policy(zencodec::Metadata::default(), MetadataPolicy::PreserveExact)?;
     let error = reserved
         .native_row_encoder_header_bound(&declaration, &header, MetadataPolicy::PreserveExact, 4096)
-        .err()
-        .expect("preexisting checked metadata must refuse before returning a writer");
+        .expect_err("preexisting checked metadata must refuse before returning a writer");
     assert!(
         error
             .to_string()
@@ -1110,7 +1103,10 @@ fn owned_native_wave_can_shrink_grow_and_continue_with_a_partial_serial_strip() 
             let mut decoder = stored_decoder()
                 .into_incremental_decoder(&[])?
                 .with_native_planar()?
-                .with_stream_threads(threads, 100.0, 1)?;
+                .with_stream_threads(
+                    zenjpeg::StreamThreadConfig::new(threads)
+                        .with_single_thread_bytes_per_sec(100.0),
+                )?;
             let mut config = row_config();
             *config.inner_mut() = encoder.clone();
             let mut sink = TranscodeSink::new(config);

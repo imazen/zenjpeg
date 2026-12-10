@@ -30,6 +30,17 @@ pub struct JpegStreamingDecoder<'a> {
     pub(super) stop: Option<zencodec::SharedPulse>,
 }
 
+impl core::fmt::Debug for JpegStreamingDecoder<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("JpegStreamingDecoder")
+            .field("descriptor", &self.descriptor)
+            .field("current_row", &self.current_row)
+            .field("native_planar", &self.native_planar)
+            .field("mcu_height", &self.mcu_height)
+            .finish_non_exhaustive()
+    }
+}
+
 impl JpegStreamingDecoder<'_> {
     /// Lend native full-range BT.601 planes on the strip API. Configure a
     /// single-thread scanline reader for this bounded sequential path.

@@ -4,12 +4,11 @@
 #![cfg(feature = "ultrahdr")]
 
 use enough::Unstoppable;
-use ultrahdr_core::pixel_buffer_from_vec;
 use zenjpeg::decoder::Decoder;
 use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig};
 use zenjpeg::ultrahdr::{
-    GainMapConfig, ToneMapConfig, UhdrColorGamut, UhdrColorTransfer, UhdrPixelFormat, UhdrRawImage,
-    UltraHdrExtras, UltraHdrMode, UltraHdrReaderConfig, encode_ultrahdr, tonemapper_from_ultrahdr,
+    GainMapConfig, UhdrColorGamut, UhdrColorTransfer, UhdrRawImage, UltraHdrExtras, UltraHdrMode,
+    UltraHdrReaderConfig, encode_ultrahdr,
 };
 
 /// Create a simple HDR test image (linear RGB float).
@@ -38,15 +37,8 @@ fn create_test_hdr(width: u32, height: u32) -> UhdrRawImage {
         }
     }
 
-    pixel_buffer_from_vec(
-        data,
-        width,
-        height,
-        UhdrPixelFormat::RGBAF32,
-        UhdrColorGamut::Bt709,
-        UhdrColorTransfer::Linear,
-    )
-    .expect("Failed to create test HDR image")
+    UhdrRawImage::from_bytes(data, width, height, zenpixels::PixelFormat::RGBAF32_LINEAR)
+        .expect("Failed to create test HDR image")
 }
 
 #[test]
@@ -59,7 +51,6 @@ fn test_encode_decode_roundtrip() {
     let jpeg = encode_ultrahdr(
         &hdr,
         &GainMapConfig::default(),
-        &ToneMapConfig::default(),
         &EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter),
         75.0,
         Unstoppable,
@@ -127,46 +118,6 @@ fn test_hdr_reconstruction() {
 }
 
 #[test]
-fn test_tonemapper_extraction() {
-    let hdr = create_test_hdr(32, 32);
-
-    // Encode
-    let jpeg = encode_ultrahdr(
-        &hdr,
-        &GainMapConfig::default(),
-        &ToneMapConfig::default(),
-        &EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter),
-        75.0,
-        Unstoppable,
-    )
-    .expect("Encoding failed");
-
-    // Decode and extract tonemapper
-    let decoded = Decoder::new()
-        .decode(&jpeg, Unstoppable)
-        .expect("Decoding failed");
-    let extras = decoded.extras().expect("Should have extras");
-
-    let tonemapper =
-        tonemapper_from_ultrahdr(extras).expect("Tonemapper extraction should succeed");
-
-    // Tonemapper should be usable
-    let test_input = pixel_buffer_from_vec(
-        vec![0u8; 64],
-        2,
-        2,
-        UhdrPixelFormat::RGBAF32,
-        UhdrColorGamut::Bt709,
-        UhdrColorTransfer::Linear,
-    )
-    .unwrap();
-
-    let _output = tonemapper
-        .apply(&test_input)
-        .expect("Tonemapper application should succeed");
-}
-
-#[test]
 fn test_reencode_ultrahdr() {
     use zenjpeg::ultrahdr::{
         GainMapEncodingFormat, decode_ultrahdr, encode_ultrahdr_luma, encode_with_gainmap_format,
@@ -204,8 +155,9 @@ fn test_reencode_ultrahdr() {
 /// assembly required.
 #[test]
 fn encode_ultrahdr_luma_smoke() {
-    use ultrahdr_core::gainmap::HdrOutputFormat;
-    use zenjpeg::ultrahdr::{decode_ultrahdr, decode_ultrahdr_hdr, encode_ultrahdr_luma};
+    use zenjpeg::ultrahdr::{
+        HdrOutputFormat, decode_ultrahdr, decode_ultrahdr_hdr, encode_ultrahdr_luma,
+    };
 
     let hdr = create_test_hdr(32, 32);
     let bytes = encode_ultrahdr_luma(&hdr).expect("encode_ultrahdr_luma should succeed");
@@ -234,7 +186,6 @@ fn test_metadata_passthrough() {
     let jpeg = encode_ultrahdr(
         &hdr,
         &GainMapConfig::default(),
-        &ToneMapConfig::default(),
         &EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter),
         75.0,
         Unstoppable,
@@ -263,7 +214,6 @@ fn test_gainmap_grayscale_roundtrip() {
     let jpeg = encode_ultrahdr(
         &hdr,
         &GainMapConfig::default(),
-        &ToneMapConfig::default(),
         &EncoderConfig::ycbcr(95.0, ChromaSubsampling::None), // High quality for accurate test
         95.0,                                                 // High gainmap quality
         Unstoppable,
@@ -322,7 +272,6 @@ fn test_gainmap_pixel_variance() {
     let jpeg = encode_ultrahdr(
         &hdr,
         &GainMapConfig::default(),
-        &ToneMapConfig::default(),
         &EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter),
         85.0,
         Unstoppable,
@@ -449,7 +398,6 @@ fn test_ultrahdr_reader_detection_bug() {
     let data = encode_ultrahdr(
         &hdr,
         &GainMapConfig::default(),
-        &ToneMapConfig::default(),
         &EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter).progressive(false),
         75.0,
         Unstoppable,
@@ -496,7 +444,6 @@ fn test_gainmap_various_sizes() {
         let jpeg = encode_ultrahdr(
             &hdr,
             &GainMapConfig::default(),
-            &ToneMapConfig::default(),
             &EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter),
             75.0,
             Unstoppable,
@@ -544,17 +491,17 @@ fn test_gainmap_various_sizes() {
 
 #[test]
 fn encode_ultrahdr_with_curve_smoke() {
-    // Closes #71 — the LumaToneMap path. Bt2446C is the published default
-    // (used by encode_ultrahdr_luma). Driving it explicitly here means the
-    // single-channel splitter path stays exercised even if encode_ultrahdr_luma
-    // changes its default curve.
     use zenjpeg::ultrahdr::encode_ultrahdr_with_curve;
+    use zenpixels::Nits;
     use zentone::Bt2446C;
 
     let hdr = create_test_hdr(64, 64);
     let jpeg = encode_ultrahdr_with_curve(
         &hdr,
-        &Bt2446C::new(1000.0, 203.0),
+        &Bt2446C::new(
+            Nits::new_positive_or_panic(1000.0),
+            Nits::new_positive_or_panic(203.0),
+        ),
         &GainMapConfig::default(),
         &EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter),
         75.0,
@@ -570,91 +517,19 @@ fn encode_ultrahdr_with_curve_smoke() {
     assert!(extras.is_ultrahdr(), "should land as a real UltraHDR JPEG");
 }
 
-#[test]
-fn encode_ultrahdr_with_tonemapper_round_trip() {
-    // Encode once via encode_ultrahdr; pull the AdaptiveTonemapper out of the
-    // resulting gain map; re-encode a (modified) HDR pair using that learned
-    // tonemapper. This is the use case for editing HDR content without
-    // re-deriving the SDR curve.
-    use zenjpeg::ultrahdr::encode_ultrahdr_with_tonemapper;
-
-    let hdr_first = create_test_hdr(64, 64);
-    let jpeg_first = encode_ultrahdr(
-        &hdr_first,
-        &GainMapConfig::default(),
-        &ToneMapConfig::default(),
-        &EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter),
-        75.0,
-        Unstoppable,
-    )
-    .expect("first encode");
-
-    let decoded_first = Decoder::new().decode(&jpeg_first, Unstoppable).unwrap();
-    let extras = decoded_first.extras().expect("extras");
-    let tonemapper = tonemapper_from_ultrahdr(extras).expect("tonemapper extraction");
-
-    // "Edited" HDR — same shape, different content.
-    let hdr_second = create_test_hdr(64, 64);
-    let jpeg_second = encode_ultrahdr_with_tonemapper(
-        &hdr_second,
-        &tonemapper,
-        &GainMapConfig::default(),
-        &EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter),
-        75.0,
-        Unstoppable,
-    )
-    .expect("re-encode with learned tonemapper");
-
-    assert_eq!(&jpeg_second[0..2], &[0xFF, 0xD8]);
-    let decoded_second = Decoder::new().decode(&jpeg_second, Unstoppable).unwrap();
-    let extras2 = decoded_second.extras().expect("extras");
-    assert!(extras2.is_ultrahdr());
-}
-
-/// Build a synthetic SDR `PixelBuf` (Rgba8 / sRGB) the same shape as the
-/// HDR test image. Used by the encode_with_gainmap_* coverage tests, which
-/// need a paired HDR+SDR to feed `compute_gainmap` — we don't have a public
-/// `tonemap_to_pixel_buffer` to derive SDR from HDR ourselves.
-fn create_test_sdr(width: u32, height: u32) -> ultrahdr_core::PixelBuffer {
+/// Build a synthetic SDR `PixelBuf` (RGBA8 / sRGB) the same shape as the HDR test image.
+fn create_test_sdr(width: u32, height: u32) -> UhdrRawImage {
     let mut data = Vec::with_capacity((width * height * 4) as usize);
     for y in 0..height {
         for x in 0..width {
-            // Slightly different gradient than the HDR so the gain map
-            // doesn't collapse to identity.
             data.push(((x * 255) / width.max(1)) as u8);
             data.push(((y * 200) / height.max(1)) as u8);
             data.push(128);
             data.push(0xFF);
         }
     }
-    pixel_buffer_from_vec(
-        data,
-        width,
-        height,
-        UhdrPixelFormat::RGBA8,
-        UhdrColorGamut::Bt709,
-        UhdrColorTransfer::Srgb,
-    )
-    .expect("synthetic SDR PixelBuf")
-}
-
-#[test]
-fn create_gainmap_computer_constructs() {
-    // The streaming gain-map computer is the alternative to compute_gainmap()
-    // for memory-bounded callers. Building one validates that the descriptor
-    // negotiation works for the canonical HDR-RGBA-F32 + Bt709 inputs.
-    use ultrahdr_core::ColorPrimaries;
-    use zenjpeg::ultrahdr::create_gainmap_computer;
-
-    let _row_encoder =
-        create_gainmap_computer(128, 128, &GainMapConfig::default(), ColorPrimaries::Bt709)
-            .expect("create_gainmap_computer Bt709 ok");
-
-    // Bt2020 gamut path (HDR10 source primary) — separate code branch in
-    // RowEncoder::new for the gamut-conversion matrix.
-    let _row_encoder_2020 =
-        create_gainmap_computer(128, 128, &GainMapConfig::default(), ColorPrimaries::Bt2020)
-            .expect("create_gainmap_computer Bt2020 ok");
+    UhdrRawImage::from_bytes(data, width, height, zenpixels::PixelFormat::RGBA8_SRGB)
+        .expect("synthetic SDR PixelBuf")
 }
 
 #[test]
@@ -1015,29 +890,19 @@ fn strip_app1_xmp(jpeg: &[u8]) -> Vec<u8> {
 /// `create_test_hdr` in other primaries.
 fn create_test_hdr_in(primaries: UhdrColorGamut) -> UhdrRawImage {
     let hdr = create_test_hdr(64, 64);
-    pixel_buffer_from_vec(
-        hdr.as_strided().unwrap().0.to_vec(),
-        64,
-        64,
-        UhdrPixelFormat::RGBAF32,
-        primaries,
-        UhdrColorTransfer::Linear,
-    )
-    .expect("HDR buffer")
+    let fmt = zenpixels::PixelFormat::RGBAF32_LINEAR
+        .with_primaries(primaries)
+        .unwrap();
+    UhdrRawImage::from_bytes(hdr.as_strided().unwrap().0.to_vec(), 64, 64, fmt).expect("HDR buffer")
 }
 
 /// `create_test_sdr` in other primaries.
 fn create_test_sdr_in(primaries: UhdrColorGamut) -> UhdrRawImage {
     let sdr = create_test_sdr(64, 64);
-    pixel_buffer_from_vec(
-        sdr.as_strided().unwrap().0.to_vec(),
-        64,
-        64,
-        UhdrPixelFormat::RGBA8,
-        primaries,
-        UhdrColorTransfer::Srgb,
-    )
-    .expect("SDR buffer")
+    let fmt = zenpixels::PixelFormat::RGBA8_SRGB
+        .with_primaries(primaries)
+        .unwrap();
+    UhdrRawImage::from_bytes(sdr.as_strided().unwrap().0.to_vec(), 64, 64, fmt).expect("SDR buffer")
 }
 
 fn primary_icc(jpeg: &[u8]) -> Option<Vec<u8>> {
@@ -1569,15 +1434,13 @@ fn bt709_base_with_another_transfer_is_not_left_untagged() {
     let hdr = create_test_hdr_in(UhdrColorGamut::Bt709);
     let sdr = create_test_sdr_in(UhdrColorGamut::Bt709);
     let (gm, meta) = compute_gainmap(&hdr, &sdr, &GainMapConfig::default(), &Unstoppable).unwrap();
-    let linear = pixel_buffer_from_vec(
-        sdr.as_strided().unwrap().0.to_vec(),
-        64,
-        64,
-        UhdrPixelFormat::RGBA8,
-        UhdrColorGamut::Bt709,
-        UhdrColorTransfer::Linear,
-    )
-    .unwrap();
+    let linear_fmt = zenpixels::PixelFormat::RGBA8_SRGB
+        .with_primaries(UhdrColorGamut::Bt709)
+        .unwrap()
+        .with_transfer(UhdrColorTransfer::Linear)
+        .unwrap();
+    let linear =
+        UhdrRawImage::from_bytes(sdr.as_strided().unwrap().0.to_vec(), 64, 64, linear_fmt).unwrap();
     let config = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter);
     match encode_with_gainmap(&linear, &gm, &meta, &config, 75.0, Unstoppable) {
         Ok(jpeg) => assert!(primary_icc(&jpeg).is_some(), "linear base written untagged"),

@@ -639,7 +639,9 @@ fn residual_native_decoder_reservations_are_fallible_before_output() -> Result<(
         if locus.as_deref().is_some_and(|locus| locus != case) {
             continue;
         }
-        let mut decoder = decoder(true)?.with_stream_threads(threads, f64::MAX, 1)?;
+        let mut decoder = decoder(true)?.with_stream_threads(
+            zenjpeg::StreamThreadConfig::new(threads).with_single_thread_bytes_per_sec(f64::MAX),
+        )?;
         let mut sink = GraySink {
             native: true,
             row_limit: NonZeroU32::new(height),

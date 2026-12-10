@@ -838,7 +838,9 @@ fn native_incremental_decodes_valid_restart_intervals_that_split_mcu_rows() -> R
         .with_orientation(zencodec::OrientationHint::Preserve)
         .into_incremental_decoder(&[])?
         .with_native_planar()?
-        .with_stream_threads(3, 100.0, 1)?;
+        .with_stream_threads(
+            zenjpeg::StreamThreadConfig::new(3).with_single_thread_bytes_per_sec(100.0),
+        )?;
     let mut sink = ComponentSink {
         expected: &reshaped_pixels,
         rows: 0,

@@ -94,6 +94,18 @@ pub struct JpegIncrementalDecoder {
     metadata: crate::container::marker::MetadataCapture,
 }
 
+impl core::fmt::Debug for JpegIncrementalDecoder {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("JpegIncrementalDecoder")
+            .field("header_parsed", &self.header_parsed)
+            .field("buffered_whole_file", &self.buffered_whole_file)
+            .field("current_row", &self.current_row)
+            .field("native_planar", &self.native_planar)
+            .field("is_complete", &self.is_complete)
+            .finish_non_exhaustive()
+    }
+}
+
 fn normalize_unlimited_limit(value: u64) -> u64 {
     if value == 0 { u64::MAX } else { value }
 }
@@ -281,21 +293,18 @@ impl JpegIncrementalDecoder {
     }
 
     /// Configure a bounded native batch controller before accepting input.
-    /// `max_threads` is 1..=64; `output_dri_rows` is 1..=8 MCU rows and should
-    /// match the downstream encoder's `restart_mcu_rows_exact` cadence. This
-    /// method configures decoder batching, not the separate encoder: use fixed
-    /// sequential Huffman tables and `JpegRowEncoder::push_planar_batch` there.
-    /// `single_thread_bytes_per_sec` is measured compressed-input JPEG bytes/sec,
-    /// excluding HTTP framing and decoded RGB bytes. Calibrate locally; values
-    /// around 15_000_000.0..50_000_000.0 illustrate the intended unit/scale,
-    /// not a throughput promise. Nonpositive/nonfinite values disable rate-driven
-    /// scaling conservatively; ready backlog can still select multiple workers.
+    ///
+    /// Validates `1..=64` workers (`config.max_threads()`) and `1..=8` output MCU
+    /// rows (`config.output_dri_rows()`, matching the downstream encoder's
+    /// `restart_mcu_rows_exact` cadence). This method configures decoder batching,
+    /// not the separate encoder: use fixed sequential Huffman tables and
+    /// `JpegRowEncoder::push_planar_batch` there.
     pub fn with_stream_threads(
         mut self,
-        max_threads: usize,
-        single_thread_bytes_per_sec: f64,
-        output_dri_rows: usize,
+        config: crate::streaming::StreamThreadConfig,
     ) -> Result<Self, At<CodecError>> {
+        let max_threads = config.max_threads();
+        let output_dri_rows = config.output_dri_rows();
         if self.total_input_bytes != 0
             || !(1..=64).contains(&max_threads)
             || !(1..=8).contains(&output_dri_rows)
@@ -305,8 +314,10 @@ impl JpegIncrementalDecoder {
             )
             .into());
         }
-        self.stream_threads =
-            crate::streaming::AdaptiveStreamThreads::new(max_threads, single_thread_bytes_per_sec);
+        self.stream_threads = crate::streaming::AdaptiveStreamThreads::new(
+            max_threads,
+            config.single_thread_bytes_per_sec(),
+        );
         self.stream_max_threads = max_threads;
         self.output_dri_rows = output_dri_rows;
         Ok(self)
@@ -1267,16 +1278,20 @@ impl JpegIncrementalDecoder {
                         Error::invalid_state("sink direct buffer disagrees with request").into(),
                     ));
                 }
-                let (dst_bytes, stride) =
-                    dst.as_strided_mut().expect("single-slab incremental dst");
-                let out = ImgRefMut::new_stride(dst_bytes, row_bytes, rows as usize, stride);
-                let count = read_u8_rows(
-                    self.reader.as_mut().unwrap(),
-                    out,
-                    format.layout().sample(),
-                    format.layout().order(),
-                )
-                .map_err(native_step_error_from)?;
+                let mut count = 0usize;
+                for mut band in dst.bands_mut() {
+                    let band_rows = band.height() as usize;
+                    let stride = band.stride_bytes();
+                    let dst_bytes = band.as_bytes_mut();
+                    let out = ImgRefMut::new_stride(dst_bytes, row_bytes, band_rows, stride);
+                    count += read_u8_rows(
+                        self.reader.as_mut().unwrap(),
+                        out,
+                        format.layout().sample(),
+                        format.layout().order(),
+                    )
+                    .map_err(native_step_error_from)?;
+                }
                 check_direct_row_count(count, rows)?;
                 self.current_row += rows;
                 self.pending_y += rows;
@@ -1599,7 +1614,10 @@ mod audit_memory_tests {
                 .unwrap()
                 .with_native_planar()
                 .unwrap()
-                .with_stream_threads(3, 100.0, 1)
+                .with_stream_threads(
+                    crate::streaming::StreamThreadConfig::new(3)
+                        .with_single_thread_bytes_per_sec(100.0),
+                )
                 .unwrap()
         };
 
@@ -1664,7 +1682,10 @@ mod audit_memory_tests {
                 .unwrap()
                 .with_native_planar()
                 .unwrap()
-                .with_stream_threads(3, 100.0, 1)
+                .with_stream_threads(
+                    crate::streaming::StreamThreadConfig::new(3)
+                        .with_single_thread_bytes_per_sec(100.0),
+                )
                 .unwrap();
             d.observe_arrival(prefix, core::time::Duration::from_millis(1));
             let mut sink = Discard;

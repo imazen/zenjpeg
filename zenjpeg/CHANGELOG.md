@@ -7,12 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.9.0] - 2026-12-09
+## [0.9.0] - 2026-12-10
 
 ### Changed
 
-- Adopt published crates.io `zenpixels 0.6`, `zenpixels-convert 0.6.1`, `zencodec 0.2`, `zencodec-io 0.1`, `zencodec-coroutine 0.1`, `zenmeta 0.1`, `linear-srgb 0.7.1`, `garb 0.3.0`, `zentone 0.2.0`, `zenresize 0.4.0`, `enough 0.4.5`, `whereat 0.1.5`, `how-far 0.1.0`, `ultrahdr-core 0.7.0`, and `zenyuv 0.2.0`.
-- Reconstruct Ultra HDR gain maps through the borrowed `zenpixels 0.6` `ImageView`, sharing `assemble_ultrahdr_jpeg` with compatibility callers.
+- Drop `ultrahdr-core` completely: power `zenjpeg::ultrahdr` directly on `zenpixels 0.6`, `zenpixels-convert 0.6.1`, `zentone 0.3.0`, `zenmeta 0.1`, and `linear-srgb 0.7.1`; unify `assemble_ultrahdr_jpeg` return type to `zenjpeg::error::Result<Vec<u8>>`; replace `ultrahdr_core::RowDecoder` with `HdrReconstructor`; remove no-op `ToneMapConfig` parameter from `encode_ultrahdr`.
+- Adopt published crates.io `zenpixels 0.6`, `zenpixels-convert 0.6.1`, `zencodec 0.2`, `zencodec-io 0.1`, `zencodec-coroutine 0.1`, `zenmeta 0.1`, `linear-srgb 0.7.1`, `garb 0.3.0`, `zentone 0.3.0`, `zenresize 0.4.0`, `enough 0.4.5`, `whereat 0.1.5`, `how-far 0.1.0`, and `zenyuv 0.2.0`.
+- Replace positional `JpegIncrementalDecoder::with_stream_threads(usize, f64, usize)` with `StreamThreadConfig` builder; add `Debug` impls to `JpegHeaderBoundNativeEncoder`, `JpegIncrementalDecoder`, and `JpegStreamingDecoder`.
+- Support banded `PixelViewMut` decode sinks cleanly in `push_decoder_native`, `push_decoder_direct`, and `JpegIncrementalDecoder`; harden parallel streaming `dri < cols` guard and OOM byte reporting.
 - Align XYB `linear_to_srgb_v8` with `linear-srgb 0.7.1` (`f32` fused Horner) for 0-bit scalar/SIMD parity across all tiers.
 - Add native planar incremental streaming decode/encode with bounded memory and deferred EOI color finalization.
 

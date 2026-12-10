@@ -7,10 +7,13 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 ## [Unreleased]
 
-## [0.9.0] - 2026-12-09
+## [0.9.0] - 2026-12-10
 
-- Adopt published crates.io `zenpixels 0.6`, `zenpixels-convert 0.6.1`, `zencodec 0.2`, `zencodec-io 0.1`, `zencodec-coroutine 0.1`, `zenmeta 0.1`, `linear-srgb 0.7.1`, `garb 0.3.0`, `zentone 0.2.0`, `zenresize 0.4.0`, `enough 0.4.5`, `whereat 0.1.5`, `how-far 0.1.0`, and `ultrahdr-core 0.7.0`.
-- Bump companion `zenyuv` crate to `0.2.0` (strided plane API + pre-release polish).
+- Drop `ultrahdr-core` completely: power `zenjpeg::ultrahdr` directly on `zenpixels 0.6`, `zenpixels-convert 0.6.1`, `zentone 0.3.0`, `zenmeta 0.1`, and `linear-srgb 0.7.1`, with unified `zenjpeg::error::Result` on `assemble_ultrahdr_jpeg`, `HdrReconstructor`, and `#[non_exhaustive]` `GainMapConfig` builders.
+- Adopt published crates.io `zenpixels 0.6`, `zenpixels-convert 0.6.1`, `zencodec 0.2`, `zencodec-io 0.1`, `zencodec-coroutine 0.1`, `zenmeta 0.1`, `linear-srgb 0.7.1`, `garb 0.3.0`, `zentone 0.3.0`, `zenresize 0.4.0`, `enough 0.4.5`, `whereat 0.1.5`, and `how-far 0.1.0`.
+- Replace positional `JpegIncrementalDecoder::with_stream_threads(usize, f64, usize)` with `StreamThreadConfig` builder; add `Debug` impls to `JpegHeaderBoundNativeEncoder`, `JpegIncrementalDecoder`, and `JpegStreamingDecoder`.
+- Support banded `PixelViewMut` decode sinks without panicking (`push_decoder_native`, `push_decoder_direct`, `JpegIncrementalDecoder`), fix parallel streaming `dri < cols` guard and OOM size calculation, and clear `--features parallel` dead-code warnings.
+- Bump companion `zenyuv` crate to `0.2.0` (strided plane API, `#[non_exhaustive]` `SharpYuvConfig` with builder setters, and pre-release polish).
 - Finalize incremental JPEG color against primary-image metadata at EOI.
   Deferred packed collectors can receive early rows. Legacy sinks receive
   the authoritative descriptor after buffered decode.

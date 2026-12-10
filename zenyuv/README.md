@@ -7,29 +7,38 @@ Fast YUV and YCbCr color matrix conversion for BT.601, BT.709, and BT.2020, incl
 ## Usage
 
 ```rust
-use zenyuv::{YuvContext, Range, Matrix};
+use imgref::{ImgRef, ImgRefMut};
+use zenyuv::{Matrix, Range, YuvContext};
 
 let mut ctx = YuvContext::new(Range::Full, Matrix::Bt601);
 
 // Encode: RGB -> YCbCr 4:2:0
-let rgb = vec![128u8; 640 * 480 * 3]; // packed R,G,B (see "Pixel layout" below)
-let mut y  = vec![0u8; 640 * 480];        // Y  = width * height
-let mut cb = vec![0u8; 320 * 240];        // Cb = ceil(width/2) * ceil(height/2)
-let mut cr = vec![0u8; 320 * 240];        // Cr = ceil(width/2) * ceil(height/2)
-ctx.encode_420_u8(&rgb, &mut y, &mut cb, &mut cr, 640, 480);
+let (w, h) = (640, 480);
+let (cw, ch) = (w / 2, h / 2);
+let rgb = vec![128u8; w * h * 3]; // packed R,G,B (width = w * 3 bytes)
+let mut y = vec![0u8; w * h];
+let mut cb = vec![0u8; cw * ch];
+let mut cr = vec![0u8; cw * ch];
+ctx.encode_420_u8(
+    ImgRef::new(&rgb, w * 3, h),
+    ImgRefMut::new(&mut y, w, h),
+    ImgRefMut::new(&mut cb, cw, ch),
+    ImgRefMut::new(&mut cr, cw, ch),
+)?;
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 `YuvContext` is reusable across frames. Internal buffers are lazy-allocated on first use -- plain u8 box-average encode allocates nothing.
 
-## Byte input layout: packed **R, G, B** (3 bytes per pixel, tightly packed)
+## Byte input layout: packed **R, G, B** (3 bytes per pixel, strided `imgref` views)
 
-The `&[u8]` passed to each `YuvContext` encode method is interpreted as **R first, then G, then B** -- byte `i*3+0` is red, `i*3+1` is green, `i*3+2` is blue. There is no BGR variant: passing BGR data produces a swapped-but-silent result (Cb/Cr inverted), not an error. If your source is BGR(A), swizzle to RGB before calling. Both the AVX2 fast path and the scalar/NEON/WASM paths use the identical R,G,B order, so the channel mapping is the same on every CPU.
+The `ImgRef<'_, u8>` passed to each `YuvContext` encode method is interpreted as **R first, then G, then B** -- byte `i*3+0` is red, `i*3+1` is green, `i*3+2` is blue. There is no BGR variant: passing BGR data produces a swapped-but-silent result (Cb/Cr inverted), not an error. If your source is BGR(A), swizzle to RGB before calling. Both the AVX2 fast path and the scalar/NEON/WASM paths use the identical R,G,B order, so the channel mapping is the same on every CPU.
 
-**Byte-input buffers are tightly packed -- these methods have no stride parameter.** Each input row is exactly `width * 3` bytes and each output plane row is exactly its plane-width bytes, with no inter-row padding. If you have strided/padded rows (SIMD-aligned buffers, `imgref::ImgRef` with a stride, sub-region crops), pack each row into a contiguous buffer before calling, or call once per contiguous row. For typed float input with explicit strides, use the entry point below.
+Every encode method takes strided `imgref::ImgRef` / `imgref::ImgRefMut` planes (use `ImgRef::new_stride` for padded buffers). Row padding is neither read nor written, and the last row does not need trailing stride padding.
 
 ## API
 
-`YuvContext` provides the byte-input conversion methods listed below. Every method returns `()` and **panics** (via `assert!` on buffer length) if any output plane is too small for the given dimensions -- see "Buffer sizes & return contract" below. Each has a `try_` form (`try_encode_420_u8`, ...) that returns `Result<(), YuvError>` instead: it refuses short buffers, sizes that overflow, and images over a pixel limit (`DEFAULT_MAX_PIXELS`, 120 MP; `YuvContext::with_max_pixels` changes it), and allocates its scratch fallibly.
+`YuvContext` provides the strided encode methods listed below. Every method returns `Result<(), whereat::At<YuvError>>`: it refuses undersized planes, mismatched dimensions, overflowing sizes, and images exceeding the pixel limit (`DEFAULT_MAX_PIXELS`, 120 MP; configurable via `YuvContext::with_max_pixels`), writing nothing on refusal and allocating scratch fallibly.
 
 ### Encode methods (RGB -> YCbCr)
 
@@ -132,16 +141,26 @@ zenyuv uses an L2-optimal Newton step: for each 2x2 chroma block, compute the ex
 Configure via `SharpYuvConfig`:
 
 ```rust
-use zenyuv::{YuvContext, Range, Matrix, SharpYuvConfig};
+use imgref::{ImgRef, ImgRefMut};
+use zenyuv::{Matrix, Range, SharpYuvConfig, YuvContext};
 
 let mut ctx = YuvContext::new(Range::Full, Matrix::Bt601);
-let config = SharpYuvConfig::default(); // 2 Newton iterations, Y refinement on
+let config = SharpYuvConfig::new(); // 2 Newton iterations, Y refinement on
 
-let rgb = vec![128u8; 640 * 480 * 3]; // packed R,G,B
-let mut y  = vec![0u8; 640 * 480];
-let mut cb = vec![0u8; 320 * 240];
-let mut cr = vec![0u8; 320 * 240];
-ctx.encode_sharp_420_u8(&rgb, &mut y, &mut cb, &mut cr, 640, 480, &config);
+let (w, h) = (640, 480);
+let (cw, ch) = (w / 2, h / 2);
+let rgb = vec![128u8; w * h * 3]; // packed R,G,B
+let mut y = vec![0u8; w * h];
+let mut cb = vec![0u8; cw * ch];
+let mut cr = vec![0u8; cw * ch];
+ctx.encode_sharp_420_u8(
+    ImgRef::new(&rgb, w * 3, h),
+    ImgRefMut::new(&mut y, w, h),
+    ImgRefMut::new(&mut cb, cw, ch),
+    ImgRefMut::new(&mut cr, cw, ch),
+    &config,
+)?;
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 After the chroma iteration, a Y refinement pass (`SharpYuvConfig::refine_y`, on by default) adjusts Y to compensate for the luma error introduced by 4:2:0 chroma subsampling, matching libwebp's `SharpYuvUpdateY`. For callers that produce initial Cb/Cr with a different averaging model (e.g., gamma-corrected downsampling), `sharp::refine_chroma_420_u8` runs the Newton iteration on pre-seeded chroma without recomputing Y.
@@ -179,10 +198,14 @@ zenyuv is `#![no_std]` with `alloc`. The `std` feature (enabled by default) adds
 
 ```toml
 [dependencies]
-zenyuv = { version = "0.1", default-features = false }
+zenyuv = { version = "0.2", default-features = false }
 ```
 
 Core encode with u8 buffers requires zero heap allocation. The f32 output paths and Sharp YUV lazy-allocate internal workspace on first use.
+
+## Production Supply Chain
+
+Pure Rust (`#![forbid(unsafe_code)]`, `no_std + alloc`). Production dependencies are limited to `archmage` + `magetypes` (safe token-based SIMD), `imgref` (strided plane views), `whereat` (error location tracking), and `libm` (pure-Rust math for `no_std`). Zero C/FFI dependencies.
 
 ## License
 

@@ -189,7 +189,7 @@ integration API. Preserve stored orientation and use `&[]` for unconverted
 format selection: default auto-orientation can buffer rotated JPEGs.
 
 ```rust
-use zenjpeg::{JpegDecoderConfig, JpegIncrementalDecoder};
+use zenjpeg::{JpegDecoderConfig, JpegIncrementalDecoder, StreamThreadConfig};
 use zencodec::decode::{DecodeJob, DecoderConfig};
 use zencodec::OrientationHint;
 
@@ -198,7 +198,11 @@ fn native_decoder() -> Result<JpegIncrementalDecoder, Box<dyn std::error::Error>
         .with_orientation(OrientationHint::Preserve)
         .into_incremental_decoder(&[])?
         .with_native_planar()?
-        .with_stream_threads(6, 20_000_000.0, 1)?)
+        .with_stream_threads(
+            StreamThreadConfig::new(6)
+                .with_single_thread_bytes_per_sec(20_000_000.0)
+                .with_output_dri_rows(1),
+        )?)
 }
 ```
 
@@ -214,11 +218,11 @@ before writing EOI. Legacy packed
 sinks receive authoritative rows after buffering through EOF.
 
 
-| `with_stream_threads` argument | Meaning |
+| `StreamThreadConfig` setting | Meaning |
 |---|---|
-| `max_threads` | 1..=64; ceiling, bounded by arrived independent restart segments |
-| `single_thread_bytes_per_sec` | Measured single-worker **compressed input JPEG bytes/sec**, excluding HTTP framing. `15_000_000.0..50_000_000.0` illustrates the unit/scale; calibrate for your machine and settings. Do not pass decoded RGB MiB/s or `0.0`; invalid/nonpositive rates disable rate-driven scaling while backlog scaling remains available. |
-| `output_dri_rows` | 1..=8 MCU rows; match the downstream encoder's `restart_mcu_rows_exact` cadence and batch height |
+| `new(max_threads)` | 1..=64; ceiling, bounded by arrived independent restart segments |
+| `with_single_thread_bytes_per_sec` | Measured single-worker **compressed input JPEG bytes/sec**, excluding HTTP framing. `15_000_000.0..50_000_000.0` illustrates the unit/scale; calibrate for your machine and settings. Do not pass decoded RGB MiB/s or `0.0`; invalid/nonpositive rates disable rate-driven scaling while backlog scaling remains available. |
+| `with_output_dri_rows` | 1..=8 MCU rows; match the downstream encoder's `restart_mcu_rows_exact` cadence and batch height |
 
 Call `observe_arrival(new_payload_bytes, elapsed_arrival_interval)` once per
 arrival, excluding codec CPU time. Configure the separate encoder for matching
@@ -451,23 +455,18 @@ UltraHDR embeds a gain map inside a standard JPEG so HDR-capable displays get HD
 
 ```rust
 use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, Unstoppable};
-use zenjpeg::ultrahdr::{
-    encode_ultrahdr, GainMapConfig, ToneMapConfig, UhdrColorGamut, UhdrColorTransfer,
-    UhdrPixelFormat, UhdrRawImage,
-};
+use zenjpeg::ultrahdr::{encode_ultrahdr, GainMapConfig, UhdrRawImage};
 
-// Your HDR pixels (linear RGB float, any gamut)
-let hdr = UhdrRawImage::from_f32_rgb(
-    &hdr_pixels, width, height,
-    UhdrPixelFormat::Rgb888, UhdrColorGamut::Bt2100,
-    UhdrColorTransfer::Linear,
+// Your HDR pixels (linear f32 RGBA, any gamut)
+let hdr = UhdrRawImage::from_bytes(
+    hdr_bytes, width, height,
+    zenpixels::PixelFormat::RGBAF32_LINEAR,
 )?;
 
-// One call: tonemap → encode SDR base → compute gain map → assemble MPF container
+// One call: tonemap (BT.2446A) → encode SDR base → compute gain map → assemble MPF container
 let ultrahdr_jpeg = encode_ultrahdr(
     &hdr,
     &GainMapConfig::default(),   // gain map quality/resolution
-    &ToneMapConfig::default(),   // SDR tonemapping parameters
     &EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter),
     75.0,                        // gain map JPEG quality
     Unstoppable,
@@ -744,6 +743,10 @@ and [mozjpeg](https://github.com/mozilla/mozjpeg)
 (the mozilla/mozjpeg project). After six rewrites from the initial jpegli port, zenjpeg is an
 independent project with its own architecture, streaming pipeline, and quality
 optimizations.
+
+## Production Supply Chain
+
+Pure Rust with zero C/FFI runtime dependencies. Core dependencies are Imazen's own safe SIMD/codec stack (`archmage`, `magetypes`, `safe_unaligned_simd`, `zenyuv`, `linear-srgb`, `garb`, `zenpixels`, `zencodec`, `zenmeta`, `enough`, `how-far`, `whereat`) plus minimal vetted Rust utilities (`aligned-vec`, `bytemuck`, `imgref`, `memchr`, `rgb`, `thiserror`, `tinyvec`). Optional features add `zenpixels-convert` (`zencodec`/`ultrahdr`), `zentone` (`ultrahdr`), `moxcms` (`moxcms`), `zenresize` (`layout`), and `rayon` (`parallel`).
 
 ## AI Disclosure
 

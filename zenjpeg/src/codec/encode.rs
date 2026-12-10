@@ -903,6 +903,16 @@ pub struct JpegHeaderBoundNativeEncoder {
     failed: bool,
 }
 
+impl core::fmt::Debug for JpegHeaderBoundNativeEncoder {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("JpegHeaderBoundNativeEncoder")
+            .field("header_format", &self.header_format)
+            .field("provisional_format", &self.provisional_format)
+            .field("failed", &self.failed)
+            .finish_non_exhaustive()
+    }
+}
+
 impl JpegEncodeJob {
     /// Start an explicitly conditional native-code encode using the primary
     /// JPEG header snapshot. Pass the source's ordinary packed color
@@ -2863,9 +2873,8 @@ mod encoder_invariant_tests {
             checked.clone(),
             cfg.clone().job().with_unfiltered_metadata(Metadata::none()),
         ] {
-            let error = start(prebound)
-                .err()
-                .expect("prebound metadata must refuse native header admission");
+            let error =
+                start(prebound).expect_err("prebound metadata must refuse native header admission");
             assert!(
                 error
                     .to_string()
@@ -2882,9 +2891,7 @@ mod encoder_invariant_tests {
                 .contains("a later metadata setter conflicts with checked retention")
         );
         let mpf = jpeg_config(inner.add_mpf_image(jpeg, MpfImageType::Undefined));
-        let error = start(mpf.job())
-            .err()
-            .expect("MPF must refuse before any native output");
+        let error = start(mpf.job()).expect_err("MPF must refuse before any native output");
         assert_eq!(
             error.error_category(),
             Some(zencodec::ErrorCategory::Request(
@@ -2907,8 +2914,7 @@ mod encoder_invariant_tests {
                 .with_huffman(HuffmanStrategy::Optimize),
         ] {
             let err = start(non_streaming.job())
-                .err()
-                .expect("non-streaming config must refuse native header-bound encoder");
+                .expect_err("non-streaming config must refuse native header-bound encoder");
             assert!(
                 err.to_string()
                     .contains("incompatible header-bound native JPEG job")

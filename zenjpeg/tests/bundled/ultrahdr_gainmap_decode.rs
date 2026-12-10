@@ -55,12 +55,11 @@
 #![cfg(feature = "ultrahdr")]
 
 use enough::Unstoppable;
-use ultrahdr_core::pixel_buffer_from_vec;
 use zenjpeg::decoder::Decoder;
 use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig};
 use zenjpeg::ultrahdr::{
-    GainMapConfig, ToneMapConfig, UhdrColorGamut, UhdrColorTransfer, UhdrPixelFormat, UhdrRawImage,
-    UltraHdrExtras, UltraHdrMode, UltraHdrReaderConfig, create_hdr_reconstructor, encode_ultrahdr,
+    GainMapConfig, UhdrRawImage, UltraHdrExtras, UltraHdrMode, UltraHdrReaderConfig,
+    create_hdr_reconstructor, encode_ultrahdr,
 };
 
 // ---------------------------------------------------------------------------
@@ -98,15 +97,8 @@ fn create_test_hdr_with_range(width: u32, height: u32, max_r: f32, max_g: f32) -
         }
     }
 
-    pixel_buffer_from_vec(
-        data,
-        width,
-        height,
-        UhdrPixelFormat::RGBAF32,
-        UhdrColorGamut::Bt709,
-        UhdrColorTransfer::Linear,
-    )
-    .expect("Failed to create test HDR image")
+    UhdrRawImage::from_bytes(data, width, height, zenpixels::PixelFormat::RGBAF32_LINEAR)
+        .expect("Failed to create test HDR image")
 }
 
 /// Encode a test HDR image to UltraHDR JPEG bytes (progressive by default).
@@ -115,7 +107,6 @@ fn encode_test_ultrahdr(width: u32, height: u32, quality: f32, gm_quality: f32) 
     encode_ultrahdr(
         &hdr,
         &GainMapConfig::default(),
-        &ToneMapConfig::default(),
         &EncoderConfig::ycbcr(quality, ChromaSubsampling::Quarter),
         gm_quality,
         Unstoppable,
@@ -137,7 +128,6 @@ fn encode_test_ultrahdr_baseline(
     encode_ultrahdr(
         &hdr,
         &GainMapConfig::default(),
-        &ToneMapConfig::default(),
         &EncoderConfig::ycbcr(quality, ChromaSubsampling::Quarter).progressive(false),
         gm_quality,
         Unstoppable,
@@ -158,7 +148,6 @@ fn encode_test_ultrahdr_range(
     encode_ultrahdr(
         &hdr,
         &GainMapConfig::default(),
-        &ToneMapConfig::default(),
         &EncoderConfig::ycbcr(quality, ChromaSubsampling::Quarter),
         gm_quality,
         Unstoppable,

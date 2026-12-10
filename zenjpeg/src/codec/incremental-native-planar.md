@@ -14,7 +14,7 @@ with T=1 serial entropy decoding; they do not require an RGB fallback.
 A complete decoder setup (the same example used in both READMEs):
 
 ```rust
-use zenjpeg::{JpegDecoderConfig, JpegIncrementalDecoder};
+use zenjpeg::{JpegDecoderConfig, JpegIncrementalDecoder, StreamThreadConfig};
 use zencodec::decode::{DecodeJob, DecoderConfig};
 use zencodec::OrientationHint;
 
@@ -23,12 +23,15 @@ fn native_decoder() -> Result<JpegIncrementalDecoder, Box<dyn std::error::Error>
         .with_orientation(OrientationHint::Preserve)
         .into_incremental_decoder(&[])?
         .with_native_planar()?
-        .with_stream_threads(6, 20_000_000.0, 1)?)
+        .with_stream_threads(
+            StreamThreadConfig::new(6)
+                .with_single_thread_bytes_per_sec(20_000_000.0)
+                .with_output_dri_rows(1),
+        )?)
 }
 ```
 
-`with_stream_threads(max_threads, single_thread_bytes_per_sec, output_dri_rows)`
-is set before accepting bytes:
+`with_stream_threads(StreamThreadConfig)` is set before accepting bytes:
 
 - `max_threads`: 1 through 64, a ceiling, not a promise to dispatch that many.
 - `single_thread_bytes_per_sec`: measured single-worker **compressed input JPEG
@@ -121,7 +124,7 @@ impl DecodeRowSink for NativeSink {
         Err("this sink requires borrowed native strips".into())
     }
     fn push_strip(&mut self, _: BatchMeta, strip: Strip<'_>) -> Result<(), SinkError> {
-        let planes = strip.into_planar_view()?;
+        let planes = strip.into_planar_view().ok_or("expected planar strip")?;
         let vf = planes.plane_by_role(PlaneRole::Cb)
             .map_or(1, |p| p.format().subsampling().1.get());
         let strip_height = 8 * u32::from(vf);
@@ -153,7 +156,11 @@ fn transcode_http_body<'a>(
         .with_orientation(OrientationHint::Preserve)
         .into_incremental_decoder(&[])?
         .with_native_planar()?
-        .with_stream_threads(6, 20_000_000.0, 1)?;
+        .with_stream_threads(
+            zenjpeg::StreamThreadConfig::new(6)
+                .with_single_thread_bytes_per_sec(20_000_000.0)
+                .with_output_dri_rows(1),
+        )?;
     let mut sink = NativeSink::default();
     let mut offset = 0_u64;
     let mut done = None;

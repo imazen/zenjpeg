@@ -77,8 +77,6 @@ magetypes = { workspace = true }
 safe_unaligned_simd = { workspace = true }
 # WASM console logging for debugging browser-specific issues
 web-sys = { version = "0.3", features = ["console"], optional = true }
-# UltraHDR gain-map math (optional — container/MPF/XMP live in zenjpeg/zenmeta)
-ultrahdr-core = { workspace = true, optional = true }
 # Tone-mapping curves wired into encode_ultrahdr_luma. Optional, gated behind
 # the `ultrahdr` feature so the dep is only pulled when HDR encoding is used.
 zentone = { workspace = true, optional = true }
@@ -165,8 +163,6 @@ codec-eval = { workspace = true }
 # Metadata crates (for integration testing)
 kamadak-exif = { workspace = true }
 img-parts = { workspace = true }
-# UltraHDR integration testing
-ultrahdr-core = { workspace = true }
 # Visual regression testing (diff images, montages, checksum management).
 # Pinned to the SAME imazen/zensim git rev as the `zensim` dep above: the
 # crates.io zensim-regress 0.3.1 depends on zensim 0.2.x, which collides with
@@ -247,26 +243,16 @@ __diagnostics = ["dep:spin"]
 __wasm-simd = []
 
 
-# UltraHDR (HDR gain map) support - requires decoder for gain map reconstruction.
-# Provides: tonemap, compute_gainmap, apply_gainmap, XMP metadata, adaptive tonemapper.
-# Pinned to ultrahdr-core ≥ 0.5: `transfer` feature removed (linear-srgb is
-# now mandatory there); container/metadata parsers moved to zencodec::gainmap
-# + zenjpeg::container::xmp; types fold to zenpixels (PixelFormat,
-# ColorPrimaries, TransferFunction, PixelBuffer).
-# `tonemap` pulls in zentone for AdaptiveTonemapper / FitConfig / ToneMapConfig.
-# `ultrahdr-core/f16` restores HdrOutputFormat::LinearF16 (ultrahdr-core 0.6.0
-# made it default-off; ReconstructHdr's `wants_f16` output path needs it).
+# UltraHDR (HDR gain map) support — powered by zenpixels-convert, zentone,
+# zenmeta, and linear-srgb (no external ultrahdr-core dependency).
 ultrahdr = [
     "metadata",
-    "dep:ultrahdr-core",
-    "ultrahdr-core/std",
-    "ultrahdr-core/tonemap",
-    "ultrahdr-core/f16",
     "dep:zentone",
-    # Gain-map reconstruction, content light level, and HDR transfers.
+    # Gain-map extraction/reconstruction, BT.2446A tonemapping, and HDR transfers.
     "dep:zenpixels-convert",
     "zenpixels-convert/gainmap",
     "zenpixels-convert/hdr-transfers",
+    "zenpixels-convert/bt2446a",
     # ICC recognition may identify metadata without permitting matrix/TRC substitution.
     "zenpixels-convert/cms-moxcms",
     # The SDR base's ICC profile comes from `synthesize_icc_for_cicp`, which
@@ -274,6 +260,7 @@ ultrahdr = [
     # from the icc-db blob; without it a BT.2020 base with the sRGB transfer
     # had no profile at all.
     "zenpixels-convert/icc-db",
+    "linear-srgb/transfer",
 ]
 # zencodec trait implementations (EncoderConfig, DecoderConfig, etc.).
 # zenpixels-convert supplies `synthesize_icc_for_cicp` for the color-emit

@@ -181,7 +181,9 @@ fn transcode(bytes: &[u8], threads: usize, chunk: usize) -> Result<(Vec<u8>, usi
         .with_orientation(zencodec::OrientationHint::Preserve)
         .into_incremental_decoder(&[])?
         .with_native_planar()?
-        .with_stream_threads(threads, 100.0, 1)?;
+        .with_stream_threads(
+            zenjpeg::StreamThreadConfig::new(threads).with_single_thread_bytes_per_sec(100.0),
+        )?;
     d.observe_arrival(bytes.len(), std::time::Duration::from_millis(1));
     let mut sink = TranscodeSink::new(config(82.0, ChromaSubsampling::Quarter, 1));
     let mut pos = 0;
@@ -226,7 +228,10 @@ fn audit_surplus_rst_after_initial_waves_errors_across_chunk_splits() -> Result<
                 .with_orientation(zencodec::OrientationHint::Preserve)
                 .into_incremental_decoder(&[])?
                 .with_native_planar()?
-                .with_stream_threads(workers, 100.0, 1)?;
+                .with_stream_threads(
+                    zenjpeg::StreamThreadConfig::new(workers)
+                        .with_single_thread_bytes_per_sec(100.0),
+                )?;
             d.observe_arrival(input.len(), std::time::Duration::from_millis(1));
             let mut sink = TranscodeSink::new(config(82.0, ChromaSubsampling::Quarter, 1));
             let mut pos = 0;

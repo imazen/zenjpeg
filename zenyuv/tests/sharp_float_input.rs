@@ -28,10 +28,7 @@ fn fractional_colour_and_padding_survive() {
                 ImgRefMut::new_stride(&mut cr, cw, ch, cs),
                 Range::Full,
                 Matrix::Bt601,
-                &SharpYuvConfig {
-                    max_iterations,
-                    ..Default::default()
-                },
+                &SharpYuvConfig::new().with_max_iterations(max_iterations),
                 &mut SharpYuvWorkspace::new(cw),
             );
             for (plane, width, height, stride, expected) in [
@@ -94,10 +91,7 @@ fn two_row_strips_match_whole_input() {
                             ImgRefMut::new(&mut cr[cstart..cstart + ccount], cw, count.div_ceil(2)),
                             range,
                             matrix,
-                            &SharpYuvConfig {
-                                max_iterations,
-                                ..Default::default()
-                            },
+                            &SharpYuvConfig::new().with_max_iterations(max_iterations),
                             &mut ws,
                         );
                     }

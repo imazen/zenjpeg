@@ -6,25 +6,25 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjpeg.txt 2020 lines (supported surface) | zenjpeg.features.txt 719 added (features: boundary-rd,controlled-decode,extended-jpeg,extended-metadata,inventory,layout,metadata,metadata-rewrite,moxcms,parallel,recompress,recompress-expert,ultrahdr,web-sys,zencodec) | zenjpeg.internal.txt 3600 lines (1034 hidden + 7217 excluded-feature)
+# files: zenjpeg.txt 2028 lines (supported surface) | zenjpeg.features.txt 749 added (features: boundary-rd,controlled-decode,extended-jpeg,extended-metadata,inventory,layout,metadata,metadata-rewrite,moxcms,parallel,recompress,recompress-expert,ultrahdr,web-sys,zencodec) | zenjpeg.internal.txt 3601 lines (1036 hidden + 7216 excluded-feature)
 
 ## summary
 #
 #   pub modules                                21
-#   pub types (struct/enum/trait/alias)       176
-#   pub consts/statics                        107
+#   pub types (struct/enum/trait/alias)       177
+#   pub consts/statics                        113
 #   pub macros                                  2
 #   free functions                             68
 #   inherent methods                          641
 #   struct fields                             432
 #   enum variants                             464
 #   re-exports                                  2
-#   trait roster entries (type × trait)       616
-#   auto-trait-complete types                 133
+#   trait roster entries (type × trait)       620
+#   auto-trait-complete types                 134
 #   auto-trait exceptions                      14
 #
 # per-module pub lines:
-#   (root)                           71
+#   (root)                           77
 #   blur                              1
 #   container                       297
 #   deblock                          16
@@ -34,10 +34,10 @@
 #   heuristics                       24
 #   lossless                         43
 #   profile                           7
-#   streaming                         6
+#   streaming                         7
 #   target_quality                   18
 
-## items (1855 lines)
+## items (1862 lines)
 
 pub mod zenjpeg
 pub mod blur
@@ -1873,6 +1873,13 @@ pub fn streaming::AdaptiveStreamThreads::encode_workers(&self, usize, usize, usi
 pub fn streaming::AdaptiveStreamThreads::incoming_bytes_per_sec(&self) -> f64
 pub fn streaming::AdaptiveStreamThreads::new(usize, f64) -> Self
 pub fn streaming::AdaptiveStreamThreads::observe_arrival(&mut self, usize, core::time::Duration)
+#[non_exhaustive] pub struct streaming::StreamThreadConfig
+pub const fn streaming::StreamThreadConfig::max_threads(&self) -> usize
+pub const fn streaming::StreamThreadConfig::new(usize) -> Self
+pub const fn streaming::StreamThreadConfig::output_dri_rows(&self) -> usize
+pub const fn streaming::StreamThreadConfig::single_thread_bytes_per_sec(&self) -> f64
+pub const fn streaming::StreamThreadConfig::with_output_dri_rows(self, usize) -> Self
+pub const fn streaming::StreamThreadConfig::with_single_thread_bytes_per_sec(self, f64) -> Self
 pub mod target_quality
 pub struct target_quality::TargetOptions
 pub target_quality::TargetOptions::max_encodes: u8
@@ -1895,7 +1902,7 @@ pub fn target_quality::search_target<E, Err>(f64, &target_quality::TargetOptions
 pub macro profile_block!
 pub macro profile_scope!
 
-## trait impls (150 types)
+## trait impls (151 types)
 
 container::marker::MarkerIter<'a>: Iterator
 container::marker::MarkerKind: Clone, Copy, Debug, Eq, PartialEq
@@ -2042,6 +2049,7 @@ rgb::formats::rgba::Rgba<f32>: encoder::Pixel
 rgb::formats::rgba::Rgba<u16>: encoder::Pixel
 rgb::formats::rgba::Rgba<u8>: encoder::Pixel
 streaming::AdaptiveStreamThreads: Clone, Debug
+streaming::StreamThreadConfig: Clone, Copy, Debug, PartialEq
 target_quality::TargetOptions: Clone, Debug, Default
 target_quality::TargetSearchResult: Clone, Copy, Debug, PartialEq
 target_quality::TargetedEncode: Clone, Debug
@@ -2050,7 +2058,7 @@ whereat::at::At<zencodec::error::CodecError>: From<encoder::Error>, From<encoder
 
 ## auto traits
 
-133 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+134 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 decoder::DecodeConfig: !RefUnwindSafe !UnwindSafe
 decoder::DecodePool: !Freeze
 decoder::DecodeRequest<'a, S>: !Freeze !RefUnwindSafe !Unpin !UnwindSafe

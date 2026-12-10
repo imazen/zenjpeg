@@ -473,7 +473,9 @@ mod tests {
             .with_orientation(zencodec::OrientationHint::Preserve)
             .into_incremental_decoder(&[])?
             .with_native_planar()?
-            .with_stream_threads(6, 100.0, 1)?;
+            .with_stream_threads(
+                zenjpeg::StreamThreadConfig::new(6).with_single_thread_bytes_per_sec(100.0),
+            )?;
         decoder.observe_arrival(input.len(), std::time::Duration::from_millis(1));
         let mut sink = TranscodeSink::new(cfg);
         let mut output = Vec::new();
@@ -542,9 +544,10 @@ mod tests {
                         .with_orientation(zencodec::OrientationHint::Preserve)
                         .into_incremental_decoder(&[])?;
                     let mut decoder = if planar {
-                        decoder
-                            .with_native_planar()?
-                            .with_stream_threads(6, 100.0, 1)?
+                        decoder.with_native_planar()?.with_stream_threads(
+                            zenjpeg::StreamThreadConfig::new(6)
+                                .with_single_thread_bytes_per_sec(100.0),
+                        )?
                     } else {
                         decoder
                     };
@@ -691,7 +694,10 @@ mod tests {
                         .with_orientation(zencodec::OrientationHint::Preserve)
                         .into_incremental_decoder(&[])?
                         .with_native_planar()?
-                        .with_stream_threads(threads, 100.0, 1)?;
+                        .with_stream_threads(
+                            zenjpeg::StreamThreadConfig::new(threads)
+                                .with_single_thread_bytes_per_sec(100.0),
+                        )?;
                     d.observe_arrival(input.len(), std::time::Duration::from_millis(1));
                     let mut sink = TranscodeSink::new(config(82.0, sampling, 1));
                     let mut pos = 0;

@@ -161,10 +161,7 @@ fn encode_zenyuv_sharp(rgb: &[u8], w: usize, h: usize, iters: u32) -> (Vec<u8>, 
     let mut cb = vec![0u8; cw * ch];
     let mut cr = vec![0u8; cw * ch];
     let mut ctx = YuvContext::new(Range::Full, Matrix::Bt601);
-    let config = SharpYuvConfig {
-        max_iterations: iters,
-        ..Default::default()
-    };
+    let config = SharpYuvConfig::new().with_max_iterations(iters);
     ctx.encode_sharp_420_u8(
         imgref::ImgRef::new(rgb, w * 3, h),
         imgref::ImgRefMut::new(&mut y[..], w, h),

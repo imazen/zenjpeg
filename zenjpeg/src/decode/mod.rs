@@ -54,7 +54,7 @@ mod extras;
 #[cfg(feature = "parallel")]
 mod fused_parallel;
 mod image;
-#[cfg(feature = "parallel")]
+#[cfg(all(feature = "parallel", any(feature = "zencodec", test)))]
 pub(crate) mod incremental_wave;
 mod native;
 pub(crate) mod parser;

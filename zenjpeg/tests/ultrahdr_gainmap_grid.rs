@@ -8,11 +8,11 @@
 #![cfg(feature = "ultrahdr")]
 
 use enough::Unstoppable;
-use ultrahdr_core::pixel_buffer_from_vec;
 use zenjpeg::decoder::Decoder;
 use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig};
 use zenjpeg::ultrahdr::{
-    GainMapConfig, UhdrColorGamut, UhdrColorTransfer, UhdrPixelFormat, UltraHdrExtras,
+    GainMapConfig, HdrOutputFormat, UhdrColorGamut, UhdrColorTransfer, UhdrRawImage,
+    UltraHdrExtras, decode_ultrahdr_hdr, encode_ultrahdr_with_curve,
 };
 
 /// Regression gate for #193 (the ultrahdr#33 defect class in the fused
@@ -30,8 +30,7 @@ use zenjpeg::ultrahdr::{
 /// the patch at ~2.9× — well outside the tolerance below.
 #[test]
 fn fused_gainmap_metadata_declares_config_grid_and_roundtrips_peak() {
-    use ultrahdr_core::gainmap::HdrOutputFormat;
-    use zenjpeg::ultrahdr::{decode_ultrahdr_hdr, encode_ultrahdr_with_curve};
+    use zenpixels::Nits;
     use zentone::Bt2446C;
 
     const PEAK: f32 = 4.0;
@@ -47,20 +46,20 @@ fn fused_gainmap_metadata_declares_config_grid_and_roundtrips_peak() {
             }
         }
     }
-    let hdr = pixel_buffer_from_vec(
-        data,
-        width,
-        height,
-        UhdrPixelFormat::RGBAF32,
-        UhdrColorGamut::Bt709,
-        UhdrColorTransfer::Linear,
-    )
-    .expect("HDR buffer");
+    let fmt = zenpixels::PixelFormat::RGBAF32_LINEAR
+        .with_primaries(UhdrColorGamut::Bt709)
+        .unwrap()
+        .with_transfer(UhdrColorTransfer::Linear)
+        .unwrap();
+    let hdr = UhdrRawImage::from_bytes(data, width, height, fmt).expect("HDR buffer");
 
     let config = GainMapConfig::default();
     let jpeg = encode_ultrahdr_with_curve(
         &hdr,
-        &Bt2446C::new(203.0, 100.0),
+        &Bt2446C::new(
+            Nits::new_positive_or_panic(203.0),
+            Nits::new_positive_or_panic(100.0),
+        ),
         &config,
         &EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter),
         75.0,
@@ -75,8 +74,8 @@ fn fused_gainmap_metadata_declares_config_grid_and_roundtrips_peak() {
         .ultrahdr_metadata()
         .expect("ultrahdr metadata present")
         .expect("ultrahdr metadata parses");
-    let grid_min = (config.min_boost as f64).log2();
-    let grid_max = (config.max_boost as f64).log2();
+    let grid_min = (config.min_boost() as f64).log2();
+    let grid_max = (config.max_boost() as f64).log2();
     for i in 0..3 {
         let ch = metadata.channel(i);
         let ch_min = ch.min_gain_stops().to_f64();
@@ -93,15 +92,15 @@ fn fused_gainmap_metadata_declares_config_grid_and_roundtrips_peak() {
     // Headroom keeps the grid top when the content stays inside the grid.
     let alt_headroom = metadata.alternate_hdr_headroom().to_f64();
     assert!(
-        alt_headroom >= (config.alternate_hdr_headroom as f64).log2() - 1e-3,
+        alt_headroom >= (config.alternate_hdr_headroom() as f64).log2() - 1e-3,
         "alternate headroom {alt_headroom} narrower than config {}",
-        (config.alternate_hdr_headroom as f64).log2()
+        (config.alternate_hdr_headroom() as f64).log2()
     );
 
     // (2) Round-trip at full weight: the 4× patch must come back at ~4×.
     let hdr_back = decode_ultrahdr_hdr(
         &jpeg,
-        config.alternate_hdr_headroom,
+        config.alternate_hdr_headroom(),
         HdrOutputFormat::LinearFloat,
     )
     .expect("decode_ultrahdr_hdr should succeed");

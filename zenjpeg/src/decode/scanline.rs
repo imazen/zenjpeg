@@ -3247,7 +3247,7 @@ impl<'a> ScanlineReader<'a> {
         self.take_decoded_native_strip().map(Some)
     }
 
-    #[cfg(feature = "parallel")]
+    #[cfg(all(feature = "parallel", feature = "zencodec"))]
     pub(crate) fn advance_native_wave(&mut self, rows: usize) {
         self.current_row += rows;
         self.current_mcu_row = self.current_row / self.strip.mcu_height;

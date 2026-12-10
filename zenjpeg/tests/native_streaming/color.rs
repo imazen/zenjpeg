@@ -309,7 +309,9 @@ fn native_transfer(input: &[u8], workers: usize, output: &mut Vec<u8>) -> Result
         .with_orientation(OrientationHint::Preserve)
         .into_incremental_decoder(&[])?
         .with_native_planar()?
-        .with_stream_threads(workers, 100.0, 1)?;
+        .with_stream_threads(
+            zenjpeg::StreamThreadConfig::new(workers).with_single_thread_bytes_per_sec(100.0),
+        )?;
     d.observe_arrival(input.len(), std::time::Duration::from_millis(1));
     let mut sink = TranscodeSink::new(witnesses::config(
         82.0,
@@ -449,8 +451,7 @@ fn header_bound_admission_preserves_caps_and_stop_reasons() -> Result<(), Error>
                 MetadataPolicy::PreserveExact,
                 metadata_cap,
             )
-            .err()
-            .expect("limits must refuse startup");
+            .expect_err("limits must refuse startup");
         assert_eq!(
             error.error_category(),
             Some(zencodec::ErrorCategory::Resource(
@@ -473,8 +474,7 @@ fn header_bound_admission_preserves_caps_and_stop_reasons() -> Result<(), Error>
                 MetadataPolicy::PreserveExact,
                 4096,
             )
-            .err()
-            .expect("stopped begin");
+            .expect_err("stopped begin");
         assert_eq!(
             refused.error_category(),
             Some(zencodec::ErrorCategory::Stopped(reason))
@@ -1011,8 +1011,7 @@ fn review_large_header_is_charged_to_job_memory_before_output() -> Result<(), Er
             zencodec::MetadataPolicy::PreserveExact,
             size,
         )
-        .err()
-        .expect("serialized header alone exceeds the entire job ceiling");
+        .expect_err("serialized header alone exceeds the entire job ceiling");
     assert_eq!(
         error.error_category(),
         Some(zencodec::ErrorCategory::Resource(
@@ -1035,8 +1034,7 @@ fn review_large_header_is_charged_to_job_memory_before_output() -> Result<(), Er
             zencodec::MetadataPolicy::PreserveExact,
             size,
         )
-        .err()
-        .expect("one serialized header fits, but the simultaneous ICC copies do not");
+        .expect_err("one serialized header fits, but the simultaneous ICC copies do not");
     assert_eq!(
         error.error_category(),
         Some(zencodec::ErrorCategory::Resource(
@@ -1091,9 +1089,7 @@ fn native_header_admits_the_exact_multi_marker_icc_budget() -> Result<(), Error>
         offset += chunk.len();
     }
     assert_eq!((count, offset), (129, size));
-    let error = start(cap - 1)
-        .err()
-        .expect("one byte below the working budget");
+    let error = start(cap - 1).expect_err("one byte below the working budget");
     assert_eq!(
         error.error_category(),
         Some(zencodec::ErrorCategory::Resource(

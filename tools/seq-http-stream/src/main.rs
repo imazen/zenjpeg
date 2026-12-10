@@ -158,9 +158,11 @@ async fn serve(stream: TcpStream) -> Result<(), Error> {
         .into_incremental_decoder(&[])?;
     let mut dec = if mode == "planar" {
         dec.with_native_planar()?.with_stream_threads(
-            6,
-            param(path, "single_bps").unwrap_or("inf").parse::<f64>()?,
-            dri.max(1) as usize,
+            zenjpeg::StreamThreadConfig::new(6)
+                .with_single_thread_bytes_per_sec(
+                    param(path, "single_bps").unwrap_or("inf").parse::<f64>()?,
+                )
+                .with_output_dri_rows(dri.max(1) as usize),
         )?
     } else {
         dec

@@ -16,6 +16,7 @@ use crate::types::{
 
 /// Configuration for Sharp YUV chroma optimization.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct SharpYuvConfig {
     /// Maximum Newton-step iterations per 2×2 block (default: 2).
     /// Uses the L2-optimal step with the correct inverse-matrix Jacobian.
@@ -34,13 +35,65 @@ pub struct SharpYuvConfig {
     pub refine_y: bool,
 }
 
-impl Default for SharpYuvConfig {
-    fn default() -> Self {
+impl SharpYuvConfig {
+    /// Create a configuration with the default Sharp YUV settings
+    /// (`max_iterations = 2`, `convergence_threshold = 0.1`, `refine_y = true`).
+    #[inline]
+    #[must_use]
+    pub const fn new() -> Self {
         Self {
             max_iterations: 2,
             convergence_threshold: 0.1,
             refine_y: true,
         }
+    }
+
+    /// Set the maximum Newton-step iterations per 2×2 block.
+    #[inline]
+    #[must_use]
+    pub const fn with_max_iterations(mut self, max_iterations: u32) -> Self {
+        self.max_iterations = max_iterations;
+        self
+    }
+
+    /// Set the early-exit reconstruction error threshold.
+    #[inline]
+    #[must_use]
+    pub const fn with_convergence_threshold(mut self, convergence_threshold: f32) -> Self {
+        self.convergence_threshold = convergence_threshold;
+        self
+    }
+
+    /// Enable or disable the post-chroma Y refinement pass.
+    #[inline]
+    #[must_use]
+    pub const fn with_refine_y(mut self, refine_y: bool) -> Self {
+        self.refine_y = refine_y;
+        self
+    }
+}
+
+impl Default for SharpYuvConfig {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::SharpYuvConfig;
+
+    #[test]
+    fn builder_setters() {
+        let cfg = SharpYuvConfig::new()
+            .with_max_iterations(4)
+            .with_convergence_threshold(0.05)
+            .with_refine_y(false);
+        assert_eq!(cfg.max_iterations, 4);
+        assert_eq!(cfg.convergence_threshold, 0.05);
+        assert!(!cfg.refine_y);
+        assert_eq!(SharpYuvConfig::new(), SharpYuvConfig::default());
     }
 }
 

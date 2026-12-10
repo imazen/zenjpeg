@@ -387,13 +387,12 @@ fn apply_exif_orientation_rotates_mpf_secondary_images() {
 #[cfg(feature = "ultrahdr")]
 #[test]
 fn ultrahdr_hdr_reconstruction_survives_lossless_rotation() {
-    use ultrahdr_core::gainmap::HdrOutputFormat;
-    use ultrahdr_core::pixel_buffer_from_vec;
     use zenjpeg::decoder::Decoder;
     use zenjpeg::ultrahdr::{
-        GainMapConfig, UhdrColorGamut, UhdrColorTransfer, UhdrPixelFormat, UltraHdrExtras,
-        decode_ultrahdr_hdr, encode_ultrahdr_with_curve,
+        GainMapConfig, HdrOutputFormat, UhdrRawImage, UltraHdrExtras, decode_ultrahdr_hdr,
+        encode_ultrahdr_with_curve,
     };
+    use zenpixels::Nits;
     use zentone::Bt2446C;
 
     const PEAK: f32 = 4.0;
@@ -407,19 +406,15 @@ fn ultrahdr_hdr_reconstruction_survives_lossless_rotation() {
             }
         }
     }
-    let hdr = pixel_buffer_from_vec(
-        data,
-        width,
-        height,
-        UhdrPixelFormat::RGBAF32,
-        UhdrColorGamut::Bt709,
-        UhdrColorTransfer::Linear,
-    )
-    .expect("HDR buffer");
+    let hdr = UhdrRawImage::from_bytes(data, width, height, zenpixels::PixelFormat::RGBAF32_LINEAR)
+        .expect("HDR buffer");
     let config = GainMapConfig::default();
     let jpeg = encode_ultrahdr_with_curve(
         &hdr,
-        &Bt2446C::new(203.0, 100.0),
+        &Bt2446C::new(
+            Nits::new_positive_or_panic(203.0),
+            Nits::new_positive_or_panic(100.0),
+        ),
         &config,
         &EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter),
         75.0,
@@ -507,7 +502,7 @@ fn ultrahdr_hdr_reconstruction_survives_lossless_rotation() {
     // around the 1×/4× edge lands a sample or two differently after a
     // rotation even though both inputs are exact transposes. Everywhere else
     // the reconstruction must match.
-    let boost = config.alternate_hdr_headroom;
+    let boost = config.alternate_hdr_headroom();
     let src = decode_ultrahdr_hdr(&jpeg, boost, HdrOutputFormat::LinearFloat).expect("src hdr");
     let rot = decode_ultrahdr_hdr(&rotated, boost, HdrOutputFormat::LinearFloat).expect("rot hdr");
     assert_eq!(

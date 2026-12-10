@@ -6,13 +6,13 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenyuv.txt 69 lines (supported surface) | zenyuv.features.txt 0 added (features: std) | zenyuv.internal.txt 6 lines (6 hidden + 0 excluded-feature)
+# files: zenyuv.txt 73 lines (supported surface) | zenyuv.features.txt 0 added (features: std) | zenyuv.internal.txt 6 lines (6 hidden + 0 excluded-feature)
 
 ## summary
 #
 #   pub modules                                 3
 #   pub types (struct/enum/trait/alias)         8
-#   pub consts/statics                          2
+#   pub consts/statics                         10
 #   free functions                              5
 #   inherent methods                           18
 #   struct fields                              17
@@ -21,11 +21,11 @@
 #   auto-trait-complete types                   6
 #
 # per-module pub lines:
-#   (root)                           35
+#   (root)                           43
 #   context                          18
 #   sharp                            12
 
-## items (62 lines)
+## items (66 lines)
 
 pub mod zenyuv
 pub mod context
@@ -41,6 +41,10 @@ pub mod sharp
 pub sharp::SharpYuvConfig::convergence_threshold: f32
 pub sharp::SharpYuvConfig::max_iterations: u32
 pub sharp::SharpYuvConfig::refine_y: bool
+pub const fn sharp::SharpYuvConfig::new() -> Self [also: (root)]
+pub const fn sharp::SharpYuvConfig::with_convergence_threshold(self, f32) -> Self [also: (root)]
+pub const fn sharp::SharpYuvConfig::with_max_iterations(self, u32) -> Self [also: (root)]
+pub const fn sharp::SharpYuvConfig::with_refine_y(self, bool) -> Self [also: (root)]
 pub struct sharp::SharpYuvWorkspace
 pub fn sharp::SharpYuvWorkspace::chroma_width(&self) -> usize
 pub fn sharp::SharpYuvWorkspace::new(usize) -> Self
@@ -75,7 +79,7 @@ pub YuvError::WrongDimensions
 pub YuvError::WrongDimensions::buffer: &'static str
 pub YuvError::WrongDimensions::got: (usize, usize)
 pub YuvError::WrongDimensions::needed: (usize, usize)
-pub struct SharpYuvConfig [also: sharp]
+#[non_exhaustive] pub struct SharpYuvConfig [also: sharp]
 pub SharpYuvConfig::convergence_threshold: f32
 pub SharpYuvConfig::max_iterations: u32
 pub SharpYuvConfig::refine_y: bool

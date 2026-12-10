@@ -227,11 +227,12 @@ pub mod decoder;
 
 /// UltraHDR support - HDR gain map encoding and decoding.
 ///
-/// Provides integration with `ultrahdr-core` for:
-/// - HDR to SDR tonemapping
+/// Provides ISO 21496-1 / Ultra HDR workflows powered by `zenpixels-convert`,
+/// `zentone`, and `zenmeta`:
+/// - HDR to SDR tonemapping (BT.2446A / BT.2446C / caller-supplied `LumaToneMap`)
 /// - Gain map computation and application
-/// - XMP metadata generation and parsing
-/// - Adaptive tonemapper for re-encoding
+/// - XMP and ISO 21496-1 metadata generation and parsing
+/// - Streaming row-by-row HDR reconstruction
 ///
 /// Enable with the `ultrahdr` feature flag.
 #[cfg(feature = "ultrahdr")]
@@ -337,6 +338,8 @@ pub use codec::{
     JpegEncoderConfig, JpegHeaderBoundNativeEncoder, JpegIncrementalDecoder, JpegRowEncoder,
     JpegStreamingDecoder,
 };
+#[cfg(feature = "zencodec")]
+pub use streaming::StreamThreadConfig;
 
 // zennode pipeline node definitions (EncodeJpeg, DecodeJpeg)
 // #[cfg(feature = "zennode")]

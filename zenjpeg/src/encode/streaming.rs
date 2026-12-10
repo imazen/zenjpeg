@@ -97,6 +97,7 @@ struct StreamingOutputState {
     sent: usize,
     last_workers: usize,
     #[cfg(feature = "parallel")]
+    #[cfg_attr(not(feature = "zencodec"), allow(dead_code))]
     workers: Vec<(
         crate::foundation::bitstream::BitWriter,
         crate::entropy::StreamingEntropyState,
@@ -1049,6 +1050,7 @@ impl StreamingEncoder {
     }
 
     #[cfg(feature = "parallel")]
+    #[cfg_attr(not(feature = "zencodec"), allow(dead_code))]
     pub(crate) fn push_native_planar_batch(
         &mut self,
         planes: &[zenpixels::PlanarView<'_>],
@@ -1074,6 +1076,7 @@ impl StreamingEncoder {
     /// Parallelize only complete row-aligned restart segments already produced
     /// by the shared DCT/AQ pipeline. AQ context is never reset at batch seams.
     #[cfg(feature = "parallel")]
+    #[cfg_attr(not(feature = "zencodec"), allow(dead_code))]
     fn encode_new_blocks_parallel(&mut self, threads: usize) -> Result<()> {
         use rayon::prelude::*;
         let hf = self.config.subsampling.h_samp_factor_luma() as usize;
@@ -1087,14 +1090,14 @@ impl StreamingEncoder {
             .y_blocks()
             .len()
             .div_ceil(self.width.div_ceil(8) * vf);
+        let segment_rows = parallel_segment_rows(dri, cols);
         if threads == 1
-            || dri == 0
+            || segment_rows == 0
             || state.entropy_state.mcu_idx % dri != 0
-            || rows / (dri / cols) < 2
+            || rows / segment_rows < 2
         {
             return self.encode_new_blocks_streaming();
         }
-        let segment_rows = dri / cols;
         let count = rows / segment_rows;
         let active = threads.min(count);
         state.last_workers = active;
@@ -1103,7 +1106,11 @@ impl StreamingEncoder {
             .try_reserve(active.saturating_sub(state.workers.len()))
             .map_err(|_| {
                 Error::allocation_failed(
-                    active * core::mem::size_of_val(&state.workers),
+                    active
+                        * core::mem::size_of::<(
+                            crate::foundation::bitstream::BitWriter,
+                            crate::entropy::StreamingEntropyState,
+                        )>(),
                     "entropy workers",
                 )
             })?;
@@ -1187,6 +1194,7 @@ impl StreamingEncoder {
     }
 
     #[cfg(feature = "parallel")]
+    #[cfg_attr(not(feature = "zencodec"), allow(dead_code))]
     pub(crate) fn last_stream_workers(&self) -> usize {
         self.streaming.as_ref().map_or(1, |s| s.last_workers)
     }
@@ -3231,5 +3239,19 @@ mod restart_geometry_tests {
                 (25, height)
             );
         }
+        assert_eq!(parallel_segment_rows(0, 4), 0);
+        assert_eq!(parallel_segment_rows(1, 4), 0);
+        assert_eq!(parallel_segment_rows(6, 4), 0);
+        assert_eq!(parallel_segment_rows(8, 4), 2);
+    }
+}
+
+#[cfg(feature = "parallel")]
+#[cfg_attr(not(feature = "zencodec"), allow(dead_code))]
+fn parallel_segment_rows(dri: usize, cols: usize) -> usize {
+    if dri >= cols && dri % cols == 0 {
+        dri / cols
+    } else {
+        0
     }
 }

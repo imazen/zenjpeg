@@ -3,19 +3,15 @@
 //! This module provides high-level functions for decoding UltraHDR JPEGs
 //! and reconstructing HDR content.
 
+use super::{GainMap, HdrOutputFormat, pixel_buf_from_vec};
 use crate::container::xmp::parse_xmp;
 use crate::container::{iso21496_from_gainmap_jpeg, iso21496_record};
 use crate::decode::DecodedExtras;
 use crate::decoder::Decoder;
 use crate::error::{Error, Result};
 use crate::types::PixelFormat as JpegPixelFormat;
-use enough::Unstoppable;
-use ultrahdr_core::{
-    ColorPrimaries, GainMap, GainMapMetadata, PixelBuffer, PixelFormat, TransferFunction,
-    color::tonemap::AdaptiveTonemapper,
-    gainmap::{HdrOutputFormat, RowDecoder},
-    pixel_buffer_from_vec,
-};
+use enough::{Stop, Unstoppable};
+use zenpixels::{GainMapMetadata, PixelBuf, Primaries, SampleLayout, Transfer};
 
 /// Extension trait for [`DecodedExtras`] to check for UltraHDR content.
 ///
@@ -145,107 +141,149 @@ fn optional_gainmap_xmp(xmp: &str) -> Option<Result<(GainMapMetadata, Option<usi
     }
 }
 
-/// The body of a gain-map JPEG's ISO 21496-1 APP2 record (URN included), if
-/// it has one before its first scan.
-/// Create a streaming HDR reconstructor for row-by-row processing.
+/// Streaming row-by-row HDR reconstructor for Ultra HDR JPEGs.
 ///
-/// This is more memory-efficient than full-image reconstruction for large images,
-/// as it processes rows in batches rather than loading the entire image.
+/// Accepts **linear f32 RGB** SDR rows and outputs **linear f32 RGBA** HDR rows
+/// via `zenpixels-convert`'s streaming ISO 21496-1 gain-map applier.
+pub struct HdrReconstructor {
+    applier: zenpixels_convert::gainmap::GainMapApplier,
+    gainmap: GainMap,
+    gm_format: zenpixels::PixelFormat,
+    primaries: Primaries,
+    width: u32,
+    height: u32,
+    next_row: u32,
+}
+
+impl core::fmt::Debug for HdrReconstructor {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("HdrReconstructor")
+            .field("primaries", &self.primaries)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("next_row", &self.next_row)
+            .finish_non_exhaustive()
+    }
+}
+
+impl HdrReconstructor {
+    /// Working color primaries of the reconstructed linear HDR output.
+    #[must_use]
+    pub const fn gamut(&self) -> Primaries {
+        self.primaries
+    }
+    /// Process `num_rows` consecutive linear-f32 RGB rows and return `num_rows`
+    /// linear-f32 RGBA HDR rows (`width * num_rows * 4` floats).
+    pub fn process_rows(&mut self, sdr_linear_rgb: &[f32], num_rows: u32) -> Result<Vec<f32>> {
+        let remaining = self.height.saturating_sub(self.next_row);
+        if num_rows > remaining {
+            return Err(Error::decode_error(alloc::format!(
+                "requested {num_rows} rows with only {remaining} remaining"
+            )));
+        }
+        let row_in_floats = self.width as usize * 3;
+        let need_in = row_in_floats * num_rows as usize;
+        if sdr_linear_rgb.len() < need_in {
+            return Err(Error::decode_error(alloc::format!(
+                "input buffer too short: need {need_in} floats, got {}",
+                sdr_linear_rgb.len()
+            )));
+        }
+        let gm_stride = self.gainmap.width as usize * usize::from(self.gainmap.channels);
+        let gm_view = zenpixels::PixelView::new(
+            &self.gainmap.data,
+            self.gainmap.width,
+            self.gainmap.height,
+            gm_stride,
+            &self.gm_format,
+        )
+        .map_err(ultrahdr_to_zenjpeg_error)?;
+
+        let row_out_floats = self.width as usize * 4;
+        let mut out = alloc::vec![0.0_f32; row_out_floats * num_rows as usize];
+        for r in 0..num_rows as usize {
+            let in_slice = &sdr_linear_rgb[r * row_in_floats..(r + 1) * row_in_floats];
+            let out_slice = &mut out[r * row_out_floats..(r + 1) * row_out_floats];
+            self.applier
+                .apply_row(
+                    self.next_row,
+                    bytemuck::cast_slice(in_slice),
+                    &gm_view,
+                    bytemuck::cast_slice_mut(out_slice),
+                )
+                .map_err(ultrahdr_to_zenjpeg_error)?;
+            self.next_row += 1;
+        }
+        Ok(out)
+    }
+}
+
+/// Create a streaming HDR reconstructor for row-by-row processing.
 ///
 /// The reconstructor accepts **linear f32 RGB** input and produces **linear f32 RGBA**
 /// output. The caller must color-manage the decoded base into linear RGB in
-/// the identified working primaries before calling `process_rows`. For an
-/// untagged sRGB base this is the ordinary sRGB EOTF.
-///
-/// # Arguments
-///
-/// * `width` - Image width
-/// * `height` - Image height
-/// * `extras` - Decoded extras containing gain map and XMP metadata
-/// * `display_boost` - Target display capability (1.0=SDR, 4.0=typical HDR)
-///
-/// # Returns
-///
-/// A [`RowDecoder`] that can process linear f32 SDR rows into linear f32 HDR rows.
-///
-/// # Example
-///
-/// ```rust,ignore
-/// use zenjpeg::ultrahdr::create_hdr_reconstructor;
-///
-/// let mut reconstructor = create_hdr_reconstructor(
-///     width, height, extras, 4.0,
-/// )?;
-///
-/// // Process rows in batches (input must be linear f32 RGB)
-/// for batch_start in (0..height).step_by(16) {
-///     let batch_height = 16.min(height - batch_start);
-///     let sdr_batch = &sdr_linear_f32[batch_start as usize * row_stride..];
-///     let hdr_rows = reconstructor.process_rows(sdr_batch, batch_height as u32)?;
-///     // hdr_rows is linear f32 RGBA
-/// }
-/// ```
+/// the identified working primaries before calling [`HdrReconstructor::process_rows`].
+/// For an untagged sRGB base this is the ordinary sRGB EOTF.
 pub fn create_hdr_reconstructor(
     width: u32,
     height: u32,
     extras: &DecodedExtras,
     display_boost: f32,
-) -> Result<RowDecoder> {
-    // Parse metadata
+) -> Result<HdrReconstructor> {
     let (metadata, _) = extras
         .ultrahdr_metadata()
         .ok_or_else(|| Error::decode_error("Not an UltraHDR image".to_string()))??;
-
-    // Decode gain map
     let gainmap = extras
         .decode_gainmap()
         .ok_or_else(|| Error::decode_error("No gain map found".to_string()))??;
+    let primaries = base_color(extras.icc_profile())?.0;
 
-    // Create reconstructor (expects linear f32 RGB input, outputs linear f32 RGBA)
-    RowDecoder::new(
-        gainmap,
+    let gm_layout = if gainmap.channels == 3 {
+        SampleLayout::RGB8
+    } else {
+        SampleLayout::GRAY8
+    };
+    let gm_format = zenpixels::PixelFormat::new(
+        gm_layout,
+        zenpixels::ColorSpace::untagged(gainmap.channels, zenpixels::AlphaMode::None),
+    )
+    .map_err(ultrahdr_to_zenjpeg_error)?;
+    let base_format = zenpixels::PixelFormat::RGBF32_LINEAR
+        .with_primaries(primaries)
+        .map_err(ultrahdr_to_zenjpeg_error)?;
+    let dst_format = zenpixels::PixelFormat::RGBAF32_LINEAR
+        .with_primaries(primaries)
+        .map_err(ultrahdr_to_zenjpeg_error)?;
+    let policy = zenpixels_convert::ConvertPolicy::working_linear()
+        .with_gamut(zenpixels_convert::GamutPolicy::PreserveExtended)
+        .with_accelerators(zenpixels_convert::Accelerators::ALL.with_gainmap());
+    let config = zenpixels_convert::gainmap::GainMapApplyConfig::from_display_boost_linear(
+        display_boost.max(1.0),
+    )
+    .with_destination_format(dst_format)
+    .with_policy(policy);
+    let applier = zenpixels_convert::gainmap::GainMapApplier::new(
+        zenpixels_convert::gainmap::GainMapLayer::new(base_format, width, height),
+        zenpixels_convert::gainmap::GainMapLayer::new(
+            gm_format.clone(),
+            gainmap.width,
+            gainmap.height,
+        ),
         metadata,
+        None,
+        &config,
+    )
+    .map_err(ultrahdr_to_zenjpeg_error)?;
+
+    Ok(HdrReconstructor {
+        applier,
+        gainmap,
+        gm_format,
+        primaries,
         width,
         height,
-        display_boost,
-        base_color(extras.icc_profile())?.0,
-    )
-    .map_err(ultrahdr_to_zenjpeg_error)
-}
-
-/// Extract an adaptive tonemapper from an UltraHDR image.
-///
-/// This creates an [`AdaptiveTonemapper`] from the gain map metadata,
-/// which can be used to reproduce the same tonemapping curve when
-/// re-encoding edited HDR content.
-///
-/// # Example
-///
-/// ```rust,ignore
-/// use zenjpeg::decoder::Decoder;
-/// use zenjpeg::ultrahdr::{tonemapper_from_ultrahdr, encode_ultrahdr_with_tonemapper};
-///
-/// // Decode original UltraHDR
-/// let decoded = Decoder::new().decode(&original_jpeg)?;
-/// let extras = decoded.extras().unwrap();
-///
-/// // Extract tonemapper
-/// let tonemapper = tonemapper_from_ultrahdr(extras)?;
-///
-/// // Edit the HDR...
-/// let edited_hdr = edit_hdr(&original_hdr);
-///
-/// // Re-encode with same tonemapping
-/// let new_jpeg = encode_ultrahdr_with_tonemapper(
-///     &edited_hdr, &tonemapper, &gainmap_config, &encoder_config, 75.0, Unstoppable,
-/// )?;
-/// ```
-pub fn tonemapper_from_ultrahdr(extras: &DecodedExtras) -> Result<AdaptiveTonemapper> {
-    let (metadata, _) = extras
-        .ultrahdr_metadata()
-        .ok_or_else(|| Error::decode_error("Not an UltraHDR image".to_string()))??;
-
-    Ok(AdaptiveTonemapper::from_gainmap(&metadata))
+        next_row: 0,
+    })
 }
 
 // ===========================================================================
@@ -264,7 +302,7 @@ pub fn tonemapper_from_ultrahdr(extras: &DecodedExtras) -> Result<AdaptiveTonema
 /// Works on any JPEG (Ultra HDR or not) since it returns the primary
 /// rendition. Use `DecodeResult::extras().is_ultrahdr()` first if you
 /// need to discriminate.
-pub fn decode_ultrahdr(bytes: &[u8]) -> Result<PixelBuffer> {
+pub fn decode_ultrahdr(bytes: &[u8]) -> Result<PixelBuf> {
     let decoded = Decoder::new().decode(bytes, Unstoppable)?;
     decode_result_to_pixel_buffer(decoded)
 }
@@ -301,10 +339,10 @@ pub(crate) fn full_reconstruction_boost(metadata: &GainMapMetadata) -> f32 {
 ///
 /// Handles SIMD gain-map resampling + reconstruction, optional target pixel
 /// format / primaries conversion, orientation baking, and cooperative
-/// cancellation in a single pipeline without calling `ultrahdr-core`.
+/// cancellation in a single pipeline.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_gain_map_to_buf(
-    base: &PixelBuffer,
+    base: &PixelBuf,
     gm_data: &[u8],
     gm_width: u32,
     gm_height: u32,
@@ -314,7 +352,7 @@ pub(crate) fn apply_gain_map_to_buf(
     destination_format: Option<zenpixels::PixelFormat>,
     orientation: zenpixels::Orientation,
     stop: &dyn enough::Stop,
-) -> Result<PixelBuffer> {
+) -> Result<PixelBuf> {
     let gm_layout = if gm_channels == 3 {
         zenpixels::SampleLayout::RGB8
     } else {
@@ -370,24 +408,17 @@ pub(crate) fn apply_gain_map_to_buf(
     })
 }
 
-pub fn decode_ultrahdr_hdr(
-    bytes: &[u8],
+/// Apply an Ultra HDR gain map to an SDR base image at `display_boost`.
+pub fn apply_gainmap(
+    sdr: &PixelBuf,
+    gainmap: &GainMap,
+    metadata: &GainMapMetadata,
     display_boost: f32,
     format: HdrOutputFormat,
-) -> Result<PixelBuffer> {
-    let decoded = Decoder::new().decode(bytes, Unstoppable)?;
-    let extras = decoded
-        .extras()
-        .ok_or_else(|| Error::decode_error("decoded JPEG has no extras".to_string()))?;
-    let (metadata, _) = extras
-        .ultrahdr_metadata()
-        .ok_or_else(|| Error::decode_error("not an Ultra HDR image".to_string()))??;
-    let gainmap = extras
-        .decode_gainmap()
-        .ok_or_else(|| Error::decode_error("not an Ultra HDR image".to_string()))??;
-
-    let sdr = decode_result_to_pixel_buffer(decoded)?;
-    let sdr = if sdr.format().layout() == PixelFormat::GRAY8 {
+    stop: impl Stop,
+) -> Result<PixelBuf> {
+    let expanded;
+    let base = if sdr.format().layout() == SampleLayout::GRAY8 {
         let gray = sdr.as_view();
         let mut rgba = Vec::with_capacity(sdr.width() as usize * sdr.height() as usize * 4);
         for y in 0..sdr.height() {
@@ -395,19 +426,20 @@ pub fn decode_ultrahdr_hdr(
                 rgba.extend_from_slice(&[v, v, v, 0xFF]);
             }
         }
-        PixelBuffer::from_bytes(
+        expanded = PixelBuf::from_bytes(
             rgba,
             sdr.width(),
             sdr.height(),
             zenpixels::PixelFormat::RGBA8_SRGB,
         )
-        .map_err(|_| Error::internal("grayscale base RGBA8 expansion failed"))?
+        .map_err(|_| Error::internal("grayscale base RGBA8 expansion failed"))?;
+        &expanded
     } else {
         sdr
     };
-    let primaries = match sdr.format().color() {
+    let primaries = match base.format().color() {
         zenpixels::ColorSpace::Rgb { primaries, .. } => *primaries,
-        _ => ColorPrimaries::Bt709,
+        _ => Primaries::Bt709,
     };
     let destination_format = match format {
         HdrOutputFormat::LinearFloat => None,
@@ -422,31 +454,52 @@ pub fn decode_ultrahdr_hdr(
                 .with_primaries(primaries)
                 .map_err(|e| Error::icc_error(alloc::format!("{e}")))?,
         ),
-        other => {
-            return Err(Error::unsupported_feature(
-                alloc::format!("unsupported HdrOutputFormat: {other:?}").leak(),
-            ));
-        }
     };
     apply_gain_map_to_buf(
-        &sdr,
+        base,
         &gainmap.data,
         gainmap.width,
         gainmap.height,
         gainmap.channels,
-        &metadata,
+        metadata,
         Some(display_boost),
         destination_format,
         zenpixels::Orientation::Identity,
-        &Unstoppable,
+        &stop,
     )
 }
 
-/// Convert a [`crate::decode::DecodeResult`] to a `PixelBuffer`, preserving
-/// the decoded primaries and transfer. Maps the codec-internal [`JpegPixelFormat`]
-/// to [`ultrahdr_core::PixelFormat`]; expands 3-channel RGB to 4-channel Rgba8
+pub fn decode_ultrahdr_hdr(
+    bytes: &[u8],
+    display_boost: f32,
+    format: HdrOutputFormat,
+) -> Result<PixelBuf> {
+    let decoded = Decoder::new().decode(bytes, Unstoppable)?;
+    let extras = decoded
+        .extras()
+        .ok_or_else(|| Error::decode_error("decoded JPEG has no extras".to_string()))?;
+    let (metadata, _) = extras
+        .ultrahdr_metadata()
+        .ok_or_else(|| Error::decode_error("not an Ultra HDR image".to_string()))??;
+    let gainmap = extras
+        .decode_gainmap()
+        .ok_or_else(|| Error::decode_error("not an Ultra HDR image".to_string()))??;
+
+    let sdr = decode_result_to_pixel_buffer(decoded)?;
+    apply_gainmap(
+        &sdr,
+        &gainmap,
+        &metadata,
+        display_boost,
+        format,
+        Unstoppable,
+    )
+}
+
+/// Convert a [`crate::decode::DecodeResult`] to a [`PixelBuf`], preserving
+/// the decoded primaries and transfer. Expands 3-channel RGB to 4-channel RGBA8
 /// when the codec returned packed RGB (the common case).
-fn decode_result_to_pixel_buffer(decoded: crate::decode::DecodeResult) -> Result<PixelBuffer> {
+fn decode_result_to_pixel_buffer(decoded: crate::decode::DecodeResult) -> Result<PixelBuf> {
     let icc = decoded
         .extras()
         .and_then(DecodedExtras::icc_profile)
@@ -461,29 +514,28 @@ fn decode_result_to_pixel_buffer(decoded: crate::decode::DecodeResult) -> Result
     })?;
 
     let (bytes, zp_format) = match format {
-        JpegPixelFormat::Rgb => (rgb_to_rgba8(&data), PixelFormat::RGBA8),
-        JpegPixelFormat::Rgba => (data, PixelFormat::RGBA8),
-        JpegPixelFormat::Gray => (data, PixelFormat::GRAY8),
+        JpegPixelFormat::Rgb => (rgb_to_rgba8(&data), SampleLayout::RGBA8),
+        JpegPixelFormat::Rgba => (data, SampleLayout::RGBA8),
+        JpegPixelFormat::Gray => (data, SampleLayout::GRAY8),
         other => {
             return Err(Error::decode_error(format!(
                 "decode_ultrahdr: codec returned {other:?}; expected Rgb / Rgba / Gray"
             )));
         }
     };
-    let pixels = pixel_buffer_from_vec(bytes, width, height, zp_format, primaries, transfer)
-        .map_err(ultrahdr_to_zenjpeg_error)?;
+    let pixels = pixel_buf_from_vec(bytes, width, height, zp_format, primaries, transfer)?;
     prepare_base_pixels(pixels, icc.as_deref())
 }
 
 // Describe the base's working color. Metadata-only identification chooses a
 // destination; prepare_base_pixels applies the authoritative ICC before pixel math.
-// RowDecoder callers already supply linearized, color-managed working-space rows.
-pub(crate) fn base_color(icc: Option<&[u8]>) -> Result<(ColorPrimaries, TransferFunction)> {
+// HdrReconstructor callers already supply linearized, color-managed working-space rows.
+pub(crate) fn base_color(icc: Option<&[u8]>) -> Result<(Primaries, Transfer)> {
     let Some(icc) = icc else {
-        return Ok((ColorPrimaries::Bt709, TransferFunction::Srgb));
+        return Ok((Primaries::Bt709, Transfer::Srgb));
     };
     if crate::color::icc::is_xyb_profile(icc) {
-        return Ok((ColorPrimaries::Bt709, TransferFunction::Srgb));
+        return Ok((Primaries::Bt709, Transfer::Srgb));
     }
     zenpixels::icc::IccIdentification::from_icc(icc)
         .map(|id| (id.primaries(), id.transfer()))
@@ -494,16 +546,16 @@ pub(crate) fn base_color(icc: Option<&[u8]>) -> Result<(ColorPrimaries, Transfer
 
 /// Convert an ICC base that permits metadata identification only into its named
 /// working space. Source ICC authority stays on the strided slice through CMS.
-pub(crate) fn prepare_base_pixels(pixels: PixelBuffer, icc: Option<&[u8]>) -> Result<PixelBuffer> {
+pub(crate) fn prepare_base_pixels(pixels: PixelBuf, icc: Option<&[u8]>) -> Result<PixelBuf> {
     prepare_base_pixels_with_stop(pixels, icc, &Unstoppable)
 }
 
 /// Like [`prepare_base_pixels`], checking `stop` per row during ICC conversion.
 pub(crate) fn prepare_base_pixels_with_stop(
-    pixels: PixelBuffer,
+    pixels: PixelBuf,
     icc: Option<&[u8]>,
     stop: &dyn enough::Stop,
-) -> Result<PixelBuffer> {
+) -> Result<PixelBuf> {
     let Some(icc) = icc else { return Ok(pixels) };
     if crate::color::icc::is_xyb_profile(icc)
         || zenpixels::icc::IccIdentification::from_icc_substitutable(icc).is_some()
@@ -525,7 +577,7 @@ pub(crate) fn prepare_base_pixels_with_stop(
     let transform = zenpixels_convert::MoxCms
         .build_transform(&source_spec, target, None)
         .map_err(ultrahdr_to_zenjpeg_error)?;
-    let mut output = PixelBuffer::new(pixels.width(), pixels.height(), target.clone()).map_err(
+    let mut output = PixelBuf::new(pixels.width(), pixels.height(), target.clone()).map_err(
         crate::color::icc::pixel_buffer_error(
             (pixels.width() as usize)
                 .saturating_mul(pixels.height() as usize)
@@ -709,12 +761,12 @@ mod tests {
     fn p3_fixture_icc() -> Vec<u8> {
         let pixels = [0.5_f32, 0.5, 0.5, 1.0];
         let bytes = pixels.iter().flat_map(|v| v.to_ne_bytes()).collect();
-        let hdr = PixelBuffer::from_bytes(
+        let hdr = PixelBuf::from_bytes(
             bytes,
             1,
             1,
             zenpixels::PixelFormat::RGBAF32_LINEAR
-                .with_primaries(ColorPrimaries::DisplayP3)
+                .with_primaries(Primaries::DisplayP3)
                 .unwrap(),
         )
         .unwrap();
@@ -734,17 +786,17 @@ mod tests {
             zenpixels::icc::IdentificationUse::MetadataOnly
         );
         for desc in [ZenPixelFormat::RGB8_SRGB, ZenPixelFormat::RGBA8_SRGB] {
-            let desc = desc.with_primaries(ColorPrimaries::DisplayP3).unwrap();
+            let desc = desc.with_primaries(Primaries::DisplayP3).unwrap();
             let bpp = desc.layout().bytes_per_pixel();
             let data: Vec<u8> = (0..6 * bpp).map(|i| (i * 37) as u8).collect();
-            let mut parts = PixelBuffer::from_bytes(data, 3, 2, desc.clone())
+            let mut parts = PixelBuf::from_bytes(data, 3, 2, desc.clone())
                 .unwrap()
                 .into_parts();
             parts.width = 2;
-            let padded = PixelBuffer::from_parts(parts).unwrap();
+            let padded = PixelBuf::from_parts(parts).unwrap();
             let slice = padded.as_view();
             let packed: Vec<u8> = (0..2).flat_map(|y| slice.row(y).iter().copied()).collect();
-            let tight = PixelBuffer::from_bytes(packed.clone(), 2, 2, desc.clone()).unwrap();
+            let tight = PixelBuf::from_bytes(packed.clone(), 2, 2, desc.clone()).unwrap();
             let actual = prepare_base_pixels(padded, Some(&icc)).unwrap();
             let expected = prepare_base_pixels(tight, Some(&icc)).unwrap();
             assert_eq!(actual.format().clone(), desc);
@@ -772,7 +824,7 @@ mod tests {
     fn base_icc_fast_paths_and_failed_transforms() {
         use zenpixels::PixelFormat as ZenPixelFormat;
         let desc = ZenPixelFormat::RGBA8_DISPLAY_P3;
-        let pixels = || PixelBuffer::from_bytes(vec![10, 20, 30, 255], 1, 1, desc.clone()).unwrap();
+        let pixels = || PixelBuf::from_bytes(vec![10, 20, 30, 255], 1, 1, desc.clone()).unwrap();
         for icc in [
             None,
             Some(&crate::foundation::consts::XYB_ICC_PROFILE[..]),
@@ -790,12 +842,12 @@ mod tests {
         assert!(base_color(Some(b"invalid ICC")).is_err());
         assert!(prepare_base_pixels(pixels(), Some(b"invalid ICC")).is_err());
         let icc = p3_fixture_icc();
-        let unsupported = PixelBuffer::from_bytes(
+        let unsupported = PixelBuf::from_bytes(
             vec![30, 20, 10, 255],
             1,
             1,
             ZenPixelFormat::BGRA8_SRGB
-                .with_primaries(ColorPrimaries::DisplayP3)
+                .with_primaries(Primaries::DisplayP3)
                 .unwrap(),
         )
         .unwrap();
@@ -886,7 +938,7 @@ mod tests {
     fn iso_body(m: &GainMapMetadata) -> Vec<u8> {
         zenmeta::gainmap::serialize_iso21496_metadata(
             m,
-            ultrahdr_core::Iso21496Format::JpegApp2BodyWithUrn,
+            zenmeta::gainmap::Iso21496Format::JpegApp2BodyWithUrn,
         )
         .unwrap()
     }
@@ -895,7 +947,7 @@ mod tests {
     fn iso_round_trip(m: &GainMapMetadata) -> GainMapMetadata {
         zenmeta::gainmap::parse_iso21496_metadata(
             &iso_body(m),
-            ultrahdr_core::Iso21496Format::JpegApp2BodyWithUrn,
+            zenmeta::gainmap::Iso21496Format::JpegApp2BodyWithUrn,
         )
         .unwrap()
     }
@@ -974,7 +1026,7 @@ mod tests {
         use crate::error::ErrorKind;
         use zenpixels::{GainMapColorSpace, Orientation};
 
-        let base = PixelBuffer::from_bytes(
+        let base = PixelBuf::from_bytes(
             vec![11, 80, 181, 162, 70, 23],
             2,
             1,
@@ -1021,5 +1073,69 @@ mod tests {
             rotated.as_view().as_contiguous_bytes().unwrap(),
             straight.as_view().as_contiguous_bytes().unwrap()
         );
+    }
+
+    #[test]
+    fn hdr_reconstructor_debug_errors_and_apply_gainmap_formats() {
+        let hdr_px: Vec<u8> = [2.0_f32, 1.0, 0.5, 1.0]
+            .iter()
+            .cycle()
+            .take(4 * 16)
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let hdr =
+            PixelBuf::from_bytes(hdr_px, 4, 4, zenpixels::PixelFormat::RGBAF32_LINEAR).unwrap();
+        let jpeg = crate::ultrahdr::encode_ultrahdr_luma(&hdr).unwrap();
+        let decoded = Decoder::new().decode(&jpeg, Unstoppable).unwrap();
+        let extras = decoded.extras().unwrap();
+
+        let mut rec = create_hdr_reconstructor(4, 4, extras, 4.0).unwrap();
+        assert!(format!("{rec:?}").contains("HdrReconstructor"));
+        assert_eq!(rec.gamut(), Primaries::Bt709);
+        assert!(rec.process_rows(&[0.5; 4 * 3], 5).is_err());
+        assert!(rec.process_rows(&[0.5; 2], 1).is_err());
+        let rows = rec.process_rows(&[0.5; 4 * 4 * 3], 4).unwrap();
+        assert_eq!(rows.len(), 4 * 4 * 4);
+
+        let f16_out = decode_ultrahdr_hdr(&jpeg, 4.0, HdrOutputFormat::LinearF16).unwrap();
+        assert_eq!(f16_out.format().layout(), SampleLayout::RGBAF16);
+        let srgb_out = decode_ultrahdr_hdr(&jpeg, 4.0, HdrOutputFormat::Srgb8).unwrap();
+        assert_eq!(srgb_out.format().layout(), SampleLayout::RGBA8);
+
+        let gray_sdr =
+            PixelBuf::from_bytes(vec![128u8; 16], 4, 4, zenpixels::PixelFormat::GRAY8_SRGB)
+                .unwrap();
+        let gm = extras.decode_gainmap().unwrap().unwrap();
+        let (meta, _) = extras.ultrahdr_metadata().unwrap().unwrap();
+        let from_gray = apply_gainmap(
+            &gray_sdr,
+            &gm,
+            &meta,
+            4.0,
+            HdrOutputFormat::LinearFloat,
+            Unstoppable,
+        )
+        .unwrap();
+        assert_eq!((from_gray.width(), from_gray.height()), (4, 4));
+
+        // 3-channel RGB gain map through create_hdr_reconstructor
+        let sdr_rgba =
+            PixelBuf::from_bytes(vec![128u8; 64], 4, 4, zenpixels::PixelFormat::RGBA8_SRGB)
+                .unwrap();
+        let mc_cfg = crate::ultrahdr::GainMapConfig::new().with_multi_channel(true);
+        let (mc_gm, mc_meta) =
+            crate::ultrahdr::compute_gainmap(&hdr, &sdr_rgba, &mc_cfg, Unstoppable).unwrap();
+        let mc_jpeg = crate::ultrahdr::encode_with_gainmap(
+            &sdr_rgba,
+            &mc_gm,
+            &mc_meta,
+            &crate::encoder::EncoderConfig::ycbcr(85.0, crate::encoder::ChromaSubsampling::Quarter),
+            75.0,
+            Unstoppable,
+        )
+        .unwrap();
+        let mc_dec = Decoder::new().decode(&mc_jpeg, Unstoppable).unwrap();
+        let mut mc_rec = create_hdr_reconstructor(4, 4, mc_dec.extras().unwrap(), 4.0).unwrap();
+        assert_eq!(mc_rec.process_rows(&[0.5; 4 * 3], 1).unwrap().len(), 16);
     }
 }

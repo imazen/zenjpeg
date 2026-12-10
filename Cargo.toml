@@ -102,11 +102,10 @@ kamadak-exif = "0.6"
 img-parts = "0.4"
 
 # Tone-mapping curves (Bt2446C default for encode_ultrahdr_luma).
-zentone = { version = "0.2.0", default-features = false }
+zentone = { version = "0.3.0", default-features = false }
 
-# Our ultrahdr crates (ultrahdr-rs is dev-only test oracle, stripped on publish)
+# Dev-only Ultra HDR test oracle (stripped on publish).
 ultrahdr-rs = { path = "tools/ultrahdr-oracle-05" }
-ultrahdr-core = { version = "0.7.0", default-features = false }
 
 # Resize pipeline. Constraint solver (FitMode) and EXIF-orientation bridge
 # both live in zenresize 0.3+. zenlayout is no longer used anywhere in this
@@ -182,8 +181,6 @@ manual_is_multiple_of = "allow"  # Common pattern in ported code
 # The unchanged Ultra HDR test oracle keeps its original 0.5.1 cohort isolated.
 zenpixels-05 = { package = "zenpixels", git = "https://github.com/imazen/zenpixels", rev = "08f3753ff9a776c84a38269a6b750316946c6d14" }
 zenpixels-convert-05 = { package = "zenpixels-convert", git = "https://github.com/imazen/zenpixels", rev = "08f3753ff9a776c84a38269a6b750316946c6d14" }
-# Pending ultrahdr-core 0.7.0 crates.io publish (imazen/ultrahdr#56, 19/19 green).
-ultrahdr-core = { git = "https://github.com/imazen/ultrahdr", rev = "fac92a3caddb7f4e392dad4b850892fd06c26eb4" }
 
 # The Ultra HDR integration tests exercise this workspace's JPEG codec.
 [patch."https://github.com/imazen/zenjpeg"]

@@ -930,7 +930,15 @@ fn push_decoder_native<'a>(
                 &descriptor,
             )
             .map_err(wrap)?;
-        let (dst_bytes, dst_stride) = dst.as_strided_mut().expect("single-slab sink row buffer");
+
+        let mut band_scratch = aligned_vec::AVec::<u8, aligned_vec::ConstAlign<4>>::new(4);
+        let (dst_bytes, dst_stride, banded) = match dst.as_strided_mut() {
+            Some((b, s)) => (b, s, false),
+            None => {
+                band_scratch.resize(batch_max * row_bytes, 0u8);
+                (band_scratch.as_mut_slice(), row_bytes, true)
+            }
+        };
 
         let count = match (ch_type, ch_layout) {
             (SampleType::U8, ChannelOrder::Gray) => {
@@ -990,6 +998,13 @@ fn push_decoder_native<'a>(
                 .into());
             }
         };
+
+        if banded {
+            for r in 0..count {
+                let src = &band_scratch[r * row_bytes..(r + 1) * row_bytes];
+                dst.row_mut(r as u32)[..row_bytes].copy_from_slice(src);
+            }
+        }
 
         drop(dst);
 
@@ -1079,25 +1094,25 @@ fn push_decoder_direct<'a>(
     let mut dst = sink
         .provide_next_buffer(zencodec::decode::RowStrip::new(0, w, h), &descriptor)
         .map_err(wrap)?;
-    let (dst_bytes, dst_stride) = dst.as_strided_mut().expect("single-slab sink row buffer");
-    let decode_into_result = cfg.decode_streaming_into(
-        data_ref,
-        format,
-        dst_bytes,
-        dst_stride,
-        stop_ref,
-        header.num_components,
-    );
-
-    // If decode_into succeeded, we're done.
-    if decode_into_result.is_ok() {
+    if let Some((dst_bytes, dst_stride)) = dst.as_strided_mut()
+        && cfg
+            .decode_streaming_into(
+                data_ref,
+                format,
+                dst_bytes,
+                dst_stride,
+                stop_ref,
+                header.num_components,
+            )
+            .is_ok()
+    {
         drop(dst);
         sink.finish().map_err(wrap)?;
 
         return Ok(OutputInfo::full_decode(w, h, descriptor));
     }
 
-    // Fallback: cfg.decode() handles all modes safely.
+    // Fallback: cfg.decode() handles all modes safely (including banded sinks).
     let cfg = cfg.output_format(format);
     let result = cfg.decode(data_ref, stop_ref)?;
     let decoded_w = result.width();
@@ -1112,15 +1127,13 @@ fn push_decoder_direct<'a>(
     let out_h = decoded_h.min(h);
     let fb_row_bytes = out_w as usize * decoded_bpp;
 
-    let (dst_bytes, dst_stride) = dst.as_strided_mut().expect("single-slab sink row buffer");
-
-    for y in 0..out_h as usize {
-        let src_start = y * decoded_stride;
-        let dst_start = y * dst_stride;
-        if src_start + fb_row_bytes <= pixels.len() && dst_start + fb_row_bytes <= dst_bytes.len() {
-            dst_bytes[dst_start..dst_start + fb_row_bytes]
-                .copy_from_slice(&pixels[src_start..src_start + fb_row_bytes]);
-        }
+    for y in 0..out_h {
+        let src_start = y as usize * decoded_stride;
+        let dst_row = dst.row_mut(y);
+        let n = fb_row_bytes
+            .min(dst_row.len())
+            .min(pixels.len().saturating_sub(src_start));
+        dst_row[..n].copy_from_slice(&pixels[src_start..src_start + n]);
     }
     drop(dst);
 

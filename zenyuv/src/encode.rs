@@ -221,6 +221,14 @@ pub(crate) fn rgb_to_yuv444_y_only(
 /// Uses the same 15-bit fixed-point integer math as the SIMD kernels
 /// so all dispatch tiers produce identical output.
 #[inline]
+#[cfg_attr(
+    not(any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "wasm32"
+    )),
+    allow(dead_code)
+)]
 pub(crate) fn rgb_to_yuv444_scalar_tail(
     rgb: &[u8],
     y: &mut [u8],
