@@ -2174,6 +2174,10 @@ mod push_fallback_tests {
     }
 
     impl DecodeRowSink for VecSink {
+        fn max_buffer_rows(&self) -> core::num::NonZeroU32 {
+            core::num::NonZeroU32::new(u32::MAX).unwrap()
+        }
+
         fn begin(
             &mut self,
             width: u32,

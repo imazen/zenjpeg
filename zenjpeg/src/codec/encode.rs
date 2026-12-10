@@ -934,8 +934,8 @@ impl JpegEncodeJob {
         let cfg = self.config.effective_config(Some(&image));
         let gray = header_info.source_color.channel_count == Some(1);
         if self.metadata.is_some()
-            || !matches!(cfg.huffman, HuffmanStrategy::Fixed)
             || cfg.is_progressive()
+            || !matches!(cfg.huffman, HuffmanStrategy::Fixed)
             || !matches!(
                 cfg.color_mode,
                 ColorMode::YCbCr { .. } | ColorMode::Grayscale
@@ -2896,19 +2896,24 @@ mod encoder_invariant_tests {
         let short = start(cfg.job()).unwrap();
         assert!(marker::iter(short.pending_output()).any(|m| m.kind == MarkerKind::Sos));
 
-        // Progressive configs (with fixed Huffman so the progressive arm is reached)
-        // must be rejected by header_bound_native_encoder.
-        let progressive = JpegEncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
-            .with_huffman(HuffmanStrategy::Fixed)
-            .with_progressive(true);
-        let prog_err = start(progressive.job())
-            .err()
-            .expect("progressive config must refuse native header-bound encoder");
-        assert!(
-            prog_err
-                .to_string()
-                .contains("incompatible header-bound native JPEG job")
-        );
+        // Progressive and sequential optimized-Huffman configs must both be
+        // rejected by header_bound_native_encoder.
+        for non_streaming in [
+            JpegEncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+                .with_huffman(HuffmanStrategy::Fixed)
+                .with_progressive(true),
+            JpegEncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+                .with_progressive(false)
+                .with_huffman(HuffmanStrategy::Optimize),
+        ] {
+            let err = start(non_streaming.job())
+                .err()
+                .expect("non-streaming config must refuse native header-bound encoder");
+            assert!(
+                err.to_string()
+                    .contains("incompatible header-bound native JPEG job")
+            );
+        }
 
         // Banded (non-strided) PixelView takes the per-row fallback in push_rows.
         let mut banded = zenpixels::PixelBuf::new_banded(
