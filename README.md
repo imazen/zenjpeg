@@ -16,15 +16,9 @@
   </picture>
 </a>
 
-zenjpeg is a pure-Rust JPEG encoder and decoder with perceptual optimization. It
-began as a port of [jpegli](https://github.com/google/jpegli)
-(Bruse, Versari, Szabadka and Alakuijala) from the JPEG XL project and, after several rewrites, adds streaming single-pass
-encode and decode with bounded memory, parallel encode/decode, adaptive
-quantization, optional trellis quantization, an optional XYB perceptual color
-space, UltraHDR gain maps, lossless DCT-domain transforms, and JPEG→JPEG
-recompression. Safe SIMD on x86-64 (AVX2/AVX-512) and aarch64 (NEON) via
-[archmage](https://github.com/imazen/archmage) tokens. `#![forbid(unsafe_code)]`,
-no C dependencies.
+Pure-Rust JPEG encoder and decoder with perceptual optimization, streaming encode and decode with bounded memory, adaptive and trellis quantization, XYB color, UltraHDR gain maps, lossless DCT-domain transforms, and JPEG-to-JPEG recompression.
+
+Originated as a port of [jpegli](https://github.com/google/jpegli) (Bruse, Versari, Szabadka, and Alakuijala) from the JPEG XL project and rewritten with safe SIMD dispatch (`#![forbid(unsafe_code)]`, zero C dependencies) and parallel encode/decode.
 
 ## Quick Start
 
@@ -185,7 +179,80 @@ variant (see [Quality Options](#quality-options)).
 
 Width and height are `u32` (pixels) on every entry point. All three return a streaming `Encoder`. Push rows with `push_packed()`, finish with `finish()`. One-shot convenience: `config.request().encode(&pixels, w, h)`.
 
-**Streaming output.** Pushing rows keeps memory low; getting bytes out before `finish` also needs fixed (or custom) Huffman tables and a sequential scan, since optimized tables and progressive scans need every block first. Through the `zencodec` feature, `JpegEncoderConfig::new().with_progressive(false).with_huffman(false)` makes `Encoder::begin` report `OutputTiming::streaming(31)` (4:2:0): the header is pending at once and each MCU row follows at most 31 rows behind, byte-identical to the one-shot encode. Fixed tables make the file larger than optimized ones.
+**Streaming output.** Pushing rows keeps memory low; getting bytes out before `finish` also needs fixed (or custom) Huffman tables and a sequential scan, since optimized tables and progressive scans need every block first. Through the `zencodec` feature, `JpegEncoderConfig::new().with_progressive(false).with_huffman(false)` starts via `EncodeJob::row_encoder(&declaration)`; the returned
+`RowEncoder::plan().timing` reports streaming output with bounded row lag: the header is pending at once and each MCU row follows at most 31 rows behind, byte-identical to the one-shot encode. Fixed tables make the file larger than optimized ones.
+
+The zenpixels 0.6 integration adds native Y/Cb/Cr and Gray8 strip lending,
+strided caller-buffer reconstruction, and bounded fancy-upsampled incremental
+RGB. Fixed sequential encoders accept native `PlanarView` strips directly and
+can encode arrived restart segments in parallel. See
+[the HTTP streaming tool](https://github.com/imazen/zenjpeg/blob/main/tools/seq-http-stream/README.md) for admission rules,
+transport scheduling, oracle tests, and measured results.
+
+### Incremental Native Planar & Adaptive HTTP Streaming
+
+Enable `features = ["zencodec", "parallel"]` for multi-worker native decode
+waves and restart encoding. This is the unpublished 0.6 pixel / zencodec 0.2
+integration API. Preserve stored orientation and use `&[]` for unconverted
+format selection: default auto-orientation can buffer rotated JPEGs.
+
+```rust
+use zenjpeg::{JpegDecoderConfig, JpegIncrementalDecoder, StreamThreadConfig};
+use zencodec::decode::{DecodeJob, DecoderConfig};
+use zencodec::OrientationHint;
+
+fn native_decoder() -> Result<JpegIncrementalDecoder, Box<dyn std::error::Error>> {
+    Ok(JpegDecoderConfig::new().job()
+        .with_orientation(OrientationHint::Preserve)
+        .into_incremental_decoder(&[])?
+        .with_native_planar()?
+        .with_stream_threads(
+            StreamThreadConfig::new(6)
+                .with_single_thread_bytes_per_sec(20_000_000.0)
+                .with_output_dri_rows(1),
+        )?)
+}
+```
+
+Native mode accepts sequential interleaved 8-bit YCbCr or single-component
+Gray, without crop, color correction, Knusperli or gain-map rendering.
+Progressive, multi-scan color and incompatible color/depth jobs return
+`UnsupportedFeature`. No input DRI, unaligned DRI or DRI above eight MCU rows
+still emits native `PlanarView` strips using T=1 serial entropy decode.
+The sink must accept deferred native color. Use
+`JpegHeaderBoundNativeEncoder` for conditional header-stable output and
+validate final metadata in the deferred callback and wait for decoder Done
+before writing EOI. Legacy packed
+sinks receive authoritative rows after buffering through EOF.
+
+
+| `StreamThreadConfig` setting | Meaning |
+|---|---|
+| `new(max_threads)` | 1..=64; ceiling, bounded by arrived independent restart segments |
+| `with_single_thread_bytes_per_sec` | Measured single-worker **compressed input JPEG bytes/sec**, excluding HTTP framing. `15_000_000.0..50_000_000.0` illustrates the unit/scale; calibrate for your machine and settings. Do not pass decoded RGB MiB/s or `0.0`; invalid/nonpositive rates disable rate-driven scaling while backlog scaling remains available. |
+| `with_output_dri_rows` | 1..=8 MCU rows; match the downstream encoder's `restart_mcu_rows_exact` cadence and batch height |
+
+Call `observe_arrival(new_payload_bytes, elapsed_arrival_interval)` once per
+arrival, excluding codec CPU time. Configure the separate encoder for matching
+sampling, sequential fixed Huffman and exact output DRI, then call
+`JpegHeaderBoundNativeEncoder::push_planar_batch` on complete MCU strips to enable parallel
+restart entropy encoding. Decoder worker settings do not configure the encoder.
+
+For unknown Content-Length, advance the absolute `Input` offset by
+`Progress::consumed`. After HTTP body EOF, attach `with_total_len(total_received)`
+to remaining input, or send `Input::new(total_received, &[])` with that total,
+and resume until `Event::Done`. An empty unknown-length input is not EOF;
+`IncrementalDecode` has no `eof()` method. Drain pending encoded bytes after
+rows, consume only written bytes, and write the finish tail.
+
+`DecodeRowSink::begin` receives a logical packed `PixelFormat`, before the first
+native strip reveals chroma sampling. `EncoderSink` starts at `begin`: configure
+matching sampling upfront. When sampling is unknown, store the declaration and
+start the encoder lazily at the first `PlanarView`; split native batches into
+MCU strips before forwarding them. See the
+[complete byte-fed example](https://github.com/imazen/zenjpeg/blob/main/zenjpeg/src/codec/incremental-native-planar.md)
+for lazy encoder startup, output draining, EOF and adaptive scheduling without
+an RGB conversion. HTTP transport/framing remains in the caller.
 
 ### Builder Methods
 
@@ -396,23 +463,18 @@ UltraHDR embeds a gain map inside a standard JPEG so HDR-capable displays get HD
 
 ```rust
 use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, Unstoppable};
-use zenjpeg::ultrahdr::{
-    encode_ultrahdr, GainMapConfig, ToneMapConfig, UhdrColorGamut, UhdrColorTransfer,
-    UhdrPixelFormat, UhdrRawImage,
-};
+use zenjpeg::ultrahdr::{encode_ultrahdr, GainMapConfig, UhdrRawImage};
 
-// Your HDR pixels (linear RGB float, any gamut)
-let hdr = UhdrRawImage::from_f32_rgb(
-    &hdr_pixels, width, height,
-    UhdrPixelFormat::Rgb888, UhdrColorGamut::Bt2100,
-    UhdrColorTransfer::Linear,
+// Your HDR pixels (linear f32 RGBA, any gamut)
+let hdr = UhdrRawImage::from_bytes(
+    hdr_bytes, width, height,
+    zenpixels::PixelFormat::RGBAF32_LINEAR,
 )?;
 
-// One call: tonemap → encode SDR base → compute gain map → assemble MPF container
+// One call: tonemap (BT.2446A) → encode SDR base → compute gain map → assemble MPF container
 let ultrahdr_jpeg = encode_ultrahdr(
     &hdr,
     &GainMapConfig::default(),   // gain map quality/resolution
-    &ToneMapConfig::default(),   // SDR tonemapping parameters
     &EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter),
     75.0,                        // gain map JPEG quality
     Unstoppable,
@@ -689,6 +751,10 @@ and [mozjpeg](https://github.com/mozilla/mozjpeg)
 (the mozilla/mozjpeg project). After six rewrites from the initial jpegli port, zenjpeg is an
 independent project with its own architecture, streaming pipeline, and quality
 optimizations.
+
+## Production Supply Chain
+
+Pure Rust with zero C/FFI runtime dependencies. Core dependencies are Imazen's own safe SIMD/codec stack (`archmage`, `magetypes`, `safe_unaligned_simd`, `zenyuv`, `linear-srgb`, `garb`, `zenpixels`, `zencodec`, `zenmeta`, `enough`, `how-far`, `whereat`) plus minimal vetted Rust utilities (`aligned-vec`, `bytemuck`, `imgref`, `memchr`, `rgb`, `thiserror`, `tinyvec`). Optional features add `zenpixels-convert` (`zencodec`/`ultrahdr`), `zentone` (`ultrahdr`), `moxcms` (`moxcms`), `zenresize` (`layout`), and `rayon` (`parallel`).
 
 ## AI Disclosure
 

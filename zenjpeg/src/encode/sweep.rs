@@ -14,12 +14,12 @@
 //!    the step-5 floor for benchmarks, denser grids for training. Low-q
 //!    coverage is never thinned preferentially.
 //! 3. **Fingerprint dedup** — every cell gets a byte-identity
-//!    fingerprint over its *resolved* state (actual quant tables +
-//!    zero-bias + entropy-relevant knobs). Configs that alias — Glassa
-//!    above its q25 anchor clamp, `allow_16bit` at qualities where no
-//!    value exceeds 255, `auto_optimize` vs its explicit trellis
-//!    spelling — collapse into one encode with the merged ids recorded
-//!    as aliases.
+//!    fingerprint over its *resolved* state, including quant tables,
+//!    zero-bias, entropy settings and the optional APP15 encode record.
+//!    Equivalent configs, such as those differing only in permission to
+//!    use 16-bit tables when all values fit in 8 bits, collapse into one
+//!    encode with the merged IDs recorded as aliases. The encode record
+//!    can preserve separate quality dials even when tables match.
 //! 4. **Budget ladder** — [`SweepBuilder::with_budget`] reduces
 //!    deterministically: collapse low-tier mode axes to their first
 //!    value (recorded in [`SweepPlan::dropped`]), then coarsen the
@@ -72,12 +72,9 @@
 
 use super::encoder_config::EncoderConfig;
 use super::encoder_types::{
-    ChromaSubsampling, ColorMode, DownsamplingMethod, HuffmanStrategy, ProgressiveScanMode,
-    QuantTableConfig,
+    ChromaSubsampling, ColorMode, DownsamplingMethod, ProgressiveScanMode, QuantTableConfig,
 };
-use super::plan::{TableResolveInputs, resolve_quant_tables};
 use super::trellis::{AqCoupling, TrellisConfig};
-use crate::types::Subsampling;
 
 // ============================================================================
 // Axes
@@ -115,14 +112,14 @@ pub struct SweepAxes {
     /// (no cross, no invalid spam).
     pub moz_chroma_deltas: Vec<i8>,
     /// Boundary-continuity refinement (only with `--features boundary-rd`).
-    /// Inert when a trellis config is set (the engine skips it there) —
-    /// such cells fingerprint-dedupe with their trellis-only twins.
+    /// Curated sweep trellis cells use legacy RDO, which skips this
+    /// refinement and deduplicates with the trellis-only cells.
     #[cfg(feature = "boundary-rd")]
     pub boundary_rd: Vec<super::encoder_config::BoundaryRd>,
 }
 
-/// Trellis config matching `auto_optimize`'s tuned point (λ₁ = 14.75,
-/// DC enabled, no coupling).
+/// Legacy trellis preset with the same coefficient tuning as `auto_optimize`.
+/// Applying it through `.trellis()` uses the legacy search mode.
 #[must_use]
 pub fn trellis_auto_shape() -> TrellisConfig {
     TrellisConfig::default()
@@ -989,9 +986,14 @@ impl Stratum<'_> {
             } else {
                 // Non-default knobs: compact content hash keeps ids unique
                 // without leaking the whole Debug dump into every row.
-                let mut h = Fnv::new();
-                h.write(format!("{cfg:?}").as_bytes());
-                s.push_str(&format!("-brd#{:04x}", h.0 & 0xffff));
+                // Keep the existing FNV cell-id suffix independent of the
+                // resolved encoder key.
+                let id = format!("{cfg:?}")
+                    .bytes()
+                    .fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+                        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+                    });
+                s.push_str(&format!("-brd#{:04x}", id & 0xffff));
             }
         }
         s
@@ -1039,9 +1041,9 @@ impl Stratum<'_> {
 /// parser totality (fingerprint-exact) over everything the planner emits.
 ///
 /// Consumers that carry the cell fingerprint alongside the id (zenmetrics
-/// does) should verify `fingerprint(&config) == carried_fp` after parsing
-/// — it turns any grammar drift into a loud deterministic failure instead
-/// of a silently wrong encode.
+/// does) should verify `fingerprint(&config) == carried_fp` after parsing.
+/// This detects grammar drift when the producer and consumer use the same
+/// version of the fingerprint function.
 pub fn config_from_cell_id(base_id: &str, quality: f32) -> Result<EncoderConfig, String> {
     let mut parts = base_id.splitn(4, '_');
     let (Some(fam_s), Some(co_s), Some(sc_s), Some(colflags)) =
@@ -1412,205 +1414,13 @@ fn cross(axes: &SweepAxes, q_points: &[f32]) -> (Vec<SweepCell>, Vec<String>, us
 // Byte-identity fingerprint
 // ============================================================================
 
-struct Fnv(u64);
-impl Fnv {
-    fn new() -> Self {
-        Fnv(0xcbf2_9ce4_8422_2325)
-    }
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 ^= u64::from(b);
-            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-    }
-    fn u8(&mut self, v: u8) {
-        self.write(&[v]);
-    }
-    fn u16(&mut self, v: u16) {
-        self.write(&v.to_le_bytes());
-    }
-    fn f32(&mut self, v: f32) {
-        self.write(&v.to_bits().to_le_bytes());
-    }
-}
-
-/// Byte-identity fingerprint of a config's resolved state.
+/// Byte-identity fingerprint of the resolved configuration for sRGB RGB8.
 ///
-/// Two configs with equal fingerprints produce identical bytes for the
-/// same input image. Built from the RESOLVED state, so it sees through
-/// aliases:
-///
-/// - quality is fully mediated by the resolved tables + zero-bias
-///   (Glassa/Piecewise anchor clamps, `allow_16bit` at qualities where
-///   no value exceeds 255, …);
-/// - `TrellisSpeedMode` IS included: it bounds the coefficient search on
-///   high-entropy blocks and therefore changes output bytes (empirically
-///   validated 2026-06-10 — an earlier revision excluded it as
-///   "output-neutral by construction" and was wrong);
-/// - restart rows are resolved to zero under progressive scan modes
-///   (suppressed there unless forced).
+/// Compare keys within a build and for the same image and job. The sweep's
+/// packed sRGB RGB8 input layout is also the default layout of its examples.
 #[must_use]
 pub fn fingerprint(config: &EncoderConfig) -> u64 {
-    let (use_xyb, is_420) = match config.get_color_mode() {
-        ColorMode::YCbCr { subsampling } => {
-            (false, Subsampling::from(subsampling) == Subsampling::S420)
-        }
-        ColorMode::Xyb { .. } => (true, false),
-        ColorMode::Grayscale => (false, false),
-        ColorMode::Rgb => (false, false),
-    };
-    let resolved = resolve_quant_tables(TableResolveInputs {
-        quality: config.get_quality(),
-        table_config: config.get_quant_table_config(),
-        use_xyb,
-        use_rgb: matches!(config.get_color_mode(), ColorMode::Rgb),
-        is_420,
-        allow_16bit: config.is_allow_16bit_quant_tables(),
-    });
-
-    let mut h = Fnv::new();
-    for table in [&resolved.quant.0, &resolved.quant.1, &resolved.quant.2] {
-        for &v in &table.values {
-            h.u16(v);
-        }
-        h.u8(table.precision);
-    }
-    for zb in [
-        &resolved.zero_bias.0,
-        &resolved.zero_bias.1,
-        &resolved.zero_bias.2,
-    ] {
-        for &m in &zb.mul {
-            h.f32(m);
-        }
-        for &o in &zb.offset {
-            h.f32(o);
-        }
-    }
-
-    match config.get_trellis() {
-        None => h.u8(0),
-        Some(t) => {
-            h.u8(1);
-            h.u8(u8::from(t.enabled));
-            h.u8(u8::from(t.dc_enabled));
-            h.f32(t.lambda_log_scale1);
-            h.f32(t.lambda_log_scale2);
-            h.f32(t.delta_dc_weight);
-            // speed_mode IS hashed: it bounds the trellis search
-            // (lookback/candidates on high-entropy blocks), so it changes
-            // chosen coefficients. Empirically falsified as "neutral" on
-            // 2026-06-10: Adaptive vs Thorough differed by 582 bytes on
-            // 512² noise at q95 (and 2 bytes on a CID22 photo).
-            match t.speed_mode {
-                super::trellis::TrellisSpeedMode::Thorough => h.u8(0),
-                super::trellis::TrellisSpeedMode::Adaptive => h.u8(1),
-                super::trellis::TrellisSpeedMode::Level(l) => {
-                    h.u8(2);
-                    h.u8(l);
-                }
-                super::trellis::TrellisSpeedMode::Custom {
-                    tier1_threshold,
-                    tier1_lookback,
-                    tier1_candidates,
-                    tier2_threshold,
-                    tier2_lookback,
-                    tier2_candidates,
-                } => {
-                    h.u8(3);
-                    for v in [
-                        tier1_threshold,
-                        tier1_lookback,
-                        tier1_candidates,
-                        tier2_threshold,
-                        tier2_lookback,
-                        tier2_candidates,
-                    ] {
-                        h.u8(v);
-                    }
-                }
-            }
-            h.u8(u8::from(t.aq_coupling.multiplicative));
-            h.f32(t.aq_coupling.scale);
-            h.f32(t.aq_coupling.exponent);
-            h.f32(t.aq_coupling.threshold);
-            h.f32(t.aq_coupling.max_adjustment);
-            h.f32(t.aq_coupling.chroma_mul);
-        }
-    }
-
-    let scan = config.scan_mode;
-    h.u8(match scan {
-        ProgressiveScanMode::Baseline => 0,
-        ProgressiveScanMode::Progressive => 1,
-        ProgressiveScanMode::ProgressiveMozjpeg => 2,
-        ProgressiveScanMode::ProgressiveSearch => 3,
-        ProgressiveScanMode::Smallest => 4,
-        ProgressiveScanMode::SmallestSearch => 5,
-    });
-    h.u8(match &config.huffman {
-        HuffmanStrategy::Optimize => 0,
-        HuffmanStrategy::Fixed => 1,
-        HuffmanStrategy::FixedAnnexK => 2,
-        HuffmanStrategy::Custom(_) => 3,
-    });
-    h.u8(match config.get_color_mode() {
-        ColorMode::YCbCr { subsampling } => match subsampling {
-            ChromaSubsampling::None => 0,
-            ChromaSubsampling::HalfHorizontal => 1,
-            ChromaSubsampling::Quarter => 2,
-            ChromaSubsampling::HalfVertical => 3,
-        },
-        ColorMode::Xyb { subsampling } => match subsampling {
-            super::encoder_types::XybSubsampling::Full => 10,
-            super::encoder_types::XybSubsampling::BQuarter => 11,
-        },
-        ColorMode::Grayscale => 20,
-        ColorMode::Rgb => 30,
-    });
-    h.u8(u8::from(config.is_aq_enabled()));
-    h.u8(u8::from(config.deringing));
-    h.u8(match config.downsampling_method {
-        DownsamplingMethod::Box => 0,
-        DownsamplingMethod::GammaAware => 1,
-        DownsamplingMethod::GammaAwareIterative => 2,
-    });
-    h.f32(config.pre_blur);
-    // Restart markers are suppressed under progressive unless forced.
-    let restart_rows = if scan.is_progressive() && !config.force_restart_markers {
-        0
-    } else {
-        config.restart_mcu_rows
-    };
-    h.u16(restart_rows);
-    h.u8(u8::from(config.force_restart_markers));
-    // Boundary-RD only fires on the non-trellis path (the engine skips
-    // it when a trellis config is set), so it is hashed only there —
-    // boundary × trellis cells dedupe with their trellis-only twins.
-    #[cfg(feature = "boundary-rd")]
-    {
-        match (config.get_trellis(), config.resolve_boundary_rd()) {
-            (Some(_), _) | (None, None) => h.u8(0),
-            (None, Some(flat)) => {
-                h.u8(1);
-                h.f32(flat.alpha);
-                h.f32(flat.threshold);
-                h.f32(flat.shrink);
-                h.u8(flat.max_retries);
-                h.u8(u8::from(flat.above));
-                h.f32(flat.drift_gain);
-                h.f32(flat.retry_beta);
-            }
-        }
-    }
-
-    h.u8(match config.tiny_file_mode {
-        super::encoder_types::TinyFileMode::Auto => 0,
-        super::encoder_types::TinyFileMode::Off => 1,
-        super::encoder_types::TinyFileMode::Force => 2,
-    });
-
-    h.0
+    super::fingerprint::resolved_fingerprint(config, super::encoder_types::PixelLayout::Rgb8Srgb)
 }
 
 #[cfg(test)]
@@ -1741,6 +1551,20 @@ mod tests {
         axes.boundary_rd = vec![BoundaryRd::Off, BoundaryRd::On(BoundaryRdConfig::default())];
         let plan = SweepBuilder::new(axes, QualityGrid::Explicit(vec![75.0])).plan();
         assert_eq!(plan.cells.len(), 2);
+    }
+
+    #[cfg(feature = "boundary-rd")]
+    #[test]
+    fn nondefault_boundary_setting_preserves_a_distinct_cell_id() {
+        use super::super::encoder_config::{BoundaryRd, BoundaryRdConfig};
+        let mut axes = tiny_axes();
+        axes.boundary_rd = vec![
+            BoundaryRd::Off,
+            BoundaryRd::On(BoundaryRdConfig::default().with_alpha(0.25)),
+        ];
+        let plan = SweepBuilder::new(axes, QualityGrid::Explicit(vec![75.0])).plan();
+        assert_eq!(plan.cells.len(), 2);
+        assert!(plan.cells.iter().any(|cell| cell.id.contains("-brd#")));
     }
 
     #[test]
@@ -1990,24 +1814,47 @@ mod tests {
     }
 
     #[test]
-    fn auto_optimize_aliases_to_explicit_trellis() {
+    fn auto_optimize_uses_hybrid_rate_distortion() {
         let via_auto = EncoderConfig::ycbcr(85, ChromaSubsampling::Quarter).auto_optimize(true);
         let explicit = EncoderConfig::ycbcr(85, ChromaSubsampling::Quarter)
             .progressive(true)
             .trellis(trellis_auto_shape());
-        assert_eq!(fingerprint(&via_auto), fingerprint(&explicit));
+        let hybrid = EncoderConfig::ycbcr(85, ChromaSubsampling::Quarter)
+            .optimization(super::super::encoder_types::OptimizationPreset::HybridProgressive);
+        assert_eq!(fingerprint(&via_auto), fingerprint(&hybrid));
+        assert_ne!(fingerprint(&via_auto), fingerprint(&explicit));
     }
 
     #[test]
-    fn glassa_anchor_clamp_dedupes_high_q() {
+    fn glassa_anchor_aliases_respect_the_encode_record() {
         let mut axes = tiny_axes();
         axes.families = vec![QuantTableConfig::GlassaLowBpp];
+        axes.aq = vec![false];
         let plan =
             SweepBuilder::new(axes, QualityGrid::Explicit(vec![30.0, 50.0, 70.0, 90.0])).plan();
-        // All four qualities clamp to the q25 anchor: one cell, three aliases.
-        assert_eq!(plan.cells.len(), 1, "cells: {:?}", plan.cells);
-        assert_eq!(plan.duplicates_merged, 3);
-        assert_eq!(plan.cells[0].aliases.len(), 3);
+        // All four qualities clamp to the same tables, but APP15 retains the dial.
+        #[cfg(feature = "metadata")]
+        {
+            assert_eq!(plan.cells.len(), 4);
+            assert_eq!(plan.duplicates_merged, 0);
+            let record_free = |q| {
+                EncoderConfig::ycbcr(q, ChromaSubsampling::Quarter)
+                    .quant_table_config(QuantTableConfig::GlassaLowBpp)
+                    .aq_enabled(false)
+                    .progressive(true)
+                    .encode_record(false)
+            };
+            assert_eq!(
+                fingerprint(&record_free(30.0)),
+                fingerprint(&record_free(90.0))
+            );
+        }
+        #[cfg(not(feature = "metadata"))]
+        {
+            assert_eq!(plan.cells.len(), 1, "cells: {:?}", plan.cells);
+            assert_eq!(plan.duplicates_merged, 3);
+            assert_eq!(plan.cells[0].aliases.len(), 3);
+        }
     }
 
     #[test]

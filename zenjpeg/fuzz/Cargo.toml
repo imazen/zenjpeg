@@ -14,11 +14,11 @@ imgref = "1.12.3"
 zencodec = { version = "0.2.0" }
 libfuzzer-sys = "0.4"
 arbitrary = { version = "1", features = ["derive"] }
-enough = "0.4.3"
+enough = "0.4.5"
 zune-jpeg = "0.5"
 zune-core = "0.5"
 
-zenpixels = { version = ">=0.5.0, <0.6.0", default-features = false }
+zenpixels = { version = ">=0.6.0, <0.7.0", default-features = false }
 
 [dependencies.zenjpeg]
 path = ".."
@@ -27,17 +27,6 @@ features = ["zencodec", "inventory", "extended-metadata", "metadata-rewrite"]
 # Prevent this from interfering with workspaces
 [workspace]
 members = ["."]
-
-# This standalone workspace repeats the root's zencodec 0.2 family patches.
-[patch.crates-io]
-zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "08f3753ff9a776c84a38269a6b750316946c6d14" }
-zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "08f3753ff9a776c84a38269a6b750316946c6d14" }
-zencodec = { git = "https://github.com/imazen/zencodec", rev = "b4de0a6c45f5bd117415eb8713969b103561b05b" }
-zenmeta = { git = "https://github.com/imazen/zencodec", rev = "b4de0a6c45f5bd117415eb8713969b103561b05b" }
-
-linear-srgb = { git = "https://github.com/imazen/linear-srgb", rev = "2782cc6a2dbd4efaed95b6650f5f04a677be509e" }
-
-garb = { git = "https://github.com/imazen/garb", rev = "457ff8b9153e9d675a39dc098052b2ffeb6206fa" }
 
 [[bin]]
 name = "fuzz_decode"

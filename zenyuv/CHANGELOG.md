@@ -2,9 +2,12 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-10
+
 ### Changed
 
 - Upgrade `archmage` and `magetypes` to `0.9.33`.
+- Mark `SharpYuvConfig` `#[non_exhaustive]` and add `SharpYuvConfig::new()`, `with_max_iterations()`, `with_convergence_threshold()`, and `with_refine_y()` builder setters.
 
 ### QUEUED BREAKING CHANGES
 

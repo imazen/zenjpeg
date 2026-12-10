@@ -6,37 +6,38 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjpeg.txt 2009 lines (supported surface) | zenjpeg.features.txt 682 added (features: boundary-rd,controlled-decode,extended-jpeg,extended-metadata,inventory,layout,metadata,metadata-rewrite,moxcms,parallel,recompress,recompress-expert,ultrahdr,web-sys,zencodec) | zenjpeg.internal.txt 3592 lines (1033 hidden + 7208 excluded-feature)
+# files: zenjpeg.txt 2028 lines (supported surface) | zenjpeg.features.txt 749 added (features: boundary-rd,controlled-decode,extended-jpeg,extended-metadata,inventory,layout,metadata,metadata-rewrite,moxcms,parallel,recompress,recompress-expert,ultrahdr,web-sys,zencodec) | zenjpeg.internal.txt 3601 lines (1036 hidden + 7216 excluded-feature)
 
 ## summary
 #
-#   pub modules                                20
-#   pub types (struct/enum/trait/alias)       175
-#   pub consts/statics                        107
+#   pub modules                                21
+#   pub types (struct/enum/trait/alias)       177
+#   pub consts/statics                        113
 #   pub macros                                  2
 #   free functions                             68
-#   inherent methods                          633
+#   inherent methods                          641
 #   struct fields                             432
 #   enum variants                             464
 #   re-exports                                  2
-#   trait roster entries (type × trait)       614
-#   auto-trait-complete types                 132
+#   trait roster entries (type × trait)       620
+#   auto-trait-complete types                 134
 #   auto-trait exceptions                      14
 #
 # per-module pub lines:
-#   (root)                           70
+#   (root)                           77
 #   blur                              1
 #   container                       297
 #   deblock                          16
-#   decoder                         618
+#   decoder                         620
 #   detect                          145
-#   encoder                         664
+#   encoder                         665
 #   heuristics                       24
 #   lossless                         43
 #   profile                           7
+#   streaming                         7
 #   target_quality                   18
 
-## items (1845 lines)
+## items (1862 lines)
 
 pub mod zenjpeg
 pub mod blur
@@ -970,12 +971,14 @@ pub fn decoder::ScanlineReader<'a>::chroma_rows_per_mcu(&self) -> usize
 pub fn decoder::ScanlineReader<'a>::chroma_width(&self) -> u32
 pub fn decoder::ScanlineReader<'a>::component_ids(&self) -> &[u8]
 pub fn decoder::ScanlineReader<'a>::current_row(&self) -> usize
+pub fn decoder::ScanlineReader<'a>::enable_native_planar(&mut self) -> encoder::Result<()>
 pub fn decoder::ScanlineReader<'a>::height(&self) -> u32
 pub fn decoder::ScanlineReader<'a>::info(&self) -> decoder::ScanlineInfo
 pub fn decoder::ScanlineReader<'a>::is_buffered(&self) -> bool
 pub fn decoder::ScanlineReader<'a>::is_finished(&self) -> bool
 pub fn decoder::ScanlineReader<'a>::is_grayscale(&self) -> bool
 pub fn decoder::ScanlineReader<'a>::luma_rows_per_mcu(&self) -> usize
+pub fn decoder::ScanlineReader<'a>::next_native_strip(&mut self) -> encoder::Result<core::option::Option<zenpixels::planar::PlanarView<'_>>>
 pub fn decoder::ScanlineReader<'a>::num_components(&self) -> u8
 pub fn decoder::ScanlineReader<'a>::read_rows_bgr8(&mut self, imgref::ImgRefMut<'_, u8>) -> encoder::Result<usize>
 pub fn decoder::ScanlineReader<'a>::read_rows_bgra8(&mut self, imgref::ImgRefMut<'_, u8>) -> encoder::Result<usize>
@@ -1520,6 +1523,7 @@ pub fn encoder::EncoderConfig::quant_table_config(self, encoder::QuantTableConfi
 pub fn encoder::EncoderConfig::record_history(self, alloc::vec::Vec<detect::record::EncodeEntry>) -> Self
 pub fn encoder::EncoderConfig::request(&self) -> encoder::EncodeRequest<'_>
 pub fn encoder::EncoderConfig::restart_mcu_rows(self, u16) -> Self
+pub fn encoder::EncoderConfig::restart_mcu_rows_exact(self, u16) -> Self
 pub fn encoder::EncoderConfig::rgb(impl core::convert::Into<encoder::Quality>) -> Self
 pub fn encoder::EncoderConfig::separate_chroma_tables(self, bool) -> Self
 pub fn encoder::EncoderConfig::sharp_yuv(self, bool) -> Self
@@ -1862,6 +1866,20 @@ pub fn profile::ProfileStats::new() -> Self
 pub fn profile::ProfileStats::print_summary()
 pub fn profile::ProfileStats::record(&'static str, core::time::Duration)
 pub fn profile::ProfileStats::reset()
+pub mod streaming
+pub struct streaming::AdaptiveStreamThreads
+pub fn streaming::AdaptiveStreamThreads::decode_workers(&self, usize, usize, usize, usize) -> usize
+pub fn streaming::AdaptiveStreamThreads::encode_workers(&self, usize, usize, usize, usize, bool) -> usize
+pub fn streaming::AdaptiveStreamThreads::incoming_bytes_per_sec(&self) -> f64
+pub fn streaming::AdaptiveStreamThreads::new(usize, f64) -> Self
+pub fn streaming::AdaptiveStreamThreads::observe_arrival(&mut self, usize, core::time::Duration)
+#[non_exhaustive] pub struct streaming::StreamThreadConfig
+pub const fn streaming::StreamThreadConfig::max_threads(&self) -> usize
+pub const fn streaming::StreamThreadConfig::new(usize) -> Self
+pub const fn streaming::StreamThreadConfig::output_dri_rows(&self) -> usize
+pub const fn streaming::StreamThreadConfig::single_thread_bytes_per_sec(&self) -> f64
+pub const fn streaming::StreamThreadConfig::with_output_dri_rows(self, usize) -> Self
+pub const fn streaming::StreamThreadConfig::with_single_thread_bytes_per_sec(self, f64) -> Self
 pub mod target_quality
 pub struct target_quality::TargetOptions
 pub target_quality::TargetOptions::max_encodes: u8
@@ -1884,7 +1902,7 @@ pub fn target_quality::search_target<E, Err>(f64, &target_quality::TargetOptions
 pub macro profile_block!
 pub macro profile_scope!
 
-## trait impls (149 types)
+## trait impls (151 types)
 
 container::marker::MarkerIter<'a>: Iterator
 container::marker::MarkerKind: Clone, Copy, Debug, Eq, PartialEq
@@ -2030,6 +2048,8 @@ rgb::formats::rgb::Rgb<u8>: encoder::Pixel
 rgb::formats::rgba::Rgba<f32>: encoder::Pixel
 rgb::formats::rgba::Rgba<u16>: encoder::Pixel
 rgb::formats::rgba::Rgba<u8>: encoder::Pixel
+streaming::AdaptiveStreamThreads: Clone, Debug
+streaming::StreamThreadConfig: Clone, Copy, Debug, PartialEq
 target_quality::TargetOptions: Clone, Debug, Default
 target_quality::TargetSearchResult: Clone, Copy, Debug, PartialEq
 target_quality::TargetedEncode: Clone, Debug
@@ -2038,7 +2058,7 @@ whereat::at::At<zencodec::error::CodecError>: From<encoder::Error>, From<encoder
 
 ## auto traits
 
-132 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+134 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 decoder::DecodeConfig: !RefUnwindSafe !UnwindSafe
 decoder::DecodePool: !Freeze
 decoder::DecodeRequest<'a, S>: !Freeze !RefUnwindSafe !Unpin !UnwindSafe

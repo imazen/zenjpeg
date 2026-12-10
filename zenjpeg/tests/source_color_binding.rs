@@ -72,14 +72,7 @@ impl Raster {
     }
 
     fn slice(&self, descriptor: PixelFormat) -> PixelView<'_> {
-        PixelView::new_with_format_cow(
-            &self.buf[self.start..],
-            W,
-            H,
-            self.stride,
-            zenpixels::FormatCow::from_owned(descriptor),
-        )
-        .unwrap()
+        PixelView::new(&self.buf[self.start..], W, H, self.stride, descriptor).unwrap()
     }
 }
 
@@ -575,12 +568,12 @@ fn linear_icc_one_shot_matches_every_row_feeding_path() {
             }
         }
         let pixels = |spec| {
-            PixelView::new_with_format_cow(
+            PixelView::new(
                 &raster.buf[raster.start..],
                 width,
                 height,
                 raster.stride,
-                zenpixels::FormatCow::from_owned(spec),
+                spec,
             )
             .unwrap()
         };
@@ -679,6 +672,60 @@ fn linear_icc_rejected_batches_leave_the_row_state_usable() {
             .with_range(zenpixels::SignalRange::Narrow)
             .is_err()
     );
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn linear_icc_row_encoder_refuses_native_planes_and_batches_atomically() {
+    use zenpixels::{PlanarBuf, PlaneFormat, PlaneRole, SampleType};
+
+    let raster = rgbf32_linear();
+    let descriptor = with_icc(
+        PixelFormat::RGBF32_LINEAR,
+        synthesized(Cicp::new(12, 8, 0, true)),
+    );
+    let declaration = EncodeDeclaration::new(W, H, descriptor.clone());
+    let mut encoder = quality().job().row_encoder(&declaration).unwrap();
+    let packed = || raster.slice(descriptor.clone());
+    let expected = quality().job().encoder().unwrap().encode(packed()).unwrap();
+    let planar = PlanarBuf::new_zeroed(
+        W,
+        16,
+        &[PlaneFormat::new(PlaneRole::Y, SampleType::U8)],
+        zenpixels::RowAlign::Tight,
+    )
+    .unwrap()
+    .with_color(descriptor.color().clone());
+    assert_eq!(planar.as_view().width(), W);
+    assert_eq!(planar.as_view().color(), Some(descriptor.color()));
+
+    let before = encoder.pending_output().to_vec();
+    let single = encoder.push_planar(planar.as_view()).unwrap_err();
+    assert_eq!(encoder.pending_output(), before);
+    let batch = encoder
+        .push_planar_batch(&[planar.as_view()], 2)
+        .unwrap_err();
+    assert_eq!(encoder.pending_output(), before);
+    for (error, expected_reason) in [
+        (single, "native planes disagree with declared JPEG color"),
+        (batch, "native batch disagrees with declared color"),
+    ] {
+        assert!(
+            matches!(
+                zencodec::find_cause::<zenjpeg::encoder::ErrorKind>(&error),
+                Some(zenjpeg::encoder::ErrorKind::UnsupportedFeature { feature })
+                    if *feature == expected_reason
+            ),
+            "{error}"
+        );
+    }
+    encoder.push_rows(packed()).unwrap();
+    let output = encoder.finish().unwrap();
+    assert_eq!(output.data(), expected.data());
+    let mut independent = jpeg_decoder::Decoder::new(output.data());
+    assert_eq!(independent.decode().unwrap().len(), (W * H * 3) as usize);
+    let info = independent.info().unwrap();
+    assert_eq!((u32::from(info.width), u32::from(info.height)), (W, H));
 }
 
 #[test]

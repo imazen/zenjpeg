@@ -242,10 +242,7 @@ fn zenyuv_strip_420(
     let config = if use_iterative {
         zenyuv::SharpYuvConfig::default()
     } else {
-        zenyuv::SharpYuvConfig {
-            max_iterations: 0,
-            ..Default::default()
-        }
+        zenyuv::SharpYuvConfig::new().with_max_iterations(0)
     };
     let mut ws = zenyuv::sharp::SharpYuvWorkspace::new(cw);
     if matches!(

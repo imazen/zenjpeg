@@ -41,8 +41,12 @@ jobs:
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@cargo-llvm-cov
 
-      - name: Install branch-name demangler
-        run: timeout --kill-after=15s 5m cargo install rustfilt --version 0.2.1 --locked
+      - name: Install and test coverage source classifier
+        run: |
+          python3 -m venv "$RUNNER_TEMP/coverage-python"
+          "$RUNNER_TEMP/coverage-python/bin/python" -m pip install --only-binary=:all: --no-deps -r scripts/coverage-requirements.txt
+          "$RUNNER_TEMP/coverage-python/bin/python" scripts/test_coverage_source.py
+          echo "$RUNNER_TEMP/coverage-python/bin" >> "$GITHUB_PATH"
 
       - name: Clone sibling repos
         shell: bash
@@ -85,16 +89,27 @@ jobs:
           echo "TMPDIR=$HOME/tmp/coverage" >> "$GITHUB_ENV"
 
       - name: Generate coverage (lib + integration tests)
+        shell: bash
+        env:
+          CARGO_TERM_COLOR: never
         run: |
+          git ls-files -z -- zenjpeg/src/ | xargs -0 sha256sum > coverage-source.sha256
           cargo llvm-cov clean --workspace
-          timeout --kill-after=15s 20m cargo llvm-cov --branch --no-report -p zenjpeg --lib --features "parallel,moxcms,ultrahdr,zencodec,controlled-decode,inventory,__test-utils"
-          timeout --kill-after=15s 55m cargo llvm-cov --branch --no-report -p zenjpeg --tests --features "parallel,moxcms,ultrahdr,zencodec,controlled-decode,inventory,__test-utils" -- --skip ignored
+          timeout --kill-after=15s 20m cargo llvm-cov --branch --no-report -p zenjpeg --lib --features "parallel,moxcms,ultrahdr,zencodec,controlled-decode,inventory,__test-utils,boundary-rd,__expert"
+          timeout --kill-after=15s 55m cargo llvm-cov --branch --no-report -p zenjpeg --tests --features "parallel,moxcms,ultrahdr,zencodec,controlled-decode,inventory,__test-utils,boundary-rd,__expert" -- --skip ignored 2>&1 | tee "$RUNNER_TEMP/jpeg-coverage-tests.log"
+          timeout --kill-after=15s 10m python3 scripts/residual-allocation-coverage.py run "$RUNNER_TEMP/jpeg-coverage-tests.log" "$RUNNER_TEMP/jpeg-residual-coverage.json"
+          timeout --kill-after=15s 5m cargo llvm-cov --branch --no-report -p zenjpeg --lib --features inventory -- codec::incremental::native_byte_schedule_tests::native_gray_rows_can_finish_before_split_eoi
           timeout --kill-after=15s 20m cargo llvm-cov --branch --no-report -p zenjpeg --features inventory --test native_precision -- --ignored
           ZENJPEG_TURBO_BIN="$ZENJPEG_COMPONENT_ORACLE_DIR/build" timeout --kill-after=15s 20m cargo llvm-cov --branch --no-report -p zenjpeg --features inventory --test multicomponent -- --ignored ten_component_oracle_matrix
           timeout --kill-after=15s 20m cargo llvm-cov --branch --no-report -p zenjpeg --features inventory --test multicomponent
           timeout --kill-after=15s 10m python3 scripts/component-allocation-check.py --coverage
-          cargo llvm-cov report --lcov --output-path lcov.info
-          cargo llvm-cov report --json --output-path native-branches.json
+          cargo llvm-cov report --verbose --lcov --output-path lcov.info 2>&1 | tee "$RUNNER_TEMP/jpeg-coverage-lcov.log"
+          python3 scripts/residual-allocation-coverage.py verify "$RUNNER_TEMP/jpeg-residual-coverage.json" "$RUNNER_TEMP/jpeg-coverage-lcov.log"
+          cargo llvm-cov report --verbose --json --output-path native-branches.json 2>&1 | tee "$RUNNER_TEMP/jpeg-coverage-json.log"
+          python3 scripts/residual-allocation-coverage.py verify "$RUNNER_TEMP/jpeg-residual-coverage.json" "$RUNNER_TEMP/jpeg-coverage-json.log"
+
+      - name: Verify exact coverage sources
+        run: sha256sum --check --strict --quiet coverage-source.sha256
 
       - name: Require full changed-line and branch coverage
         if: github.event_name == 'pull_request'
@@ -131,6 +146,8 @@ jobs:
             native-branches.json
             whole-library-branches.txt
             lcov.info
+            coverage-source.sha256
+            ${{ runner.temp }}/jpeg-residual-coverage.json
           retention-days: 30
 
   codec-coverage:

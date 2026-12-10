@@ -35,7 +35,7 @@ mod api_tests {
     use rgb::{Gray, Rgb, Rgba};
     use zencodec::encode::{EncodeJob as _, Encoder as _, EncoderConfig as _};
 
-    fn view<P: zenpixels::PixelType>(img: imgref::ImgRef<'_, P>) -> PixelView<'_> {
+    fn view<P: zenpixels::PixelElement>(img: imgref::ImgRef<'_, P>) -> PixelView<'_> {
         let spec = zencodec::helpers::codec_spec(P::LAYOUT)
             .with_transfer(if P::LAYOUT.sample() == zenpixels::SampleType::U8 {
                 zenpixels::Transfer::Srgb
@@ -43,12 +43,12 @@ mod api_tests {
                 zenpixels::Transfer::Linear
             })
             .unwrap();
-        PixelView::new_with_format_cow(
+        PixelView::new(
             bytemuck::cast_slice(img.buf()),
             img.width() as u32,
             img.height() as u32,
             img.stride() * P::LAYOUT.bytes_per_pixel(),
-            zenpixels::FormatCow::from_owned(spec),
+            spec,
         )
         .unwrap()
     }
@@ -511,7 +511,7 @@ mod api_tests {
 
         let mut borrowed_pixels = Vec::new();
         while let Some((_y, batch)) = borrowed_stream.next_batch().unwrap() {
-            borrowed_pixels.extend_from_slice(batch.as_strided_bytes());
+            borrowed_pixels.extend_from_slice(batch.as_strided().unwrap().0);
         }
 
         // Now decode with Cow::Owned — the key test
@@ -529,7 +529,7 @@ mod api_tests {
         let mut total_rows = 0u32;
         while let Some((y, batch)) = owned_stream.next_batch().unwrap() {
             assert_eq!(y, total_rows);
-            owned_pixels.extend_from_slice(batch.as_strided_bytes());
+            owned_pixels.extend_from_slice(batch.as_strided().unwrap().0);
             total_rows += batch.height();
         }
         assert_eq!(total_rows, 32);
@@ -1115,12 +1115,12 @@ mod api_tests {
             ) -> Result<PixelViewMut<'_>, SinkError> {
                 let start = strip.y as usize * self.stride;
                 let end = start + strip.height as usize * self.stride;
-                PixelViewMut::new_with_format_cow(
+                PixelViewMut::new(
                     &mut self.buf[start..end],
                     self.width,
                     strip.height,
                     self.stride,
-                    zenpixels::FormatCow::from_owned(format.clone()),
+                    format.clone(),
                 )
                 .map_err(|e| Box::new(e) as SinkError)
             }
@@ -1209,13 +1209,13 @@ mod api_tests {
 
         let icc = zenpixels_convert::icc_profiles::ADOBE_RGB;
         let meta = Metadata::default().with_icc(icc);
-        let color = ColorSpace::Rgb {
-            primaries: Primaries::Unknown,
-            transfer: Transfer::Unknown,
-            range: zenpixels::SignalRange::Full,
-            alpha: zenpixels::AlphaMode::Undefined,
-            diffuse_white: None,
-        };
+        let color = ColorSpace::rgb(
+            Primaries::Unknown,
+            Transfer::Unknown,
+            zenpixels::SignalRange::Full,
+            zenpixels::AlphaMode::Undefined,
+            None,
+        );
 
         for (label, layout) in [
             ("RGBX8", SampleLayout::RGBX8),
@@ -1223,14 +1223,7 @@ mod api_tests {
         ] {
             let format = PixelFormat::new(layout, color.clone()).unwrap();
             let raw = alloc::vec![180u8; 8 * 8 * 4];
-            let view = PixelView::new_with_format_cow(
-                &raw,
-                8,
-                8,
-                8 * 4,
-                zenpixels::FormatCow::from_owned(format),
-            )
-            .unwrap();
+            let view = PixelView::new(&raw, 8, 8, 8 * 4, format).unwrap();
             let encoded = JpegEncoderConfig::new()
                 .with_calibrated_quality(85.0)
                 .job()
@@ -1680,14 +1673,8 @@ mod push_decode_stride_tests {
                 0
             };
             let slice = &mut self.data[row_start..row_start + needed];
-            zenpixels::PixelViewMut::new_with_format_cow(
-                slice,
-                width,
-                height,
-                self.stride,
-                zenpixels::FormatCow::from_owned(descriptor.clone()),
-            )
-            .map_err(|e| -> SinkError { format!("{e}").into() })
+            zenpixels::PixelViewMut::new(slice, width, height, self.stride, descriptor.clone())
+                .map_err(|e| -> SinkError { format!("{e}").into() })
         }
     }
 
@@ -1984,8 +1971,8 @@ mod incremental_decode_tests {
     use super::*;
     use core::num::NonZeroU32;
     use zencodec::decode::{
-        Decode as _, DecodeJob as _, DecodeRowSink, DecoderConfig as _, DynDecoderConfig, Event,
-        IncrementalDecode, Input, OutputInfo, RowStrip, SinkError,
+        Decode as _, DecodeJob as _, DecodeRowSink, DecoderConfig as _, DeferredColorDelivery,
+        DynDecoderConfig, Event, IncrementalDecode, Input, OutputInfo, RowStrip, SinkError,
     };
 
     struct CollectSink {
@@ -1995,6 +1982,7 @@ mod incremental_decode_tests {
         pixels: Vec<u8>,
         max_rows: u32,
         finished: bool,
+        deferred: bool,
     }
 
     impl CollectSink {
@@ -2006,6 +1994,7 @@ mod incremental_decode_tests {
                 pixels: Vec::new(),
                 max_rows,
                 finished: false,
+                deferred: false,
             }
         }
     }
@@ -2023,6 +2012,30 @@ mod incremental_decode_tests {
             self.pixels = vec![0u8; width as usize * height as usize * bpp];
             self.format = Some(format);
             Ok(())
+        }
+
+        fn begin_deferred_color(
+            &mut self,
+            w: u32,
+            h: u32,
+            delivery: DeferredColorDelivery,
+            provisional: ZenPixelFormat,
+            _: &zencodec::ImageInfo,
+        ) -> Result<bool, SinkError> {
+            if !self.deferred || delivery != DeferredColorDelivery::Packed {
+                return Ok(false);
+            }
+            self.begin(w, h, provisional)?;
+            Ok(true)
+        }
+
+        fn finish_deferred_color(
+            &mut self,
+            output: &OutputInfo,
+            _: &zencodec::ImageInfo,
+        ) -> Result<(), SinkError> {
+            self.format = Some(output.native_format.clone());
+            self.finish()
         }
 
         fn max_buffer_rows(&self) -> NonZeroU32 {
@@ -2075,7 +2088,15 @@ mod incremental_decode_tests {
         chunk_size: usize,
         sink_max_rows: u32,
     ) -> (CollectSink, OutputInfo, bool) {
-        let mut sink = CollectSink::new(sink_max_rows);
+        drive_incremental_with_sink(dec, data, chunk_size, CollectSink::new(sink_max_rows))
+    }
+
+    fn drive_incremental_with_sink(
+        dec: &mut dyn IncrementalDecode<Error = At<CodecError>>,
+        data: &[u8],
+        chunk_size: usize,
+        mut sink: CollectSink,
+    ) -> (CollectSink, OutputInfo, bool) {
         let mut emitted_before_eof = false;
         let mut cursor = 0usize;
         let mut delivered = 0usize;
@@ -2158,7 +2179,15 @@ mod incremental_decode_tests {
                 .with_orientation(zencodec::OrientationHint::Preserve)
                 .into_incremental_decoder(&[ZenPixelFormat::RGB8_SRGB])
                 .unwrap();
-            let (sink, done, before_eof) = drive_incremental(&mut inc, &jpeg, chunk_size, 16);
+            let (sink, done, before_eof) = drive_incremental_with_sink(
+                &mut inc,
+                &jpeg,
+                chunk_size,
+                CollectSink {
+                    deferred: true,
+                    ..CollectSink::new(16)
+                },
+            );
             assert_eq!(done.width, 128);
             assert_eq!(done.height, 128);
             assert_eq!(
@@ -2322,7 +2351,14 @@ mod incremental_decode_tests {
 
     #[test]
     fn incremental_restart_markers_post_scan_exif_rgbf32_and_limits_match_oneshot() {
+        use archmage::testing::{
+            CompileTimePolicy, for_each_token_permutation, lock_token_testing,
+        };
         use zencodec::decode::Decode as _;
+
+        // Other unit tests change process-wide SIMD dispatch. Compare both routes
+        // under the same dispatch for encoding, one-shot decoding and incremental decoding.
+        let _dispatch = lock_token_testing();
 
         // 1) Baseline with DRI restart markers (restart_interval = 1) streams before EOF
         let pixels = make_pattern_rgb(64, 48);
@@ -2357,7 +2393,15 @@ mod incremental_decode_tests {
                 .with_orientation(zencodec::OrientationHint::Preserve)
                 .into_incremental_decoder(&[ZenPixelFormat::RGB8_SRGB])
                 .unwrap();
-            let (sink, _, before_eof) = drive_incremental(&mut inc, &dri_jpeg, chunk_size, 8);
+            let (sink, _, before_eof) = drive_incremental_with_sink(
+                &mut inc,
+                &dri_jpeg,
+                chunk_size,
+                CollectSink {
+                    deferred: true,
+                    ..CollectSink::new(8)
+                },
+            );
             assert_eq!(sink.pixels, dri_ref, "DRI chunk_size={chunk_size}");
             if chunk_size <= 64 {
                 assert!(before_eof, "DRI baseline should emit before EOF");
@@ -2406,26 +2450,29 @@ mod incremental_decode_tests {
         );
 
         // 3) RGBF32 preference stays exact RGBF32 (never upgraded to RGBAF32)
-        let rgbf32_oneshot = JpegDecoderConfig::new()
-            .job()
-            .decoder(Cow::Borrowed(&base_48x32), &[ZenPixelFormat::RGBF32_LINEAR])
-            .unwrap()
-            .decode()
-            .unwrap();
-        assert_eq!(
-            rgbf32_oneshot.pixels().format().clone(),
-            ZenPixelFormat::RGBF32_LINEAR
-        );
-        let mut inc_f32 = JpegDecoderConfig::new()
-            .job()
-            .into_incremental_decoder(&[ZenPixelFormat::RGBF32_LINEAR])
-            .unwrap();
-        let (sink_f32, done_f32, _) = drive_incremental(&mut inc_f32, &base_48x32, 31, 5);
-        assert_eq!(done_f32.native_format, ZenPixelFormat::RGBF32_LINEAR);
-        assert_eq!(
-            sink_f32.pixels,
-            rgbf32_oneshot.pixels().as_contiguous_bytes().unwrap()
-        );
+        let _ = for_each_token_permutation(CompileTimePolicy::Warn, |dispatch| {
+            let rgbf32_oneshot = JpegDecoderConfig::new()
+                .job()
+                .decoder(Cow::Borrowed(&base_48x32), &[ZenPixelFormat::RGBF32_LINEAR])
+                .unwrap()
+                .decode()
+                .unwrap();
+            assert_eq!(
+                rgbf32_oneshot.pixels().format(),
+                &ZenPixelFormat::RGBF32_LINEAR
+            );
+            let mut inc_f32 = JpegDecoderConfig::new()
+                .job()
+                .into_incremental_decoder(&[ZenPixelFormat::RGBF32_LINEAR])
+                .unwrap();
+            let (sink_f32, done_f32, _) = drive_incremental(&mut inc_f32, &base_48x32, 31, 5);
+            assert_eq!(done_f32.native_format, ZenPixelFormat::RGBF32_LINEAR);
+            assert_eq!(
+                sink_f32.pixels,
+                rgbf32_oneshot.pixels().as_contiguous_bytes().unwrap(),
+                "RGBF32 dispatch {dispatch}"
+            );
+        });
 
         // 4) Resource limits enforced on BOTH streaming and config-selected buffered paths
         let tiny_w = ResourceLimits::none().with_max_width(16);
@@ -3082,10 +3129,12 @@ mod incremental_decode_tests {
 
     #[test]
     fn codec_jobs_and_codecs_implement_debug() {
-        use zencodec::encode::{EncodeJob as _, EncoderConfig as _};
+        use zencodec::decode::{DecodeJob as _, DecoderConfig as _};
+        use zencodec::encode::{EncodeDeclaration, EncodeJob as _, EncoderConfig as _};
 
         let pixels = vec![128u8; 16 * 16 * 3];
         let jpeg = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+            .progressive(false)
             .encode_bytes(&pixels, 16, 16, PixelLayout::Rgb8Srgb)
             .unwrap();
 
@@ -3098,5 +3147,200 @@ mod incremental_decode_tests {
         assert!(format!("{dec_job:?}").contains("JpegDecodeJob"));
         let dec = dec_job.decoder(Cow::Borrowed(&jpeg), &[]).unwrap();
         assert!(format!("{dec:?}").contains("JpegDecoder"));
+
+        let sdec = JpegDecoderConfig::new()
+            .job()
+            .streaming_decoder(Cow::Borrowed(&jpeg), &[])
+            .unwrap();
+        assert!(format!("{sdec:?}").contains("JpegStreamingDecoder"));
+
+        let idec = JpegDecoderConfig::new()
+            .job()
+            .into_incremental_decoder(&[])
+            .unwrap();
+        assert!(format!("{idec:?}").contains("JpegIncrementalDecoder"));
+
+        let header = JpegDecoderConfig::new().job().probe(&jpeg).unwrap();
+        let decl = EncodeDeclaration::new(16, 16, zenpixels::PixelFormat::RGB8_SRGB);
+        let hb = JpegEncoderConfig::new()
+            .with_progressive(false)
+            .with_huffman(crate::encode::encoder_types::HuffmanStrategy::Fixed)
+            .job()
+            .native_row_encoder_header_bound(
+                &decl,
+                &header,
+                zencodec::MetadataPolicy::Preserve,
+                1 << 20,
+            )
+            .unwrap();
+        assert!(format!("{hb:?}").contains("JpegHeaderBoundNativeEncoder"));
+    }
+
+    #[test]
+    fn banded_decode_sink_matches_single_slab() {
+        use zencodec::decode::{
+            DecodeJob as _, DecodeRowSink, DecoderConfig as _, Event, IncrementalDecode as _,
+            Input, RowStrip, SinkError,
+        };
+        use zenpixels::{BandSizing, PixelBuf, PixelFormat, PixelRect, PixelViewMut};
+
+        struct BandedSink {
+            buf: Option<PixelBuf>,
+            strip: Option<PixelBuf>,
+            max_rows: u32,
+        }
+        impl DecodeRowSink for BandedSink {
+            fn begin(&mut self, w: u32, h: u32, fmt: PixelFormat) -> Result<(), SinkError> {
+                self.buf = Some(
+                    PixelBuf::new_banded(w, h, fmt, BandSizing::RowsPerBand(3))
+                        .map_err(|e| -> SinkError { Box::new(e) })?,
+                );
+                Ok(())
+            }
+            fn max_buffer_rows(&self) -> core::num::NonZeroU32 {
+                core::num::NonZeroU32::new(self.max_rows).unwrap()
+            }
+            fn provide_next_buffer(
+                &mut self,
+                strip: RowStrip,
+                fmt: &PixelFormat,
+            ) -> Result<PixelViewMut<'_>, SinkError> {
+                if let Some(prev) = self.strip.take() {
+                    let dst = self.buf.as_mut().unwrap();
+                    let y0 = strip.y.saturating_sub(prev.height());
+                    for r in 0..prev.height() {
+                        dst.as_view_mut()
+                            .row_mut(y0 + r)
+                            .copy_from_slice(prev.as_view().row(r));
+                    }
+                }
+                if strip.y == 0 && strip.height == self.buf.as_ref().unwrap().height() {
+                    return Ok(self.buf.as_mut().unwrap().as_view_mut());
+                }
+                self.strip = Some(
+                    PixelBuf::new_banded(
+                        strip.width,
+                        strip.height,
+                        fmt.clone(),
+                        BandSizing::RowsPerBand(3),
+                    )
+                    .map_err(|e| -> SinkError { Box::new(e) })?,
+                );
+                Ok(self.strip.as_mut().unwrap().as_view_mut())
+            }
+            fn finish(&mut self) -> Result<(), SinkError> {
+                if let Some(prev) = self.strip.take() {
+                    let dst = self.buf.as_mut().unwrap();
+                    let y0 = dst.height() - prev.height();
+                    for r in 0..prev.height() {
+                        dst.as_view_mut()
+                            .row_mut(y0 + r)
+                            .copy_from_slice(prev.as_view().row(r));
+                    }
+                }
+                Ok(())
+            }
+        }
+
+        let (w, h) = (24u32, 16u32);
+        let pixels: Vec<u8> = (0..(w * h * 3) as usize)
+            .map(|i| ((i * 37) % 256) as u8)
+            .collect();
+        let jpeg = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+            .progressive(false)
+            .encode_bytes(&pixels, w, h, PixelLayout::Rgb8Srgb)
+            .unwrap();
+        let expected = JpegDecoderConfig::new()
+            .job()
+            .decoder(Cow::Borrowed(&jpeg), &[])
+            .unwrap()
+            .decode()
+            .unwrap();
+        let expected_rows: Vec<u8> = (0..h)
+            .flat_map(|y| expected.pixels().row(y).iter().copied())
+            .collect();
+
+        // 1. push_decoder_direct (full-frame banded sink)
+        let mut direct_sink = BandedSink {
+            buf: None,
+            strip: None,
+            max_rows: h,
+        };
+        JpegDecoderConfig::new()
+            .job()
+            .push_decoder(Cow::Borrowed(&jpeg), &mut direct_sink, &[])
+            .unwrap();
+        let got_direct: Vec<u8> = (0..h)
+            .flat_map(|y| {
+                direct_sink
+                    .buf
+                    .as_ref()
+                    .unwrap()
+                    .as_view()
+                    .row(y)
+                    .iter()
+                    .copied()
+            })
+            .collect();
+        assert_eq!(got_direct, expected_rows);
+
+        // 2. push_decoder_native (strip-bounded banded sink, forces ScanlineReader path)
+        let mut native_sink = BandedSink {
+            buf: None,
+            strip: None,
+            max_rows: 8,
+        };
+        JpegDecoderConfig::new()
+            .job()
+            .with_crop_hint(PixelRect::new(0, 0, w, h))
+            .push_decoder(Cow::Borrowed(&jpeg), &mut native_sink, &[])
+            .unwrap();
+        let got_native: Vec<u8> = (0..h)
+            .flat_map(|y| {
+                native_sink
+                    .buf
+                    .as_ref()
+                    .unwrap()
+                    .as_view()
+                    .row(y)
+                    .iter()
+                    .copied()
+            })
+            .collect();
+        assert_eq!(got_native, expected_rows);
+
+        // 3. JpegIncrementalDecoder direct row delivery into banded sink
+        let mut inc_sink = BandedSink {
+            buf: None,
+            strip: None,
+            max_rows: 16,
+        };
+        let mut idec = JpegDecoderConfig::new()
+            .job()
+            .into_incremental_decoder(&[])
+            .unwrap();
+        let mut off = 0usize;
+        for _ in 0..64 {
+            let mut inp = Input::new(off as u64, &jpeg[off..]);
+            inp.total_len = Some(jpeg.len() as u64);
+            let p = idec.step(inp, &mut inc_sink, None).unwrap();
+            off += p.consumed;
+            if matches!(p.event, Event::Done(_)) {
+                break;
+            }
+        }
+        let got_inc: Vec<u8> = (0..h)
+            .flat_map(|y| {
+                inc_sink
+                    .buf
+                    .as_ref()
+                    .unwrap()
+                    .as_view()
+                    .row(y)
+                    .iter()
+                    .copied()
+            })
+            .collect();
+        assert_eq!(got_inc, expected_rows);
     }
 }

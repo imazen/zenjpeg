@@ -363,10 +363,7 @@ impl<'a> UltraHdrReader<'a> {
             };
             zenpixels::PixelFormat::new(
                 layout,
-                zenpixels::ColorSpace::Untagged {
-                    total_channels: channels,
-                    alpha: zenpixels::AlphaMode::None,
-                },
+                zenpixels::ColorSpace::untagged(channels, zenpixels::AlphaMode::None),
             )
             .map_err(|e| Error::decode_error(alloc::format!("{e}")))
         };
@@ -385,7 +382,7 @@ impl<'a> UltraHdrReader<'a> {
                 GainMapApplier::new(
                     GainMapLayer::new(zenpixels::PixelFormat::RGB8_SRGB, width, height),
                     GainMapLayer::new(gm_desc, gm_w, gm_h),
-                    *metadata,
+                    metadata.clone(),
                     None,
                     &config,
                 )

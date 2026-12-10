@@ -16,12 +16,12 @@ use zenpixels::{ColorSpace, PixelFormat, PixelView};
 use zenpixels_convert::icc_profiles::DISPLAY_P3_V4;
 
 fn p3_icc() -> ColorSpace {
-    ColorSpace::Icc {
-        profile: DISPLAY_P3_V4.into(),
-        color_channels: 3,
-        alpha: zenpixels::AlphaMode::None,
-        intent: zenpixels::RenderingIntent::RelativeColorimetric,
-    }
+    ColorSpace::icc(
+        DISPLAY_P3_V4.into(),
+        3,
+        zenpixels::AlphaMode::None,
+        zenpixels::RenderingIntent::RelativeColorimetric,
+    )
 }
 
 fn declaration(
@@ -431,14 +431,12 @@ fn zencodec_io_planned_row_adapter_writes_the_one_shot_file() {
 fn rows_contradicting_the_header_refuse_before_encoding() {
     let (data, stride) = strided_rgb(17, 16);
     let rows = |context: ColorSpace| {
-        PixelView::new_with_format_cow(
+        PixelView::new(
             &data,
             17,
             16,
             stride,
-            zenpixels::FormatCow::from_owned(
-                PixelFormat::new(zenpixels::SampleLayout::RGB8, context).unwrap(),
-            ),
+            PixelFormat::new(zenpixels::SampleLayout::RGB8, context).unwrap(),
         )
         .unwrap()
     };

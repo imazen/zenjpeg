@@ -48,12 +48,12 @@ impl DecodeRowSink for BoundedSink {
         assert_eq!(self.spec.as_ref(), Some(spec));
         let start = self.stride * y as usize;
         let end = start + self.stride * height as usize;
-        Ok(PixelViewMut::new_with_format_cow(
+        Ok(PixelViewMut::new(
             &mut self.image[start..end],
             width,
             height,
             self.stride,
-            zenpixels::FormatCow::from_owned(spec.clone()),
+            spec.clone(),
         )?)
     }
 }
@@ -250,8 +250,8 @@ fn ultrahdr_reconstruction_bakes_exif_after_applying_the_map() {
     let reference =
         zenpixels_convert::apply_orientation(&stored.pixels(), Orientation::Rotate90).unwrap();
     assert_eq!(
-        corrected.pixels().as_strided_bytes(),
-        reference.as_view().as_strided_bytes()
+        corrected.pixels().as_strided().unwrap().0,
+        reference.as_strided().unwrap().0
     );
 
     // Re-encode the already-oriented SDR base with the source metadata
@@ -337,12 +337,12 @@ fn linear_gray_codes_keep_their_gray_icc_carrier() {
     };
     let spec = PixelFormat::new(
         SampleLayout::GRAY8,
-        ColorSpace::Icc {
-            profile: Arc::from(profile.as_ref()),
-            color_channels: 1,
-            alpha: AlphaMode::None,
-            intent: RenderingIntent::RelativeColorimetric,
-        },
+        ColorSpace::icc(
+            Arc::from(profile.as_ref()),
+            1,
+            AlphaMode::None,
+            RenderingIntent::RelativeColorimetric,
+        ),
     )
     .unwrap();
     let samples = [72u8; 64];

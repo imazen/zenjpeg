@@ -110,14 +110,7 @@ impl DecodeRowSink for Sink {
         let start = y as usize * stride;
         let end = start + height as usize * stride;
         let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut self.buffer[start..end]);
-        Ok(PixelViewMut::new_with_format_cow(
-            bytes,
-            width,
-            height,
-            stride * 2,
-            zenpixels::FormatCow::from_owned(descriptor.clone()),
-        )
-        .unwrap())
+        Ok(PixelViewMut::new(bytes, width, height, stride * 2, descriptor.clone()).unwrap())
     }
 
     fn finish(&mut self) -> Result<(), SinkError> {
@@ -455,11 +448,7 @@ fn deep_raw_cmyk_leaves_as_f32_unless_cmyk8_is_named() {
 
         let inverted = PixelFormat::new(
             zenpixels::SampleLayout::CMYK8_INVERTED,
-            zenpixels::ColorSpace::Cmyk {
-                inverted: true,
-                alpha: zenpixels::AlphaMode::None,
-                icc: None,
-            },
+            zenpixels::ColorSpace::cmyk(true, zenpixels::AlphaMode::None, None),
         )
         .unwrap();
         let narrowed = decode(&data, core::slice::from_ref(&inverted));

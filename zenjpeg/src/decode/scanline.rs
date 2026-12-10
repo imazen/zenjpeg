@@ -87,6 +87,10 @@ pub struct ScanlineReader<'a> {
 
     // Strip processing (IDCT + upsampling)
     strip: StripProcessor,
+    native_strip: Vec<u8>,
+    native_output: bool,
+    #[cfg(feature = "zencodec")]
+    incremental_halo_pending: bool,
 
     // Current position
     current_row: usize,     // Current output row (0 to height-1)
@@ -112,6 +116,8 @@ pub struct ScanlineReader<'a> {
     restart_interval: u16,
     mcu_count: u32,
     next_restart_num: u8,
+    #[cfg(feature = "zencodec")]
+    incremental_permissive_rst: bool,
 
     // Reusable buffers for zero-copy decode
     coeffs_buf: [i16; DCT_BLOCK_SIZE],
@@ -338,6 +344,10 @@ impl<'a> ScanlineReader<'a> {
             strip,
             current_row: 0,
             current_mcu_row: 0,
+            native_strip: Vec::new(),
+            native_output: false,
+            #[cfg(feature = "zencodec")]
+            incremental_halo_pending: false,
             row_in_mcu: 0,
             mcu_row_decoded: false,
             quant_tables,
@@ -350,6 +360,8 @@ impl<'a> ScanlineReader<'a> {
             restart_interval,
             mcu_count: 0,
             next_restart_num: 0,
+            #[cfg(feature = "zencodec")]
+            incremental_permissive_rst: false,
             coeffs_buf: [0i16; DCT_BLOCK_SIZE],
             prev_coeff_counts: [64; 4],
             color_model,
@@ -503,6 +515,10 @@ impl<'a> ScanlineReader<'a> {
             strip,
             current_row: 0,
             current_mcu_row: 0,
+            native_strip: Vec::new(),
+            native_output: false,
+            #[cfg(feature = "zencodec")]
+            incremental_halo_pending: false,
             row_in_mcu: 0,
             mcu_row_decoded: false,
             quant_tables,
@@ -515,6 +531,8 @@ impl<'a> ScanlineReader<'a> {
             restart_interval: 0,
             mcu_count: 0,
             next_restart_num: 0,
+            #[cfg(feature = "zencodec")]
+            incremental_permissive_rst: false,
             coeffs_buf: [0i16; DCT_BLOCK_SIZE],
             prev_coeff_counts: [64; 4],
             color_model,
@@ -608,6 +626,10 @@ impl<'a> ScanlineReader<'a> {
             strip: StripProcessor::new_dummy(subsampling),
             current_row: 0,
             current_mcu_row: 0,
+            native_strip: Vec::new(),
+            native_output: false,
+            #[cfg(feature = "zencodec")]
+            incremental_halo_pending: false,
             row_in_mcu: 0,
             mcu_row_decoded: false,
             quant_tables: [None, None, None, None],
@@ -620,6 +642,8 @@ impl<'a> ScanlineReader<'a> {
             restart_interval: 0,
             mcu_count: 0,
             next_restart_num: 0,
+            #[cfg(feature = "zencodec")]
+            incremental_permissive_rst: false,
             coeffs_buf: [0i16; DCT_BLOCK_SIZE],
             prev_coeff_counts: [64; 4],
             color_model,
@@ -913,6 +937,10 @@ impl<'a> ScanlineReader<'a> {
             strip: StripProcessor::new_dummy(wave_state.subsampling()),
             current_row: 0,
             current_mcu_row: 0,
+            native_strip: Vec::new(),
+            native_output: false,
+            #[cfg(feature = "zencodec")]
+            incremental_halo_pending: false,
             row_in_mcu: 0,
             mcu_row_decoded: false,
             quant_tables: [None, None, None, None],
@@ -925,6 +953,8 @@ impl<'a> ScanlineReader<'a> {
             restart_interval: 0,
             mcu_count: 0,
             next_restart_num: 0,
+            #[cfg(feature = "zencodec")]
+            incremental_permissive_rst: false,
             coeffs_buf: [0i16; DCT_BLOCK_SIZE],
             prev_coeff_counts: [64; 4],
             color_model: wave_state.color_model,
@@ -1445,12 +1475,20 @@ impl<'a> ScanlineReader<'a> {
                 self.apply_boundary_deblock();
             }
 
-            self.strip.upsample_chroma();
+            if !self.native_output {
+                self.strip.upsample_chroma();
+            }
         }
 
         self.mcu_row_decoded = true;
 
         Ok(())
+    }
+
+    /// Apply configured restart-number recovery to the incremental slice reader.
+    #[cfg(feature = "zencodec")]
+    pub(crate) fn set_incremental_restart_recovery(&mut self, recover: bool) {
+        self.incremental_permissive_rst = recover;
     }
 
     /// Attempt to decode one MCU row from an incremental scan slice.
@@ -1481,6 +1519,7 @@ impl<'a> ScanlineReader<'a> {
         let saved_restart_num = self.next_restart_num;
 
         let mut decoder = EntropyDecoder::new(scan_slice);
+        decoder.set_permissive_rst(self.incremental_permissive_rst);
 
         // Set up Huffman tables first (before restoring state)
         for comp_idx in 0..self.num_components as usize {
@@ -1519,10 +1558,7 @@ impl<'a> ScanlineReader<'a> {
                         decoder.reset_dc();
                         self.prev_coeff_counts = [64; 4];
                     }
-                    Err(_) => {
-                        hit_truncation = true;
-                        break 'mcu_loop;
-                    }
+                    Err(e) => return Err(e),
                 }
             }
 
@@ -1615,11 +1651,66 @@ impl<'a> ScanlineReader<'a> {
                 self.apply_boundary_deblock();
             }
 
-            self.strip.upsample_chroma();
+            if !self.native_output {
+                self.strip.upsample_chroma();
+            }
         }
 
         self.mcu_row_decoded = true;
         Ok(Some(bytes_consumed))
+    }
+
+    #[cfg(feature = "zencodec")]
+    pub(crate) fn direct_rows_before_halo(&self) -> usize {
+        let remaining =
+            (self.height as usize - self.current_row).min(self.strip.mcu_height - self.row_in_mcu);
+        if self.incremental_needs_halo() {
+            remaining.saturating_sub(1)
+        } else {
+            remaining
+        }
+    }
+
+    #[cfg(feature = "zencodec")]
+    pub(crate) fn incremental_needs_halo(&self) -> bool {
+        !self.native_output
+            && self.strip.needs_vertical_upsample()
+            && self.strip.chroma_upsampling != super::ChromaUpsampling::NearestNeighbor
+            && !self.is_last_mcu_row()
+            && !self.next_mcu_preloaded
+    }
+
+    /// Supply one future MCU row before emitting the current strip's last RGB
+    /// row. Only the saved bottom luma and chroma seam survive input starvation.
+    #[cfg(feature = "zencodec")]
+    pub(crate) fn prepare_incremental_halo(
+        &mut self,
+        bytes: &[u8],
+        eof: bool,
+        stop: &dyn enough::Stop,
+    ) -> Result<Option<usize>> {
+        if !self.incremental_needs_halo() {
+            return Ok(Some(0));
+        }
+        if !self.incremental_halo_pending {
+            self.strip.save_deferred_y_row();
+            self.incremental_halo_pending = true;
+        }
+        self.current_mcu_row += 1;
+        self.mcu_row_decoded = false;
+        // Keep previous-strip context intact until the new row is complete.
+        self.native_output = true;
+        let result = self.decode_mcu_row_slice(bytes, eof, stop);
+        self.native_output = false;
+        self.current_mcu_row -= 1;
+        self.mcu_row_decoded = true;
+        if result.as_ref().is_ok_and(|r| r.is_some()) {
+            self.strip.compute_deferred_bottom();
+            self.strip.upsample_chroma();
+            self.next_mcu_preloaded = true;
+            self.incremental_halo_pending = false;
+        }
+        result
     }
 
     /// Apply boundary 4-tap deblocking to the current MCU row's strip planes.
@@ -2161,6 +2252,11 @@ impl<'a> ScanlineReader<'a> {
         max_rows: usize,
         emit: impl FnMut(usize, RowSrc<'_>),
     ) -> Result<usize> {
+        if self.native_output {
+            return Err(Error::invalid_state(
+                "native planar mode requires native strip reads",
+            ));
+        }
         self.read_component_rows_with(max_rows, false, emit)
     }
 
@@ -3107,6 +3203,183 @@ impl<'a> ScanlineReader<'a> {
         }
 
         self.read_rows_planar_i16_seq(y, y_stride, cb, cr, c_stride, max_mcu_rows)
+    }
+
+    /// Enable native 8-bit Y/Cb/Cr lending before reading any rows. Only
+    /// untransformed sequential YCbCr/Gray readers are admitted; interpretation
+    /// stays in JPEG's full-range BT.601 code domain, with centered chroma.
+    pub fn enable_native_planar(&mut self) -> Result<()> {
+        if self.current_row != 0
+            || self.precision != 8
+            || self.strip.output_target != crate::decode::OutputTarget::Srgb8
+            || self.crop.is_some()
+            || !matches!(self.color_model, ColorModel::Gray | ColorModel::YCbCr)
+            || self.buffered_rgb.is_some()
+            || self.buffered_native.is_some()
+            || self.predictive.is_some()
+            || self.component_rows.is_some()
+            || self.stored_coeffs.is_some()
+        {
+            return Err(Error::unsupported_feature(
+                "native strip requires sequential 8-bit YCbCr/Gray without transform",
+            ));
+        }
+        #[cfg(feature = "parallel")]
+        if self.wave_state.is_some() {
+            return Err(Error::unsupported_feature(
+                "native lending requires a sequential strip reader",
+            ));
+        }
+        self.native_output = true;
+        Ok(())
+    }
+
+    /// Lend one native MCU strip, bypassing chroma upsampling and RGB conversion.
+    /// Returned bytes borrow reusable strip storage until the next mutable read.
+    pub fn next_native_strip(&mut self) -> Result<Option<zenpixels::PlanarView<'_>>> {
+        if self.is_finished() {
+            return Ok(None);
+        }
+        if !self.native_output {
+            self.enable_native_planar()?;
+        }
+        self.decode_mcu_row()?;
+        self.take_decoded_native_strip().map(Some)
+    }
+
+    #[cfg(all(feature = "parallel", feature = "zencodec"))]
+    pub(crate) fn advance_native_wave(&mut self, rows: usize) {
+        self.current_row += rows;
+        self.current_mcu_row = self.current_row / self.strip.mcu_height;
+        self.mcu_count = (self.current_mcu_row * self.strip.mcu_cols()) as u32;
+        self.next_restart_num =
+            ((self.mcu_count / u32::from(self.restart_interval)).saturating_sub(1) & 7) as u8;
+        self.decoder_state = None;
+        self.mcu_row_decoded = false;
+        self.row_in_mcu = 0;
+    }
+
+    #[cfg(feature = "zencodec")]
+    pub(crate) fn write_decoded_native_strip(
+        &mut self,
+        dst: &mut zenpixels::PlanarViewMut<'_>,
+    ) -> Result<usize> {
+        use zenpixels::PlaneRole;
+        if !self.native_output || !self.mcu_row_decoded {
+            return Err(Error::invalid_state("no native MCU row"));
+        }
+        let h = self
+            .strip
+            .mcu_height
+            .min(self.height as usize - self.current_row);
+        if dst.width() != self.width || dst.height() as usize != h {
+            return Err(Error::invalid_state("native destination strip geometry"));
+        }
+        let gray = self.num_components == 1;
+        for role in [PlaneRole::Y, PlaneRole::Cb, PlaneRole::Cr] {
+            if gray && role != PlaneRole::Y {
+                continue;
+            }
+            let p = dst
+                .planes_mut()
+                .iter_mut()
+                .find(|p| p.format().role() == role)
+                .ok_or_else(|| Error::invalid_state("missing native destination plane"))?;
+            let width = p.width() as usize;
+            for row in 0..p.height() as usize {
+                let src = match role {
+                    PlaneRole::Y => self.strip.y_row(row, width),
+                    PlaneRole::Cb => self.strip.chroma_row_native(row, width).0,
+                    _ => self.strip.chroma_row_native(row, width).1,
+                };
+                for (dst, &src) in p.row_mut(row as u32).iter_mut().zip(src) {
+                    *dst = src.clamp(0, 255) as u8;
+                }
+            }
+        }
+        self.current_row += h;
+        self.advance_mcu_row();
+        Ok(h)
+    }
+
+    pub(crate) fn take_decoded_native_strip(&mut self) -> Result<zenpixels::PlanarView<'_>> {
+        use zenpixels::{PlanarView, PlaneFormat, PlaneRole, PlaneView, SampleType};
+        if !self.native_output || !self.mcu_row_decoded {
+            return Err(Error::invalid_state("no decoded native strip"));
+        }
+        let w = self.width as usize;
+        let h = self
+            .strip
+            .mcu_height
+            .min(self.height as usize - self.current_row);
+        let gray = self.num_components == 1;
+        let hf = self.strip.subsampling.h_samp_factor_luma() as usize;
+        let vf = self.strip.subsampling.v_samp_factor_luma() as usize;
+        let cw = w.div_ceil(hf);
+        let ch = h.div_ceil(vf);
+        let ylen = w * h;
+        let clen = if gray { 0 } else { cw * ch };
+        let needed = ylen + 2 * clen;
+        self.native_strip
+            .try_reserve(needed.saturating_sub(self.native_strip.len()))
+            .map_err(|_| Error::allocation_failed(needed, "native planar strip"))?;
+        self.native_strip.resize(needed, 0);
+        for row in 0..h {
+            for (dst, &src) in self.native_strip[row * w..(row + 1) * w]
+                .iter_mut()
+                .zip(self.strip.y_row(row, w))
+            {
+                *dst = src.clamp(0, 255) as u8;
+            }
+        }
+        if !gray {
+            for row in 0..ch {
+                let (cb, cr) = self.strip.chroma_row_native(row, cw);
+                for x in 0..cw {
+                    self.native_strip[ylen + row * cw + x] = cb[x].clamp(0, 255) as u8;
+                    self.native_strip[ylen + clen + row * cw + x] = cr[x].clamp(0, 255) as u8;
+                }
+            }
+        }
+        self.current_row += h;
+        self.advance_mcu_row();
+        let y = PlaneView::from_samples(
+            &self.native_strip[..ylen],
+            w as u32,
+            h as u32,
+            PlaneFormat::new(PlaneRole::Y, SampleType::U8),
+        )
+        .map_err(native_planar_geometry_error)?;
+        let planes = if gray {
+            PlanarView::new(w as u32, h as u32, &[y])
+        } else {
+            let fmt =
+                |role| PlaneFormat::new(role, SampleType::U8).with_subsampling(hf as u8, vf as u8);
+            let cb = PlaneView::from_samples(
+                &self.native_strip[ylen..ylen + clen],
+                cw as u32,
+                ch as u32,
+                fmt(PlaneRole::Cb),
+            )
+            .map_err(native_planar_geometry_error)?;
+            let cr = PlaneView::from_samples(
+                &self.native_strip[ylen + clen..],
+                cw as u32,
+                ch as u32,
+                fmt(PlaneRole::Cr),
+            )
+            .map_err(native_planar_geometry_error)?;
+            PlanarView::new(w as u32, h as u32, &[y, cb, cr])
+        }
+        .map_err(native_planar_geometry_error)?;
+        Ok(planes
+            .with_color(if gray {
+                zenpixels::ColorSpace::GRAY_SRGB
+            } else {
+                zenpixels::ColorSpace::SRGB
+            })
+            .with_matrix_coefficients(zenpixels::MatrixCoefficients::BT601)
+            .with_range_override(zenpixels::SignalRange::Full))
     }
 
     /// Sequential implementation of `read_rows_ycbcr_native_i16`.
@@ -5267,5 +5540,463 @@ mod native_reader_guards {
             }))
             .is_err()
         );
+    }
+}
+
+#[cfg(all(test, feature = "zencodec"))]
+mod native_reader_contract_tests {
+    use super::ScanlineReader;
+    use crate::decode::{DecodeConfig, OutputTarget};
+    use crate::encoder::{ChromaSubsampling, EncoderConfig, HuffmanStrategy, PixelLayout};
+    use crate::error::ErrorKind;
+    use imgref::ImgRefMut;
+    use zenpixels::{PlanarBuf, PlaneFormat, PlaneRole, SampleType};
+
+    fn independent(data: &[u8], width: u32, height: u32, native: bool) -> Vec<u8> {
+        let mut decoder = jpeg_decoder::Decoder::new(data);
+        if native {
+            decoder.set_color_transform(jpeg_decoder::ColorTransform::None);
+        }
+        let pixels = decoder.decode().unwrap();
+        let info = decoder.info().unwrap();
+        assert_eq!(
+            (u32::from(info.width), u32::from(info.height)),
+            (width, height)
+        );
+        pixels
+    }
+
+    fn admission_refusal(reader: &mut ScanlineReader<'_>, message: &'static str) {
+        assert_eq!(reader.current_row(), 0);
+        let error = reader.enable_native_planar().unwrap_err();
+        assert!(
+            matches!(error.kind(), ErrorKind::UnsupportedFeature { feature } if *feature == message),
+            "{error}"
+        );
+        assert_eq!(reader.current_row(), 0);
+        assert!(!reader.native_output);
+    }
+
+    #[test]
+    fn native_admission_preserves_buffered_and_coefficient_readers() {
+        const REFUSAL: &str = "native strip requires sequential 8-bit YCbCr/Gray without transform";
+        let decoder = DecodeConfig::new().num_threads(1);
+        let gray = EncoderConfig::grayscale(90.0)
+            .progressive(true)
+            .encode_bytes(&[128; 256], 16, 16, PixelLayout::Gray8Srgb)
+            .unwrap();
+        let gray_pixels = independent(&gray, 16, 16, false);
+        let mut buffered = decoder.scanline_reader(&gray).unwrap();
+        assert!(buffered.buffered_rgb.is_some());
+        admission_refusal(&mut buffered, REFUSAL);
+        let mut row = [0xa5; 16];
+        assert_eq!(
+            buffered
+                .read_rows_gray8(ImgRefMut::new(&mut row, 16, 1))
+                .unwrap(),
+            1
+        );
+        assert_eq!(row, gray_pixels[..16]);
+
+        let mut buffered_native = decoder
+            .clone()
+            .output_target(OutputTarget::Native16)
+            .transform(crate::lossless::LosslessTransform::FlipHorizontal)
+            .scanline_reader(&gray)
+            .unwrap();
+        assert_eq!(buffered_native.sample_precision(), 8);
+        assert!(buffered_native.buffered_native.is_some());
+        admission_refusal(&mut buffered_native, REFUSAL);
+        let mut native_row = [0xffff; 16];
+        assert_eq!(
+            buffered_native
+                .read_rows_gray16(ImgRefMut::new(&mut native_row, 16, 1))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            native_row,
+            core::array::from_fn(|i| u16::from(gray_pixels[15 - i]))
+        );
+
+        let progressive = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
+            .progressive(true)
+            .encode_bytes(&[128; 16 * 16 * 3], 16, 16, PixelLayout::Rgb8Srgb)
+            .unwrap();
+        let rgb_pixels = independent(&progressive, 16, 16, false);
+        let mut coefficients = decoder.scanline_reader(&progressive).unwrap();
+        assert!(coefficients.stored_coeffs.is_some());
+        admission_refusal(&mut coefficients, REFUSAL);
+        let mut rgb_row = [0xa5; 16 * 3];
+        assert_eq!(
+            coefficients
+                .read_rows_rgb8(ImgRefMut::new(&mut rgb_row, 16 * 3, 1))
+                .unwrap(),
+            1
+        );
+        assert_eq!(rgb_row, rgb_pixels[..16 * 3]);
+
+        let jpeg = include_bytes!(
+            "../../tests/crash_repro/lossless_progressive_chroma_above_luma_2x3.jpg"
+        );
+        let config = decoder.output_target(OutputTarget::Native16);
+        let mut components = config.scanline_reader(jpeg).unwrap();
+        assert!(components.component_rows.is_some());
+        let width = components.width() as usize;
+        let mut expected = vec![[0; 3]; width];
+        assert_eq!(
+            config
+                .scanline_reader(jpeg)
+                .unwrap()
+                .read_rows_components16(ImgRefMut::new(&mut expected, width, 1))
+                .unwrap(),
+            1
+        );
+        admission_refusal(&mut components, REFUSAL);
+        let mut actual = vec![[u16::MAX; 3]; width];
+        assert_eq!(
+            components
+                .read_rows_components16(ImgRefMut::new(&mut actual, width, 1))
+                .unwrap(),
+            1
+        );
+        assert_eq!(actual, expected);
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn native_admission_preserves_wave_reader() {
+        let (width, height) = (512, 512);
+        let jpeg = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
+            .progressive(false)
+            .huffman(HuffmanStrategy::Fixed)
+            .restart_mcu_rows_exact(1)
+            .encode_bytes(
+                &vec![128; width * height * 3],
+                width as u32,
+                height as u32,
+                PixelLayout::Rgb8Srgb,
+            )
+            .unwrap();
+        let expected = independent(&jpeg, width as u32, height as u32, false);
+        let mut reader = DecodeConfig::new()
+            .num_threads(2)
+            .scanline_reader(&jpeg)
+            .unwrap();
+        assert!(reader.wave_state.is_some());
+        admission_refusal(
+            &mut reader,
+            "native lending requires a sequential strip reader",
+        );
+        let mut row = vec![0xa5; width * 3];
+        assert_eq!(
+            reader
+                .read_rows_rgb8(ImgRefMut::new(&mut row, width * 3, 1))
+                .unwrap(),
+            1
+        );
+        assert_eq!(row, expected[..width * 3]);
+    }
+
+    #[test]
+    fn native_destination_checks_state_and_preserves_active_samples() {
+        let pixels: Vec<_> = (0..16)
+            .flat_map(|y| {
+                (0..16).flat_map(move |x| {
+                    if (x / 8 + y / 8) % 2 == 0 {
+                        [31, 80, 170]
+                    } else {
+                        [190, 110, 55]
+                    }
+                })
+            })
+            .collect();
+        let jpeg = EncoderConfig::ycbcr(90.0, ChromaSubsampling::None)
+            .progressive(false)
+            .huffman(HuffmanStrategy::Fixed)
+            .encode_bytes(&pixels, 16, 16, PixelLayout::Rgb8Srgb)
+            .unwrap();
+        let expected = independent(&jpeg, 16, 16, true);
+        let mut reader = DecodeConfig::new()
+            .num_threads(1)
+            .scanline_reader(&jpeg)
+            .unwrap();
+        let roles = [PlaneRole::Y, PlaneRole::Cb, PlaneRole::Cr];
+        let formats = roles.map(|role| PlaneFormat::new(role, SampleType::U8));
+        let create = |width, height, formats: &[PlaneFormat]| {
+            let mut buffer =
+                PlanarBuf::new_zeroed(width, height, formats, zenpixels::RowAlign::Tight).unwrap();
+            for index in 0..formats.len() {
+                let mut plane = buffer.planes_mut()[index].as_view_mut();
+                for y in 0..plane.height() {
+                    plane.row_mut(y).fill(0xa5);
+                }
+            }
+            buffer
+        };
+        let mut valid = create(16, 8, &formats);
+        let refuse = |reader: &mut ScanlineReader<'_>, dest: &mut PlanarBuf, expected| {
+            let error = reader
+                .write_decoded_native_strip(&mut dest.as_view_mut())
+                .unwrap_err();
+            assert!(
+                matches!(error.kind(), ErrorKind::InvalidState { reason } if *reason == expected),
+                "{error}"
+            );
+            assert_eq!(reader.current_row(), 0);
+            for plane in dest.as_view().planes() {
+                assert!((0..plane.height()).all(|y| plane.row(y).iter().all(|&b| b == 0xa5)));
+            }
+        };
+        refuse(&mut reader, &mut valid, "no native MCU row");
+        reader.enable_native_planar().unwrap();
+        refuse(&mut reader, &mut valid, "no native MCU row");
+        assert!(matches!(
+            reader.take_decoded_native_strip().err().unwrap().kind(),
+            ErrorKind::InvalidState {
+                reason: "no decoded native strip"
+            }
+        ));
+        assert_eq!(
+            reader
+                .prepare_incremental_halo(&[], false, &enough::Unstoppable)
+                .unwrap(),
+            Some(0)
+        );
+        assert_eq!((reader.current_row(), reader.mcu_count), (0, 0));
+        assert!(!reader.mcu_row_decoded);
+        reader.decode_mcu_row().unwrap();
+        refuse(
+            &mut reader,
+            &mut create(17, 8, &formats),
+            "native destination strip geometry",
+        );
+        refuse(
+            &mut reader,
+            &mut create(16, 7, &formats),
+            "native destination strip geometry",
+        );
+        refuse(
+            &mut reader,
+            &mut create(16, 8, &[PlaneFormat::new(PlaneRole::Alpha, SampleType::U8)]),
+            "missing native destination plane",
+        );
+        assert_eq!(
+            reader
+                .write_decoded_native_strip(&mut valid.as_view_mut())
+                .unwrap(),
+            8
+        );
+        assert_eq!(reader.current_row(), 8);
+        for (component, role) in roles.into_iter().enumerate() {
+            let plane = valid.plane_by_role(role).unwrap();
+            for y in 0..8 {
+                let start = (y * 3 + component) * 16;
+                assert_eq!(plane.row(y as u32), &expected[start..start + 16]);
+            }
+        }
+    }
+}
+
+#[cfg(all(test, feature = "zencodec"))]
+#[test]
+fn native_take_refuses_before_native_output_is_enabled() {
+    let input = include_bytes!("../../tests/testdata/non_interleaved/int420_88x54.jpg");
+    let mut reader = super::DecodeConfig::new()
+        .num_threads(1)
+        .scanline_reader(input)
+        .unwrap();
+    let error = reader.take_decoded_native_strip().err().unwrap();
+    assert!(matches!(
+        error.kind(),
+        crate::error::ErrorKind::InvalidState {
+            reason: "no decoded native strip"
+        }
+    ));
+    assert_eq!(reader.current_row(), 0);
+    assert_eq!(reader.next_native_strip().unwrap().unwrap().width(), 88);
+}
+
+#[cfg(all(test, feature = "zencodec"))]
+#[test]
+fn strict_incremental_slice_rejects_a_misnumbered_restart() {
+    use crate::encoder::{EncoderConfig, HuffmanStrategy, PixelLayout};
+    use crate::error::ErrorKind;
+    use enough::Unstoppable;
+
+    let pixels = core::array::from_fn::<_, 384, _>(|i| [64, 128, 192][i / 128]);
+    let jpeg = EncoderConfig::grayscale(90.0)
+        .progressive(false)
+        .huffman(HuffmanStrategy::Fixed)
+        .restart_mcu_rows_exact(1)
+        .encode_bytes(&pixels, 16, 24, PixelLayout::Gray8Srgb)
+        .unwrap();
+    let mut oracle = jpeg_decoder::Decoder::new(jpeg.as_slice());
+    let reference = oracle.decode().unwrap();
+    let info = oracle.info().unwrap();
+    assert_eq!((info.width, info.height), (16, 24));
+    let decoder = super::DecodeConfig::new().num_threads(1);
+    let scan_start = decoder.scanline_reader(&jpeg).unwrap().scan_data_start;
+    let rst = jpeg[scan_start..]
+        .windows(2)
+        .position(|pair| pair == [0xff, 0xd0])
+        .unwrap()
+        + scan_start;
+    let mut wrong = jpeg.clone();
+    wrong[rst + 1] = 0xd5;
+
+    for (input, recover, expect_refusal) in [
+        (&jpeg, false, false),
+        (&wrong, true, false),
+        (&wrong, false, true),
+    ] {
+        let mut reader = decoder.scanline_reader(&jpeg).unwrap();
+        reader.enable_native_planar().unwrap();
+        reader.set_incremental_restart_recovery(recover);
+        assert_eq!(
+            usize::from(reader.restart_interval),
+            reader.strip.mcu_cols()
+        );
+        let mut cursor = scan_start;
+        for top in [0, 8, 16] {
+            let decoded = reader.decode_mcu_row_slice(&input[cursor..], true, &Unstoppable);
+            if top == 8 && expect_refusal {
+                assert_eq!(cursor, rst);
+                let error = decoded.unwrap_err();
+                assert!(
+                    matches!(
+                        error.kind(),
+                        ErrorKind::InvalidJpegData {
+                            reason: "restart marker sequence mismatch"
+                        }
+                    ),
+                    "{error}"
+                );
+                assert_eq!(reader.current_row(), top);
+                assert!(reader.take_decoded_native_strip().is_err());
+                break;
+            }
+            cursor += decoded.unwrap().unwrap();
+            let strip = reader.take_decoded_native_strip().unwrap();
+            assert_eq!((strip.width(), strip.height()), (16, 8));
+            assert_eq!(strip.planes().len(), 1);
+            let luma = &strip.planes()[0];
+            for row in 0..8 {
+                let start = (top + row as usize) * 16;
+                assert_eq!(luma.row(row), &reference[start..start + 16]);
+            }
+        }
+        assert_eq!(reader.current_row(), if expect_refusal { 8 } else { 24 });
+    }
+}
+
+#[cfg(all(test, feature = "zencodec"))]
+#[test]
+fn cropped_entropy_readers_skip_beyond_mcu_lookbehind() {
+    use crate::decode::{CropRegion, DecodeConfig};
+    use crate::encoder::{ChromaSubsampling, EncoderConfig, HuffmanStrategy, PixelLayout};
+
+    const WIDTH: usize = 24;
+    const HEIGHT: usize = 64;
+    let pixels: Vec<_> = (0..HEIGHT)
+        .flat_map(|y| {
+            (0..WIDTH).flat_map(move |x| {
+                let value = [32, 96, 160, 224][(y / 8 + x / 8) % 4];
+                [value; 3]
+            })
+        })
+        .collect();
+    let input = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
+        .progressive(false)
+        .huffman(HuffmanStrategy::Fixed)
+        .encode_bytes(&pixels, WIDTH as u32, HEIGHT as u32, PixelLayout::Rgb8Srgb)
+        .unwrap();
+    let mut oracle = jpeg_decoder::Decoder::new(input.as_slice());
+    let full = oracle.decode().unwrap();
+    let info = oracle.info().unwrap();
+    assert_eq!(
+        (usize::from(info.width), usize::from(info.height)),
+        (WIDTH, HEIGHT)
+    );
+
+    let (x, y, width, height) = (3, 34, 11, 10);
+    let expected: Vec<_> = (y..y + height)
+        .flat_map(|row| {
+            let start = (row * WIDTH + x) * 3;
+            full[start..start + width * 3].iter().copied()
+        })
+        .collect();
+    assert_ne!(
+        expected[..width * 3],
+        expected[8 * width * 3..9 * width * 3]
+    );
+
+    for slice in [false, true] {
+        let mut reader = DecodeConfig::new()
+            .num_threads(1)
+            .crop(CropRegion::pixels(
+                x as u32,
+                y as u32,
+                width as u32,
+                height as u32,
+            ))
+            .scanline_reader(&input)
+            .unwrap();
+        assert_eq!(reader.strip.mcu_height, 16);
+        let crop_start = reader.crop.unwrap().mcu_row_start;
+        assert_eq!(crop_start, 2);
+        assert!(!reader.mcu_row_in_crop(0));
+        assert!(reader.mcu_row_in_crop(1));
+        let mut offset = reader.scan_data_start;
+        for mcu_row in 0..=crop_start {
+            assert_eq!(reader.current_mcu_row, mcu_row);
+            if slice {
+                offset += reader
+                    .decode_mcu_row_slice(&input[offset..], true, &enough::Unstoppable)
+                    .unwrap()
+                    .unwrap();
+            } else {
+                reader.decode_mcu_row().unwrap();
+            }
+            assert!(reader.mcu_row_decoded);
+            if mcu_row < crop_start {
+                reader.advance_mcu_row();
+            }
+        }
+        assert_eq!(reader.current_row(), 0);
+        let mut output = vec![0xa5; width * height * 3];
+        assert_eq!(
+            reader
+                .read_rows_rgb8(imgref::ImgRefMut::new(&mut output, width * 3, height))
+                .unwrap(),
+            height
+        );
+        assert!(reader.is_finished());
+        assert_eq!(output, expected, "slice reader = {slice}");
+    }
+}
+
+fn native_planar_geometry_error<E>(_: E) -> Error {
+    Error::internal("native planar geometry")
+}
+
+#[cfg(test)]
+mod native_planar_geometry_tests {
+    #[test]
+    fn native_planar_geometry_error_maps_pixel_error_to_internal() {
+        let pixel_err = zenpixels::PlaneView::from_samples(
+            &[] as &[u8],
+            1,
+            1,
+            zenpixels::PlaneFormat::new(zenpixels::PlaneRole::Y, zenpixels::SampleType::U8),
+        )
+        .unwrap_err();
+        let err = super::native_planar_geometry_error(pixel_err);
+        assert!(matches!(
+            err.kind(),
+            crate::error::ErrorKind::InternalError {
+                reason: "native planar geometry"
+            }
+        ));
     }
 }

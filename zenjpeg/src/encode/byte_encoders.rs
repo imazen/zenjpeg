@@ -11,6 +11,7 @@ use super::encoder_types::{PixelLayout, YCbCrPlanes};
 use super::extras::inject_encoder_segments;
 use super::streaming::StreamingEncoder;
 use crate::error::{Error, Result};
+use crate::foundation::consts::MAX_ICC_BYTES_PER_MARKER;
 
 /// Encoder for raw byte input with explicit pixel layout.
 ///
@@ -58,6 +59,34 @@ fn validate_metadata(config: &EncoderConfig, exif: Option<&super::exif::Exif>) -
 }
 
 impl BytesEncoder {
+    #[cfg(feature = "zencodec")]
+    pub(crate) fn push_native_planar(
+        &mut self,
+        planes: &zenpixels::PlanarView<'_>,
+        stop: &dyn Stop,
+    ) -> Result<()> {
+        stop.check()?;
+        self.inner.push_native_planar(planes)
+    }
+
+    #[cfg(feature = "parallel")]
+    #[cfg_attr(not(feature = "zencodec"), allow(dead_code))]
+    pub(crate) fn push_native_planar_batch(
+        &mut self,
+        planes: &[zenpixels::PlanarView<'_>],
+        workers: usize,
+        stop: &dyn Stop,
+    ) -> Result<()> {
+        stop.check()?;
+        self.inner.push_native_planar_batch(planes, workers)
+    }
+
+    #[cfg(feature = "parallel")]
+    #[cfg_attr(not(feature = "zencodec"), allow(dead_code))]
+    pub(crate) fn last_stream_workers(&self) -> usize {
+        self.inner.last_stream_workers()
+    }
+
     /// Access inner streaming encoder (for fused parallel encoder).
     #[cfg(feature = "parallel")]
     pub(crate) fn inner(&self) -> &StreamingEncoder {
@@ -118,7 +147,7 @@ impl BytesEncoder {
         width: u32,
         height: u32,
         subsampling: crate::types::Subsampling,
-    ) -> crate::encode::streaming_builder::StreamingEncoderBuilder {
+    ) -> Result<crate::encode::streaming_builder::StreamingEncoderBuilder> {
         // Progressive mode: restart markers provide no benefit (progressive
         // decode requires multi-pass coefficient storage — parallel decode via
         // restart segments is impossible) but cost ~10% in overhead from RST
@@ -128,6 +157,11 @@ impl BytesEncoder {
         let restart_interval = if config.scan_mode.is_progressive() && !config.force_restart_markers
         {
             0
+        } else if let Some(rows) = config.exact_restart_mcu_rows {
+            let cols = u64::from(width).div_ceil(8 * subsampling.h_samp_factor_luma() as u64);
+            u16::try_from(cols * u64::from(rows)).map_err(|_| {
+                Error::invalid_config("exact restart interval exceeds JPEG DRI".into())
+            })?
         } else {
             super::config::resolve_restart_rows(config.restart_mcu_rows, width, height, subsampling)
         };
@@ -200,7 +234,7 @@ impl BytesEncoder {
         }
         builder = builder.trellis_rdo(config.trellis_rdo);
 
-        builder
+        Ok(builder)
     }
 
     #[cfg(feature = "zencodec")]
@@ -219,7 +253,7 @@ impl BytesEncoder {
                 "dimensions too large",
             ));
         }
-        let lag = Self::streaming_builder(config, width, height, layout).planned_output_lag()?;
+        let lag = Self::streaming_builder(config, width, height, layout)?.planned_output_lag()?;
         // An MPF index records the primary image's length, so it is written
         // once that length is known: no bytes before `finish`.
         if config.segments.as_ref().is_some_and(|s| s.has_mpf_images()) {
@@ -235,7 +269,7 @@ impl BytesEncoder {
         height: u32,
         layout: PixelLayout,
     ) -> Result<StreamingEncoder> {
-        Self::streaming_builder(config, width, height, layout).start()
+        Self::streaming_builder(config, width, height, layout)?.start()
     }
 
     fn streaming_builder(
@@ -243,7 +277,7 @@ impl BytesEncoder {
         width: u32,
         height: u32,
         layout: PixelLayout,
-    ) -> crate::encode::streaming_builder::StreamingEncoderBuilder {
+    ) -> Result<crate::encode::streaming_builder::StreamingEncoderBuilder> {
         use crate::encode::streaming::StreamingEncoder as SE;
         use crate::types::PixelFormat;
 
@@ -545,7 +579,7 @@ impl BytesEncoder {
 
     /// The most pushed rows whose bytes are not yet pending, once output
     /// streams.
-    #[cfg(feature = "zencodec")]
+    #[cfg(all(test, feature = "zencodec"))]
     pub(crate) fn output_lag_rows(&self) -> u32 {
         self.inner.output_lag_rows()
     }
@@ -584,33 +618,20 @@ impl BytesEncoder {
 /// ICC profile signature for APP2 marker.
 const ICC_PROFILE_SIGNATURE: &[u8; 12] = b"ICC_PROFILE\0";
 
-/// Maximum ICC profile bytes per APP2 marker segment.
-/// APP2 max length is 65535, minus 2 (length) - 12 (signature) - 2 (chunk info) = 65519.
-const MAX_ICC_BYTES_PER_MARKER: usize = 65519;
+/// Marker and length bytes, ICC signature, and the two chunk counters.
+const ICC_APP2_OVERHEAD: usize = 4 + ICC_PROFILE_SIGNATURE.len() + 2;
 
-/// Inject an ICC profile into a JPEG, writing proper APP2 marker chunks.
-///
-/// Inserts APP2 markers right after SOI (and any existing APP0/APP1 markers).
-/// Large profiles are automatically chunked per ICC spec.
-#[allow(dead_code)] // Consuming variant; _inplace version is used instead
-fn inject_icc_profile(jpeg: Vec<u8>, icc_data: &[u8]) -> Vec<u8> {
-    if icc_data.is_empty() {
-        return jpeg;
+/// Serialized length of the APP2 chunks, including framing.
+pub(crate) fn icc_marker_len(payload_len: usize) -> Result<usize> {
+    let chunks = payload_len.div_ceil(MAX_ICC_BYTES_PER_MARKER);
+    if chunks > u8::MAX as usize {
+        return Err(Error::invalid_config(
+            "ICC profile exceeds 255 APP2 chunks".into(),
+        ));
     }
-
-    // Find insertion point: after SOI and any APP0/APP1 markers
-    let insert_pos = find_icc_insert_position(&jpeg);
-
-    // Build ICC APP2 marker segments
-    let icc_markers = build_icc_markers(icc_data);
-
-    // Construct new JPEG with ICC markers inserted
-    let mut result = Vec::with_capacity(jpeg.len() + icc_markers.len());
-    result.extend_from_slice(&jpeg[..insert_pos]);
-    result.extend_from_slice(&icc_markers);
-    result.extend_from_slice(&jpeg[insert_pos..]);
-
-    result
+    // With at most 255 chunks, the framed size is bounded by 16,711,935
+    // bytes, which fits usize on every supported target.
+    Ok(payload_len + chunks * ICC_APP2_OVERHEAD)
 }
 
 /// Find the position to insert ICC markers (after SOI and APP0/APP1).
@@ -639,9 +660,13 @@ fn find_icc_insert_position(jpeg: &[u8]) -> usize {
 }
 
 /// Build ICC profile APP2 marker segments with proper chunking.
-fn build_icc_markers(icc_data: &[u8]) -> Vec<u8> {
-    let num_chunks = (icc_data.len() + MAX_ICC_BYTES_PER_MARKER - 1) / MAX_ICC_BYTES_PER_MARKER;
+fn build_icc_markers(icc_data: &[u8]) -> Result<Vec<u8>> {
+    let framed_len = icc_marker_len(icc_data.len())?;
+    let num_chunks = icc_data.len().div_ceil(MAX_ICC_BYTES_PER_MARKER);
     let mut markers = Vec::new();
+    markers
+        .try_reserve_exact(framed_len)
+        .map_err(|_| Error::allocation_failed(framed_len, "ICC APP2 markers"))?;
 
     let mut offset = 0;
     for chunk_num in 0..num_chunks {
@@ -669,7 +694,7 @@ fn build_icc_markers(icc_data: &[u8]) -> Vec<u8> {
         offset += chunk_size;
     }
 
-    markers
+    Ok(markers)
 }
 
 /// EXIF signature for APP1 marker.
@@ -752,19 +777,20 @@ fn inject_record_inplace(jpeg: &mut Vec<u8>, payload: Option<&[u8]>) {
 // ============================================================================
 
 /// Inject ICC profile into a JPEG in-place using splice.
-fn inject_icc_profile_inplace(jpeg: &mut Vec<u8>, icc_data: &[u8]) {
+fn inject_icc_profile_inplace(jpeg: &mut Vec<u8>, icc_data: &[u8]) -> Result<()> {
     if icc_data.is_empty() {
-        return;
+        return Ok(());
     }
 
-    // Find insertion point: after SOI and any APP0/APP1 markers
     let insert_pos = find_icc_insert_position(jpeg);
-
-    // Build ICC APP2 marker segments
-    let icc_markers = build_icc_markers(icc_data);
-
-    // Insert using splice (shifts data once, more efficient than creating new Vec)
+    let icc_markers = build_icc_markers(icc_data)?;
+    // Reserve the destination while its exact-size marker buffer is live.
+    // Splice can then move the scan suffix without geometrically growing it.
+    let output_len = jpeg.len().saturating_add(icc_markers.len());
+    jpeg.try_reserve_exact(icc_markers.len())
+        .map_err(|_| Error::allocation_failed(output_len, "JPEG with ICC APP2 markers"))?;
     jpeg.splice(insert_pos..insert_pos, icc_markers);
+    Ok(())
 }
 
 /// Inject EXIF data into a JPEG in-place using splice.
@@ -933,7 +959,7 @@ fn inject_metadata(
     }
 
     if let Some(icc_data) = icc_profile.take() {
-        inject_icc_profile_inplace(output, &icc_data);
+        inject_icc_profile_inplace(output, &icc_data)?;
     }
 
     Ok(())
@@ -1237,7 +1263,7 @@ impl YCbCrPlanarEncoder {
         // planar-specific bridge did not; the planar encoder previously
         // silently ignored a configured trellis, which was itself a bug
         // (config said trellis, output was non-trellis).
-        BytesEncoder::apply_common_builder_config(builder, config, width, height, subsampling)
+        BytesEncoder::apply_common_builder_config(builder, config, width, height, subsampling)?
             .start()
     }
 
@@ -1566,7 +1592,7 @@ impl YCbCrPlanarEncoder {
         }
 
         if let Some(ref icc_data) = self.icc_profile {
-            inject_icc_profile_inplace(output, icc_data);
+            inject_icc_profile_inplace(output, icc_data)?;
         }
 
         Ok(())
@@ -1717,6 +1743,37 @@ mod tests {
             }
         }
         assert!(found_icc, "ICC profile APP2 marker not found");
+    }
+
+    #[test]
+    fn icc_marker_and_header_capacity_match_the_framed_length() {
+        // The last chunk crosses a Vec growth boundary when grown by appending.
+        let profile = vec![0x53; 8 * 1024 * 1024];
+        let framed_len = profile.len() + 129 * 18;
+        let markers = build_icc_markers(&profile).unwrap();
+        assert_eq!(markers.len(), framed_len);
+        assert_eq!(markers.capacity(), framed_len, "temporary APP2 allocation");
+
+        let mut header = vec![0xff, 0xd8, 0xff, 0xd9];
+        let header_len = header.len();
+        inject_icc_profile_inplace(&mut header, &profile).unwrap();
+        assert_eq!(
+            header.capacity(),
+            header_len + framed_len,
+            "destination allocation"
+        );
+        assert_eq!(&header[2..2 + framed_len], &markers);
+        assert_eq!(&header[2 + framed_len..], &[0xff, 0xd9]);
+    }
+
+    #[test]
+    fn icc_framing_checks_the_chunk_counter_limit() {
+        let limit = usize::from(u8::MAX) * MAX_ICC_BYTES_PER_MARKER;
+        assert_eq!(
+            icc_marker_len(limit).unwrap(),
+            limit + usize::from(u8::MAX) * ICC_APP2_OVERHEAD
+        );
+        assert!(icc_marker_len(limit + 1).is_err());
     }
 
     #[test]
@@ -2849,5 +2906,36 @@ mod tests {
             }
         }
         assert!(found_xmp, "XMP segment not found in output");
+    }
+}
+
+#[cfg(test)]
+mod audit_dri_tests {
+    use crate::encoder::{ChromaSubsampling, EncoderConfig, HuffmanStrategy, PixelLayout};
+    fn rejects_exact(width: u32) {
+        // Constructor-only: no pixel buffer or image allocation is required.
+        let result = EncoderConfig::ycbcr(82.0, ChromaSubsampling::None)
+            .progressive(false)
+            .huffman(HuffmanStrategy::Fixed)
+            .restart_mcu_rows_exact(65535)
+            .encode_from_bytes(width, 1, PixelLayout::Rgb8Srgb);
+        let error = match result {
+            Err(e) => e,
+            Ok(_) => panic!("oversized exact DRI admitted"),
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("exact restart interval exceeds JPEG DRI"),
+            "{error}"
+        );
+    }
+    #[test]
+    fn audit_exact_dri_legal_width_u16_overflow_refuses_without_pixels() {
+        rejects_exact(65528);
+    }
+    #[test]
+    fn audit_exact_dri_oversized_width_u32_product_refuses_without_pixels() {
+        rejects_exact(524304);
     }
 }

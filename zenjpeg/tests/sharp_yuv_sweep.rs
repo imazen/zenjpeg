@@ -42,10 +42,7 @@ fn sharp_yuv_iteration_sweep() {
     let mut ctx = zenyuv::YuvContext::new(zenyuv::Range::Full, zenyuv::Matrix::Bt601);
 
     for &iters in &[0u32, 1, 2, 3, 4, 6, 8] {
-        let config = zenyuv::SharpYuvConfig {
-            max_iterations: iters,
-            ..Default::default()
-        };
+        let config = zenyuv::SharpYuvConfig::new().with_max_iterations(iters);
 
         let mut total_err = 0.0f64;
         let mut total_px = 0u64;

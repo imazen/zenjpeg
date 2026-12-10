@@ -11,26 +11,26 @@
 #
 #   pub modules                                85
 #   pub types (struct/enum/trait/alias)       305
-#   pub consts/statics                        316
-#   free functions                            364
-#   inherent methods                         1188
+#   pub consts/statics                        319
+#   free functions                            363
+#   inherent methods                         1196
 #   struct fields                             761
 #   enum variants                             510
-#   re-exports                                 18
-#   trait roster entries (type × trait)       636
+#   re-exports                                 14
+#   trait roster entries (type × trait)       639
 #   auto-trait-complete types                 122
 #   auto-trait exceptions                       8
 #
 # per-module pub lines:
-#   (root)                           73
+#   (root)                           76
 #   alloc                             1
 #   color                           110
 #   container                        31
 #   decode                          392
 #   decoder                          50
 #   detect                           46
-#   encode                         1474
-#   encoder                         174
+#   encode                         1475
+#   encoder                         178
 #   entropy                         100
 #   foundation                      352
 #   heuristics                        3
@@ -42,9 +42,9 @@
 #   rgb                              11
 #   test_utils                       95
 #   types                           138
-#   ultrahdr                         13
+#   ultrahdr                         11
 
-## items (3363 lines)
+## items (3369 lines)
 
 #[non_exhaustive] #[repr(u8)] pub enum types::ColorSpace [also: decode]
 #[non_exhaustive] pub enum color::icc::TargetColorSpace
@@ -149,6 +149,9 @@ pub const fn encode::tuning::dct::freq_distance(usize) -> usize
 pub const fn encode::tuning::dct::from_zigzag(usize) -> usize
 pub const fn encode::tuning::dct::row_col(usize) -> (usize, usize)
 pub const fn encode::tuning::dct::to_zigzag(usize) -> usize
+pub const fn encoder::JpegCustomParams::color_mode(&self) -> core::option::Option<encode::encoder_types::ColorMode>
+pub const fn encoder::JpegCustomParams::preset(&self) -> core::option::Option<encode::encoder_types::OptimizationPreset>
+pub const fn encoder::JpegCustomParams::scan_mode(&self) -> core::option::Option<encode::encoder_types::ProgressiveScanMode>
 pub const fn encoder::tables::glassa::quality_for_target_bpp(f32) -> u8
 pub const fn foundation::consts::dct::alpha(usize) -> f32
 pub const fn huffman::optimize::tokens::RefToken::new(u8, u8) -> Self
@@ -786,6 +789,7 @@ pub fn encode::encoder_config::EncoderConfig::record_history(self, alloc::vec::V
 pub fn encode::encoder_config::EncoderConfig::request(&self) -> encode::request::EncodeRequest<'_>
 pub fn encode::encoder_config::EncoderConfig::resolve_plan(&self, u32, u32) -> encode::plan::EncodePlan
 pub fn encode::encoder_config::EncoderConfig::restart_mcu_rows(self, u16) -> Self
+pub fn encode::encoder_config::EncoderConfig::restart_mcu_rows_exact(self, u16) -> Self
 pub fn encode::encoder_config::EncoderConfig::rgb(impl core::convert::Into<encode::encoder_types::Quality>) -> Self
 pub fn encode::encoder_config::EncoderConfig::scan_mode(self, encode::encoder_types::ProgressiveScanMode) -> Self
 pub fn encode::encoder_config::EncoderConfig::scan_strategy(self, encode::encoder_types::ScanStrategy) -> Self
@@ -1263,6 +1267,10 @@ pub fn encoder::Error::from(foundation::aligned_alloc::AllocError) -> Self
 pub fn encoder::Error::unsupported_pixel_format(types::PixelFormat) -> Self
 pub fn encoder::HuffmanSymbolFrequencies::generate_tables(&self) -> encoder::Result<huffman::optimize::frequency::HuffmanTableSet>
 pub fn encoder::HuffmanSymbolFrequencies::generate_tables_with_method(&self, types::HuffmanMethod) -> encoder::Result<huffman::optimize::frequency::HuffmanTableSet>
+pub fn encoder::JpegCustomParams::assert_fields_are_eq(&self)
+pub fn encoder::JpegCustomParams::with_color_mode(self, encode::encoder_types::ColorMode) -> Self
+pub fn encoder::JpegCustomParams::with_preset(self, encode::encoder_types::OptimizationPreset) -> Self
+pub fn encoder::JpegCustomParams::with_scan_mode(self, encode::encoder_types::ProgressiveScanMode) -> Self
 pub fn encoder::should_activate_tiny_file_mode_for_subsampling(u32, u32, bool, types::Subsampling) -> bool [also: encode::encoder_types]
 pub fn entropy::StreamingEntropyState::clone(&self) -> entropy::StreamingEntropyState
 pub fn entropy::StreamingEntropyState::default() -> Self
@@ -1914,15 +1922,17 @@ pub fn types::Subsampling::eq(&self, &types::Subsampling) -> bool
 pub fn types::Subsampling::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn types::Subsampling::from(encode::encoder_types::ChromaSubsampling) -> Self
 pub fn types::Subsampling::hash<__H: core::hash::Hasher>(&self, &mut __H)
+pub fn ultrahdr::GainMap::assert_fields_are_eq(&self)
+pub fn ultrahdr::GainMapEncodingFormat::assert_fields_are_eq(&self)
 pub fn ultrahdr::GainMapMemory::assert_fields_are_eq(&self)
+pub fn ultrahdr::HdrOutputFormat::assert_fields_are_eq(&self)
 pub fn ultrahdr::UltraHdrMode::assert_fields_are_eq(&self)
 pub fn ultrahdr::UltraHdrReader<'a>::dimensions(&self) -> types::Dimensions
-pub fn ultrahdr::encode_ultrahdr(&zenpixels::buffer::PixelBuf, &ultrahdr_core::gainmap::compute::GainMapConfig, &ultrahdr_core::color::tonemap::ToneMapConfig, &encode::encoder_config::EncoderConfig, f32, impl enough::Stop) -> encoder::Result<alloc::vec::Vec<u8>>
-pub fn ultrahdr::encode_ultrahdr_with_curve<C: zentone::gainmap::LumaToneMap>(&zenpixels::buffer::PixelBuf, &C, &ultrahdr_core::gainmap::compute::GainMapConfig, &encode::encoder_config::EncoderConfig, f32, impl enough::Stop) -> encoder::Result<alloc::vec::Vec<u8>>
-pub fn ultrahdr::encode_ultrahdr_with_tonemapper(&zenpixels::buffer::PixelBuf, &ultrahdr_core::color::tonemap::AdaptiveTonemapper, &ultrahdr_core::gainmap::compute::GainMapConfig, &encode::encoder_config::EncoderConfig, f32, impl enough::Stop) -> encoder::Result<alloc::vec::Vec<u8>>
-pub fn ultrahdr::encode_with_gainmap(&zenpixels::buffer::PixelBuf, &ultrahdr_core::types::GainMap, &ultrahdr_core::types::GainMapMetadata, &encode::encoder_config::EncoderConfig, f32, impl enough::Stop) -> encoder::Result<alloc::vec::Vec<u8>>
-pub fn ultrahdr::encode_with_gainmap_format(&zenpixels::buffer::PixelBuf, &ultrahdr_core::types::GainMap, &ultrahdr_core::types::GainMapMetadata, &encode::encoder_config::EncoderConfig, f32, ultrahdr_core::types::GainMapEncodingFormat, impl enough::Stop) -> encoder::Result<alloc::vec::Vec<u8>>
-pub fn ultrahdr::encode_with_gainmap_metadata(&zenpixels::buffer::PixelBuf, &ultrahdr_core::types::GainMap, &ultrahdr_core::types::GainMapMetadata, &encode::encoder_config::EncoderConfig, f32, ultrahdr_core::types::GainMapEncodingFormat, &zencodec::metadata::Metadata, &zencodec::metadata::MetadataPolicy, impl enough::Stop) -> encoder::Result<alloc::vec::Vec<u8>>
+pub fn ultrahdr::encode_ultrahdr(&zenpixels::pixel::buf::PixelBuf, &ultrahdr::GainMapConfig, &encode::encoder_config::EncoderConfig, f32, impl enough::Stop) -> encoder::Result<alloc::vec::Vec<u8>>
+pub fn ultrahdr::encode_ultrahdr_with_curve<C: zentone::gainmap::LumaToneMap>(&zenpixels::pixel::buf::PixelBuf, &C, &ultrahdr::GainMapConfig, &encode::encoder_config::EncoderConfig, f32, impl enough::Stop) -> encoder::Result<alloc::vec::Vec<u8>>
+pub fn ultrahdr::encode_with_gainmap(&zenpixels::pixel::buf::PixelBuf, &ultrahdr::GainMap, &zenpixels::color::GainMapMetadata, &encode::encoder_config::EncoderConfig, f32, impl enough::Stop) -> encoder::Result<alloc::vec::Vec<u8>>
+pub fn ultrahdr::encode_with_gainmap_format(&zenpixels::pixel::buf::PixelBuf, &ultrahdr::GainMap, &zenpixels::color::GainMapMetadata, &encode::encoder_config::EncoderConfig, f32, ultrahdr::GainMapEncodingFormat, impl enough::Stop) -> encoder::Result<alloc::vec::Vec<u8>>
+pub fn ultrahdr::encode_with_gainmap_metadata(&zenpixels::pixel::buf::PixelBuf, &ultrahdr::GainMap, &zenpixels::color::GainMapMetadata, &encode::encoder_config::EncoderConfig, f32, ultrahdr::GainMapEncodingFormat, &zencodec::metadata::Metadata, &zencodec::metadata::MetadataPolicy, impl enough::Stop) -> encoder::Result<alloc::vec::Vec<u8>>
 pub mod color
 pub mod color::fast_yuv
 pub mod color::icc
@@ -2134,10 +2144,6 @@ pub use encode::tables::ZERO_BIAS_OFFSET_XYB_AC
 pub use encode::tables::ZERO_BIAS_OFFSET_YCBCR_AC
 pub use encode::tables::ZERO_BIAS_OFFSET_YCBCR_DC
 pub use encode::v2::Stop
-pub use ultrahdr::RowDecoder
-pub use ultrahdr::RowEncoder
-pub use ultrahdr::StreamDecoder
-pub use ultrahdr::StreamEncoder
 pub color::icc::TargetColorSpace::DisplayP3
 pub color::icc::TargetColorSpace::Rec2020
 pub color::icc::TargetColorSpace::Srgb
@@ -3410,7 +3416,7 @@ pub types::Subsampling::S422
 pub types::Subsampling::S440
 pub types::Subsampling::S444
 
-## trait impls (220 types)
+## trait impls (223 types)
 
 CmykHandling: TrivialClone
 alloc::vec::Vec<T>: From<foundation::instrumented_vec::InstrumentedVec<T>>
@@ -3615,6 +3621,7 @@ rgb::formats::rgb::Rgb<u8>: encode::byte_encoders::Pixel
 rgb::formats::rgba::Rgba<f32>: encode::byte_encoders::Pixel
 rgb::formats::rgba::Rgba<u16>: encode::byte_encoders::Pixel
 rgb::formats::rgba::Rgba<u8>: encode::byte_encoders::Pixel
+streaming::StreamThreadConfig: TrivialClone
 target_quality::TargetSearchResult: TrivialClone
 test_utils::TestImage: Clone, Debug
 test_utils::TestPattern: Clone, Copy, Debug, Eq, PartialEq, TrivialClone
@@ -3630,7 +3637,9 @@ types::Limits: Clone, Copy, Debug, Default, Eq, PartialEq, TrivialClone
 types::PixelFormat: Clone, Copy, Debug, Default, Eq, From<encode::encoder_types::PixelLayout>, Hash, PartialEq, TrivialClone
 types::QuantTable: Clone, Debug, Default
 types::Subsampling: Clone, Copy, Debug, Default, Eq, From<encode::encoder_types::ChromaSubsampling>, Hash, PartialEq, TrivialClone
+ultrahdr::GainMapEncodingFormat: TrivialClone
 ultrahdr::GainMapMemory: TrivialClone
+ultrahdr::HdrOutputFormat: TrivialClone
 ultrahdr::UltraHdrMode: TrivialClone
 
 ## auto traits

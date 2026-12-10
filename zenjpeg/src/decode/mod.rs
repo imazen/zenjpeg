@@ -54,6 +54,8 @@ mod extras;
 #[cfg(feature = "parallel")]
 mod fused_parallel;
 mod image;
+#[cfg(all(feature = "parallel", any(feature = "zencodec", test)))]
+pub(crate) mod incremental_wave;
 mod native;
 pub(crate) mod parser;
 mod pipeline;
@@ -61,7 +63,7 @@ mod pool;
 mod precision;
 mod request;
 mod row_slice;
-#[cfg(feature = "parallel")]
+#[cfg(any(feature = "zencodec", feature = "parallel", test))]
 pub(crate) mod rst_scan;
 mod scanline;
 #[cfg(feature = "__test-utils")]
@@ -203,7 +205,6 @@ fn orientation_to_transform(o: zenpixels::Orientation) -> crate::lossless::Lossl
         Orientation::Rotate270 => LosslessTransform::Rotate270,
         Orientation::Transpose => LosslessTransform::Transpose,
         Orientation::Transverse => LosslessTransform::Transverse,
-        _ => LosslessTransform::None,
     }
 }
 

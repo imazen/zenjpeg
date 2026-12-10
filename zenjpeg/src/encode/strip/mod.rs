@@ -1384,7 +1384,7 @@ impl StripProcessor {
     }
 
     /// Whether 5-pt AQ spatial smoothing adds one extra iMCU strip of lookahead.
-    #[cfg(feature = "zencodec")]
+    #[cfg(all(test, feature = "zencodec"))]
     #[inline]
     pub(crate) fn has_extra_aq_lookahead(&self) -> bool {
         self.aq_state.has_smooth_lookahead()
@@ -1654,6 +1654,131 @@ impl StripProcessor {
 
         // Chroma already downsampled by caller
         self.process_strip_common(strip_y, actual_strip_height, false)
+    }
+
+    /// Admit native code geometry and interpretation before mutating DCT/AQ state.
+    #[cfg(any(feature = "zencodec", feature = "parallel"))]
+    pub(crate) fn validate_native_planar(
+        &self,
+        planes: &zenpixels::PlanarView<'_>,
+        strip_y: usize,
+    ) -> Result<()> {
+        use zenpixels::{PlaneRole, SampleType};
+        if self.layout.use_xyb || self.use_rgb || planes.width() as usize != self.layout.width {
+            return Err(crate::error::Error::unsupported_feature(
+                "incompatible native planar encode",
+            ));
+        }
+        if strip_y >= self.layout.height {
+            return Err(crate::error::Error::invalid_state(
+                "native strip exceeds image",
+            ));
+        }
+        let (ox, oy) = planes.crop_origin();
+        let hf = self.subsampling().h_samp_factor_luma();
+        let vf = self.subsampling().v_samp_factor_luma();
+        let siting = planes
+            .chroma_siting()
+            .offset_in_luma_pixels_for_divisors(hf, vf);
+        let jpeg_siting =
+            zenpixels::ChromaSiting::Center.offset_in_luma_pixels_for_divisors(hf, vf);
+        // Unknown is the existing native API's implicit JPEG-centered default.
+        if planes.orientation() != zenpixels::Orientation::Identity
+            || planes.effective_range() != Some(zenpixels::SignalRange::Full)
+            || planes.matrix_coefficients() != Some(zenpixels::MatrixCoefficients::BT601)
+            || ox % u32::from(hf) != 0
+            || oy % u32::from(vf) != 0
+            || siting.is_some_and(|s| Some(s) != jpeg_siting)
+            || planes
+                .planes()
+                .iter()
+                .any(|p| p.format().sample() != SampleType::U8 || !p.format().packing().is_full())
+        {
+            return Err(crate::error::Error::unsupported_feature(
+                "native JPEG requires full u8 codes on its centered, aligned BT.601 grid",
+            ));
+        }
+        let h = planes.height() as usize;
+        let expected = self.layout.strip_height.min(self.layout.height - strip_y);
+        if h != expected {
+            return Err(crate::error::Error::invalid_state(
+                "native input must contain one complete MCU strip",
+            ));
+        }
+        let y = planes
+            .plane_by_role(PlaneRole::Y)
+            .ok_or_else(|| crate::error::Error::invalid_state("missing Y plane"))?;
+        let cb = planes.plane_by_role(PlaneRole::Cb);
+        let cr = planes.plane_by_role(PlaneRole::Cr);
+        let gray = self.pixel_format.is_grayscale();
+        let cw = self.layout.c_width;
+        let ch = self.layout.c_strip_height_for(h);
+        let hf = self.subsampling().h_samp_factor_luma();
+        let vf = self.subsampling().v_samp_factor_luma();
+        if planes.planes().len() != if gray { 1 } else { 3 }
+            || y.format().subsampling().0.get() != 1
+            || y.format().subsampling().1.get() != 1
+            || (!gray
+                && [cb.as_ref(), cr.as_ref()].into_iter().any(|p| {
+                    p.is_none_or(|p| {
+                        p.width() as usize != cw
+                            || p.height() as usize != ch
+                            || p.format().subsampling().0.get() != hf
+                            || p.format().subsampling().1.get() != vf
+                    })
+                }))
+        {
+            return Err(crate::error::Error::unsupported_feature(
+                "native planes must match output sampling and u8 code layout",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Copy admitted code planes into existing DCT/AQ working strips.
+    #[cfg(any(feature = "zencodec", feature = "parallel"))]
+    pub(crate) fn process_native_planar(
+        &mut self,
+        planes: &zenpixels::PlanarView<'_>,
+        strip_y: usize,
+    ) -> Result<usize> {
+        self.validate_native_planar(planes, strip_y)?;
+        use zenpixels::PlaneRole;
+        let h = planes.height() as usize;
+        let y = planes.plane_by_role(PlaneRole::Y).unwrap();
+        let cb = planes.plane_by_role(PlaneRole::Cb);
+        let cr = planes.plane_by_role(PlaneRole::Cr);
+        let gray = self.pixel_format.is_grayscale();
+        let cw = self.layout.c_width;
+        let ch = self.layout.c_strip_height_for(h);
+        for row in 0..h {
+            let src = y.row(row as u32);
+            let dst = &mut self.y_strip
+                [row * self.layout.padded_width..(row + 1) * self.layout.padded_width];
+            for x in 0..self.layout.width {
+                dst[x] = src[x] as f32;
+            }
+            let last = dst[self.layout.width - 1];
+            dst[self.layout.width..].fill(last);
+        }
+        if !gray {
+            let (cb, cr) = (cb.unwrap(), cr.unwrap());
+            for row in 0..ch {
+                let (b, r) = (cb.row(row as u32), cr.row(row as u32));
+                for x in 0..cw {
+                    self.cb_down[row * cw + x] = b[x] as f32;
+                    self.cr_down[row * cw + x] = r[x] as f32;
+                }
+            }
+            self.pad_chroma_down_strip(ch, cw);
+        }
+        if h < self.layout.strip_height {
+            self.pad_strips_vertically(h, self.layout.strip_height);
+            if !gray {
+                self.pad_chroma_down_vertically(h)?;
+            }
+        }
+        self.process_strip_common(strip_y, h, false)
     }
 
     /// Shared tail for all process_strip variants: AQ, downsample, quantize, DCT.
@@ -3203,4 +3328,139 @@ mod tests {
             .expect("XYB trellis decode failed");
         assert_eq!((dec.width, dec.height), (w, h));
     }
+
+    #[cfg(all(feature = "parallel", feature = "zencodec"))]
+    #[test]
+    fn native_processor_bad_width_leaves_complete_gray_batch_usable() {
+        use crate::encoder::{EncoderConfig, HuffmanStrategy, PixelLayout};
+        use crate::error::ErrorKind;
+        use zenpixels::{
+            MatrixCoefficients, PlanarBuf, PlaneFormat, PlaneRole, SampleType, SignalRange,
+        };
+
+        let make_plane = |width| {
+            let mut planes = PlanarBuf::new_zeroed(
+                width,
+                8,
+                &[PlaneFormat::new(PlaneRole::Y, SampleType::U8)],
+                zenpixels::RowAlign::Tight,
+            )
+            .unwrap()
+            .with_range_override(SignalRange::Full)
+            .with_matrix_coefficients(MatrixCoefficients::BT601);
+            let mut y = planes.planes_mut()[0].as_view_mut();
+            for row in 0..8 {
+                y.row_mut(row).fill(128);
+            }
+            planes
+        };
+        let wrong = make_plane(17);
+        let good = make_plane(16);
+        let mut encoder = EncoderConfig::grayscale(90.0)
+            .progressive(false)
+            .huffman(HuffmanStrategy::Fixed)
+            .restart_mcu_rows_exact(1)
+            .encode_from_bytes(16, 16, PixelLayout::Gray8Srgb)
+            .unwrap();
+        encoder.start_output().unwrap();
+        let before = encoder.pending_output().to_vec();
+        let error = encoder
+            .push_native_planar_batch(&[wrong.as_view()], 2, &enough::Unstoppable)
+            .unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ErrorKind::UnsupportedFeature {
+                feature: "incompatible native planar encode"
+            }
+        ));
+        assert_eq!(encoder.pending_output(), before);
+        encoder
+            .push_native_planar_batch(&[good.as_view(), good.as_view()], 2, &enough::Unstoppable)
+            .unwrap();
+        let output = encoder.finish().unwrap();
+        let mut oracle = jpeg_decoder::Decoder::new(output.as_slice());
+        assert_eq!(oracle.decode().unwrap(), [128; 256]);
+        let info = oracle.info().unwrap();
+        assert_eq!((info.width, info.height), (16, 16));
+    }
+}
+
+#[cfg(all(test, feature = "zencodec", feature = "parallel"))]
+#[test]
+fn native_batch_preserves_sample_and_geometry_refusal_order() {
+    use crate::encoder::{ChromaSubsampling, EncoderConfig, HuffmanStrategy, PixelLayout};
+    use crate::error::ErrorKind;
+    use zenpixels::{
+        MatrixCoefficients, PlanarBuf, PlaneFormat, PlaneRole, SampleType, SignalRange,
+    };
+
+    let make_planes = |cb_sample, divisors| {
+        let mut planes = PlanarBuf::new_zeroed(
+            25,
+            16,
+            &[
+                PlaneFormat::new(PlaneRole::Y, SampleType::U8),
+                PlaneFormat::new(PlaneRole::Cb, cb_sample).with_subsampling(divisors, divisors),
+                PlaneFormat::new(PlaneRole::Cr, SampleType::U8)
+                    .with_subsampling(divisors, divisors),
+            ],
+            zenpixels::RowAlign::Tight,
+        )
+        .unwrap()
+        .with_range_override(SignalRange::Full)
+        .with_matrix_coefficients(MatrixCoefficients::BT601);
+        for index in 0..3 {
+            let mut plane = planes.planes_mut()[index].as_view_mut();
+            for y in 0..plane.height() {
+                plane.row_mut(y).fill(128);
+            }
+        }
+        planes
+    };
+    let mixed = make_planes(SampleType::U16, 2);
+    let wrong_sampling = make_planes(SampleType::U8, 1);
+    let correct = make_planes(SampleType::U8, 2);
+    let mut encoder = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+        .progressive(false)
+        .huffman(HuffmanStrategy::Fixed)
+        .restart_mcu_rows_exact(1)
+        .encode_from_bytes(25, 32, PixelLayout::Rgb8Srgb)
+        .unwrap();
+    encoder.start_output().unwrap();
+    let header = encoder.pending_output().to_vec();
+    for (invalid, reason) in [
+        (
+            &mixed,
+            "native JPEG requires full u8 codes on its centered, aligned BT.601 grid",
+        ),
+        (
+            &wrong_sampling,
+            "native planes must match output sampling and u8 code layout",
+        ),
+    ] {
+        let error = encoder
+            .push_native_planar_batch(
+                &[correct.as_view(), invalid.as_view()],
+                2,
+                &enough::Unstoppable,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(error.kind(), ErrorKind::UnsupportedFeature { feature } if *feature == reason),
+            "{error}"
+        );
+        assert_eq!(encoder.pending_output(), header);
+    }
+    encoder
+        .push_native_planar_batch(
+            &[correct.as_view(), correct.as_view()],
+            2,
+            &enough::Unstoppable,
+        )
+        .unwrap();
+    let jpeg = encoder.finish().unwrap();
+    let mut oracle = jpeg_decoder::Decoder::new(jpeg.as_slice());
+    assert_eq!(oracle.decode().unwrap(), [128; 25 * 32 * 3]);
+    let info = oracle.info().unwrap();
+    assert_eq!((info.width, info.height), (25, 32));
 }

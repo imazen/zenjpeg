@@ -151,6 +151,11 @@ impl<'a> EncodeRequest<'a> {
     // === Build Streaming Encoders ===
 
     #[cfg(feature = "zencodec")]
+    pub(crate) fn planned_icc(&self) -> Option<&[u8]> {
+        self.icc_profile.as_deref()
+    }
+
+    #[cfg(feature = "zencodec")]
     pub(crate) fn plan_byte_output(
         self,
         width: u32,

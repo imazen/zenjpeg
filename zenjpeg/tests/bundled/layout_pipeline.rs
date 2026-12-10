@@ -731,15 +731,14 @@ fn ultrahdr_lossy_resize_preserves_gainmap() {
 #[cfg(feature = "ultrahdr")]
 mod lossy_gain_map {
     use super::*;
-    use ultrahdr_core::pixel_buffer_from_vec;
     use zenjpeg::decoder::GainMapHandling;
     use zenjpeg::ultrahdr::{
-        GainMapConfig, GainMapEncodingFormat, UhdrColorGamut, UhdrColorTransfer, UhdrPixelFormat,
-        UltraHdrExtras, compute_gainmap, encode_ultrahdr_luma, encode_with_gainmap_format,
+        GainMapConfig, GainMapEncodingFormat, UhdrRawImage, UltraHdrExtras, compute_gainmap,
+        encode_ultrahdr_luma, encode_with_gainmap_format,
     };
 
     /// `w`x`h` linear HDR with `boost(x, y)` as its level.
-    fn hdr(w: u32, h: u32, boost: impl Fn(u32, u32) -> f32) -> ultrahdr_core::PixelBuffer {
+    fn hdr(w: u32, h: u32, boost: impl Fn(u32, u32) -> f32) -> UhdrRawImage {
         let mut d = Vec::new();
         for y in 0..h {
             for x in 0..w {
@@ -749,15 +748,7 @@ mod lossy_gain_map {
                 }
             }
         }
-        pixel_buffer_from_vec(
-            d,
-            w,
-            h,
-            UhdrPixelFormat::RGBAF32,
-            UhdrColorGamut::Bt709,
-            UhdrColorTransfer::Linear,
-        )
-        .unwrap()
+        UhdrRawImage::from_bytes(d, w, h, zenpixels::PixelFormat::RGBAF32_LINEAR).unwrap()
     }
 
     /// The gain map's mean code value over each half: rows (`vertical`) or
@@ -853,15 +844,7 @@ mod lossy_gain_map {
                     d.extend_from_slice(&[v, v, v, 255]);
                 }
             }
-            pixel_buffer_from_vec(
-                d,
-                64,
-                64,
-                UhdrPixelFormat::RGBA8,
-                UhdrColorGamut::Bt709,
-                UhdrColorTransfer::Srgb,
-            )
-            .unwrap()
+            UhdrRawImage::from_bytes(d, 64, 64, zenpixels::PixelFormat::RGBA8_SRGB).unwrap()
         };
         let (gm, meta) = compute_gainmap(&h, &s, &GainMapConfig::default(), &Unstoppable).unwrap();
         [

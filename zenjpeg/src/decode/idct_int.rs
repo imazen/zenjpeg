@@ -3908,7 +3908,9 @@ mod tests {
                 got.contains(&lim) && got.contains(&-lim),
                 "bound not reached at {perm}"
             );
-            let mut r = reference.lock().unwrap();
+            let mut r = reference
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             match r.as_ref() {
                 None => *r = Some(got),
                 Some(want) => assert_eq!(&got, want, "unclamped IDCT differs at {perm}"),

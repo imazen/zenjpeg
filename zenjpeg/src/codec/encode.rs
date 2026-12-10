@@ -4,7 +4,11 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use whereat::At;
-use zencodec::encode::{EncodeCapabilities, EncodeOutput};
+use zencodec::encode::{
+    DecodeComplexity, DecodeComplexityError, Effort, EffortError, EffortSupport,
+    EncodeCapabilities, EncodeOutput, EncodeParams, EncodeParamsError, OperatingPoint,
+};
+use zencodec::estimate::ImageCharacteristics;
 use zencodec::{CodecError, ImageFormat, Metadata, ResourceLimits, UnsupportedOperation};
 use zenpixels::{Cicp, ColorSpace, IccColorSpace, PixelFormat, PixelView, Primaries, Transfer};
 
@@ -12,6 +16,10 @@ use crate::encode::encoder_config::EncoderConfig;
 use crate::encode::encoder_types::{ChromaSubsampling, PixelLayout, Quality};
 use crate::encode::exif::Exif;
 use crate::error::{Error, ErrorKind};
+
+mod operating_point;
+pub use operating_point::JpegCustomParams;
+use operating_point::Selection;
 
 // ============================================================================
 // Encode side: EncoderConfig → EncodeJob → Encoder
@@ -51,6 +59,7 @@ pub struct JpegEncoderConfig {
     inner: EncoderConfig,
     quality: f32,
     effort: i32,
+    selection: Selection,
     /// Settings the caller made explicitly. They are applied after the
     /// effort preset (see `effective_config`), so the preset cannot undo them.
     overrides: Overrides,
@@ -79,6 +88,7 @@ impl JpegEncoderConfig {
             inner: EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter),
             quality: 85.0,
             effort: 1,
+            selection: Selection::default(),
             overrides: Overrides::default(),
         }
     }
@@ -89,6 +99,7 @@ impl JpegEncoderConfig {
             inner: EncoderConfig::ycbcr(quality, subsampling),
             quality,
             effort: 1,
+            selection: Selection::default(),
             overrides: Overrides::default(),
         }
     }
@@ -99,6 +110,7 @@ impl JpegEncoderConfig {
             inner: EncoderConfig::grayscale(quality),
             quality,
             effort: 1,
+            selection: Selection::default(),
             overrides: Overrides::default(),
         }
     }
@@ -142,6 +154,7 @@ impl JpegEncoderConfig {
             inner,
             quality,
             effort: 1,
+            selection: Selection::default(),
             overrides: Overrides {
                 preset: Some(preset),
                 ..Overrides::default()
@@ -231,44 +244,94 @@ impl JpegEncoderConfig {
         self.clone().job().encoder()?.encode(pixels)
     }
 
-    /// Apply effort level, returning a modified config.
-    ///
-    /// Clamps `self.effort` into zenjpeg's real 0..=2 tiers at the point of
-    /// use: `0` = `ZenBaseline`, `2` = `HybridMaxCompression`, anything
-    /// else (including the default `1` and any out-of-range value accepted
-    /// by [`with_generic_effort`](Self::with_generic_effort)) = `HybridProgressive`.
-    fn effective_config(&self) -> EncoderConfig {
-        if self.overrides.native_config {
-            return self.inner.clone();
+    /// Apply the selected preset, followed by the caller's explicit pins and
+    /// the admitted decode-complexity constraint.
+    fn effective_config(&self, image: Option<&ImageCharacteristics>) -> EncoderConfig {
+        let mut config =
+            self.apply_decode_constraint(self.config_before_decode(self.native_effort(image)));
+        // Native progressive scans build their own optimized tables.
+        if config.scan_mode.is_progressive() {
+            config.huffman = crate::encode::encoder_types::HuffmanStrategy::Optimize;
         }
-        use crate::encode::encoder_types::OptimizationPreset;
-        let preset = self
-            .overrides
-            .preset
-            .unwrap_or(match self.effort.clamp(0, 2) {
-                0 => OptimizationPreset::ZenBaseline,
-                2 => OptimizationPreset::HybridMaxCompression,
-                _ => OptimizationPreset::HybridProgressive,
-            });
-        let mut cfg = self.inner.clone().optimization(preset);
-        // Explicit settings outrank the preset. Progressive first: turning
-        // it on selects optimized tables, which an explicit Huffman choice
-        // may then replace.
-        // A streaming preference fills in what the caller left open.
-        let stream = self.overrides.prefer_streaming == Some(true);
-        match self.overrides.progressive {
-            Some(progressive) => cfg = cfg.progressive(progressive),
-            None if stream => cfg = cfg.progressive(false),
-            None => {}
-        }
-        match &self.overrides.huffman {
-            Some(huffman) => cfg = cfg.huffman(huffman.clone()),
-            None if stream => {
-                cfg = cfg.huffman(crate::encode::encoder_types::HuffmanStrategy::Fixed);
+        config
+    }
+
+    fn config_for_job(
+        &self,
+        image: Option<&ImageCharacteristics>,
+        _limits: ResourceLimits,
+    ) -> EncoderConfig {
+        #[allow(unused_mut)]
+        let mut cfg = self.effective_config(image);
+
+        // Map threading policy to parallel encoding config. We use the
+        // `is_parallel()` accessor instead of matching individual variants
+        // so that the code keeps working across zencodec 0.1.x releases
+        // (e.g. the 0.1.19 bump deprecated `SingleThread`/`LimitOrSingle`/
+        // `LimitOrAny`/`Balanced`/`Unlimited` in favor of
+        // `Sequential`/`Parallel`).
+        #[cfg(feature = "parallel")]
+        {
+            // A supplied native configuration already chose its parallel
+            // mode. The generic default must not replace that choice.
+            if _limits.threading.is_parallel() && !self.overrides.native_config {
+                cfg = cfg.parallel(crate::encode::ParallelEncoding::Auto);
             }
-            None => {}
+            // Otherwise (Sequential): leave cfg.parallel as None.
         }
+
         cfg
+    }
+
+    fn target_fidelity(&self) -> zencodec::encode::Fidelity {
+        use zencodec::encode::Fidelity;
+        match self.inner.get_quality() {
+            Quality::ApproxSsim2(s) => Fidelity::ssim2(s),
+            Quality::ApproxButteraugli(d) => Fidelity::butteraugli(d),
+            Quality::ApproxJpegli(q) => Fidelity::codec_quality(q),
+            // Mozjpeg / future variants → report on the codec quality scale.
+            other => Fidelity::codec_quality(other.to_internal()),
+        }
+    }
+
+    fn config_before_decode(&self, effort: Option<i32>) -> EncoderConfig {
+        let mut cfg = self.inner.clone();
+        if !self.overrides.native_config {
+            let preset = self.overrides.preset.unwrap_or_else(|| {
+                operating_point::effort_preset(effort.unwrap_or(self.effort.clamp(0, 2)))
+            });
+            cfg = cfg.optimization(preset);
+        }
+        let stream = !self.overrides.native_config && self.overrides.prefer_streaming == Some(true);
+        let custom = &self.selection.custom;
+        // Select scan mode first so an explicit Huffman choice wins.
+        let scan = if self.overrides.native_config {
+            None
+        } else {
+            self.overrides.progressive.map(Into::into)
+        };
+        if let Some(mode) = custom.scan_mode().or(scan) {
+            cfg = cfg.progressive(mode);
+        } else if stream
+            || (custom.optimize_huffman() == Some(false)
+                && !self.overrides.native_config
+                && self.overrides.preset.is_none())
+        {
+            cfg = cfg.progressive(false);
+        }
+        if let Some(optimize) = custom.optimize_huffman() {
+            cfg = cfg.huffman(optimize);
+        } else if let Some(huffman) = self
+            .overrides
+            .huffman
+            .as_ref()
+            .filter(|_| !self.overrides.native_config)
+        {
+            cfg = cfg.huffman(huffman.clone());
+        } else if stream && !cfg.scan_mode.is_progressive() {
+            cfg = cfg.huffman(false);
+        }
+        custom.apply(cfg)
     }
 }
 
@@ -366,14 +429,7 @@ impl zencodec::encode::EncoderConfig for JpegEncoderConfig {
     /// is never lossless, so this always returns a `Lossy` fidelity — read back
     /// from the inner [`Quality`], so a metric target round-trips as itself.
     fn resolved_target_fidelity(&self) -> Option<zencodec::encode::Fidelity> {
-        use zencodec::encode::Fidelity;
-        Some(match self.inner.get_quality() {
-            Quality::ApproxSsim2(s) => Fidelity::ssim2(s),
-            Quality::ApproxButteraugli(d) => Fidelity::butteraugli(d),
-            Quality::ApproxJpegli(q) => Fidelity::codec_quality(q),
-            // Mozjpeg / future variants → report on the codec quality scale.
-            other => Fidelity::codec_quality(other.to_internal()),
-        })
+        Some(self.target_fidelity())
     }
 
     /// `true`: fixed general-purpose Huffman tables and a sequential scan,
@@ -400,12 +456,74 @@ impl zencodec::encode::EncoderConfig for JpegEncoderConfig {
     fn with_generic_effort(mut self, effort: i32) -> Self {
         // A later effort request replaces a named preset.
         self.effort = effort;
+        self.selection.effort = None;
+        self.selection.requested_effort = None;
         self.overrides.preset = None;
         self
     }
 
     fn generic_effort(&self) -> Option<i32> {
-        Some(self.effort)
+        match self.selection.effort {
+            Some(Effort::Adaptive(_)) => None,
+            Some(_) => self.native_effort(None),
+            None => Some(self.effort),
+        }
+    }
+
+    fn try_with_effort(self, effort: Effort) -> Result<Self, EffortError> {
+        self.configure_params(&EncodeParams::new().with_effort(effort))
+            .map_err(|error| match error {
+                EncodeParamsError::Effort(error) => error,
+                _ => EffortError::Unsupported,
+            })
+    }
+
+    fn effort(&self) -> Option<Effort> {
+        self.selection.effort.or_else(|| {
+            self.native_effort(None)
+                .map(operating_point::normalize_effort)
+        })
+    }
+
+    fn supported_efforts(&self) -> EffortSupport {
+        self.effort_support()
+    }
+
+    fn try_with_decode_complexity(
+        self,
+        tier: DecodeComplexity,
+    ) -> Result<Self, DecodeComplexityError> {
+        self.configure_params(&EncodeParams::new().with_decode_complexity(tier))
+            .map_err(|_| DecodeComplexityError::Unsupported)
+    }
+
+    fn decode_complexity(&self) -> Option<DecodeComplexity> {
+        self.selection.decode
+    }
+
+    fn supported_decode_complexities(
+        &self,
+    ) -> alloc::borrow::Cow<'static, [zencodec::encode::DecodeComplexityOption]> {
+        self.decode_options()
+    }
+
+    fn try_with_params(self, params: &EncodeParams) -> Result<Self, EncodeParamsError> {
+        self.configure_params(params)
+    }
+
+    fn try_resolve_operating_point(
+        &self,
+        image: &ImageCharacteristics,
+    ) -> Result<OperatingPoint, EncodeParamsError> {
+        self.resolve_point(image)
+    }
+
+    fn try_resolve_operating_point_with(
+        &self,
+        params: &EncodeParams,
+        image: &ImageCharacteristics,
+    ) -> Result<OperatingPoint, EncodeParamsError> {
+        self.clone().configure_params(params)?.resolve_point(image)
     }
 
     fn estimate_encode_resources(
@@ -414,7 +532,11 @@ impl zencodec::encode::EncoderConfig for JpegEncoderConfig {
         compute: &zencodec::estimate::ComputeEnvironment,
     ) -> zencodec::estimate::ResourceEstimate {
         use zencodec::estimate::ResourceEstimate;
-        let e = crate::heuristics::estimate_encode(image.width(), image.height(), self.inner());
+        if !operating_point::valid_geometry(image) {
+            return ResourceEstimate::unknown();
+        }
+        let config = self.effective_config(Some(image));
+        let e = crate::heuristics::estimate_encode(image.width(), image.height(), &config);
         // `heuristics::estimate_encode` models the encoder's working set (calibrated
         // as VmHWM marginal, i.e. above the held input). The zencodec convention
         // (`ResourceEstimate::conservative`) is total peak = input buffer (held by the
@@ -461,6 +583,22 @@ pub struct JpegEncodeJob {
     image_size: Option<(u32, u32)>,
 }
 
+impl JpegEncodeJob {
+    fn into_encoder(self) -> JpegEncoder {
+        let effective_config = self.config.config_for_job(None, self.limits);
+        JpegEncoder {
+            effective_config,
+            adaptive: self.config.uses_adaptive_effort().then_some(self.config),
+            pulse: self.pulse,
+            metadata: self.metadata,
+            metadata_requirement: self.metadata_requirement,
+            limits: self.limits,
+            policy: self.policy,
+            image_size: self.image_size,
+        }
+    }
+}
+
 impl core::fmt::Debug for JpegEncodeJob {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("JpegEncodeJob")
@@ -474,30 +612,15 @@ impl core::fmt::Debug for JpegEncodeJob {
     }
 }
 
-impl zencodec::encode::EncodeJob for JpegEncodeJob {
-    type Error = At<CodecError>;
-    type Enc = JpegEncoder;
-    type RowEnc = JpegRowEncoder;
-    type AnimationFrameEnc = zencodec::encode::Unsupported<Self::Error>;
-
-    fn with_pulse(mut self, pulse: zencodec::SharedPulse) -> Self {
-        self.pulse = Some(pulse);
-        self
-    }
-
-    fn with_unfiltered_metadata(mut self, meta: Metadata) -> Self {
-        self.metadata = Some(meta);
-        self
-    }
-
-    fn try_set_metadata_policy(
+impl JpegEncodeJob {
+    fn set_checked_metadata(
         &mut self,
         meta: Metadata,
         policy: zencodec::MetadataPolicy,
-    ) -> Result<(), zencodec::encode::BoxedError> {
+    ) -> Result<&Metadata, zencodec::encode::BoxedError> {
         // Native extra segments can carry stale EXIF, XMP or ICC independently
         // of this job. Refuse checked replacement until they can be reconciled.
-        if self.config.effective_config().segments.is_some() {
+        if self.config.inner.segments.is_some() {
             return Err(alloc::boxed::Box::new(
                 UnsupportedOperation::MetadataRetention,
             ));
@@ -560,8 +683,32 @@ impl zencodec::encode::EncodeJob for JpegEncodeJob {
             ));
         }
         self.metadata = Some(retained.clone());
-        self.metadata_requirement = Some(retained);
-        Ok(())
+        Ok(self.metadata_requirement.insert(retained))
+    }
+}
+
+impl zencodec::encode::EncodeJob for JpegEncodeJob {
+    type Error = At<CodecError>;
+    type Enc = JpegEncoder;
+    type RowEnc = JpegRowEncoder;
+    type AnimationFrameEnc = zencodec::encode::Unsupported<Self::Error>;
+
+    fn with_pulse(mut self, pulse: zencodec::SharedPulse) -> Self {
+        self.pulse = Some(pulse);
+        self
+    }
+
+    fn with_unfiltered_metadata(mut self, meta: Metadata) -> Self {
+        self.metadata = Some(meta);
+        self
+    }
+
+    fn try_set_metadata_policy(
+        &mut self,
+        meta: Metadata,
+        policy: zencodec::MetadataPolicy,
+    ) -> Result<(), zencodec::encode::BoxedError> {
+        self.set_checked_metadata(meta, policy).map(|_| ())
     }
 
     fn with_limits(mut self, limits: ResourceLimits) -> Self {
@@ -611,7 +758,14 @@ impl zencodec::encode::EncodeJob for JpegEncodeJob {
         declaration: &zencodec::encode::EncodeDeclaration,
     ) -> Result<zencodec::encode::EncodePlan, zencodec::encode::BoxedError> {
         let start = zencodec::encode::EncodeJob::encoder(self.clone())
-            .and_then(|encoder| encoder.prepare_rows(declaration).map_err(Into::into))
+            .and_then(|mut encoder| {
+                encoder.resolve_dimensions(
+                    declaration.width,
+                    declaration.height,
+                    &declaration.pixel_format,
+                );
+                encoder.prepare_rows(declaration, None).map_err(Into::into)
+            })
             .map_err(|e| Box::new(e) as zencodec::encode::BoxedError)?;
         Ok(zencodec::encode::EncodePlan::rows(start.timing))
     }
@@ -625,74 +779,20 @@ impl zencodec::encode::EncodeJob for JpegEncodeJob {
             )
             .into());
         }
-        #[allow(unused_mut)]
-        let mut cfg = self.config.effective_config();
-
-        // Map threading policy to parallel encoding config. We use the
-        // `is_parallel()` accessor instead of matching individual variants
-        // so that the code keeps working across zencodec 0.1.x releases
-        // (e.g. the 0.1.19 bump deprecated `SingleThread`/`LimitOrSingle`/
-        // `LimitOrAny`/`Balanced`/`Unlimited` in favor of
-        // `Sequential`/`Parallel`).
-        #[cfg(feature = "parallel")]
-        {
-            // A supplied native configuration already chose its parallel
-            // mode. The generic default must not replace that choice.
-            if self.limits.threading.is_parallel() && !self.config.overrides.native_config {
-                cfg = cfg.parallel(crate::encode::ParallelEncoding::Auto);
-            }
-            // Otherwise (Sequential): leave cfg.parallel as None.
-        }
-
-        Ok(JpegEncoder {
-            effective_config: cfg,
-            pulse: self.pulse,
-            metadata: self.metadata,
-            metadata_requirement: self.metadata_requirement,
-            limits: self.limits,
-            policy: self.policy,
-            image_size: self.image_size,
-        })
+        Ok(self.into_encoder())
     }
 
     fn row_encoder(
         self,
         declaration: &zencodec::encode::EncodeDeclaration,
     ) -> Result<Self::RowEnc, Self::Error> {
-        let encoder = zencodec::encode::EncodeJob::encoder(self)?;
-        let (width, height, descriptor) = (
+        let mut encoder = zencodec::encode::EncodeJob::encoder(self)?;
+        encoder.resolve_dimensions(
             declaration.width,
             declaration.height,
             &declaration.pixel_format,
         );
-        let start = encoder.prepare_rows(declaration)?;
-        let enc = encoder
-            .build_request(start.layout, &start.binding)?
-            .encode_from_bytes(width, height, start.layout)?;
-        let native = encoder.timing(
-            enc.can_stream_output().then(|| enc.output_lag_rows()),
-            height,
-        );
-        if native != start.timing {
-            return Err(Error::internal("the native row encoder disagrees with its plan").into());
-        }
-        let mut row_enc = JpegRowEncoder {
-            enc,
-            plan: zencodec::encode::EncodePlan::rows(start.timing),
-            width,
-            descriptor: descriptor.clone(),
-            layout: start.layout,
-            pulse: encoder.pulse,
-            limits: encoder.limits,
-            sent: 0,
-            srgb16_rows: Vec::new(),
-            linear_cms: start.linear_cms,
-        };
-        if start.timing.streams() {
-            row_enc.enc.start_output()?;
-            row_enc.check_total_output(row_enc.enc.pending_output().len())?;
-        }
-        Ok(row_enc)
+        encoder.start_rows(declaration, None)
     }
 
     fn animation_frame_encoder(self) -> Result<Self::AnimationFrameEnc, Self::Error> {
@@ -707,6 +807,7 @@ const PREFERRED_STRIP_HEIGHT: u32 = 16;
 /// One-shot single-image JPEG encoder implementing [`zencodec::encode::Encoder`].
 pub struct JpegEncoder {
     effective_config: EncoderConfig,
+    adaptive: Option<JpegEncoderConfig>,
     /// Cancellation and progress control. The native encoder polls it as a
     /// `Stop`; nothing reports progress through it yet.
     pulse: Option<zencodec::SharedPulse>,
@@ -747,6 +848,379 @@ pub struct JpegRowEncoder {
     srgb16_rows: Vec<u8>,
     /// Authoritative ICC conversion, with a single reusable destination row.
     linear_cms: Option<LinearCms>,
+}
+
+#[cfg(feature = "parallel")]
+impl JpegRowEncoder {
+    /// Actual entropy workers used by the most recent strip/batch push.
+    pub fn last_stream_workers(&self) -> usize {
+        self.enc.last_stream_workers()
+    }
+
+    /// Encode already-arrived native MCU strips with ordered parallel restart
+    /// entropy segments. `workers=1` avoids Rayon dispatch. DCT/AQ state remains
+    /// continuous, so batching does not change quantization or pixels.
+    pub fn push_planar_batch(
+        &mut self,
+        planes: &[zenpixels::PlanarView<'_>],
+        workers: usize,
+    ) -> Result<(), At<CodecError>> {
+        for p in planes {
+            if p.width() != self.width
+                || self.linear_cms.is_some()
+                || p.color() != Some(self.descriptor.color())
+            {
+                return Err(Error::unsupported_feature(
+                    "native batch disagrees with declared color",
+                )
+                .into());
+            }
+        }
+        let stop: &dyn enough::Stop = self.pulse.as_ref().map_or(&enough::Unstoppable, |s| s);
+        self.enc.push_native_planar_batch(planes, workers, stop)?;
+        self.limits
+            .check_output_size(self.sent + self.enc.pending_output().len() as u64)
+            .map_err(Error::from)?;
+        Ok(())
+    }
+}
+
+/// A sequential native JPEG encoder whose header is conditional on final
+/// primary-image metadata. Only borrowed native U8 planes are accepted.
+///
+/// Obtain the header from an admitted native deferred-color JPEG decode.
+/// The decode validates raw carrier completeness before calling the sink.
+/// This route covers the primary ICC/EXIF/XMP record, not container inventory
+/// or trailers. Publish the completion tail only after decoder Done.
+pub struct JpegHeaderBoundNativeEncoder {
+    encoder: JpegRowEncoder,
+    header_format: PixelFormat,
+    provisional_format: PixelFormat,
+    header: zencodec::ImageInfo,
+    retained: Metadata,
+    metadata_policy: zencodec::MetadataPolicy,
+    max_metadata_bytes: usize,
+    failed: bool,
+}
+
+impl core::fmt::Debug for JpegHeaderBoundNativeEncoder {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("JpegHeaderBoundNativeEncoder")
+            .field("header_format", &self.header_format)
+            .field("provisional_format", &self.provisional_format)
+            .field("failed", &self.failed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl JpegEncodeJob {
+    /// Start an explicitly conditional native-code encode using the primary
+    /// JPEG header snapshot. Pass the source's ordinary packed color
+    /// interpretation as the declaration, and configure matching sampling.
+    ///
+    /// The writer emits ordinary header carriers. A change in final source
+    /// color, orientation or retained primary metadata aborts the stream.
+    /// A resolution record or dropping a profile required for source color
+    /// interpretation is refused before any output. This is a lossy re-encode. Output already consumed cannot be recalled.
+    pub fn native_row_encoder_header_bound(
+        mut self,
+        declaration: &zencodec::encode::EncodeDeclaration,
+        header_info: &zencodec::ImageInfo,
+        metadata_policy: zencodec::MetadataPolicy,
+        max_metadata_bytes: usize,
+    ) -> Result<JpegHeaderBoundNativeEncoder, At<CodecError>> {
+        use crate::encode::encoder_types::{ColorMode, HuffmanStrategy};
+        use zencodec::encode::EncodeJob as _;
+        use zenpixels::SampleLayout;
+
+        if let Some(pulse) = &self.pulse {
+            enough::Stop::check(pulse).map_err(Error::from)?;
+        }
+        let image = ImageCharacteristics::new(
+            declaration.width,
+            declaration.height,
+            declaration.pixel_format.clone(),
+        );
+        let cfg = self.config.effective_config(Some(&image));
+        let gray = header_info.source_color.channel_count == Some(1);
+        if self.metadata.is_some()
+            || cfg.is_progressive()
+            || !matches!(cfg.huffman, HuffmanStrategy::Fixed)
+            || !matches!(
+                cfg.color_mode,
+                ColorMode::YCbCr { .. } | ColorMode::Grayscale
+            )
+            || (!gray && matches!(cfg.color_mode, ColorMode::Grayscale))
+            || declaration.pixel_format.layout()
+                != if gray {
+                    SampleLayout::GRAY8
+                } else {
+                    SampleLayout::RGB8
+                }
+            || (declaration.width, declaration.height) != (header_info.width, header_info.height)
+        {
+            return Err(
+                Error::unsupported_feature("incompatible header-bound native JPEG job").into(),
+            );
+        }
+        let metadata = native_primary_metadata(header_info, max_metadata_bytes)?;
+        let expected = zencodec::helpers::pixel_format_for_decoded_pixels(
+            declaration.pixel_format.layout(),
+            &header_info.source_color,
+            None,
+        )
+        .map_err(cms_error)?;
+        if expected != declaration.pixel_format {
+            return Err(Error::icc_error(
+                "native declaration contradicts source header color".into(),
+            )
+            .into());
+        }
+        let retained = self
+            .set_checked_metadata(metadata, metadata_policy)
+            .map_err(|_| Error::from(UnsupportedOperation::MetadataRetention))?
+            .clone();
+        let mut declaration = declaration.clone();
+        if let Some(profile) = &header_info.source_color.icc_profile
+            && retained.icc_profile.is_none()
+        {
+            if gray || !zenpixels::icc::IccIdentification::is_common_srgb(profile) {
+                return Err(Error::encode_policy_rejected(
+                    "dropping the source ICC would leave the native JPEG without its color interpretation",
+                ).into());
+            }
+            // Keep the authoritative source descriptor for final verification.
+            // Bind the writer to the equivalent untagged JPEG code domain so
+            // the ordinary color planner cannot recover a discarded ICC.
+            declaration.pixel_format = zencodec::helpers::pixel_format_for_decoded_pixels(
+                declaration.pixel_format.layout(),
+                &zencodec::SourceColor::default(),
+                None,
+            )
+            .map_err(cms_error)?;
+        }
+        let mut encoder = self.encoder()?.start_rows(&declaration, Some(&retained))?;
+        // Very short images have no pre-finish entropy, but still use the
+        // fixed sequential native encoder and its ordinary header.
+        if encoder.enc.pending_output().is_empty() {
+            encoder.enc.start_output()?;
+            encoder.check_total_output(encoder.enc.pending_output().len())?;
+        }
+        Ok(JpegHeaderBoundNativeEncoder {
+            encoder,
+            header_format: expected.clone(),
+            provisional_format: super::info::provisional_format(&expected)?,
+            header: header_info.clone(),
+            retained,
+            metadata_policy,
+            max_metadata_bytes,
+            failed: false,
+        })
+    }
+}
+
+fn native_primary_metadata(info: &zencodec::ImageInfo, max: usize) -> Result<Metadata, Error> {
+    use zencodec::gainmap::GainMapPresence;
+    let source = &info.source_color;
+    if info.format != ImageFormat::Jpeg
+        || info.is_progressive
+        || info.has_alpha
+        || source.bit_depth != Some(8)
+        || !matches!(source.channel_count, Some(1 | 3))
+        || !matches!(info.sequence, zencodec::ImageSequence::Single)
+        || info.supplements != zencodec::advanced::Supplements::default()
+        || matches!(info.gain_map, GainMapPresence::Available(_))
+        || !info.warnings.is_empty()
+    {
+        return Err(Error::unsupported_feature(
+            "unsupported primary JPEG metadata scope",
+        ));
+    }
+    if info.resolution.is_some() {
+        return Err(Error::unsupported_feature(
+            "native JPEG header cannot retain source resolution or pixel aspect",
+        ));
+    }
+    let metadata = info.metadata();
+    let size = [
+        metadata.icc_profile.as_ref(),
+        metadata.exif.as_ref(),
+        metadata.xmp.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .fold(0usize, |n, blob| n.saturating_add(blob.len()));
+    if size > max {
+        return Err(Error::resource_limit_exceeded(
+            zencodec::errors::LimitKind::Memory,
+            size as u64,
+            max as u64,
+        ));
+    }
+    if let Some(icc) = &metadata.icc_profile {
+        zenpixels::validate_icc_structure(icc).map_err(cms_error)?;
+    }
+    Ok(metadata)
+}
+
+/// Account for the known metadata copies held during ordinary header startup.
+fn primary_header_working_bytes(metadata: &Metadata) -> Result<u64, Error> {
+    let icc = if let Some(icc) = &metadata.icc_profile {
+        let framed = crate::encode::byte_encoders::icc_marker_len(icc.len())? as u64;
+        // Owned profile, assembled marker buffer and serialized header.
+        icc.len() as u64 + 2 * framed
+    } else {
+        0
+    };
+    let exif = metadata.exif.as_ref().map_or(0, |exif| {
+        let payload = exif.len() as u64;
+        // Raw EXIF owner and TIFF copy, then the marker buffer and header.
+        2 * payload + 2 * (payload + 10)
+    });
+    let xmp = metadata.xmp.as_ref().map_or(0, |xmp| {
+        let payload = xmp.len() as u64;
+        // Owned XML, segment with its namespace, then the marker and header.
+        payload + (payload + 29) + 2 * (payload + 33)
+    });
+    Ok(icc + exif + xmp)
+}
+
+impl JpegHeaderBoundNativeEncoder {
+    /// Borrow bytes ready for the downstream writer. After a failed push the
+    /// encoder is terminal and exposes no more output.
+    pub fn pending_output(&self) -> &[u8] {
+        if self.failed {
+            &[]
+        } else {
+            self.encoder.enc.pending_output()
+        }
+    }
+
+    /// Release the prefix successfully written downstream.
+    pub fn consume_output(&mut self, count: usize) {
+        if !self.failed {
+            zencodec::encode::RowEncoder::consume_output(&mut self.encoder, count);
+        }
+    }
+
+    fn check_strip(&self, planes: &zenpixels::PlanarView<'_>) -> Result<(), Error> {
+        if self.failed {
+            return Err(Error::invalid_state("native JPEG encoder failed"));
+        }
+        if planes.width() != self.encoder.width
+            || planes.color() != Some(self.provisional_format.color())
+        {
+            return Err(Error::unsupported_feature(
+                "strip disagrees with deferred JPEG declaration",
+            ));
+        }
+        self.encoder.stop_ref().check()?;
+        Ok(())
+    }
+
+    /// Encode one admitted MCU strip. The native pixel processor checks its
+    /// physical grid, sampling, range, orientation and strip sequence.
+    pub fn push_planar(&mut self, planes: zenpixels::PlanarView<'_>) -> Result<(), At<CodecError>> {
+        let result = (|| {
+            self.check_strip(&planes)?;
+            let e = &mut self.encoder;
+            let stop: &dyn enough::Stop = e.pulse.as_ref().map_or(&enough::Unstoppable, |s| s);
+            e.enc.push_native_planar(&planes, stop)?;
+            e.check_total_output(e.enc.pending_output().len())
+        })();
+        self.failed |= result.is_err();
+        result.map_err(Into::into)
+    }
+
+    /// Encode an arrived batch using the ordinary restart worker path.
+    #[cfg(feature = "parallel")]
+    pub fn push_planar_batch(
+        &mut self,
+        planes: &[zenpixels::PlanarView<'_>],
+        workers: usize,
+    ) -> Result<(), At<CodecError>> {
+        let result = (|| {
+            if self.failed || planes.is_empty() || !(1..=64).contains(&workers) {
+                return Err(Error::invalid_state(
+                    "invalid native JPEG batch or worker count",
+                ));
+            }
+            for plane in planes {
+                self.check_strip(plane)?;
+            }
+            let e = &mut self.encoder;
+            let stop: &dyn enough::Stop = e.pulse.as_ref().map_or(&enough::Unstoppable, |s| s);
+            e.enc.push_native_planar_batch(planes, workers, stop)?;
+            e.check_total_output(e.enc.pending_output().len())
+        })();
+        self.failed |= result.is_err();
+        result.map_err(Into::into)
+    }
+
+    /// Actual workers used by the most recent native encode batch.
+    #[cfg(feature = "parallel")]
+    pub fn last_stream_workers(&self) -> usize {
+        self.encoder.last_stream_workers()
+    }
+
+    /// Check that final decoder facts agree with the emitted header. Call
+    /// this from the sink's deferred completion before accepting decoder Done.
+    /// A conflict or stop is terminal and withholds all further bytes.
+    pub fn validate_completion(
+        &mut self,
+        final_output: &zencodec::decode::OutputInfo,
+        final_info: &zencodec::ImageInfo,
+    ) -> Result<(), At<CodecError>> {
+        let result = self.check_completion(final_output, final_info);
+        self.failed |= result.is_err();
+        result
+    }
+
+    fn check_completion(
+        &self,
+        final_output: &zencodec::decode::OutputInfo,
+        final_info: &zencodec::ImageInfo,
+    ) -> Result<(), At<CodecError>> {
+        self.encoder.stop_ref().check().map_err(Error::from)?;
+        if self.failed {
+            return Err(Error::invalid_state("native JPEG encoder failed").into());
+        }
+        let metadata = native_primary_metadata(final_info, self.max_metadata_bytes)?;
+        if (final_output.width, final_output.height) != (self.header.width, self.header.height)
+            || (final_info.width, final_info.height) != (self.header.width, self.header.height)
+            || final_output.native_format != self.header_format
+            || final_output.has_alpha
+            || final_output.crop_applied.is_some()
+            || final_output.frame.is_some()
+            || final_output.orientation_applied != zencodec::Orientation::Identity
+            || final_info.orientation != self.header.orientation
+            || final_info.source_color != self.header.source_color
+            || zenmeta::metadata::filter(&metadata, &self.metadata_policy) != self.retained
+        {
+            return Err(Error::invalid_state(
+                "final JPEG metadata conflicts with the emitted header",
+            )
+            .into());
+        }
+        self.encoder.stop_ref().check().map_err(Error::from)?;
+        Ok(())
+    }
+
+    /// Verify the final descriptor and primary metadata after decoder Done,
+    /// then complete the JPEG. Only success returns the EOI-containing tail.
+    pub fn finish_verified(
+        mut self,
+        final_output: &zencodec::decode::OutputInfo,
+        final_info: &zencodec::ImageInfo,
+    ) -> Result<EncodeOutput, At<CodecError>> {
+        self.validate_completion(final_output, final_info)?;
+        let pulse = self.encoder.pulse.clone();
+        let output = zencodec::encode::RowEncoder::finish(self.encoder)?;
+        if let Some(pulse) = pulse {
+            enough::Stop::check(&pulse).map_err(Error::from)?;
+        }
+        Ok(output)
+    }
 }
 
 impl core::fmt::Debug for JpegRowEncoder {
@@ -798,12 +1272,12 @@ fn profile_of(spec: &PixelFormat) -> Option<&Arc<[u8]>> {
 }
 
 fn icc_carrier(profile: &Arc<[u8]>, gray: bool) -> ColorSpace {
-    ColorSpace::Icc {
-        profile: Arc::clone(profile),
-        color_channels: if gray { 1 } else { 3 },
-        alpha: zenpixels::AlphaMode::None,
-        intent: zenpixels::RenderingIntent::RelativeColorimetric,
-    }
+    ColorSpace::icc(
+        Arc::clone(profile),
+        if gray { 1 } else { 3 },
+        zenpixels::AlphaMode::None,
+        zenpixels::RenderingIntent::RelativeColorimetric,
+    )
 }
 
 fn identify_icc(profile: &[u8]) -> Option<(Primaries, Transfer)> {
@@ -881,12 +1355,12 @@ impl LinearCms {
         let target_icc = working_icc(synthesized)?;
         let target = PixelFormat::new(
             descriptor.layout(),
-            ColorSpace::Icc {
-                profile: target_icc,
-                color_channels: if layout.is_grayscale() { 1 } else { 3 },
-                alpha: descriptor.color().alpha(),
-                intent: zenpixels::RenderingIntent::RelativeColorimetric,
-            },
+            ColorSpace::icc(
+                target_icc,
+                if layout.is_grayscale() { 1 } else { 3 },
+                descriptor.color().alpha(),
+                zenpixels::RenderingIntent::RelativeColorimetric,
+            ),
         )
         .map_err(|error| Error::icc_error(alloc::format!("{error}")))?;
         use zenpixels_convert::CmsBackend as _;
@@ -1036,6 +1510,13 @@ fn is_default_meaning((icc, cicp): (Option<&[u8]>, Option<Cicp>), gray: bool) ->
 }
 
 impl JpegEncoder {
+    fn resolve_dimensions(&mut self, width: u32, height: u32, descriptor: &PixelFormat) {
+        if let Some(config) = self.adaptive.take() {
+            let image = ImageCharacteristics::new(width, height, descriptor.clone());
+            self.effective_config = config.config_for_job(Some(&image), self.limits);
+        }
+    }
+
     /// Get a reference to the stop token, defaulting to Unstoppable.
     fn stop_ref(&self) -> &dyn enough::Stop {
         match self.pulse {
@@ -1044,12 +1525,47 @@ impl JpegEncoder {
         }
     }
 
+    fn start_rows(
+        self,
+        declaration: &zencodec::encode::EncodeDeclaration,
+        header_metadata: Option<&Metadata>,
+    ) -> Result<JpegRowEncoder, At<CodecError>> {
+        let encoder = self;
+        let (width, height, descriptor) = (
+            declaration.width,
+            declaration.height,
+            &declaration.pixel_format,
+        );
+        let start = encoder.prepare_rows(declaration, header_metadata)?;
+        let enc = encoder
+            .build_request(start.layout, &start.binding)?
+            .encode_from_bytes(width, height, start.layout)?;
+        let mut row_enc = JpegRowEncoder {
+            enc,
+            plan: zencodec::encode::EncodePlan::rows(start.timing),
+            width,
+            descriptor: descriptor.clone(),
+            layout: start.layout,
+            pulse: encoder.pulse,
+            limits: encoder.limits,
+            sent: 0,
+            srgb16_rows: Vec::new(),
+            linear_cms: start.linear_cms,
+        };
+        if start.timing.streams() {
+            row_enc.enc.start_output()?;
+            row_enc.check_total_output(row_enc.enc.pending_output().len())?;
+        }
+        Ok(row_enc)
+    }
+
     /// Everything `begin_declared` decides before native startup: layout,
     /// colour carrier and output timing. `plan_encode` reports it, and
     /// startup begins the native encoder from the same value.
     fn prepare_rows(
         &self,
         declaration: &zencodec::encode::EncodeDeclaration,
+        header_metadata: Option<&Metadata>,
     ) -> Result<RowStart, Error> {
         // JPEG output is append-only: seek-back access permits nothing more.
         let (width, height, descriptor) = (
@@ -1065,11 +1581,21 @@ impl JpegEncoder {
         }
         let layout = self.pixel_layout(descriptor)?;
         self.check_row_filters(layout)?;
-        self.check_limits(width, height, layout)?;
+        let header_bytes = header_metadata
+            .map(primary_header_working_bytes)
+            .transpose()?
+            .unwrap_or(0);
+        self.check_limits(width, height, layout, header_bytes)?;
         let binding = self.bind_color(descriptor, layout)?;
-        let lag = self
-            .build_request(layout, &binding)?
-            .plan_byte_output(width, height, layout)?;
+        let request = self.build_request(layout, &binding)?;
+        if let Some(retained) = header_metadata
+            && request.planned_icc() != retained.icc_profile.as_deref()
+        {
+            return Err(Error::encode_policy_rejected(
+                "native JPEG ICC emission disagrees with metadata retention",
+            ));
+        }
+        let lag = request.plan_byte_output(width, height, layout)?;
         let linear_cms = LinearCms::prepare(descriptor, layout, width)?;
         Ok(RowStart {
             layout,
@@ -1609,7 +2135,13 @@ impl JpegEncoder {
     }
 
     /// Pre-flight limit checks.
-    fn check_limits(&self, width: u32, height: u32, layout: PixelLayout) -> Result<(), Error> {
+    fn check_limits(
+        &self,
+        width: u32,
+        height: u32,
+        layout: PixelLayout,
+        header_bytes: u64,
+    ) -> Result<(), Error> {
         self.limits.check_dimensions(width, height).map_err(|_| {
             Error::image_too_large(
                 width as u64 * height as u64,
@@ -1635,7 +2167,10 @@ impl JpegEncoder {
         // `estimate_encode_resources`.
         let input_bytes = width as u64 * height as u64 * layout.bytes_per_pixel() as u64;
         let est = crate::heuristics::estimate_encode(width, height, &self.effective_config);
-        let estimated_mem = est.peak_memory_bytes.saturating_add(input_bytes);
+        let estimated_mem = est
+            .peak_memory_bytes
+            .saturating_add(input_bytes)
+            .saturating_add(header_bytes);
         self.limits.check_memory(estimated_mem).map_err(|_| {
             Error::resource_limit_exceeded(
                 zencodec::errors::LimitKind::Memory,
@@ -1669,7 +2204,7 @@ impl JpegEncoder {
         layout: PixelLayout,
         binding: &ColorBinding,
     ) -> Result<EncodeOutput, Error> {
-        self.check_limits(width, height, layout)?;
+        self.check_limits(width, height, layout, 0)?;
         let req = self.build_request(layout, binding)?;
         let output = req.encode_bytes(data, width, height, layout)?;
         self.check_output_size(&output)?;
@@ -1688,7 +2223,7 @@ impl JpegEncoder {
         binding: &ColorBinding,
     ) -> Result<EncodeOutput, Error> {
         let (width, height) = (pixels.width(), pixels.height());
-        self.check_limits(width, height, layout)?;
+        self.check_limits(width, height, layout, 0)?;
         let mut enc = self
             .build_request(layout, binding)?
             .encode_from_bytes(width, height, layout)?;
@@ -1751,10 +2286,11 @@ impl zencodec::encode::Encoder for JpegEncoder {
         ErrorKind::UnsupportedOperation(op).into()
     }
 
-    fn encode(self, pixels: PixelView<'_>) -> Result<EncodeOutput, Self::Error> {
+    fn encode(mut self, pixels: PixelView<'_>) -> Result<EncodeOutput, Self::Error> {
         let descriptor = pixels.format().clone();
+        self.resolve_dimensions(pixels.width(), pixels.height(), &descriptor);
         let layout = self.pixel_layout(&descriptor)?;
-        self.check_limits(pixels.width(), pixels.height(), layout)?;
+        self.check_limits(pixels.width(), pixels.height(), layout, 0)?;
         let binding = self.bind_color(&descriptor, layout)?;
         if let Some(icc) = LinearCms::source_icc(&descriptor, layout) {
             let mut encoder = self.build_request(layout, &binding)?.encode_from_bytes(
@@ -1808,6 +2344,24 @@ impl zencodec::encode::RowEncoder for JpegRowEncoder {
         PREFERRED_STRIP_HEIGHT
     }
 
+    fn push_planar(&mut self, planes: zenpixels::PlanarView<'_>) -> Result<(), Self::Error> {
+        if planes.width() != self.width
+            || self.linear_cms.is_some()
+            || planes.color() != Some(self.descriptor.color())
+        {
+            return Err(Error::unsupported_feature(
+                "native planes disagree with declared JPEG color",
+            )
+            .into());
+        }
+        let stop: &dyn enough::Stop = self.pulse.as_ref().map_or(&enough::Unstoppable, |s| s);
+        self.enc.push_native_planar(&planes, stop)?;
+        self.limits
+            .check_output_size(self.sent + self.enc.pending_output().len() as u64)
+            .map_err(Error::from)?;
+        Ok(())
+    }
+
     fn push_rows(&mut self, rows: PixelView<'_>) -> Result<(), Self::Error> {
         let desc = rows.format();
         if rows.width() != self.width {
@@ -1836,13 +2390,15 @@ impl zencodec::encode::RowEncoder for JpegRowEncoder {
                 stop,
             )?;
         } else {
-            // Use as_strided_bytes for zero-copy; BytesEncoder::push handles stride.
-            self.enc.push(
-                rows.as_strided_bytes(),
-                rows.height() as usize,
-                rows.stride_bytes(),
-                stop,
-            )?;
+            // Zero-copy strided fast path; fall back to per-row push for banded views.
+            if let Some((bytes, stride)) = rows.as_strided() {
+                self.enc.push(bytes, rows.height() as usize, stride, stop)?;
+            } else {
+                for y in 0..rows.height() {
+                    let r = rows.row(y);
+                    self.enc.push(r, 1, r.len(), stop)?;
+                }
+            }
         }
         let pending = self.enc.pending_output().len();
         self.check_total_output(pending)?;
@@ -2053,12 +2609,12 @@ mod tests {
         assert!(identify_icc(&safe).is_some());
         let spec = PixelFormat::new(
             zenpixels::SampleLayout::RGBF32,
-            ColorSpace::Icc {
-                profile: Arc::from(safe),
-                color_channels: 3,
-                alpha: zenpixels::AlphaMode::None,
-                intent: zenpixels::RenderingIntent::RelativeColorimetric,
-            },
+            ColorSpace::icc(
+                Arc::from(safe),
+                3,
+                zenpixels::AlphaMode::None,
+                zenpixels::RenderingIntent::RelativeColorimetric,
+            ),
         )
         .unwrap();
         assert!(
@@ -2101,5 +2657,289 @@ mod tests {
                 .to_string()
                 .contains("RGB samples require an RGB ICC")
         );
+    }
+}
+
+#[cfg(test)]
+mod encoder_invariant_tests {
+    use super::*;
+    use crate::container::{MarkerKind, marker};
+    use crate::encode::encoder_types::AqMode;
+    use crate::encode::extras::MpfImageType;
+    use crate::encoder::HuffmanStrategy;
+    use zencodec::CodecErrorExt;
+    use zencodec::encode::{
+        EncodeDeclaration, EncodeJob, Encoder, EncoderConfig as _, OutputTiming, RowEncoder,
+    };
+
+    fn jpeg_config(inner: EncoderConfig) -> JpegEncoderConfig {
+        let mut config = JpegEncoderConfig::new();
+        *config.inner_mut() = inner;
+        config
+    }
+
+    #[test]
+    fn row_timing_matches_started_encoder_and_emitted_bytes() {
+        let fixed = |sub| {
+            EncoderConfig::ycbcr(85.0, sub)
+                .progressive(false)
+                .huffman(HuffmanStrategy::Fixed)
+        };
+        let base = fixed(ChromaSubsampling::None);
+        let auxiliary = EncoderConfig::grayscale(80.0)
+            .encode_bytes(&[128; 64], 8, 8, PixelLayout::Gray8Srgb)
+            .unwrap();
+        let custom = base.clone().custom_huffman_tables(
+            crate::huffman::optimize::HuffmanTableSet::from_standard().unwrap(),
+        );
+        let cases = [
+            (
+                "jpegli444",
+                base.clone().aq_mode(AqMode::Jpegli),
+                false,
+                Some(15),
+            ),
+            ("zen444", base.clone(), false, Some(23)),
+            (
+                "440",
+                fixed(ChromaSubsampling::HalfVertical),
+                false,
+                Some(31),
+            ),
+            ("420", fixed(ChromaSubsampling::Quarter), false, Some(31)),
+            (
+                "gray-from-420",
+                fixed(ChromaSubsampling::Quarter),
+                true,
+                Some(31),
+            ),
+            (
+                "custom",
+                custom
+                    .clone()
+                    .trellis(crate::encode::trellis::TrellisConfig::disabled()),
+                false,
+                Some(23),
+            ),
+            (
+                "custom-legacy-trellis",
+                custom.trellis(crate::encode::trellis::TrellisConfig::default()),
+                false,
+                Some(23),
+            ),
+            (
+                "custom-empirical-trellis",
+                base.clone()
+                    .optimization(crate::encode::encoder_types::OptimizationPreset::HybridBaseline)
+                    .progressive(false)
+                    .custom_huffman_tables(
+                        crate::huffman::optimize::HuffmanTableSet::from_standard().unwrap(),
+                    ),
+                false,
+                None,
+            ),
+            (
+                "optimize",
+                base.clone().huffman(HuffmanStrategy::Optimize),
+                false,
+                None,
+            ),
+            ("progressive", base.clone().progressive(true), false, None),
+            (
+                "mpf",
+                base.add_mpf_image(auxiliary, MpfImageType::Undefined),
+                false,
+                None,
+            ),
+        ];
+        for (name, config, gray, lag) in cases {
+            let cfg = jpeg_config(config);
+            let width = 25;
+            let format = if gray {
+                PixelFormat::GRAY8_SRGB
+            } else {
+                PixelFormat::RGB8_SRGB
+            };
+            let channels = format.layout().bytes_per_pixel();
+            let heights = lag.map_or([15, 32, 41], |n| [n - 1, n, n + 1]);
+            for height in heights {
+                let label = (name, height);
+                let declaration = EncodeDeclaration::new(width, height, format.clone());
+                let job = cfg.clone().job();
+                let planned = job.plan_encode(&declaration).unwrap();
+                let mut started = job.clone().row_encoder(&declaration).unwrap();
+                let encoder = job.encoder().unwrap();
+                let actual = encoder.timing(
+                    started
+                        .enc
+                        .can_stream_output()
+                        .then(|| started.enc.output_lag_rows()),
+                    height,
+                );
+                let expected = lag
+                    .filter(|n| *n < height)
+                    .map_or(OutputTiming::AT_FINISH, OutputTiming::streaming);
+                assert_eq!(actual, expected, "{label:?}");
+                assert_eq!(planned.timing, actual, "{label:?}");
+                assert_eq!(started.plan().timing, actual, "{label:?}");
+                let header = started.pending_output().len();
+                assert_eq!(header != 0, actual.streams(), "{label:?}");
+                if header != 0 {
+                    assert!(
+                        marker::iter(started.pending_output()).any(|m| m.kind == MarkerKind::Sos)
+                    );
+                }
+                let count = width as usize * height as usize * channels;
+                let data: Vec<_> = (0..count)
+                    .map(|i| ((i * 39 + i / 11 * 67) & 255) as u8)
+                    .collect();
+                let pixels = PixelView::from_bytes(&data, width, height, &format).unwrap();
+                let want = encoder.encode(pixels.clone()).unwrap();
+                let mut first_entropy = None;
+                for y in 0..height {
+                    started.push_rows(pixels.sub_rows(y, 1).unwrap()).unwrap();
+                    if started.pending_output().len() > header && first_entropy.is_none() {
+                        first_entropy = Some(y + 1);
+                    }
+                }
+                if let Some(lag) = actual.lag_rows() {
+                    assert!(
+                        first_entropy.is_some_and(|rows| rows <= lag + 1),
+                        "{label:?}"
+                    );
+                } else {
+                    assert_eq!(first_entropy, None, "{label:?}");
+                }
+                let got = started.finish().unwrap();
+                assert_eq!(got.data(), want.data(), "{label:?}");
+                assert!(got.data().ends_with(&[0xff, 0xd9]), "{label:?}");
+                let mut oracle = jpeg_decoder::Decoder::new(got.data());
+                assert_eq!(oracle.decode().unwrap().len(), count, "{label:?}");
+                let info = oracle.info().unwrap();
+                assert_eq!(
+                    (u32::from(info.width), u32::from(info.height)),
+                    (width, height)
+                );
+                if name == "mpf" {
+                    assert!(
+                        marker::iter(got.data()).any(
+                            |m| m.kind == MarkerKind::App(2) && m.payload.starts_with(b"MPF\0")
+                        )
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn checked_and_legacy_metadata_keep_native_header_admission_precedence() {
+        let inner = EncoderConfig::grayscale(85.0)
+            .progressive(false)
+            .huffman(HuffmanStrategy::Fixed);
+        let jpeg = inner
+            .encode_bytes(&[128; 64], 8, 8, PixelLayout::Gray8Srgb)
+            .unwrap();
+        let info = crate::codec::decode::JpegDecoderConfig::new()
+            .probe_header(&jpeg)
+            .unwrap();
+        let declaration = EncodeDeclaration::new(8, 8, PixelFormat::GRAY8_SRGB);
+        let start = |job: JpegEncodeJob| {
+            job.native_row_encoder_header_bound(
+                &declaration,
+                &info,
+                zencodec::MetadataPolicy::PreserveExact,
+                4096,
+            )
+        };
+        let record = Metadata::none().with_xmp(b"<x>checked</x>".as_slice());
+        let cfg = jpeg_config(inner.clone());
+        let checked = cfg
+            .clone()
+            .job()
+            .try_with_metadata_policy(record, zencodec::MetadataPolicy::PreserveExact)
+            .unwrap();
+        let mut ordinary = checked.clone().row_encoder(&declaration).unwrap();
+        let pixels = PixelView::from_bytes(&[128; 64], 8, 8, &declaration.pixel_format).unwrap();
+        ordinary.push_rows(pixels).unwrap();
+        let jpeg_with_xmp = ordinary.finish().unwrap();
+        let mut oracle = jpeg_decoder::Decoder::new(jpeg_with_xmp.data());
+        assert_eq!(oracle.decode().unwrap(), [128; 64]);
+        assert!(
+            marker::iter(jpeg_with_xmp.data())
+                .any(|m| m.kind == MarkerKind::App(1) && m.payload.ends_with(b"<x>checked</x>"))
+        );
+
+        for prebound in [
+            checked.clone(),
+            cfg.clone().job().with_unfiltered_metadata(Metadata::none()),
+        ] {
+            let error =
+                start(prebound).expect_err("prebound metadata must refuse native header admission");
+            assert!(
+                error
+                    .to_string()
+                    .contains("incompatible header-bound native JPEG job")
+            );
+        }
+        let conflict = checked
+            .with_unfiltered_metadata(Metadata::none())
+            .row_encoder(&declaration)
+            .expect_err("conflicting setter must refuse before startup");
+        assert!(
+            conflict
+                .to_string()
+                .contains("a later metadata setter conflicts with checked retention")
+        );
+        let mpf = jpeg_config(inner.add_mpf_image(jpeg, MpfImageType::Undefined));
+        let error = start(mpf.job()).expect_err("MPF must refuse before any native output");
+        assert_eq!(
+            error.error_category(),
+            Some(zencodec::ErrorCategory::Request(
+                zencodec::errors::RequestError::Unsupported(
+                    UnsupportedOperation::MetadataRetention
+                )
+            ))
+        );
+        let short = start(cfg.job()).unwrap();
+        assert!(marker::iter(short.pending_output()).any(|m| m.kind == MarkerKind::Sos));
+
+        // Progressive and sequential optimized-Huffman configs must both be
+        // rejected by header_bound_native_encoder.
+        for non_streaming in [
+            JpegEncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+                .with_huffman(HuffmanStrategy::Fixed)
+                .with_progressive(true),
+            JpegEncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+                .with_progressive(false)
+                .with_huffman(HuffmanStrategy::Optimize),
+        ] {
+            let err = start(non_streaming.job())
+                .expect_err("non-streaming config must refuse native header-bound encoder");
+            assert!(
+                err.to_string()
+                    .contains("incompatible header-bound native JPEG job")
+            );
+        }
+
+        // Banded (non-strided) PixelView takes the per-row fallback in push_rows.
+        let mut banded = zenpixels::PixelBuf::new_banded(
+            16,
+            16,
+            zenpixels::PixelFormat::RGB8_SRGB,
+            zenpixels::BandSizing::RowsPerBand(5),
+        )
+        .unwrap();
+        assert!(banded.as_strided().is_none());
+        for y in 0..16 {
+            banded.as_view_mut().row_mut(y).fill((y * 15) as u8);
+        }
+        let banded_decl = EncodeDeclaration::new(16, 16, zenpixels::PixelFormat::RGB8_SRGB);
+        let mut stream_enc = JpegEncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+            .job()
+            .row_encoder(&banded_decl)
+            .unwrap();
+        stream_enc.push_rows(banded.as_view()).unwrap();
+        let banded_out = stream_enc.finish().unwrap();
+        assert!(!banded_out.data().is_empty());
     }
 }

@@ -95,6 +95,13 @@ struct StreamingOutputState {
     #[cfg_attr(not(feature = "zencodec"), allow(dead_code))]
     started: bool,
     sent: usize,
+    last_workers: usize,
+    #[cfg(feature = "parallel")]
+    #[cfg_attr(not(feature = "zencodec"), allow(dead_code))]
+    workers: Vec<(
+        crate::foundation::bitstream::BitWriter,
+        crate::entropy::StreamingEntropyState,
+    )>,
 }
 
 /// Streaming input JPEG encoder.
@@ -524,6 +531,9 @@ impl StreamingEncoder {
                 header,
                 started: false,
                 sent: 0,
+                last_workers: 1,
+                #[cfg(feature = "parallel")]
+                workers: Vec::new(),
             })
         } else {
             None
@@ -669,7 +679,7 @@ impl StreamingEncoder {
     /// stream-through mode: up to a strip of rows waits to fill the strip
     /// (an MCU row), and the strip processor quantizes each iMCU one strip
     /// later, once adaptive quantization has seen the rows below it.
-    #[cfg(feature = "zencodec")]
+    #[cfg(all(test, feature = "zencodec"))]
     pub(crate) fn output_lag_rows(&self) -> u32 {
         let pending_strips = if self.processor.has_extra_aq_lookahead() {
             3
@@ -1025,6 +1035,170 @@ impl StreamingEncoder {
         Ok(())
     }
 
+    #[cfg(feature = "zencodec")]
+    pub(crate) fn push_native_planar(&mut self, planes: &zenpixels::PlanarView<'_>) -> Result<()> {
+        if self.rows_buffered != 0 || self.current_y >= self.height {
+            return Err(Error::invalid_state("native strip out of sequence"));
+        }
+        self.processor
+            .process_native_planar(planes, self.current_y)?;
+        if self.streaming.is_some() {
+            self.encode_new_blocks_streaming()?;
+        }
+        self.current_y += planes.height() as usize;
+        Ok(())
+    }
+
+    #[cfg(feature = "parallel")]
+    #[cfg_attr(not(feature = "zencodec"), allow(dead_code))]
+    pub(crate) fn push_native_planar_batch(
+        &mut self,
+        planes: &[zenpixels::PlanarView<'_>],
+        workers: usize,
+    ) -> Result<()> {
+        if self.streaming.is_none() || self.rows_buffered != 0 || workers < 1 {
+            return Err(Error::unsupported_feature(
+                "batch encode requires fixed sequential streaming",
+            ));
+        }
+        let mut next_y = self.current_y;
+        for p in planes {
+            self.processor.validate_native_planar(p, next_y)?;
+            next_y += p.height() as usize;
+        }
+        for p in planes {
+            self.processor.process_native_planar(p, self.current_y)?;
+            self.current_y += p.height() as usize;
+        }
+        self.encode_new_blocks_parallel(workers)
+    }
+
+    /// Parallelize only complete row-aligned restart segments already produced
+    /// by the shared DCT/AQ pipeline. AQ context is never reset at batch seams.
+    #[cfg(feature = "parallel")]
+    #[cfg_attr(not(feature = "zencodec"), allow(dead_code))]
+    fn encode_new_blocks_parallel(&mut self, threads: usize) -> Result<()> {
+        use rayon::prelude::*;
+        let hf = self.config.subsampling.h_samp_factor_luma() as usize;
+        let vf = self.config.subsampling.v_samp_factor_luma() as usize;
+        let cols = self.width.div_ceil(8 * hf);
+        // Startup aligns each nonzero interval to the stored MCU geometry.
+        let dri = self.config.restart_interval as usize;
+        let state = self.streaming.as_mut().unwrap();
+        let rows = self
+            .processor
+            .y_blocks()
+            .len()
+            .div_ceil(self.width.div_ceil(8) * vf);
+        let segment_rows = parallel_segment_rows(dri, cols);
+        if threads == 1
+            || segment_rows == 0
+            || state.entropy_state.mcu_idx % dri != 0
+            || rows / segment_rows < 2
+        {
+            return self.encode_new_blocks_streaming();
+        }
+        let count = rows / segment_rows;
+        let active = threads.min(count);
+        state.last_workers = active;
+        state
+            .workers
+            .try_reserve(active.saturating_sub(state.workers.len()))
+            .map_err(|_| {
+                Error::allocation_failed(
+                    active
+                        * core::mem::size_of::<(
+                            crate::foundation::bitstream::BitWriter,
+                            crate::entropy::StreamingEntropyState,
+                        )>(),
+                    "entropy workers",
+                )
+            })?;
+        while state.workers.len() < active {
+            state.workers.push((
+                crate::foundation::bitstream::BitWriter::new(),
+                crate::entropy::StreamingEntropyState::new(),
+            ));
+        }
+        let ystep = self.width.div_ceil(8) * vf * segment_rows;
+        let cstep = self.width.div_ceil(8 * hf) * segment_rows;
+        let y = self.processor.y_blocks();
+        let cb = self.processor.cb_blocks();
+        let cr = self.processor.cr_blocks();
+        let base_mcu = state.entropy_state.mcu_idx;
+        let base_rst = state.entropy_state.restart_count;
+        let is_color = !self.config.writes_gray();
+        for first in (0..count).step_by(active) {
+            let wave = active.min(count - first);
+            state.workers[..wave]
+                .par_iter_mut()
+                .enumerate()
+                .try_for_each(|(i, (writer, entropy))| {
+                    let k = first + i;
+                    writer.discard_front(writer.as_bytes().len());
+                    *entropy = crate::entropy::StreamingEntropyState {
+                        prev_dc: [0; 3],
+                        mcu_idx: base_mcu + k * dri,
+                        restart_count: base_rst.wrapping_add(k as u8) & 7,
+                    };
+                    let ys = k * ystep;
+                    let cs = k * cstep;
+                    crate::entropy::encode_blocks_mcu_order(
+                        &y[ys..(ys + ystep).min(y.len())],
+                        if is_color {
+                            &cb[cs..(cs + cstep).min(cb.len())]
+                        } else {
+                            &[]
+                        },
+                        if is_color {
+                            &cr[cs..(cs + cstep).min(cr.len())]
+                        } else {
+                            &[]
+                        },
+                        &state.tables,
+                        writer,
+                        is_color,
+                        entropy,
+                        self.config.subsampling,
+                        self.width,
+                        self.config.restart_interval,
+                        state.total_mcus,
+                    )?;
+                    writer.flush(); // full restart segments are byte aligned; final pad is unchanged
+                    Ok::<(), Error>(())
+                })?;
+            for (writer, entropy) in &state.workers[..wave] {
+                state.writer.write_bytes_raw(writer.as_bytes());
+                state.entropy_state = entropy.clone();
+            }
+        }
+        let ys = (count * ystep).min(y.len());
+        let cs = (count * cstep).min(cb.len());
+        let rs = (count * cstep).min(cr.len());
+        crate::entropy::encode_blocks_mcu_order(
+            &y[ys..],
+            &cb[cs..],
+            &cr[rs..],
+            &state.tables,
+            &mut state.writer,
+            is_color,
+            &mut state.entropy_state,
+            self.config.subsampling,
+            self.width,
+            self.config.restart_interval,
+            state.total_mcus,
+        )?;
+        state.writer.flush_whole_bytes();
+        self.processor.clear_blocks();
+        Ok(())
+    }
+
+    #[cfg(feature = "parallel")]
+    #[cfg_attr(not(feature = "zencodec"), allow(dead_code))]
+    pub(crate) fn last_stream_workers(&self) -> usize {
+        self.streaming.as_ref().map_or(1, |s| s.last_workers)
+    }
+
     /// Flushes the current strip buffer to the processor.
     fn flush_strip_with_stop(&mut self, stop: &impl Stop) -> Result<()> {
         stop.check()?;
@@ -1058,6 +1232,7 @@ impl StreamingEncoder {
         let restart_interval = self.config.restart_interval;
 
         let state = self.streaming.as_mut().unwrap();
+        state.last_workers = 1;
         crate::entropy::encode_blocks_mcu_order(
             self.processor.y_blocks(),
             self.processor.cb_blocks(),
@@ -2927,5 +3102,156 @@ mod tests {
         assert_eq!(jpeg[1], 0xD8, "{label}: missing SOI");
         assert_eq!(jpeg[jpeg.len() - 2], 0xFF, "{label}: missing EOI");
         assert_eq!(jpeg[jpeg.len() - 1], 0xD9, "{label}: missing EOI");
+    }
+}
+
+#[cfg(all(test, feature = "zencodec", feature = "parallel"))]
+mod restart_geometry_tests {
+    use super::*;
+    use crate::container::{MarkerKind, marker};
+    use crate::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout};
+    use crate::types::PixelFormat;
+    use zenpixels::{
+        MatrixCoefficients, PlanarBuf, PlaneFormat, PlaneRole, SampleType, SignalRange,
+    };
+
+    fn dri(bytes: &[u8]) -> Option<u16> {
+        marker::iter(bytes)
+            .find(|m| m.kind == MarkerKind::Dri)
+            .map(|m| u16::from_be_bytes(m.payload.try_into().unwrap()))
+    }
+
+    #[test]
+    fn started_restart_geometry_normalizes_and_clamps() {
+        let width = 25;
+        let height = 24;
+        for (gray, requested, expected) in [(false, 5, 4), (true, 5, 4), (true, 3, 0)] {
+            let mut started = StreamingEncoder::new(width, height)
+                .subsampling(Subsampling::S420)
+                .pixel_format(if gray {
+                    PixelFormat::Gray
+                } else {
+                    PixelFormat::Rgb
+                })
+                .huffman(HuffmanStrategy::Fixed)
+                .restart_interval(requested)
+                .start()
+                .unwrap();
+            assert_eq!(started.config.mcu_cols(), if gray { 4 } else { 2 });
+            assert_eq!(started.config.restart_interval, expected);
+            let count = width as usize * height as usize * if gray { 1 } else { 3 };
+            started
+                .push_rows(&vec![128; count], height as usize)
+                .unwrap();
+            let jpeg = started.finish().unwrap();
+            assert_eq!(dri(&jpeg), (expected > 0).then_some(expected));
+            let mut oracle = jpeg_decoder::Decoder::new(jpeg.as_slice());
+            assert_eq!(oracle.decode().unwrap(), vec![128; count]);
+            let info = oracle.info().unwrap();
+            assert_eq!(
+                (u32::from(info.width), u32::from(info.height)),
+                (width, height)
+            );
+        }
+
+        let gray = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+            .progressive(false)
+            .huffman(HuffmanStrategy::Fixed);
+        let error = gray
+            .clone()
+            .restart_mcu_rows_exact(u16::MAX)
+            .encode_from_bytes(width, height, PixelLayout::Gray8Srgb)
+            .err()
+            .expect("the actual four-column geometry overflows exact DRI");
+        assert!(
+            error
+                .to_string()
+                .contains("exact restart interval exceeds JPEG DRI")
+        );
+        let jpeg = gray
+            .restart_mcu_rows(u16::MAX)
+            .encode_bytes(&[128; 25 * 24], width, height, PixelLayout::Gray8Srgb)
+            .unwrap();
+        assert_eq!(dri(&jpeg), Some(65_532));
+        let mut oracle = jpeg_decoder::Decoder::new(jpeg.as_slice());
+        assert_eq!(oracle.decode().unwrap(), [128; 25 * 24]);
+    }
+
+    #[test]
+    fn native_gray_workers_match_serial_for_full_and_short_final_waves() {
+        let make = |height| {
+            let mut plane = PlanarBuf::new_zeroed(
+                25,
+                height,
+                &[PlaneFormat::new(PlaneRole::Y, SampleType::U8)],
+                zenpixels::RowAlign::Tight,
+            )
+            .unwrap()
+            .with_range_override(SignalRange::Full)
+            .with_matrix_coefficients(MatrixCoefficients::BT601);
+            let mut y = plane.planes_mut()[0].as_view_mut();
+            for row in 0..height {
+                for (x, sample) in y.row_mut(row).iter_mut().enumerate() {
+                    *sample = ((x * 23 + row as usize * 19 + height as usize * 17) % 256) as u8;
+                }
+            }
+            plane
+        };
+        for last_rows in [8u32, 3] {
+            let height = 32 + last_rows;
+            let build = || {
+                StreamingEncoder::new(25, height)
+                    .subsampling(Subsampling::S420)
+                    .pixel_format(PixelFormat::Gray)
+                    .huffman(HuffmanStrategy::Fixed)
+                    .aq_enabled(false)
+                    .restart_interval(5)
+                    .start()
+                    .unwrap()
+            };
+            let full = make(8);
+            let last = make(last_rows);
+            let strips = [
+                full.as_view(),
+                full.as_view(),
+                full.as_view(),
+                full.as_view(),
+                last.as_view(),
+            ];
+            let mut serial = build();
+            for strip in &strips {
+                serial.push_native_planar(strip).unwrap();
+            }
+            let mut parallel = build();
+            parallel.push_native_planar_batch(&strips[..3], 3).unwrap();
+            assert!(parallel.last_stream_workers() > 1);
+            parallel.push_native_planar_batch(&strips[3..], 3).unwrap();
+            let want = serial.finish().unwrap();
+            let got = parallel.finish().unwrap();
+            assert_eq!(got, want, "final strip height {last_rows}");
+            assert_eq!(dri(&got), Some(4));
+            let mut oracle = jpeg_decoder::Decoder::new(got.as_slice());
+            let decoded = oracle.decode().unwrap();
+            assert_eq!(decoded.len(), 25 * height as usize);
+            let info = oracle.info().unwrap();
+            assert_eq!(
+                (u32::from(info.width), u32::from(info.height)),
+                (25, height)
+            );
+        }
+        assert_eq!(parallel_segment_rows(0, 4), 0);
+        assert_eq!(parallel_segment_rows(1, 4), 0);
+        assert_eq!(parallel_segment_rows(6, 4), 0);
+        assert_eq!(parallel_segment_rows(8, 4), 2);
+    }
+}
+
+#[cfg(feature = "parallel")]
+#[cfg_attr(not(feature = "zencodec"), allow(dead_code))]
+fn parallel_segment_rows(dri: usize, cols: usize) -> usize {
+    if dri >= cols && dri % cols == 0 {
+        dri / cols
+    } else {
+        0
     }
 }

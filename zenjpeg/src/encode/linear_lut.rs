@@ -274,7 +274,7 @@ mod simd_fused_neon {
     /// sRGB transfer + x255 on 4 linear values, via the x4 NEON entry point.
     #[rite]
     fn linear_to_srgb_255_x4(token: NeonToken, v: F32x4) -> F32x4 {
-        let srgb = linear_srgb::tokens::x4::linear_to_srgb_neon(token, v.to_array());
+        let srgb = linear_srgb::target_features::x4::linear_to_srgb_neon(v.to_array());
         F32x4::from_array_t(token, srgb) * F32x4::splat_t(token, 255.0)
     }
 
@@ -339,9 +339,9 @@ mod simd_fused_neon {
         let kb_cr = F32x4::splat_t(token, YCBCR_B_TO_CR);
         let offset = F32x4::splat_t(token, CHROMA_OFFSET);
 
-        let y = kr_y.mul_add(r, kg_y.mul_add(g, kb_y * b));
-        let cb = kr_cb.mul_add(r, kg_cb.mul_add(g, kb_cb * b)) + offset;
-        let cr = kr_cr.mul_add(r, kg_cr.mul_add(g, kb_cr * b)) + offset;
+        let y = kr_y.mul_add_relaxed(r, kg_y.mul_add_relaxed(g, kb_y * b));
+        let cb = kr_cb.mul_add_relaxed(r, kg_cb.mul_add_relaxed(g, kb_cb * b)) + offset;
+        let cr = kr_cr.mul_add_relaxed(r, kg_cr.mul_add_relaxed(g, kb_cr * b)) + offset;
         (y, cb, cr)
     }
 

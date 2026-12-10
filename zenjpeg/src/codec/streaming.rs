@@ -21,6 +21,7 @@ pub struct JpegStreamingDecoder<'a> {
     /// 4-byte aligned so bytemuck casts to &mut [f32] are safe.
     pub(super) row_buf: aligned_vec::AVec<u8, aligned_vec::ConstAlign<4>>,
     pub(super) current_row: u32,
+    pub(super) native_planar: bool,
     /// MCU height in pixels (8 or 16 depending on subsampling).
     pub(super) mcu_height: u32,
     /// The frame's sample precision, which selects the U16 widening.
@@ -29,10 +30,47 @@ pub struct JpegStreamingDecoder<'a> {
     pub(super) stop: Option<zencodec::SharedPulse>,
 }
 
+impl core::fmt::Debug for JpegStreamingDecoder<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("JpegStreamingDecoder")
+            .field("descriptor", &self.descriptor)
+            .field("current_row", &self.current_row)
+            .field("native_planar", &self.native_planar)
+            .field("mcu_height", &self.mcu_height)
+            .finish_non_exhaustive()
+    }
+}
+
+impl JpegStreamingDecoder<'_> {
+    /// Lend native full-range BT.601 planes on the strip API. Configure a
+    /// single-thread scanline reader for this bounded sequential path.
+    pub fn with_native_planar(mut self) -> Result<Self, At<CodecError>> {
+        let order = if self.reader.component_ids().len() == 1 {
+            zenpixels::ChannelOrder::Gray
+        } else {
+            zenpixels::ChannelOrder::Rgb
+        };
+        if self.descriptor.layout().sample() != zenpixels::SampleType::U8
+            || self.descriptor.layout().order() != order
+        {
+            return Err(Error::unsupported_feature(
+                "native strips require the source's unconverted 8-bit descriptor",
+            )
+            .into());
+        }
+        self.reader.enable_native_planar()?;
+        self.native_planar = true;
+        Ok(self)
+    }
+}
+
 impl zencodec::decode::StreamingDecode for JpegStreamingDecoder<'_> {
     type Error = At<CodecError>;
 
     fn next_batch(&mut self) -> Result<Option<(u32, PixelView<'_>)>, Self::Error> {
+        if self.native_planar {
+            return Err(Error::invalid_state("native planar mode requires next_strip").into());
+        }
         {
             use imgref::ImgRefMut;
             use zenpixels::{ChannelOrder, SampleType};
@@ -171,6 +209,34 @@ impl zencodec::decode::StreamingDecode for JpegStreamingDecoder<'_> {
             };
 
             Ok(Some((y, slice)))
+        }
+    }
+
+    fn next_strip(&mut self) -> Result<Option<zenpixels::StripEntry<'_>>, Self::Error> {
+        if self.native_planar {
+            if let Some(ref stop) = self.stop {
+                use enough::Stop;
+                stop.check().map_err(Error::from)?;
+            }
+            let start_y = self.current_row;
+            let Some(planes) = self.reader.next_native_strip()? else {
+                return Ok(None);
+            };
+            self.current_row += planes.height();
+            let planes = planes
+                .with_color(self.descriptor.color().clone())
+                .with_origin(&self.origin);
+            let strip = zenpixels::Strip::Planar(planes);
+            Ok(Some(zenpixels::StripEntry { start_y, strip }))
+        } else {
+            self.next_batch().map(|batch| {
+                batch.map(|(start_y, pixels)| zenpixels::StripEntry {
+                    start_y,
+                    strip: zenpixels::Strip::Packed(
+                        pixels.bands().next().expect("contiguous PixelView"),
+                    ),
+                })
+            })
         }
     }
 

@@ -734,12 +734,12 @@ impl DecodeRowSink for ReuseSink {
         if self.buf.len() < needed {
             self.buf.resize(needed, 0);
         }
-        Ok(PixelViewMut::new_with_format_cow(
+        Ok(PixelViewMut::new(
             &mut self.buf[..needed],
             width,
             height,
             stride,
-            zenpixels::FormatCow::from_owned(descriptor.clone()),
+            descriptor.clone(),
         )
         .expect("buffer sized correctly"))
     }

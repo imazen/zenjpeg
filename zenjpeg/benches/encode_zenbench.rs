@@ -268,10 +268,7 @@ fn bench_encode(suite: &mut Suite) {
             let mut y = vec![0u8; w * h];
             let mut cb = vec![0u8; cw * ch];
             let mut cr = vec![0u8; cw * ch];
-            let config = zenyuv::SharpYuvConfig {
-                max_iterations: 4,
-                ..Default::default()
-            };
+            let config = zenyuv::SharpYuvConfig::new().with_max_iterations(4);
             b.iter(|| {
                 ctx.encode_sharp_420_u8(
                     imgref::ImgRef::new(rgb_1k, w * 3, h),
@@ -288,10 +285,7 @@ fn bench_encode(suite: &mut Suite) {
             let mut y = vec![0u8; w * h];
             let mut cb = vec![0u8; cw * ch];
             let mut cr = vec![0u8; cw * ch];
-            let config = zenyuv::SharpYuvConfig {
-                max_iterations: 1,
-                ..Default::default()
-            };
+            let config = zenyuv::SharpYuvConfig::new().with_max_iterations(1);
             b.iter(|| {
                 ctx.encode_sharp_420_u8(
                     imgref::ImgRef::new(rgb_1k, w * 3, h),
@@ -308,10 +302,7 @@ fn bench_encode(suite: &mut Suite) {
             let mut y = vec![0u8; w * h];
             let mut cb = vec![0u8; cw * ch];
             let mut cr = vec![0u8; cw * ch];
-            let config = zenyuv::SharpYuvConfig {
-                max_iterations: 0,
-                ..Default::default()
-            };
+            let config = zenyuv::SharpYuvConfig::new().with_max_iterations(0);
             b.iter(|| {
                 ctx.encode_sharp_420_u8(
                     imgref::ImgRef::new(rgb_1k, w * 3, h),
