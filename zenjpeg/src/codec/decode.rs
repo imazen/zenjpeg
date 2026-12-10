@@ -2163,7 +2163,7 @@ fn decode_gain_map_components(
 #[cfg(test)]
 mod push_fallback_tests {
     use super::*;
-    use zencodec::decode::{DecodeJob, DecodeRowSink, DecoderConfig, RowStrip};
+    use zencodec::decode::{DecodeRowSink, DecoderConfig, RowStrip};
 
     struct VecSink {
         buf: Vec<u8>,
@@ -2218,8 +2218,9 @@ mod push_fallback_tests {
     }
 
     #[test]
-    fn push_decoder_handles_non_interleaved_direct_fallback() {
-        let jpeg = include_bytes!("../../tests/testdata/non_interleaved/ni420_88x54.jpg");
+    fn push_decoder_direct_handles_fallback_when_streaming_declines() {
+        let jpeg = include_bytes!("../../tests/testdata/non_interleaved/gray1x1_88x54.jpg");
+        let header = crate::decode::DecodeConfig::new().read_info(jpeg).unwrap();
         let mut sink = VecSink {
             buf: Vec::new(),
             width: 0,
@@ -2227,14 +2228,21 @@ mod push_fallback_tests {
             format: None,
             finished: false,
         };
-        let info = JpegDecoderConfig::new()
-            .job()
-            .push_decoder(
-                Cow::Borrowed(jpeg.as_slice()),
-                &mut sink,
-                &[zenpixels::PixelFormat::RGB8_SRGB],
-            )
-            .unwrap();
+        sink.begin(
+            header.dimensions.width,
+            header.dimensions.height,
+            zenpixels::PixelFormat::RGB8_SRGB,
+        )
+        .unwrap();
+        let info = push_decoder_direct(
+            JpegDecoderConfig::new().job(),
+            Cow::Borrowed(jpeg.as_slice()),
+            &mut sink,
+            zenpixels::PixelFormat::RGB8_SRGB,
+            PixelFormat::Rgb,
+            &header,
+        )
+        .unwrap();
         assert!(sink.finished);
         assert_eq!((info.width, info.height), (88, 54));
         assert_eq!(sink.buf.len(), 88 * 54 * 3);
