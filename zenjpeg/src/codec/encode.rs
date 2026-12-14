@@ -1364,7 +1364,7 @@ impl LinearCms {
         )
         .map_err(|error| Error::icc_error(alloc::format!("{error}")))?;
         use zenpixels_convert::CmsBackend as _;
-        let transform = zenpixels_convert::MoxCms
+        let transform = zenpixels_convert::Lcms
             .build_transform(descriptor, &target, None)
             .map_err(cms_error)?;
         let row_bytes = (width as usize).saturating_mul(target.layout().bytes_per_pixel());

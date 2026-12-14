@@ -1394,6 +1394,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "lcms"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2252c0bcb7c3cee058bc64a6f795920a5fa922acbb69d15edb309eabe45622d"
+dependencies = [
+ "archmage 0.9.33",
+ "bytemuck",
+ "how-far",
+ "libm",
+ "magetypes",
+ "whereat",
+]
+
+[[package]]
 name = "lebe"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3633,12 +3647,12 @@ dependencies = [
  "enough",
  "garb 0.3.0",
  "how-far",
+ "lcms",
  "libm",
  "linear-srgb 0.7.1",
  "lz4_flex 0.14.2",
  "magemath",
  "magetypes",
- "moxcms 0.9.2",
  "once_cell",
  "whereat",
  "zenpixels 0.6.0",

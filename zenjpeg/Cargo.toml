@@ -254,7 +254,7 @@ ultrahdr = [
     "zenpixels-convert/hdr-transfers",
     "zenpixels-convert/bt2446a",
     # ICC recognition may identify metadata without permitting matrix/TRC substitution.
-    "zenpixels-convert/cms-moxcms",
+    "zenpixels-convert/cms-lcms",
     # The SDR base's ICC profile comes from `synthesize_icc_for_cicp`, which
     # serves exact, cicp-tagged profiles (that libultrahdr recognises) only
     # from the icc-db blob; without it a BT.2020 base with the sRGB transfer
@@ -275,7 +275,7 @@ zencodec = [
     "zenpixels-convert/gainmap",
     "zenpixels-convert/icc-db",
     "zenpixels-convert/fast-transpose",
-    "zenpixels-convert/cms-moxcms",
+    "zenpixels-convert/cms-lcms",
 ]
 
 # One-shot JPEG→JPEG recompression with calibrated routing and no metric runtime.

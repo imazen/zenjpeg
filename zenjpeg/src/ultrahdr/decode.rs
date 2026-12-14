@@ -563,6 +563,13 @@ pub(crate) fn prepare_base_pixels_with_stop(
     }
     use zenpixels_convert::CmsBackend as _;
     let target = pixels.format();
+    // The JPEG gain-map path converts packed RGB(A) base rows. Keep format
+    // admission here so the CMS backend cannot widen that contract.
+    if !matches!(target.layout(), SampleLayout::RGB8 | SampleLayout::RGBA8) {
+        return Err(ultrahdr_to_zenjpeg_error(
+            zenpixels_convert::ConvertError::UnsupportedRoute,
+        ));
+    }
     let source_spec = zenpixels::PixelFormat::new(
         target.layout(),
         zenpixels::ColorSpace::icc(
@@ -573,7 +580,7 @@ pub(crate) fn prepare_base_pixels_with_stop(
         ),
     )
     .map_err(|error| Error::icc_error(alloc::format!("{error}")))?;
-    let transform = zenpixels_convert::MoxCms
+    let transform = zenpixels_convert::Lcms
         .build_transform(&source_spec, target, None)
         .map_err(ultrahdr_to_zenjpeg_error)?;
     let mut output = PixelBuf::new(pixels.width(), pixels.height(), target.clone()).map_err(
