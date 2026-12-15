@@ -753,6 +753,14 @@ fn review_late_icc_correction_cannot_publish_uncorrected_pixels() -> Result<(), 
     );
 
     for input in [&late, &tagged] {
+        assert!(
+            config
+                .clone()
+                .job()
+                .with_orientation(OrientationHint::Preserve)
+                .streaming_decoder(Cow::Borrowed(input), &[])
+                .is_err()
+        );
         let mut sink = CollectSink::new();
         let error = config
             .clone()
@@ -1155,3 +1163,184 @@ fn review_redundant_icc_drop_keeps_codes_and_emits_no_app2() -> Result<(), Error
 
 #[path = "qualification.rs"]
 mod qualification;
+
+#[test]
+fn pull_metadata_matches_primary_scan_scope() -> Result<(), Error> {
+    use zencodec::decode::StreamingDecode;
+    for progressive in [false, true] {
+        for placement in [
+            Placement::Header,
+            Placement::AfterFirstScan,
+            Placement::BeforeEoi,
+            Placement::SplitIcc,
+        ] {
+            let data = fixture(progressive, placement);
+            let cfg = JpegDecoderConfig::new();
+            let header = cfg.probe_header(&data)?;
+            let full = cfg.probe_full_metadata(&data)?;
+            assert_eq!(
+                header.source_color.icc_profile.is_some(),
+                matches!(placement, Placement::Header)
+            );
+            assert_eq!(
+                full.source_color.icc_profile.as_deref(),
+                Some(profile().as_slice())
+            );
+            for orient in [OrientationHint::Preserve, OrientationHint::Correct] {
+                let job = || cfg.clone().job().with_orientation(orient);
+                let reference = job().decoder(Cow::Borrowed(&data), &[])?.decode()?;
+                let mut pull = job().streaming_decoder(Cow::Owned(data.clone()), &[])?;
+                assert_eq!(
+                    pull.info().metadata(),
+                    reference.info().metadata(),
+                    "{placement:?}"
+                );
+                assert_eq!(pull.info().orientation, reference.info().orientation);
+                while let Some((y, rows)) = pull.next_batch()? {
+                    assert_eq!(rows.format(), reference.pixels().format());
+                    for row in 0..rows.height() {
+                        assert_eq!(rows.row(row), reference.pixels().row(y + row));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn primary_icc_order_and_completeness() -> Result<(), Error> {
+    use zencodec::decode::StreamingDecode;
+    let icc = profile();
+    for progressive in [false, true] {
+        let jpeg = base(progressive);
+        let cfg = JpegDecoderConfig::new();
+        for split in [1, icc.len() / 2, icc.len() - 1] {
+            let a = icc_part(&icc[..split], 1, 2);
+            let b = icc_part(&icc[split..], 2, 2);
+            for (before, after, valid) in [
+                ([&b[..], &a].concat(), vec![], true),
+                (b.clone(), a.clone(), true),
+                (a.clone(), vec![], false),
+                ([&a[..], &b].concat(), a.clone(), false),
+                (a.clone(), icc_part(&icc[split..], 2, 3), false),
+                (vec![], vec![], false),
+            ] {
+                let input = insert(&insert(&jpeg, jpeg.len() - 2, &after), 2, &before);
+                let expected = valid.then_some(icc.as_slice());
+                let full = cfg.probe_full_metadata(&input)?;
+                assert_eq!(full.source_color.icc_profile.as_deref(), expected);
+                let job = || {
+                    cfg.clone()
+                        .job()
+                        .with_orientation(OrientationHint::Preserve)
+                };
+                let pull = job().streaming_decoder(Cow::Borrowed(&input), &[])?;
+                assert_eq!(pull.info().source_color.icc_profile.as_deref(), expected);
+                let buffered = job().decoder(Cow::Borrowed(&input), &[])?.decode()?;
+                assert_eq!(
+                    buffered.info().source_color.icc_profile.as_deref(),
+                    expected
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn full_probe_distinguishes_absent_incomplete_and_unfinished() -> Result<(), Error> {
+    let jpeg = base(false);
+    let mut strict = JpegDecoderConfig::new();
+    *strict.inner_mut() = strict.inner().clone().strict();
+    assert!(
+        strict
+            .probe_full_metadata(&jpeg)?
+            .source_color
+            .icc_profile
+            .is_none()
+    );
+    let valid = icc_part(&profile(), 1, 1);
+    let complete = insert(&jpeg, 2, &valid);
+    assert_eq!(
+        strict
+            .probe_full_metadata(&complete)?
+            .source_color
+            .icc_profile
+            .as_deref(),
+        Some(profile().as_slice())
+    );
+    for extra in [
+        segment(0xe2, b"ICC_PROFILE\0"),
+        segment(0xe2, b"ICC_PROFILE\0\x01"),
+        valid.clone(),
+    ] {
+        let bad = insert(&insert(&jpeg, 2, &valid), 2, &extra);
+        let tolerant = JpegDecoderConfig::new();
+        assert!(
+            tolerant
+                .probe_header(&bad)?
+                .source_color
+                .icc_profile
+                .is_none()
+        );
+        assert!(
+            tolerant
+                .probe_full_metadata(&bad)?
+                .source_color
+                .icc_profile
+                .is_none()
+        );
+        assert!(strict.probe_full_metadata(&bad).is_err());
+    }
+    let missing = insert(&jpeg, jpeg.len() - 2, &icc_part(&profile(), 1, 2));
+    assert!(strict.probe_full_metadata(&missing).is_err());
+    assert!(
+        strict
+            .clone()
+            .job()
+            .streaming_decoder(Cow::Borrowed(&missing), &[])
+            .is_err()
+    );
+    let prefix = &jpeg[..jpeg.len() - 2];
+    assert!(
+        JpegDecoderConfig::new()
+            .probe_full_metadata(prefix)
+            .is_err()
+    );
+    assert!(
+        strict
+            .job()
+            .streaming_decoder(Cow::Borrowed(prefix), &[])
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn full_probe_charges_preserved_and_assembled_profile() -> Result<(), Error> {
+    let jpeg = base(false);
+    let mut large = profile();
+    large.resize(60000, 0);
+    large[..4].copy_from_slice(&60000u32.to_be_bytes());
+    let input = insert(&jpeg, jpeg.len() - 2, &icc_part(&large, 1, 1));
+    let probe = |limit| {
+        JpegDecoderConfig::new()
+            .job()
+            .with_limits(zencodec::ResourceLimits::none().with_max_memory(limit))
+            .probe_full(&input)
+    };
+    assert_eq!(
+        probe(150000)?.source_color.icc_profile.as_deref(),
+        Some(large.as_slice())
+    );
+    let error = probe(90000).expect_err("both the segment and assembled ICC must fit");
+    use zencodec::CodecErrorExt;
+    assert_eq!(
+        error.error_category(),
+        Some(zencodec::ErrorCategory::Resource(
+            zencodec::errors::ResourceError::Limits(zencodec::errors::LimitKind::Memory)
+        ))
+    );
+    Ok(())
+}

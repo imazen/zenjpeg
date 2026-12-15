@@ -152,6 +152,8 @@ impl JpegDecoderConfig {
     /// nested images and unrecognized carriers. The metadata matches preserved
     /// native extras, including late carriers, and is not a claim that a late
     /// profile participated in native pixel color conversion.
+    /// Incomplete or duplicate ICC sequences yield no usable profile. Strict
+    /// probing rejects them. Use inventory for individual carrier dispositions.
     pub fn probe_full_metadata(&self, data: &[u8]) -> Result<ImageInfo, At<CodecError>> {
         use zencodec::decode::{DecodeJob as _, DecoderConfig as _};
         self.clone().job().probe_full(data)
@@ -527,13 +529,11 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
                 self.orientation,
                 self.policy.as_ref(),
             );
-            // read_info borrows data temporarily and returns owned JpegInfo.
-            let mut header = read_job_info(&self.config.inner, &data, self.policy.as_ref())?;
-            // Streaming pixels use full-file orientation selection, including
-            // post-scan EXIF. Report that same packet rather than header-only EXIF.
-            if cfg.preserve.exif {
-                header.exif = crate::decode::first_exif_segment(&data).map(|s| s.payload.to_vec());
-            }
+            let stop = self
+                .stop
+                .as_ref()
+                .map_or(&enough::Unstoppable as &dyn enough::Stop, |s| s);
+            let header = read_stream_info(&cfg, &data, stop)?;
             self.check_progressive_policy(header.mode)?;
             let mut info = to_image_info(&header);
 
@@ -545,6 +545,12 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
             let descriptor =
                 decode_descriptor(preferred, &header, self.config.inner.correct_color.as_ref())?;
 
+            check_row_color(
+                &cfg,
+                &header,
+                &descriptor,
+                "ICC conversion is unavailable for pull JPEG decoding",
+            )?;
             let cfg = if descriptor.layout().sample() == zenpixels::SampleType::F32 {
                 cfg.output_target(crate::decode::OutputTarget::LinearF32)
             } else if u16_uses_native_codes(&descriptor, header.precision) {
@@ -771,28 +777,7 @@ fn push_decoder_native<'a>(
         .stop
         .as_ref()
         .map_or(&enough::Unstoppable as &dyn enough::Stop, |s| s);
-    if cfg!(feature = "moxcms")
-        && cfg.correct_color.is_some()
-        && job
-            .policy
-            .as_ref()
-            .is_some_and(|p| p.allow_icc == Some(false))
-    {
-        stop.check().map_err(Error::from)?;
-        return Err(Error::policy_rejected("push color correction requires ICC extraction").into());
-    }
-    let header = match cfg.read_full_info_preserving(
-        data_ref,
-        &metadata_preserve(job.policy.as_ref()),
-        stop,
-    ) {
-        Ok(info) => info,
-        // Preserve the existing permissive truncated-input decode route.
-        Err(error) if error.is_truncated() && !cfg.strictness.is_strict() => {
-            read_job_info(&cfg, data_ref, job.policy.as_ref())?
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let header = read_stream_info(&cfg, data_ref, stop)?;
     job.check_progressive_policy(header.mode)?;
     let transform = cfg.compute_effective_transform_from_data(data_ref);
 
@@ -816,17 +801,12 @@ fn push_decoder_native<'a>(
         decode_descriptor(preferred, &header, job.config.inner.correct_color.as_ref())?;
     // The direct buffer and scanline routes do not promise that a requested
     // ICC transform was applied. Refuse before lending any output storage.
-    if cfg!(feature = "moxcms")
-        && cfg.correct_color.is_some()
-        && !header.is_xyb
-        && header.icc_profile.is_some()
-        && descriptor.layout().order().is_rgb_family()
-    {
-        return Err(Error::unsupported_feature(
-            "ICC conversion is unavailable for push JPEG decoding",
-        )
-        .into());
-    }
+    check_row_color(
+        &cfg,
+        &header,
+        &descriptor,
+        "ICC conversion is unavailable for push JPEG decoding",
+    )?;
     let mut begun = false;
     if let Some(direct_format) = direct_path_pixel_format(&descriptor, header.num_components)
         && job.crop_hint.is_none()
@@ -1217,6 +1197,43 @@ pub(super) fn metadata_preserve(
         }
     }
     preserve
+}
+
+fn check_row_color(
+    cfg: &crate::decode::DecodeConfig,
+    header: &crate::decode::JpegInfo,
+    descriptor: &ZenPixelFormat,
+    reason: &'static str,
+) -> Result<(), Error> {
+    if cfg.correct_color.is_some()
+        && !header.is_xyb
+        && header.icc_profile.is_some()
+        && descriptor.layout().order().is_rgb_family()
+    {
+        return Err(Error::unsupported_feature(reason));
+    }
+    Ok(())
+}
+
+// Both row adapters own the complete input. Only a recoverable truncation
+// permits the provisional header view in place of primary-image metadata.
+fn read_stream_info(
+    config: &crate::decode::DecodeConfig,
+    data: &[u8],
+    stop: &dyn enough::Stop,
+) -> Result<crate::decode::JpegInfo, Error> {
+    if config.correct_color.is_some() && config.preserve.icc == crate::decode::IccPreserve::None {
+        stop.check().map_err(Error::from)?;
+        return Err(Error::policy_rejected(
+            "row color correction requires ICC extraction",
+        ));
+    }
+    match config.read_full_info_preserving(data, &config.preserve, stop) {
+        Err(error) if error.is_truncated() && !config.strictness.is_strict() => {
+            config.read_info_preserving(data, &config.preserve)
+        }
+        result => result,
+    }
 }
 
 fn read_job_info(

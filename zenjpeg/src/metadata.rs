@@ -313,30 +313,18 @@ fn gain_map<'a>(req: &ScrubRequest<'a>) -> Result<Plan<'a>, Error> {
     if let Some(xml) = base_signals.xmp {
         let packet =
             zenmeta::xmp::Packet::parse(xml).map_err(|_| Error::Malformed("primary XMP XML"))?;
-        let directory = packet
-            .resource_sequence(
-                xmp::CONTAINER_NAMESPACE,
-                "Directory",
-                xmp::CONTAINER_NAMESPACE,
-                "Item",
-            )
-            .map_err(|_| Error::Malformed("gain-map directory"))?;
-        for item in directory {
-            if item.iter().any(|p| {
-                p.namespace() == xmp::ITEM_NAMESPACE
-                    && p.name() == "Semantic"
-                    && p.value() == "GainMap"
-            }) {
-                let length = item
-                    .iter()
-                    .find(|p| p.namespace() == xmp::ITEM_NAMESPACE && p.name() == "Length")
-                    .ok_or(Error::Malformed("gain-map directory length"))?
-                    .value()
-                    .parse::<usize>()
-                    .map_err(|_| Error::Malformed("gain-map directory length"))?;
-                if length != gain.len() {
-                    return Err(Error::Malformed("gain-map directory/MPF length conflict"));
-                }
+        for item in
+            xmp::gain_map_items(&packet).map_err(|_| Error::Malformed("gain-map directory"))?
+        {
+            let length = item
+                .iter()
+                .find(|p| p.namespace() == xmp::ITEM_NAMESPACE && p.name() == "Length")
+                .ok_or(Error::Malformed("gain-map directory length"))?
+                .value()
+                .parse::<usize>()
+                .map_err(|_| Error::Malformed("gain-map directory length"))?;
+            if length != gain.len() {
+                return Err(Error::Malformed("gain-map directory/MPF length conflict"));
             }
         }
     }

@@ -17,26 +17,14 @@ pub(super) fn to_image_info(info: &crate::decode::JpegInfo) -> ImageInfo {
     .with_bit_depth(info.precision)
     .with_channel_count(info.num_components);
 
-    if let Some(ref icc) = info.icc_profile {
-        img_info = img_info.with_icc_profile(icc.clone());
-    }
-    if let Some(ref exif) = info.exif {
-        if let Some(orient) = crate::lossless::parse_exif_orientation(exif) {
-            img_info = img_info
-                .with_orientation(zencodec::Orientation::from_exif(orient).unwrap_or_default());
-        }
-        // The zencodec EXIF blob is the TIFF structure (module docs).
-        img_info = img_info.with_exif(crate::encode::exif::strip_app1_exif_header(exif).to_vec());
-    }
-    if let Some(ref xmp) = info.xmp {
-        img_info = img_info.with_xmp(xmp.as_bytes().to_vec());
-    }
-
-    if let Some(ref jfif) = info.jfif
-        && let Some(resolution) = jfif_to_resolution(jfif)
-    {
-        img_info = img_info.with_resolution(resolution);
-    }
+    img_info = project_primary(
+        img_info,
+        info.icc_profile.as_deref(),
+        info.exif.as_deref(),
+        info.xmp.as_deref(),
+        info.jfif.as_ref(),
+        false,
+    );
 
     img_info = img_info.with_progressive(matches!(
         info.mode,
@@ -46,16 +34,41 @@ pub(super) fn to_image_info(info: &crate::decode::JpegInfo) -> ImageInfo {
     img_info
 }
 
+/// Use zenmeta for RDF names and structure. An unresolved reference is
+/// enough to prevent an ordinary single-image preservation claim.
+#[cfg(feature = "metadata")]
+fn xmp_signals(packet: &zenmeta::xmp::Packet<'_>) -> Result<(bool, bool), zenmeta::xmp::Error> {
+    use crate::container::xmp;
+    let hdr = packet.property(xmp::HDRGM_NAMESPACE, "Version")?.is_some()
+        || packet
+            .property(xmp::HDRGM_NAMESPACE, "GainMapMax")?
+            .is_some();
+    Ok((hdr, xmp::gain_map_items(packet)?.next().is_some()))
+}
+
+fn probe_xmp(xml: &[u8]) -> (bool, bool) {
+    #[cfg(feature = "metadata")]
+    if let Ok(text) = core::str::from_utf8(xml)
+        && let Ok(packet) = zenmeta::xmp::Packet::parse(text)
+    {
+        // An ambiguous declaration cannot establish absence.
+        return xmp_signals(&packet).unwrap_or((true, false));
+    }
+    // Preserve discovery of incomplete or malformed legacy XMP.
+    crate::container::probe::xmp_fingerprint(xml)
+}
+
 /// Populate known JPEG auxiliary scope after full primary framing validation.
 /// The existing container probe detects all top-level JPEG boundaries, MPF and
 /// supported gain-map signals. SCAN_COUNT keeps discovery beyond the first SOS.
 /// Recognized auxiliary content stays Unknown until its parameters are parsed;
 /// it is never relabeled Absent just because pixel reconstruction was disabled.
 pub(super) fn populate_complete_container_scope(data: &[u8], info: &mut ImageInfo) {
-    use crate::container::{Wants, probe};
-    let probe = probe(
+    use crate::container::{Wants, probe::probe_with_xmp};
+    let probe = probe_with_xmp(
         data,
         Wants::ULTRAHDR_DETECT | Wants::IMAGE_RANGES | Wants::SCAN_COUNT,
+        probe_xmp,
     );
     populate_probe_scope(&probe, info);
 }
@@ -125,10 +138,7 @@ pub(super) fn decoded_pixel_spec(
     if xyb {
         return Ok(base);
     }
-    if cfg!(feature = "moxcms")
-        && source.icc_profile.is_some()
-        && base.layout().order().is_rgb_family()
-        && corrected.is_some()
+    if source.icc_profile.is_some() && base.layout().order().is_rgb_family() && corrected.is_some()
     {
         let primaries = match corrected {
             Some(TargetColorSpace::DisplayP3) => Primaries::DisplayP3,
@@ -162,42 +172,58 @@ pub(super) fn decoded_pixel_spec(
 /// resolution) from decoded JPEG extras. Shared by the normal decode path and
 /// the Ultra HDR reconstruction path.
 pub(super) fn populate_info_from_jpeg_extras(
-    mut info: ImageInfo,
+    info: ImageInfo,
     extras: &crate::decode::DecodedExtras,
     orientation: zencodec::OrientationHint,
 ) -> ImageInfo {
-    if let Some(icc) = extras.icc_profile() {
-        info = info.with_icc_profile(icc.to_vec());
-    }
-    if let Some(exif) = extras.exif() {
-        if let Some(orient) = crate::lossless::parse_exif_orientation(exif) {
-            // If auto-orient was applied, report Identity; else source
-            if will_auto_orient(orientation) {
-                info = info.with_orientation(zencodec::Orientation::Identity);
-            } else {
-                info = info
-                    .with_orientation(zencodec::Orientation::from_exif(orient).unwrap_or_default());
-            }
-        }
-        // The zencodec EXIF blob is the TIFF structure (module docs).
-        info = info.with_exif(crate::encode::exif::strip_app1_exif_header(exif).to_vec());
-    }
-    if let Some(xmp) = extras.xmp() {
-        info = info.with_xmp(xmp.as_bytes().to_vec());
-    }
-    // Populate resolution from JFIF APP0 density.
-    if let Some(jfif) = extras.jfif()
-        && let Some(resolution) = jfif_to_resolution(&jfif)
-    {
-        info = info.with_resolution(resolution);
-    }
+    let info = project_primary(
+        info,
+        extras.icc_profile(),
+        extras.exif(),
+        extras.xmp(),
+        extras.jfif().as_ref(),
+        will_auto_orient(orientation),
+    );
     // Ultra HDR container signal (cheap XMP check, no MPF decode) — adapter
     // parity with heic's `Supplements` population so callers can gate a
     // ReconstructHdr pass on the base decode's info alone.
     #[cfg(feature = "ultrahdr")]
     {
         use crate::ultrahdr::UltraHdrExtras;
+        let mut info = info;
         info.supplements.gain_map = extras.is_ultrahdr();
+        info
+    }
+    #[cfg(not(feature = "ultrahdr"))]
+    info
+}
+
+fn project_primary(
+    mut info: ImageInfo,
+    icc: Option<&[u8]>,
+    exif: Option<&[u8]>,
+    xmp: Option<&str>,
+    jfif: Option<&crate::encode::extras::JfifInfo>,
+    oriented: bool,
+) -> ImageInfo {
+    if let Some(icc) = icc {
+        info = info.with_icc_profile(icc.to_vec());
+    }
+    if let Some(exif) = exif {
+        if let Some(orient) = crate::lossless::parse_exif_orientation(exif) {
+            info = info.with_orientation(if oriented {
+                zencodec::Orientation::Identity
+            } else {
+                zencodec::Orientation::from_exif(orient).unwrap_or_default()
+            });
+        }
+        info = info.with_exif(crate::encode::exif::strip_app1_exif_header(exif).to_vec());
+    }
+    if let Some(xmp) = xmp {
+        info = info.with_xmp(xmp.as_bytes().to_vec());
+    }
+    if let Some(resolution) = jfif.and_then(jfif_to_resolution) {
+        info = info.with_resolution(resolution);
     }
     info
 }
@@ -286,8 +312,7 @@ pub(super) fn validate_native_carriers(
     use crate::error::Error;
 
     let invalid = || Error::invalid_jpeg_data("invalid or conflicting native JPEG metadata");
-    let mut icc = [None; 256];
-    let mut icc_count = None;
+    let mut icc = crate::container::chunks::IccChunks::new();
     let mut exif = None;
     let mut xmp = None;
     #[cfg(feature = "metadata")]
@@ -329,26 +354,30 @@ pub(super) fn validate_native_carriers(
             }
             MarkerKind::App(1) if bytes.starts_with(b"http://ns.adobe.com/xap/1.0/\0") => {
                 let xml = &bytes[b"http://ns.adobe.com/xap/1.0/\0".len()..];
-                if xml.is_empty()
-                    || core::str::from_utf8(xml).is_err()
-                    || xmp.replace(xml).is_some()
-                {
+                let text = core::str::from_utf8(xml).map_err(|_| invalid())?;
+                if text.is_empty() || xmp.replace(xml).is_some() {
                     return Err(invalid());
+                }
+                #[cfg(feature = "metadata")]
+                let signals = zenmeta::xmp::Packet::parse(text)
+                    .and_then(|packet| xmp_signals(&packet))
+                    .map_err(|_| invalid())?;
+                #[cfg(not(feature = "metadata"))]
+                let signals = probe_xmp(xml);
+                if signals != (false, false) {
+                    return Err(Error::unsupported_feature(
+                        "native JPEG cannot preserve a gain map",
+                    ));
                 }
             }
             MarkerKind::App(2) if bytes.starts_with(b"ICC_PROFILE\0") => {
                 let [seq, count, payload @ ..] = &bytes[12..] else {
                     return Err(invalid());
                 };
-                if *seq == 0
-                    || seq > count
-                    || payload.is_empty()
-                    || icc_count.is_some_and(|old| old != *count)
-                    || icc[usize::from(*seq)].replace(payload).is_some()
-                {
+                if payload.is_empty() {
                     return Err(invalid());
                 }
-                icc_count = Some(*count);
+                icc.push(*seq, *count, payload).map_err(|_| invalid())?;
             }
             // The encoder's own validated parameter record describes the
             // encoded scan. Re-encoding generates a new coding record.
@@ -380,27 +409,20 @@ pub(super) fn validate_native_carriers(
     {
         return Err(invalid());
     }
-    match (icc_count, info.source_color.icc_profile.as_deref()) {
-        (None, None) => {}
-        (Some(count), Some(profile)) => {
+    let parts = icc.parts().map_err(|_| invalid())?;
+    match (parts.is_empty(), info.source_color.icc_profile.as_deref()) {
+        (true, None) => {}
+        (false, Some(profile)) => {
             zenpixels::validate_icc_structure(profile).map_err(|_| invalid())?;
             let mut remaining = profile;
-            for part in &icc[1..=usize::from(count)] {
-                remaining = remaining
-                    .strip_prefix(part.ok_or_else(invalid)?)
-                    .ok_or_else(invalid)?;
+            for part in parts.iter().flatten() {
+                remaining = remaining.strip_prefix(*part).ok_or_else(invalid)?;
             }
             if !remaining.is_empty() {
                 return Err(invalid());
             }
         }
         _ => return Err(invalid()),
-    }
-    let probe = crate::container::probe(markers, crate::container::Wants::ULTRAHDR_DETECT);
-    if probe.gainmap_presence() != crate::container::GainMapPresence::None {
-        return Err(Error::unsupported_feature(
-            "native JPEG cannot preserve a gain map",
-        ));
     }
     Ok(())
 }
@@ -421,6 +443,56 @@ mod native_carrier_tests {
         );
         out.extend_from_slice(prefix);
         out.extend_from_slice(payload);
+    }
+
+    #[cfg(feature = "metadata")]
+    #[test]
+    fn native_xmp_uses_namespaces_and_ignores_comments() {
+        let base = include_bytes!("../../tests/testdata/non_interleaved/int420_88x54.jpg");
+        let check = |xml: &str, gain: bool| {
+            let mut data = base[..2].to_vec();
+            segment(
+                &mut data,
+                0xe1,
+                b"http://ns.adobe.com/xap/1.0/\0",
+                xml.as_bytes(),
+            );
+            data.extend_from_slice(&base[2..]);
+            let mut info = to_image_info(&DecodeConfig::new().read_info(&data).unwrap());
+            if xml == "<x/>" {
+                assert!(!crate::container::is_ultrahdr(&data));
+            }
+            assert_eq!(
+                validate_native_carriers(&data, &info, true, &enough::Unstoppable).is_err(),
+                gain,
+                "{xml}"
+            );
+            super::populate_complete_container_scope(&data, &mut info);
+            assert_eq!(info.supplements.gain_map, gain, "{xml}");
+        };
+        check("<x><!-- hdrgm:Version --></x>", false);
+        check("<x/>", false);
+        assert_eq!(super::probe_xmp(b"\xffhdrgm:Version"), (true, false));
+        check(
+            "<r:RDF xmlns:r='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><r:Description xmlns:g='http://ns.adobe.com/hdr-gain-map/1.0/' g:Version='1'><g:Version>2</g:Version></r:Description></r:RDF>",
+            true,
+        );
+        for property in ["g:Version='1.0'", "g:GainMapMax='2.0'"] {
+            check(
+                &format!(
+                    "<r:RDF xmlns:r='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><r:Description xmlns:g='http://ns.adobe.com/hdr-gain-map/1.0/' {property}/></r:RDF>"
+                ),
+                true,
+            );
+        }
+        check(
+            r#"<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <r:Description xmlns:c="http://ns.google.com/photos/1.0/container/"
+                           xmlns:i="http://ns.google.com/photos/1.0/container/item/">
+            <c:Directory><r:Seq><r:li r:parseType="Resource"><c:Item xmlns:other="urn:other" other:Semantic="GainMap" i:Semantic='GainMap'/>
+            </r:li></r:Seq></c:Directory></r:Description></r:RDF>"#,
+            true,
+        );
     }
 
     #[test]
@@ -457,6 +529,18 @@ mod native_carrier_tests {
             Some(profile.as_ref())
         );
         validate_native_carriers(&data, &info, true, &enough::Unstoppable).unwrap();
+
+        #[cfg(feature = "metadata")]
+        {
+            let mut malformed = data.clone();
+            let at = malformed.windows(xmp.len()).position(|w| w == xmp).unwrap();
+            malformed[at + xmp.len() - 2] = b'y';
+            let projected = to_image_info(&DecodeConfig::new().read_info(&malformed).unwrap());
+            assert!(
+                validate_native_carriers(&malformed, &projected, true, &enough::Unstoppable)
+                    .is_err()
+            );
+        }
 
         let sos = marker::iter(&data)
             .find(|span| span.kind == MarkerKind::Sos)

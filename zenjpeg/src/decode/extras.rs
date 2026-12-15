@@ -739,7 +739,7 @@ impl DecodedExtras {
     // === Internal helpers ===
 
     /// Reassemble XMP from primary and extended chunks.
-    fn reassemble_xmp(&self) -> Option<String> {
+    pub(super) fn reassemble_xmp(&self) -> Option<String> {
         // Get primary XMP
         let primary = self
             .segments_by_type(SegmentType::Xmp)
@@ -805,29 +805,11 @@ impl DecodedExtras {
     }
 
     /// Reassemble ICC profile from chunks.
-    fn reassemble_icc(&self) -> Option<Vec<u8>> {
-        const ICC_SIG: &[u8] = b"ICC_PROFILE\0";
-        let chunks = || self.segments_by_type(SegmentType::Icc);
-        // Reject an incomplete carrier; do not assemble the other chunks into
-        // a profile that silently omits bytes.
-        if chunks().any(|seg| !seg.data.starts_with(ICC_SIG) || seg.data.len() < ICC_SIG.len() + 2)
-        {
-            return None;
-        }
-        let profile = crate::container::chunks::icc_profile_for_decode(
-            chunks().map(|seg| (seg.data[12], seg.data[13], &seg.data[14..])),
-            crate::foundation::alloc::MAX_ICC_PROFILE_SIZE,
+    pub(super) fn reassemble_icc(&self) -> Option<Vec<u8>> {
+        crate::container::chunks::owned_icc_profile(
+            self.segments_by_type(SegmentType::Icc)
+                .map(|seg| seg.data.as_slice()),
         )
-        .ok()??;
-        match profile {
-            alloc::borrow::Cow::Owned(profile) => Some(profile),
-            alloc::borrow::Cow::Borrowed(bytes) => {
-                let mut profile = Vec::new();
-                profile.try_reserve_exact(bytes.len()).ok()?;
-                profile.extend_from_slice(bytes);
-                Some(profile)
-            }
-        }
     }
 
     /// Parse MPF directory from APP2 segment.

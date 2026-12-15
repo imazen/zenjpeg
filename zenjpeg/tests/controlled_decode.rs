@@ -664,6 +664,8 @@ fn complete_probe_establishes_plain_image_scope_and_preserves_late_auxiliary_sig
         assert!(matches!(plain.sequence, zencodec::ImageSequence::Single));
         for signal in [
             marker(0xe2, b"MPF\0unresolved"),
+            #[cfg(feature = "metadata")]
+            marker(0xe1, b"http://ns.adobe.com/xap/1.0/\0<r:RDF xmlns:r='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><r:Description xmlns:g='http://ns.adobe.com/hdr-gain-map/1.0/' g:Version='1.0'/></r:RDF>"),
             marker(0xe2, b"urn:iso:std:iso:ts:21496:-1\0\0\0"),
             marker(
                 0xe1,
