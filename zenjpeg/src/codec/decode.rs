@@ -1205,8 +1205,7 @@ fn check_row_color(
     descriptor: &ZenPixelFormat,
     reason: &'static str,
 ) -> Result<(), Error> {
-    if cfg!(feature = "moxcms")
-        && cfg.correct_color.is_some()
+    if cfg.correct_color.is_some()
         && !header.is_xyb
         && header.icc_profile.is_some()
         && descriptor.layout().order().is_rgb_family()
@@ -1223,10 +1222,7 @@ fn read_stream_info(
     data: &[u8],
     stop: &dyn enough::Stop,
 ) -> Result<crate::decode::JpegInfo, Error> {
-    if cfg!(feature = "moxcms")
-        && config.correct_color.is_some()
-        && config.preserve.icc == crate::decode::IccPreserve::None
-    {
+    if config.correct_color.is_some() && config.preserve.icc == crate::decode::IccPreserve::None {
         stop.check().map_err(Error::from)?;
         return Err(Error::policy_rejected(
             "row color correction requires ICC extraction",

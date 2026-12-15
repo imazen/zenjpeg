@@ -39,5 +39,13 @@ JPEG-specific extended XMP chunk layout, offset rebasing, and carrier
 precedence here. In particular, legacy extended XMP concatenation is a
 separate compatibility behavior from validation of a single native packet.
 
+With `metadata`, full probes and native preservation ask zenmeta for RDF
+properties by namespace and for GContainer directory items. A gain-map
+reference keeps the full probe from declaring absence, even after a scan.
+Native preservation refuses ambiguous properties and unresolved references.
+Full probes retain the legacy byte hints for unreadable XML. Without
+`metadata`, only those hints are available. The allocation-free container
+probe always reports hints.
+
 Regression controls live in `tests/native_streaming/color.rs`,
 `tests/controlled_decode.rs` and the native carrier tests in `src/codec/info.rs`.

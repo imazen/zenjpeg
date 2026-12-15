@@ -29,6 +29,24 @@ pub const CONTAINER_NAMESPACE: &str = zenmeta::xmp::gainmap::CONTAINER_NAMESPACE
 /// XMP namespace for GContainer item.
 pub const ITEM_NAMESPACE: &str = zenmeta::xmp::gainmap::ITEM_NAMESPACE;
 
+/// Select gain-map references by expanded names, including aliased directories.
+#[cfg(any(feature = "zencodec", feature = "metadata-rewrite"))]
+pub(crate) fn gain_map_items(
+    packet: &zenmeta::xmp::Packet<'_>,
+) -> Result<impl Iterator<Item = Vec<zenmeta::xmp::Property>> + use<>, zenmeta::xmp::Error> {
+    let items = packet.resource_sequence(
+        CONTAINER_NAMESPACE,
+        "Directory",
+        CONTAINER_NAMESPACE,
+        "Item",
+    )?;
+    Ok(items.into_iter().filter(|item| {
+        item.iter().any(|p| {
+            p.namespace() == ITEM_NAMESPACE && p.name() == "Semantic" && p.value() == "GainMap"
+        })
+    }))
+}
+
 /// Upper bound on XMP packet length accepted by [`parse_xmp`]. Guards
 /// against CPU exhaustion on crafted inputs.
 ///

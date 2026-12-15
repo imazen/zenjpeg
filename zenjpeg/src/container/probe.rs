@@ -409,6 +409,14 @@ impl ContainerProbe {
 /// ```
 #[must_use]
 pub fn probe(data: &[u8], wants: Wants) -> ContainerProbe {
+    probe_with_xmp(data, wants, xmp_fingerprint)
+}
+
+pub(crate) fn probe_with_xmp(
+    data: &[u8],
+    wants: Wants,
+    classify: fn(&[u8]) -> (bool, bool),
+) -> ContainerProbe {
     let mut p = ContainerProbe::default();
 
     // Offsets are u32. If the input exceeds 4 GiB we silently refuse
@@ -471,7 +479,7 @@ pub fn probe(data: &[u8], wants: Wants) -> ContainerProbe {
                 });
             }
             MarkerKind::App(1) => {
-                handle_app1(&mut p, &span, wants);
+                handle_app1(&mut p, &span, wants, classify);
             }
             MarkerKind::App(2) => {
                 handle_app2(&mut p, &span, wants);
@@ -518,10 +526,7 @@ pub fn is_ultrahdr(data: &[u8]) -> bool {
             }
             MarkerKind::App(1) if looks_like_xmp(span.payload) => {
                 let xmp = xmp_body(span.payload);
-                if memmem_contains(xmp, b"hdrgm:Version")
-                    || memmem_contains(xmp, b"hdrgm:GainMapMax")
-                    || memmem_contains(xmp, b"Item:Semantic=\"GainMap\"")
-                {
+                if xmp_fingerprint(xmp) != (false, false) {
                     return true;
                 }
             }
@@ -553,7 +558,19 @@ const EXIF_PREFIX: &[u8; 6] = b"Exif\0\0";
 const XMP_NAMESPACE_PREFIX: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
 const EXTENDED_XMP_PREFIX: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
 
-fn handle_app1(probe: &mut ContainerProbe, span: &MarkerSpan<'_>, wants: Wants) {
+pub(crate) fn xmp_fingerprint(xmp: &[u8]) -> (bool, bool) {
+    (
+        memmem_contains(xmp, b"hdrgm:Version") || memmem_contains(xmp, b"hdrgm:GainMapMax"),
+        memmem_contains(xmp, b"Item:Semantic=\"GainMap\""),
+    )
+}
+
+fn handle_app1(
+    probe: &mut ContainerProbe,
+    span: &MarkerSpan<'_>,
+    wants: Wants,
+    classify: fn(&[u8]) -> (bool, bool),
+) {
     let payload = span.payload;
 
     if payload.starts_with(EXIF_PREFIX)
@@ -578,17 +595,9 @@ fn handle_app1(probe: &mut ContainerProbe, span: &MarkerSpan<'_>, wants: Wants) 
         }
         if wants.contains(Wants::XMP_GAINMAP_FLAGS) {
             let xmp_body = &payload[XMP_NAMESPACE_PREFIX.len()..];
-            if !probe.has_xmp_hdrgm
-                && (memmem_contains(xmp_body, b"hdrgm:Version")
-                    || memmem_contains(xmp_body, b"hdrgm:GainMapMax"))
-            {
-                probe.has_xmp_hdrgm = true;
-            }
-            if !probe.has_xmp_gcontainer_gainmap
-                && memmem_contains(xmp_body, b"Item:Semantic=\"GainMap\"")
-            {
-                probe.has_xmp_gcontainer_gainmap = true;
-            }
+            let (hdrgm, directory) = classify(xmp_body);
+            probe.has_xmp_hdrgm |= hdrgm;
+            probe.has_xmp_gcontainer_gainmap |= directory;
         }
         return;
     }
