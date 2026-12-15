@@ -1261,6 +1261,15 @@ fn full_probe_distinguishes_absent_incomplete_and_unfinished() -> Result<(), Err
             .is_none()
     );
     let valid = icc_part(&profile(), 1, 1);
+    let complete = insert(&jpeg, 2, &valid);
+    assert_eq!(
+        strict
+            .probe_full_metadata(&complete)?
+            .source_color
+            .icc_profile
+            .as_deref(),
+        Some(profile().as_slice())
+    );
     for extra in [
         segment(0xe2, b"ICC_PROFILE\0"),
         segment(0xe2, b"ICC_PROFILE\0\x01"),
