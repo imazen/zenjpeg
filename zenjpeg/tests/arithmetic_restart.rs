@@ -1,0 +1,53 @@
+//! Regression for #299. A restart can still be in the input when the
+//! arithmetic decoder finishes the last decision in the interval.
+#![cfg(feature = "extended-jpeg")]
+
+use enough::Unstoppable;
+use zenjpeg::decoder::{Decoder, PixelFormat};
+
+// Two gray 8x8 blocks at 96 and 192, one MCU per interval. The entropy
+// bytes come from libjpeg-turbo 3.2.1 cjpeg -arithmetic -quality 88
+// -restart 1B. Only the DC quantizer (4) matters. djpeg gives exactly
+// the same raster with and without the two zero termination bytes.
+fn gray_pair(boundary: &[u8]) -> Vec<u8> {
+    let mut data = vec![0xff, 0xd8, 0xff, 0xdb, 0, 67, 0];
+    data.extend([4; 64]);
+    data.extend([
+        0xff, 0xc9, 0, 11, 8, 0, 8, 0, 16, 1, 1, 0x11, 0, // SOF9
+        0xff, 0xcc, 0, 6, 0, 0x10, 0x10, 5, // DAC
+        0xff, 0xdd, 0, 4, 0, 1, // DRI
+        0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0, // SOS
+        0xff, 0, 0x80, // DC -64
+    ]);
+    data.extend_from_slice(boundary);
+    data.extend([0xd2, 0xb0, 0xff, 0xd9]); // DC +128 and EOI
+    data
+}
+
+#[test]
+fn arithmetic_restart_consumes_exactly_one_marker() {
+    let decoder = Decoder::new().output_format(PixelFormat::Gray);
+    for tail in [&[][..], &[0], &[0, 0], &[0, 0, 0, 0xff, 0, 0xff]] {
+        let data = gray_pair(&[tail, &[0xff, 0xd0]].concat());
+        let coeffs = decoder.decode_coefficients(&data, Unstoppable).unwrap();
+        for (i, dc) in [-64, 128].into_iter().enumerate() {
+            let mut block = [0; 64];
+            block[0] = dc;
+            assert_eq!(coeffs.components[0].block(i), block, "tail {tail:?}");
+        }
+        let decoded = decoder.decode(&data, Unstoppable).unwrap();
+        let row = [[96; 8], [192; 8]].concat();
+        assert_eq!(decoded.pixels_u8().unwrap(), row.repeat(8));
+    }
+}
+
+#[test]
+fn arithmetic_restart_requires_a_restart_marker() {
+    let decoder = Decoder::new().strict();
+    for boundary in [&[0xff, 0xd9][..], &[0, 0, 0xff, 0xd9], &[0, 0, 0xff, 0xda]] {
+        assert!(decoder.decode(&gray_pair(boundary), Unstoppable).is_err());
+    }
+    let mut truncated = gray_pair(&[0, 0]);
+    truncated.truncate(truncated.len() - 4);
+    assert!(decoder.decode(&truncated, Unstoppable).is_err());
+}
