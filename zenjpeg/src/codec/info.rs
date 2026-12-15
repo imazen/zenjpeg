@@ -416,6 +416,47 @@ mod native_carrier_tests {
         out.extend_from_slice(payload);
     }
 
+    #[cfg(feature = "metadata")]
+    #[test]
+    fn native_xmp_uses_namespaces_and_ignores_comments() {
+        let base = include_bytes!("../../tests/testdata/non_interleaved/int420_88x54.jpg");
+        let check = |xml: &str, gain: bool| {
+            let mut data = base[..2].to_vec();
+            segment(
+                &mut data,
+                0xe1,
+                b"http://ns.adobe.com/xap/1.0/\0",
+                xml.as_bytes(),
+            );
+            data.extend_from_slice(&base[2..]);
+            let mut info = to_image_info(&DecodeConfig::new().read_info(&data).unwrap());
+            assert_eq!(
+                validate_native_carriers(&data, &info, true, &enough::Unstoppable).is_err(),
+                gain,
+                "{xml}"
+            );
+            super::populate_complete_container_scope(&data, &mut info);
+            assert_eq!(info.supplements.gain_map, gain, "{xml}");
+        };
+        check("<x><!-- hdrgm:Version --></x>", false);
+        for property in ["g:Version='1.0'", "g:GainMapMax='2.0'"] {
+            check(
+                &format!(
+                    "<r:RDF xmlns:r='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><r:Description xmlns:g='http://ns.adobe.com/hdr-gain-map/1.0/' {property}/></r:RDF>"
+                ),
+                true,
+            );
+        }
+        check(
+            r#"<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <r:Description xmlns:c="http://ns.google.com/photos/1.0/container/"
+                           xmlns:i="http://ns.google.com/photos/1.0/container/item/">
+            <c:Directory><r:Seq><r:li r:parseType="Resource"><c:Item i:Semantic='GainMap'/>
+            </r:li></r:Seq></c:Directory></r:Description></r:RDF>"#,
+            true,
+        );
+    }
+
     #[test]
     fn native_carrier_validator_checks_marker_and_info_agreement() {
         let base = include_bytes!("../../tests/testdata/non_interleaved/int420_88x54.jpg");
