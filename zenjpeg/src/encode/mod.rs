@@ -134,7 +134,7 @@ pub mod trellis;
 #[cfg(any(feature = "zencodec", feature = "__expert", test))]
 pub(crate) mod fingerprint;
 
-/// Encode-plan resolution and introspection ([`EncodePlan`](plan::EncodePlan)).
+/// Encode-plan resolution and introspection ([`crate::encoder::EncodePlan`]).
 pub mod plan;
 
 /// Budgeted sweep-plan construction over the knob space (`__expert`).
@@ -143,7 +143,7 @@ pub mod sweep;
 /// Expert configuration for external optimization (simulated annealing, etc.).
 ///
 /// Flattens all quality/size-affecting parameters into a single struct with
-/// no overlapping fields. See [`ExpertConfig`](expert::ExpertConfig).
+/// no overlapping fields. See [`crate::encoder::ExpertConfig`].
 pub mod expert;
 
 // v2 is the primary public API (types re-exported below)

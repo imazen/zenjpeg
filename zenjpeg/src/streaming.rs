@@ -22,7 +22,8 @@
 //! ```
 use core::time::Duration;
 
-/// Configuration for bounded parallel batching in [`JpegIncrementalDecoder::with_stream_threads`](crate::JpegIncrementalDecoder::with_stream_threads).
+/// Configure bounded parallel batches with `JpegIncrementalDecoder::with_stream_threads`
+/// when the `zencodec` feature is enabled.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct StreamThreadConfig {

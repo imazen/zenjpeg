@@ -29,7 +29,7 @@ use super::info::{decode_descriptor, to_image_info};
 /// Interleaved 8-bit sequential (baseline) YCbCr/Grayscale JPEGs stream MCU row by MCU row
 /// directly from incoming chunks when the sink admits deferred color. Legacy sinks
 /// receive authoritative rows after buffered decode at EOF.
-/// [`ChromaUpsampling::Triangle`] retains one MCU row of chroma lookahead.
+/// [`crate::decoder::ChromaUpsampling::Triangle`] retains one MCU row of chroma lookahead.
 /// Progressive, arithmetic, non-interleaved,
 /// 12-bit, CMYK, XYB, auto-oriented, cropped, and gain-map decodes buffer
 /// within effective resource limits and execute the exact one-shot [`super::JpegDecodeJob`] decoder

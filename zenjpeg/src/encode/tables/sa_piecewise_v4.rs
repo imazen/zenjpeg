@@ -14,7 +14,7 @@
 //! q1–q99 on a 512² noise+patches image vs 0 for the jpegli tables).
 //!
 //! The public `ANCHOR_*` tables are therefore the raw anchors passed
-//! through [`monotonize`]: an L2 isotonic regression (pool-adjacent-
+//! through `monotonize`: an L2 isotonic regression (pool-adjacent-
 //! violators) per coefficient position across the 20 anchors, enforcing
 //! **non-increasing quant values as quality rises**. It runs at compile
 //! time, so `tables_for_quality` stays a pure lerp. The raw data is kept
@@ -66,7 +66,7 @@ use crate::encode::tuning::{EncodingTables, PerComponent, ScalingParams};
 
 include!("sa_piecewise_v4_data.rs");
 
-/// LUMA anchors, monotonized (see module docs / [`monotonize`]).
+/// LUMA anchors, monotonized (see module docs / `monotonize`).
 pub const ANCHOR_LUMA: [[u16; 64]; ANCHOR_COUNT] = monotonize(&RAW_ANCHOR_LUMA);
 /// CB anchors, monotonized.
 pub const ANCHOR_CB: [[u16; 64]; ANCHOR_COUNT] = monotonize(&RAW_ANCHOR_CB);

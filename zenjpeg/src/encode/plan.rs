@@ -2,7 +2,7 @@
 //!
 //! Two layers live here:
 //!
-//! - [`resolve_quant_tables`] — the single source of truth for turning
+//! - `resolve_quant_tables` — the single source of truth for turning
 //!   quality + table-family + chroma knobs into the three quantization
 //!   tables and zero-bias parameters. The streaming encoder calls this at
 //!   construction; [`EncoderConfig::resolve_plan`] calls the same function,
@@ -11,7 +11,7 @@
 //!   this builder chain actually configure?" for humans, tests, and sweep
 //!   provenance logs.
 //!
-//! [`EncoderConfig::resolve_plan`]: super::encoder_config::EncoderConfig::resolve_plan
+//! [`EncoderConfig::resolve_plan`]: crate::encoder::EncoderConfig::resolve_plan
 
 use crate::quant::{self, ZeroBiasParams};
 use crate::types::{ColorSpace, QuantTable, Subsampling};

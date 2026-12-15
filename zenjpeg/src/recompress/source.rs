@@ -35,7 +35,7 @@ impl SourceAnalysis {
     /// original. Pulled from the per-encoder calibration anchor table.
     ///
     /// This is a rough single-axis lookup; the real call lives in
-    /// [`crate::recompress::target`] which conditions on encoder + subsampling +
+    /// `crate::recompress::target` which conditions on encoder + subsampling +
     /// content class.
     pub fn estimated_zensim_a_vs_reference(&self) -> f32 {
         crate::recompress::target::encoder_quality_to_estimated_zensim_a(

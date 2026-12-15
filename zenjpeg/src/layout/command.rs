@@ -15,9 +15,8 @@ pub use zenresize::{FitMode, Orientation};
 /// A single builder-level operation on the layout request.
 #[derive(Clone, Copy, Debug)]
 pub enum Command {
-    /// Apply EXIF orientation tag (1-8). A value of 0 is a sentinel meaning
-    /// "read from source EXIF"; [`LayoutRequest::execute`] resolves it before
-    /// planning.
+    /// Apply EXIF orientation (1–8). For 0, [`crate::layout::LayoutRequest::execute`]
+    /// reads the source EXIF before planning.
     AutoOrient(u8),
     /// 90/180/270° clockwise rotation.
     Rotate(Rotation),

@@ -8,20 +8,19 @@
 //!
 //! # Scope
 //!
-//! - [`marker`]: zero-copy iterator over top-level JPEG marker segments.
-//!   Uses [memchr](::memchr) for SIMD byte search in entropy-coded scan
+//! - [`crate::container::marker`] iterates over JPEG markers without copying.
+//!   It uses [`memchr::memchr`] for SIMD byte search in entropy-coded scan
 //!   data and in the gaps between concatenated images in multi-image
-//!   files. Provides [`marker::primary_bounds`] and
-//!   [`marker::find_jpeg_boundaries`] as convenience helpers.
-//! - [`mpf`]: MPF APP2 segment parsing + emission.
-//! - [`xmp`]: XMP APP1 segment parsing + emission.
-//! - [`types`]: shared container types (`ContainerItem`, `MpfEntry`, etc.).
-//! - [`probe`]: single-pass probe returning every requested signal in
-//!   one marker walk.
+//!   files. Provides [`crate::container::marker::primary_bounds`] and
+//!   [`crate::container::marker::find_jpeg_boundaries`] as convenience helpers.
+//! - [`crate::container::mpf`] reads and writes MPF APP2 segments.
+//! - `container::xmp` reads and writes XMP APP1 segments with the `metadata` feature.
+//! - [`crate::container::types`] defines shared types such as `ContainerItem` and `MpfEntry`.
+//! - [`mod@crate::container::probe`] collects the requested information in one marker walk.
 //!
 //! The ISO 21496-1 JPEG APP2 envelope is not a separate module —
-//! [`zencodec::ISO_21496_1_URN`] and [`zencodec::ISO_21496_1_PRIMARY_APP2_BODY`]
-//! provide the namespace bytes, and [`marker::append_app_segment`] emits the
+//! [`zenmeta::gainmap::ISO_21496_1_URN`] and [`zenmeta::gainmap::ISO_21496_1_PRIMARY_APP2_BODY`]
+//! provide the namespace bytes, and `marker::append_app_segment` emits the
 //! `FF E2 + length` framing around them. Ultra HDR writers/readers assemble
 //! the envelope directly from those primitives.
 //!

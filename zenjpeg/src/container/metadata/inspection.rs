@@ -231,7 +231,7 @@ pub enum ItemKind<'a> {
     /// `MPF\0` Multi-Picture Format directory (CIPA DC-007). Holds the TIFF
     /// structure after the identifier; [`crate::container::metadata::JpegMetadata::mpf`] parses it.
     Mpf(&'a [u8]),
-    /// ISO 21496-1 gain map metadata ([`zencodec::ISO_21496_1_URN`]), with
+    /// ISO 21496-1 gain map metadata ([`zenmeta::gainmap::ISO_21496_1_URN`]), with
     /// the bytes after the URN. A struct, so parsed fields can be added.
     GainMapIso21496(GainMapIso21496<'a>),
 

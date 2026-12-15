@@ -628,7 +628,7 @@ pub fn resolve_fallible(
     }
 }
 
-/// [`try_alloc_maybeuninit`] honoring a per-site [`AllocPreference`].
+/// [`try_alloc_maybeuninit`] honoring a per-site [`zencodec::resources::AllocPreference`].
 ///
 /// `pref` is the caller's preference; `site_default_fallible` is this site's
 /// default when `pref` is `CodecDefault`. When resolved fallible this is exactly
@@ -673,7 +673,7 @@ fn zeroed_with_policy<T: bytemuck::Zeroable>(
     })
 }
 
-/// [`try_alloc_zeroed_bytes`] honoring a per-site [`AllocPreference`].
+/// [`try_alloc_zeroed_bytes`] honoring a per-site [`zencodec::resources::AllocPreference`].
 ///
 /// Both policies request allocator-zeroed storage. Failure returns the same
 /// error as [`try_alloc_zeroed_bytes`] when fallible, or invokes the allocator
@@ -688,7 +688,7 @@ pub fn try_alloc_zeroed_bytes_pref(
     zeroed_with_policy(pref, site_default_fallible, count, context, true)
 }
 
-/// [`try_alloc_zeroed`] honoring a per-site [`AllocPreference`].
+/// [`try_alloc_zeroed`] honoring a per-site [`zencodec::resources::AllocPreference`].
 ///
 /// Both policies request allocator-zeroed storage. Failure returns the same
 /// error as [`try_alloc_zeroed`] when fallible, or invokes the allocator
@@ -703,7 +703,7 @@ pub fn try_alloc_zeroed_pref(
     zeroed_with_policy(pref, site_default_fallible, count, context, false)
 }
 
-/// [`try_alloc_zeroed_f32`] honoring a per-site [`AllocPreference`].
+/// [`try_alloc_zeroed_f32`] honoring a per-site [`zencodec::resources::AllocPreference`].
 ///
 /// Both policies request allocator-zeroed storage. Failure returns the same
 /// error as [`try_alloc_zeroed_f32`] when fallible, or invokes the allocator
@@ -718,7 +718,7 @@ pub fn try_alloc_zeroed_f32_pref(
     zeroed_with_policy(pref, site_default_fallible, count, context, false)
 }
 
-/// [`try_alloc_dct_blocks`] honoring a per-site [`AllocPreference`].
+/// [`try_alloc_dct_blocks`] honoring a per-site [`zencodec::resources::AllocPreference`].
 ///
 /// Both policies request allocator-zeroed storage. Failure returns the same
 /// error as [`try_alloc_dct_blocks`] when fallible, or invokes the allocator
@@ -733,7 +733,7 @@ pub fn try_alloc_dct_blocks_pref(
     zeroed_with_policy(pref, site_default_fallible, count, context, false)
 }
 
-/// [`try_alloc_filled`] honoring a per-site [`AllocPreference`].
+/// [`try_alloc_filled`] honoring a per-site [`zencodec::resources::AllocPreference`].
 ///
 /// When resolved fallible this is exactly [`try_alloc_filled`]; when resolved
 /// infallible it is `vec![value; count]`.

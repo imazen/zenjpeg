@@ -17,11 +17,11 @@
 //! same shape zenwebp uses, so callers can override one axis at a time
 //! without spelling out the rest.
 //!
-//! [`EncoderConfig::ycbcr`]: super::encoder_config::EncoderConfig::ycbcr
-//! [`xyb`]: super::encoder_config::EncoderConfig::xyb
-//! [`grayscale`]: super::encoder_config::EncoderConfig::grayscale
-//! [`OptimizationPreset`]: super::encoder_types::OptimizationPreset
-//! [`EncoderConfig`]: super::encoder_config::EncoderConfig
+//! [`EncoderConfig::ycbcr`]: crate::encoder::EncoderConfig::ycbcr
+//! [`xyb`]: crate::encoder::EncoderConfig::xyb
+//! [`grayscale`]: crate::encoder::EncoderConfig::grayscale
+//! [`OptimizationPreset`]: crate::encoder::OptimizationPreset
+//! [`EncoderConfig`]: crate::encoder::EncoderConfig
 
 #![cfg(feature = "__expert")]
 
