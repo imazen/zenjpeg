@@ -93,6 +93,22 @@ pub use crate::encode::encoder_types::PixelLayout;
 
 // === ICC profile support ===
 pub use crate::color::icc::TargetColorSpace;
+
+/// Recovery when a requested RGB correction cannot use an embedded profile.
+/// Source metadata stays available for inspection, even after recovery.
+#[cfg(any(feature = "lcms", feature = "moxcms"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IccFallback {
+    /// Report the failed correction.
+    #[default]
+    Reject,
+    /// Interpret uncorrected RGB samples as sRGB before converting to the target.
+    AssumeSrgb,
+    /// Also allow the decoder's approximate CMYK/YCCK to RGB conversion,
+    /// interpreting that RGB as sRGB. Raw CMYK output always preserves the inks.
+    AssumeSrgbOrApproximateCmyk,
+}
 // `extract_icc_profile` only scans APP2 `ICC_PROFILE` markers and returns the raw
 // bytes — it does no color management, so it is NOT gated behind `moxcms`. Gating
 // it forced consumers that just need the source profile (e.g. transcoders) to pull

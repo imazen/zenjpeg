@@ -11,7 +11,7 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 ### Color management
 
-Native ICC correction now uses `zenpixels-convert`. Enable `lcms` or `moxcms` for `.correct_color()`. LCMS takes precedence when both are enabled. The shared moxcms settings can change output samples, including out-of-gamut floats. Failed transforms now return an error.
+Native ICC correction now uses `zenpixels-convert`. Enable `lcms` or `moxcms` for `.correct_color()`. LCMS takes precedence when both are enabled. The shared moxcms settings can change output samples, including out-of-gamut floats. Requested correction rejects unusable profiles by default. Use `with_icc_fallback` to assume sRGB or also allow approximate CMYK conversion.
 
 ## [0.9.1] - 2026-12-15
 

@@ -13,11 +13,11 @@
 #   pub types (struct/enum/trait/alias)       305
 #   pub consts/statics                        319
 #   free functions                            363
-#   inherent methods                         1197
+#   inherent methods                         1198
 #   struct fields                             761
 #   enum variants                             510
 #   re-exports                                 14
-#   trait roster entries (type × trait)       639
+#   trait roster entries (type × trait)       640
 #   auto-trait-complete types                 122
 #   auto-trait exceptions                       8
 #
@@ -27,7 +27,7 @@
 #   color                           110
 #   container                        31
 #   decode                          392
-#   decoder                          50
+#   decoder                          51
 #   detect                           46
 #   encode                         1476
 #   encoder                         178
@@ -44,7 +44,7 @@
 #   types                           138
 #   ultrahdr                         11
 
-## items (3370 lines)
+## items (3371 lines)
 
 #[non_exhaustive] #[repr(u8)] pub enum types::ColorSpace [also: decode]
 #[non_exhaustive] pub enum color::icc::TargetColorSpace
@@ -599,6 +599,7 @@ pub fn decoder::GDepthFormat::assert_fields_are_eq(&self)
 pub fn decoder::GDepthMeasureType::assert_fields_are_eq(&self)
 pub fn decoder::GDepthUnits::assert_fields_are_eq(&self)
 pub fn decoder::GainMapHandling::assert_fields_are_eq(&self)
+pub fn decoder::IccFallback::assert_fields_are_eq(&self)
 pub fn decoder::IccPreserve::assert_fields_are_eq(&self)
 pub fn decoder::IdctMethod::assert_fields_are_eq(&self)
 pub fn decoder::JpegInfo::color_space(&self) -> types::ColorSpace
@@ -3417,7 +3418,7 @@ pub types::Subsampling::S422
 pub types::Subsampling::S440
 pub types::Subsampling::S444
 
-## trait impls (223 types)
+## trait impls (224 types)
 
 CmykHandling: TrivialClone
 alloc::vec::Vec<T>: From<foundation::instrumented_vec::InstrumentedVec<T>>
@@ -3461,6 +3462,7 @@ decoder::GDepthFormat: TrivialClone
 decoder::GDepthMeasureType: TrivialClone
 decoder::GDepthUnits: TrivialClone
 decoder::GainMapHandling: TrivialClone
+decoder::IccFallback: TrivialClone
 decoder::IccPreserve: TrivialClone
 decoder::IdctMethod: TrivialClone
 decoder::OrientationHint: TrivialClone

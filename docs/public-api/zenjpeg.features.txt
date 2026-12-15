@@ -1,5 +1,5 @@
 # zenjpeg public API — additions from non-default features
-# features: boundary-rd,controlled-decode,extended-jpeg,extended-metadata,inventory,layout,metadata,metadata-rewrite,moxcms,parallel,recompress,recompress-expert,ultrahdr,web-sys,zencodec
+# features: boundary-rd,controlled-decode,extended-jpeg,extended-metadata,inventory,layout,lcms,metadata,metadata-rewrite,moxcms,parallel,recompress,recompress-expert,ultrahdr,web-sys,zencodec
 # (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
 # Encodings: crate-name prefix stripped; auto traits collapse to a
 # count + exceptions; trait impls collapse to one roster line per
@@ -10,28 +10,28 @@
 ## summary
 #
 #   pub modules                                 5
-#   pub types (struct/enum/trait/alias)        90
+#   pub types (struct/enum/trait/alias)        91
 #   pub consts/statics                         26
 #   free functions                             33
-#   inherent methods                          167
+#   inherent methods                          168
 #   struct fields                             162
-#   enum variants                             152
+#   enum variants                             155
 #   re-exports                                 15
-#   trait roster entries (type × trait)       345
-#   auto-trait-complete types                  74
+#   trait roster entries (type × trait)       351
+#   auto-trait-complete types                  75
 #   auto-trait exceptions                      11
 #
 # per-module pub lines:
 #   (root)                           79
 #   container                       211
-#   decoder                           4
+#   decoder                           9
 #   encoder                          49
 #   layout                           67
 #   metadata                          1
 #   recompress                      156
 #   ultrahdr                         83
 
-## items (650 lines)
+## items (655 lines)
 
 #[non_exhaustive] pub enum container::metadata::ItemKind<'a>
 pub container::metadata::ItemKind::Adobe(container::metadata::Adobe)
@@ -244,9 +244,14 @@ pub struct container::metadata::Utf16Be<'a>(_)
 pub fn container::metadata::Utf16Be<'a>::bytes(&self) -> &'a [u8]
 pub fn container::metadata::Utf16Be<'a>::chars(&self) -> container::metadata::Utf16BeChars<'a>
 pub struct container::metadata::Utf16BeChars<'a>(_)
+#[non_exhaustive] pub enum decoder::IccFallback
+pub decoder::IccFallback::AssumeSrgb
+pub decoder::IccFallback::AssumeSrgbOrApproximateCmyk
+pub decoder::IccFallback::Reject
 pub fn decoder::DecodeConfig::correct_color(self, core::option::Option<decoder::TargetColorSpace>) -> Self
 pub fn decoder::DecodeConfig::get_correct_color(&self) -> core::option::Option<decoder::TargetColorSpace>
 pub fn decoder::DecodeConfig::ultrahdr_reader<'a>(&self, &'a [u8], ultrahdr::UltraHdrReaderConfig) -> encoder::Result<ultrahdr::UltraHdrReader<'a>>
+pub fn decoder::DecodeConfig::with_icc_fallback(self, decoder::IccFallback) -> Self
 pub fn decoder::ScanlineReader<'a>::gain_map_jpeg(&self) -> core::option::Option<&[u8]>
 #[non_exhaustive] pub enum encoder::BoundaryRd
 pub encoder::BoundaryRd::Off
@@ -684,7 +689,7 @@ pub struct JpegStreamingDecoder<'a>
 pub fn JpegStreamingDecoder<'_>::with_native_planar(self) -> core::result::Result<Self, whereat::at::At<zencodec::error::CodecError>>
 #[non_exhaustive] pub struct StreamThreadConfig
 
-## trait impls (87 types)
+## trait impls (88 types)
 
 CmykHandling: Clone, Copy, Debug, Default, Eq, PartialEq
 JpegDecodeJob: Debug, zencodec::traits::decoding::DecodeJob<'a>
@@ -731,6 +736,7 @@ container::metadata::Utf16Be<'a>: Clone, Copy, Debug, Eq, PartialEq
 container::metadata::Utf16BeChars<'_>: Iterator
 container::metadata::Utf16BeChars<'a>: Clone, Debug
 decoder::DecodedExtras: ultrahdr::UltraHdrExtras
+decoder::IccFallback: Clone, Copy, Debug, Default, Eq, PartialEq
 encoder::BoundaryRd: Clone, Copy, Debug, Default, PartialEq
 encoder::BoundaryRdConfig: Clone, Copy, Debug, Default, PartialEq
 encoder::JpegCustomParams: Clone, Debug, Default, Eq, PartialEq, zencodec::operating_point::CustomCodecParams
@@ -776,7 +782,7 @@ zenpixels::orientation::Orientation: From<layout::FlipAxis>, From<layout::Rotati
 
 ## auto traits
 
-74 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+75 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 JpegDecodeJob: !RefUnwindSafe !UnwindSafe
 JpegDecoder<'a>: !RefUnwindSafe !UnwindSafe
 JpegDecoderConfig: !RefUnwindSafe !UnwindSafe

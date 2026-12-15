@@ -119,21 +119,19 @@ pub(super) fn decoded_pixel_spec(
     xyb: bool,
     corrected: Option<&crate::color::icc::TargetColorSpace>,
 ) -> Result<PixelFormat, crate::error::Error> {
-    use crate::color::icc::TargetColorSpace;
     use zenpixels::{Primaries, SampleType, Transfer};
 
     if xyb {
         return Ok(base);
     }
-    if source.icc_profile.is_some() && base.layout().order().is_rgb_family() && corrected.is_some()
+    if source.icc_profile.is_some()
+        && base.layout().order().is_rgb_family()
+        && let Some(target) = corrected
     {
-        let primaries = match corrected {
-            Some(TargetColorSpace::DisplayP3) => Primaries::DisplayP3,
-            Some(TargetColorSpace::Rec2020) => Primaries::Bt2020,
-            _ => Primaries::Bt709,
-        };
+        let (primaries, transfer) = target.encoding(base.layout().sample() == SampleType::F32);
         return base
             .with_primaries(primaries)
+            .and_then(|format| format.with_transfer(transfer))
             .map_err(|error| crate::error::Error::icc_error(alloc::format!("{error}")));
     }
     if base.layout().sample() == SampleType::F32 {

@@ -436,7 +436,9 @@ let img = Decoder::new()
     .decode(&jpeg_data, Unstoppable)?;
 ```
 
-Correction defaults to `None`. A requested transform that fails returns an error. The two backends can produce different samples. Float output can preserve values outside the target gamut.
+Correction defaults to `None`. With correction enabled, `IccFallback::Reject` reports an unusable embedded profile. The backends can produce different samples, including out-of-gamut floats.
+
+A proxy can opt into recovery with `.with_icc_fallback(IccFallback::AssumeSrgb)`. This interprets the decoded RGB as sRGB before converting to the requested target. `IccFallback::AssumeSrgbOrApproximateCmyk` also accepts the built-in CMYK/YCCK approximation. Native RGB correction cannot apply a print profile to that approximation. For accurate print conversion, request raw CMYK and retain its source profile. Both fallback modes preserve cancellation and allocation errors.
 
 ### Lossless Transforms
 

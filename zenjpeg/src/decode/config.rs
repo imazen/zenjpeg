@@ -1062,6 +1062,8 @@ pub struct DecodeConfig {
     /// to convert pixel data to the specified color space. When `None`
     /// (default), no color conversion is performed.
     pub(crate) correct_color: Option<TargetColorSpace>,
+    #[cfg(any(feature = "lcms", feature = "moxcms"))]
+    pub(crate) icc_fallback: crate::decoder::IccFallback,
     /// Maximum pixels allowed (for DoS protection).
     /// Default is 120 megapixels (admits common ~108 MP camera photos). Set to 0 for unlimited.
     /// Use `max_pixels()` method to set.
@@ -1168,6 +1170,8 @@ impl Default for DecodeConfig {
             gain_map: GainMapHandling::default(),
             chroma_upsampling: ChromaUpsampling::default(),
             correct_color: None,
+            #[cfg(any(feature = "lcms", feature = "moxcms"))]
+            icc_fallback: crate::decoder::IccFallback::Reject,
             max_pixels: DEFAULT_MAX_PIXELS,
             max_memory: DEFAULT_MAX_MEMORY,
             preserve: PreserveConfig::default(),

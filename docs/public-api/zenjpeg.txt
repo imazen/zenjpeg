@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjpeg.txt 2029 lines (supported surface) | zenjpeg.features.txt 749 added (features: boundary-rd,controlled-decode,extended-jpeg,extended-metadata,inventory,layout,metadata,metadata-rewrite,moxcms,parallel,recompress,recompress-expert,ultrahdr,web-sys,zencodec) | zenjpeg.internal.txt 3602 lines (1036 hidden + 7219 excluded-feature)
+# files: zenjpeg.txt 2029 lines (supported surface) | zenjpeg.features.txt 755 added (features: boundary-rd,controlled-decode,extended-jpeg,extended-metadata,inventory,layout,lcms,metadata,metadata-rewrite,moxcms,parallel,recompress,recompress-expert,ultrahdr,web-sys,zencodec) | zenjpeg.internal.txt 3604 lines (1038 hidden + 7219 excluded-feature)
 
 ## summary
 #

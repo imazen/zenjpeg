@@ -398,6 +398,16 @@ impl DecodeConfig {
         self
     }
 
+    /// Choose recovery for unusable embedded profiles during explicit color correction.
+    /// Defaults to [`crate::decoder::IccFallback::Reject`]. Cancellation, allocation
+    /// failures and row processing errors still propagate to the caller.
+    #[cfg(any(feature = "lcms", feature = "moxcms"))]
+    #[must_use]
+    pub fn with_icc_fallback(mut self, fallback: crate::decoder::IccFallback) -> Self {
+        self.icc_fallback = fallback;
+        self
+    }
+
     /// Sets the maximum number of pixels allowed (for DoS protection).
     ///
     /// Default is 120 megapixels (admits common ~108 MP camera photos). Set to 0 for unlimited.
@@ -2434,7 +2444,8 @@ impl DecodeConfig {
         // the original scaled samples, so applying it now would transform twice.
         #[cfg(any(feature = "lcms", feature = "moxcms"))]
         let correction = self.correct_color.filter(|_| {
-            parser.color_model != color_model::ColorModel::Xyb && output_format != PixelFormat::Gray
+            parser.color_model != color_model::ColorModel::Xyb
+                && !matches!(output_format, PixelFormat::Gray | PixelFormat::Cmyk)
         });
         let mut result = if self.output_target.is_f32() {
             // f32 output path
@@ -2453,12 +2464,16 @@ impl DecodeConfig {
             let linear = self.output_target.is_linear();
             #[cfg(any(feature = "lcms", feature = "moxcms"))]
             if let Some((target, profile)) = correction.zip(parser.icc_profile.as_deref()) {
+                let request = crate::color::icc::Correction {
+                    target,
+                    profile: (parser.num_components != 4).then_some(profile),
+                    fallback: self.icc_fallback,
+                };
                 correct_rows(
                     bytemuck::cast_slice_mut(&mut pixels),
                     visible_w as usize,
                     zenpixels::SampleLayout::RGBF32,
-                    profile,
-                    target,
+                    request,
                     linear,
                     stop,
                 )?;
@@ -2551,6 +2566,11 @@ impl DecodeConfig {
 
             #[cfg(any(feature = "lcms", feature = "moxcms"))]
             if let Some((target, profile)) = correction.zip(parser.icc_profile.as_deref()) {
+                let request = crate::color::icc::Correction {
+                    target,
+                    profile: (parser.num_components != 4).then_some(profile),
+                    fallback: self.icc_fallback,
+                };
                 use zenpixels::SampleLayout;
                 let layout = match output_format {
                     PixelFormat::Rgb => SampleLayout::RGB8,
@@ -2568,8 +2588,7 @@ impl DecodeConfig {
                     &mut pixels,
                     visible_w as usize,
                     layout,
-                    profile,
-                    target,
+                    request,
                     false,
                     stop,
                 )?;
