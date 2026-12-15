@@ -651,3 +651,25 @@ fn icc_fallback_preserves_rgb_transfer_and_separates_cmyk() {
         .unwrap();
     assert_eq!(raw.pixels_u8(), preserved.pixels_u8());
 }
+
+#[cfg(any(feature = "lcms", feature = "moxcms"))]
+#[test]
+fn icc_correction_does_not_reapply_xyb_profile() {
+    use zenjpeg::decoder::TargetColorSpace;
+    use zenjpeg::encoder::XybSubsampling;
+
+    let jpeg = EncoderConfig::xyb(85, XybSubsampling::Full)
+        .encode_bytes(&source_rgb(W, H), W, H, PixelLayout::Rgb8Srgb)
+        .unwrap();
+    let decoder = Decoder::new();
+    assert!(decoder.read_info(&jpeg).unwrap().is_xyb());
+    let expected = decoder.decode(&jpeg, Unstoppable).unwrap();
+    let corrected = decoder
+        .correct_color(Some(TargetColorSpace::Srgb))
+        .decode(&jpeg, Unstoppable)
+        .unwrap();
+    assert_eq!(
+        expected.pixels_u8().unwrap(),
+        corrected.pixels_u8().unwrap()
+    );
+}
