@@ -1902,6 +1902,8 @@ mod tests {
 
     #[test]
     fn test_rgba_bgra_simd_parity() {
+        // Keep the same SIMD backend for all three layouts while other tests toggle dispatch.
+        let _guard = archmage::testing::lock_token_testing();
         let rgb_data: Vec<u8> = (0..64 * 3).map(|i| (i % 256) as u8).collect();
         let num_pixels = 64;
 
