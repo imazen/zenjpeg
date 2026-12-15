@@ -1317,6 +1317,9 @@ mod tests {
 
     #[test]
     fn test_streaming_5pt_smooth_matches_full_plane_bit_exact() {
+        // Keep the same SIMD tier for raw, smoothed and tapered runs while
+        // other tests exercise process-wide dispatch permutations.
+        let _dispatch = archmage::testing::lock_token_testing();
         // Verify exact 5-point cross smooth ((4*c + L + R + U + D) / 8, edge-clamped)
         // across single-row, two-row, odd-dimension, and multi-row 4:4:4 images.
         for &(w, h) in &[(8, 8), (16, 8), (8, 16), (24, 16), (56, 40), (73, 51)] {

@@ -928,6 +928,17 @@ fn sdr_base_carries_an_icc_profile_for_its_primaries() {
         primary_icc(&bt2020),
         Some(expected(Cicp::new(9, 13, 0, true)))
     );
+    // Reading the tag alone did not catch a CMS refusing this synthesized profile.
+    let reconstructed = zenjpeg::ultrahdr::decode_ultrahdr_hdr(
+        &bt2020,
+        4.0,
+        zenjpeg::ultrahdr::HdrOutputFormat::LinearFloat,
+    )
+    .unwrap();
+    assert_eq!(
+        rgb_primaries(reconstructed.format()),
+        UhdrColorGamut::Bt2020
+    );
     // The profiles say what the base holds in a `cicp` tag, which libultrahdr
     // reads before its colorant matching: P3 or BT.2020 primaries, the sRGB
     // transfer the base is encoded with. The curated profiles had no tag,
@@ -1161,6 +1172,7 @@ fn codec_hdr_matches_native_for_iso_aliases_and_wide_gamut() {
     }
     files.push(aliased);
     files.push(encode_ultrahdr_luma(&create_test_hdr_in(UhdrColorGamut::DisplayP3)).unwrap());
+    files.push(encode_ultrahdr_luma(&create_test_hdr_in(UhdrColorGamut::Bt2020)).unwrap());
     for (index, jpeg) in files.iter().enumerate() {
         let expected = decode_ultrahdr_hdr(jpeg, 4.0, HdrOutputFormat::LinearFloat).unwrap();
         let actual = zenjpeg::JpegDecoderConfig::new()

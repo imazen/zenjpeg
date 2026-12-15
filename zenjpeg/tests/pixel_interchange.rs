@@ -22,7 +22,12 @@ struct BoundedSink {
 impl DecodeRowSink for BoundedSink {
     fn begin(&mut self, width: u32, height: u32, spec: PixelFormat) -> Result<(), SinkError> {
         assert!(self.spec.is_none(), "a sink begins once");
-        self.stride = width as usize * spec.layout().bytes_per_pixel() + 7;
+        let padding = if spec.layout().sample() == zenpixels::SampleType::F32 {
+            8
+        } else {
+            7
+        };
+        self.stride = width as usize * spec.layout().bytes_per_pixel() + padding;
         self.image.resize(self.stride * height as usize, 0xa5);
         self.spec = Some(spec);
         Ok(())
@@ -62,6 +67,62 @@ fn pattern(width: u32, height: u32) -> Vec<u8> {
     (0..width * height * 3)
         .map(|i| (i.wrapping_mul(107) ^ (i >> 3)) as u8)
         .collect()
+}
+
+#[test]
+fn linear_gray_push_matches_streaming_in_padded_strips() {
+    use zencodec::decode::StreamingDecode;
+
+    let (w, h) = (97, 65);
+    let raw: Vec<u8> = (0..w * h).map(|i| (i ^ (i / w * 13)) as u8).collect();
+    let gray = PixelView::new(&raw, w, h, w as usize, &zenpixels::formats::GRAY8_SRGB).unwrap();
+    let preferred = [PixelFormat::GRAYF32_LINEAR];
+    for progressive in [false, true] {
+        let jpeg = JpegEncoderConfig::new()
+            .with_progressive(progressive)
+            .encode(gray.clone())
+            .unwrap()
+            .into_vec();
+        for cap in [1, 3, 16] {
+            let mut sink = BoundedSink {
+                cap,
+                image: Vec::new(),
+                stride: 0,
+                spec: None,
+                next: 0,
+            };
+            let config = JpegDecoderConfig::new();
+            config
+                .clone()
+                .job()
+                .push_decoder(Cow::Borrowed(&jpeg), &mut sink, &preferred)
+                .unwrap();
+            assert_eq!(sink.next, h);
+            assert_eq!(sink.spec.as_ref(), Some(&preferred[0]));
+            let mut reader = config
+                .job()
+                .streaming_decoder(Cow::Borrowed(&jpeg), &preferred)
+                .unwrap();
+            let mut rows = 0;
+            while let Some((y, batch)) = reader.next_batch().unwrap() {
+                assert_eq!(y, rows);
+                assert_eq!(batch.format(), &preferred[0]);
+                for row in 0..batch.height() {
+                    let start = (y + row) as usize * sink.stride;
+                    let end = start + w as usize * 4;
+                    assert_eq!(
+                        &sink.image[start..end],
+                        batch.row(row),
+                        "progressive={progressive} cap={cap} row={}",
+                        y + row
+                    );
+                    assert_eq!(&sink.image[end..end + 8], &[0xa5; 8]);
+                }
+                rows += batch.height();
+            }
+            assert_eq!(rows, h);
+        }
+    }
 }
 
 #[test]

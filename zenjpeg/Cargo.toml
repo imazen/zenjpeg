@@ -1,6 +1,6 @@
 [package]
 name = "zenjpeg"
-version = "0.9.0"
+version = "0.9.1"
 edition = "2024"
 license = "AGPL-3.0-only OR LicenseRef-Imazen-Commercial"
 repository = "https://github.com/imazen/zenjpeg"
@@ -16,6 +16,9 @@ exclude = [
     "test_cache/",
     "benches/",
     "examples/",
+    "dev/",
+    "proptest-regressions/",
+    "/README.md",
     "docs/",
     "fuzz/",
     "scripts/",
@@ -64,7 +67,7 @@ memchr = "2.8.4"  # SIMD byte search — used in detect::scanner to find marker 
 linear-srgb = { workspace = true }
 whereat = { workspace = true }  # Error tracing with location tracking
 thiserror = { workspace = true }  # Error derive macros
-# lcms2 removed — use moxcms (pure Rust) instead
+# Native XYB decoding and explicit color correction.
 moxcms = { workspace = true, optional = true }
 rayon = { workspace = true, optional = true }  # For parallel encoding
 # Fast SIMD RGB→YCbCr conversion via zenyuv (in-workspace crate, mandatory).
@@ -143,7 +146,6 @@ ultrahdr-rs = { workspace = true }
 jpegli-internals-sys = { path = "../internal/jpegli-internals-sys", features = ["butteraugli"] }
 butteraugli = { workspace = true }
 chrono = "0.4"
-approx = { workspace = true }
 proptest = { workspace = true }
 criterion = { workspace = true }
 zenbench = { workspace = true }
@@ -151,7 +153,6 @@ png = { workspace = true }
 # PNG-encodes visual-diff montages (tests/bundled/visual_diff_regression.rs).
 zenpng = { workspace = true }
 dssim-core = { workspace = true }
-bincode = { workspace = true }
 zune-jpeg = { workspace = true }
 mozjpeg-rs = { workspace = true }
 rayon = { workspace = true }

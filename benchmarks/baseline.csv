@@ -1,0 +1,5 @@
+zenbench,arch,source,dimensions,decode,scan,row_cap,rounds,version,transfer,mean_ms
+0.1.12,x86_64,gray8_noise_q_default,1025x769,push_GRAYF32_LINEAR,baseline,16,30,0.9.0,incorrect_srgb,2.33
+0.1.12,x86_64,gray8_noise_q_default,1025x769,push_GRAYF32_LINEAR,baseline,16,30,0.9.1,linear,2.60
+0.1.12,x86_64,gray8_noise_q_default,1025x769,push_GRAYF32_LINEAR,progressive,16,30,0.9.0,incorrect_srgb,7.13
+0.1.12,x86_64,gray8_noise_q_default,1025x769,push_GRAYF32_LINEAR,progressive,16,30,0.9.1,linear,7.11
