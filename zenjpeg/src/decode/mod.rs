@@ -858,13 +858,19 @@ impl DecodeConfig {
                     "ICC sequence numbers must start at 1 in strict mode",
                 ));
             }
+            // Reserve space for both raw carriers and their projection in
+            // JpegInfo. Charge framing too, conservatively, before copying.
+            let copies = match kind {
+                SegmentType::Icc
+                | SegmentType::Exif
+                | SegmentType::Xmp
+                | SegmentType::XmpExtended => 2,
+                _ => 1,
+            };
             retained = retained
-                .checked_add(span.payload.len() as u64)
+                .checked_add(copies * span.payload.len() as u64)
                 .and_then(|n| n.checked_add(core::mem::size_of::<PreservedSegment>() as u64))
                 .ok_or_else(|| Error::allocation_failed(usize::MAX, "full-probe metadata size"))?;
-            // Admit the retained segment payloads and descriptors before copying.
-            // The existing metadata caches and returned info also allocate;
-            // this is not a whole-operation peak-memory certificate.
             if self.max_memory != 0 && retained > self.max_memory {
                 return Err(Error::resource_limit_exceeded(
                     zencodec::errors::LimitKind::Memory,
@@ -895,6 +901,14 @@ impl DecodeConfig {
         }
         stop.check()?;
         info.icc_profile = extras.reassemble_icc();
+        if self.strictness.is_strict()
+            && info.icc_profile.is_none()
+            && extras.segments_by_type(SegmentType::Icc).next().is_some()
+        {
+            return Err(Error::invalid_jpeg_data(
+                "incomplete or invalid ICC sequence",
+            ));
+        }
         info.has_icc_profile = info.icc_profile.is_some();
         info.exif = extras.exif().map(|bytes| bytes.to_vec());
         info.xmp = extras.reassemble_xmp();

@@ -107,29 +107,13 @@ pub fn extract_icc_profile(jpeg_data: &[u8]) -> Option<Vec<u8>> {
             let end = i.checked_add(2)?.checked_add(length)?;
             let payload = jpeg_data.get(i + 4..end)?;
             i = end;
-            if marker_type == 0xe2
-                && payload.len() >= 14
-                && payload.starts_with(ICC_PROFILE_SIGNATURE)
-            {
-                return Some((payload[12], payload[13], &payload[14..]));
+            if marker_type == 0xe2 && payload.starts_with(ICC_PROFILE_SIGNATURE) {
+                return Some(payload);
             }
         }
         None
     });
-    let profile = crate::container::chunks::icc_profile_for_decode(
-        chunks,
-        crate::foundation::alloc::MAX_ICC_PROFILE_SIZE,
-    )
-    .ok()??;
-    match profile {
-        alloc::borrow::Cow::Owned(bytes) => Some(bytes),
-        alloc::borrow::Cow::Borrowed(bytes) => {
-            let mut owned = Vec::new();
-            owned.try_reserve_exact(bytes.len()).ok()?;
-            owned.extend_from_slice(bytes);
-            Some(owned)
-        }
-    }
+    crate::container::chunks::owned_icc_profile(chunks)
 }
 
 /// Check if an ICC profile is an XYB profile from jpegli/JPEG XL.

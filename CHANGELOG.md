@@ -7,6 +7,9 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 ## [Unreleased]
 
+- Pull and push readers now report primary-image metadata through EOI, including late EXIF, XMP and split ICC profiles. Strict full probes reject incomplete profiles. Both row readers refuse unavailable ICC conversion before returning pixels.
+- Full probes account for retained carriers and assembled metadata together. Native preservation validates XMP structure with zenmeta when the `metadata` feature is enabled.
+
 ## [0.9.1] - Unreleased
 
 - Fixed `zencodec` push decoding of `GRAYF32_LINEAR`. Grayscale samples now use the same linear-light values as streaming reads, including padded output rows.

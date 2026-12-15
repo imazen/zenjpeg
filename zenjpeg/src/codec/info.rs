@@ -329,11 +329,11 @@ pub(super) fn validate_native_carriers(
             MarkerKind::App(1) if bytes.starts_with(b"http://ns.adobe.com/xap/1.0/\0") => {
                 let xml = &bytes[b"http://ns.adobe.com/xap/1.0/\0".len()..];
                 let text = core::str::from_utf8(xml).map_err(|_| invalid())?;
-                #[cfg(feature = "metadata")]
-                zenmeta::xmp::Packet::parse(text).map_err(|_| invalid())?;
                 if text.is_empty() || xmp.replace(xml).is_some() {
                     return Err(invalid());
                 }
+                #[cfg(feature = "metadata")]
+                zenmeta::xmp::Packet::parse(text).map_err(|_| invalid())?;
             }
             MarkerKind::App(2) if bytes.starts_with(b"ICC_PROFILE\0") => {
                 let [seq, count, payload @ ..] = &bytes[12..] else {

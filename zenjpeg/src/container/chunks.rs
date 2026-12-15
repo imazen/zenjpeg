@@ -97,6 +97,26 @@ pub(crate) fn icc_profile<'a>(
     Ok(Some(Cow::Owned(profile)))
 }
 
+/// A short carrier invalidates the sequence even alongside valid chunks.
+/// Only callers that already identified the APP2 signature supply segments.
+pub(crate) fn owned_icc_profile<'a>(segments: impl Iterator<Item = &'a [u8]>) -> Option<Vec<u8>> {
+    let chunks = segments.map(|segment| {
+        match segment.strip_prefix(crate::color::icc::ICC_PROFILE_SIGNATURE) {
+            Some([sequence, count, data @ ..]) => (*sequence, *count, data),
+            _ => (0, 0, &[][..]),
+        }
+    });
+    match icc_profile_for_decode(chunks, crate::foundation::alloc::MAX_ICC_PROFILE_SIZE).ok()?? {
+        Cow::Owned(bytes) => Some(bytes),
+        Cow::Borrowed(bytes) => {
+            let mut owned = Vec::new();
+            owned.try_reserve_exact(bytes.len()).ok()?;
+            owned.extend_from_slice(bytes);
+            Some(owned)
+        }
+    }
+}
+
 /// Native compatibility for a complete ICC carried as a single chunk 0 of 1.
 /// Structural inspection retains the canonical 1-based contract above.
 pub(crate) fn icc_profile_for_decode<'a>(
