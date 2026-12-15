@@ -30,12 +30,12 @@
 //! # ICC Profile Support
 //!
 //! The decoder can extract and apply embedded ICC profiles, including XYB profiles
-//! used by jpegli. ICC profile support requires enabling `moxcms` feature.
+//! used by jpegli. Explicit ICC correction requires `lcms` or `moxcms`.
 //!
 //! ```ignore
 //! use zenjpeg::decode::Decoder;
 //!
-//! use zenjpeg::color::icc::TargetColorSpace;
+//! use zenjpeg::decoder::TargetColorSpace;
 //! let result = Decoder::new()
 //!     .correct_color(Some(TargetColorSpace::Srgb))
 //!     .decode(&jpeg_data, enough::Unstoppable)?;
@@ -208,10 +208,8 @@ fn orientation_to_transform(o: zenpixels::Orientation) -> crate::lossless::Lossl
     }
 }
 
-#[cfg(feature = "moxcms")]
-use crate::color::icc::apply_icc_transform_f32;
-#[cfg(feature = "moxcms")]
-use crate::color::icc::{TargetColorSpace, apply_icc_transform};
+#[cfg(any(feature = "lcms", feature = "moxcms"))]
+use crate::color::icc::{TargetColorSpace, correct_rows};
 
 /// How a scanline reader serves rows (see `DecodeConfig::classify_scanline_route`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -381,18 +379,20 @@ impl DecodeConfig {
     /// no color conversion is performed — pixels are returned in the JPEG's
     /// native color space.
     ///
-    /// Requires the `moxcms` feature. Without it, this method is not available.
+    /// Requires `lcms` or `moxcms`. LCMS takes precedence when both are enabled.
+    /// RGB conversion errors propagate to the caller. Float output can include
+    /// out-of-gamut samples. XYB uses its built-in inverse transform.
     ///
     /// # Example
     ///
     /// ```rust,ignore
-    /// use zenjpeg::color::icc::TargetColorSpace;
+    /// use zenjpeg::decoder::TargetColorSpace;
     ///
     /// let img = Decoder::new()
     ///     .correct_color(Some(TargetColorSpace::Srgb))
     ///     .decode(&jpeg, stop)?;
     /// ```
-    #[cfg(feature = "moxcms")]
+    #[cfg(any(feature = "lcms", feature = "moxcms"))]
     pub fn correct_color(mut self, target: Option<TargetColorSpace>) -> Self {
         self.correct_color = target;
         self
@@ -2430,6 +2430,12 @@ impl DecodeConfig {
 
         let output_format = self.output_format.unwrap_or(PixelFormat::Rgb);
 
+        // The inverse XYB stage already produces sRGB. The XYB ICC describes
+        // the original scaled samples, so applying it now would transform twice.
+        #[cfg(any(feature = "lcms", feature = "moxcms"))]
+        let correction = self.correct_color.filter(|_| {
+            parser.color_model != color_model::ColorModel::Xyb && output_format != PixelFormat::Gray
+        });
         let mut result = if self.output_target.is_f32() {
             // f32 output path
             #[allow(unused_mut)]
@@ -2444,45 +2450,23 @@ impl DecodeConfig {
                 parser.to_pixels_f32(output_format, self.chroma_upsampling, &stop)?
             };
 
-            // Apply ICC profile if enabled and the caller explicitly asked
-            // for color correction. Pixels at this point are always RGB
-            // (CMYK/YCCK already converted). moxcms handles the transform
-            // to the user's target color space.
-            //
-            // XYB JPEGs are a special case: the output stage already ran
-            // the inverse XYB → sRGB transform in SIMD, so pixels are
-            // already visibly-correct sRGB. Applying the embedded XYB ICC
-            // profile here would double-transform (the XYB ICC describes
-            // scaled-XYB → sRGB, but pixels are no longer scaled-XYB).
-            // Skip the ICC apply for XYB in all cases.
-            #[cfg(feature = "moxcms")]
-            {
-                let is_xyb = parser.color_model == color_model::ColorModel::Xyb;
-                if let Some(target) = self.correct_color
-                    && !is_xyb
-                    && output_format != PixelFormat::Gray
-                    && let Some(ref icc_profile) = parser.icc_profile
-                {
-                    match apply_icc_transform_f32(
-                        &pixels,
-                        visible_w as usize,
-                        visible_h as usize,
-                        icc_profile,
-                        target,
-                    ) {
-                        Ok(transformed) => pixels = transformed,
-                        Err(_e) => {
-                            #[cfg(debug_assertions)]
-                            eprintln!(
-                                "Warning: ICC f32 transform failed, using original colors: {_e:?}"
-                            );
-                        }
-                    }
-                }
+            let linear = self.output_target.is_linear();
+            #[cfg(any(feature = "lcms", feature = "moxcms"))]
+            if let Some((target, profile)) = correction.zip(parser.icc_profile.as_deref()) {
+                correct_rows(
+                    bytemuck::cast_slice_mut(&mut pixels),
+                    visible_w as usize,
+                    zenpixels::SampleLayout::RGBF32,
+                    profile,
+                    target,
+                    linear,
+                    stop,
+                )?;
+            } else if linear {
+                crate::color::icc::srgb_to_linear_inplace(&mut pixels);
             }
-
-            // Apply sRGB→linear transfer if requested
-            if self.output_target.is_linear() {
+            #[cfg(not(any(feature = "lcms", feature = "moxcms")))]
+            if linear {
                 crate::color::icc::srgb_to_linear_inplace(&mut pixels);
             }
 
@@ -2514,58 +2498,30 @@ impl DecodeConfig {
                 extras,
                 warnings,
             )
-        } else if self.deblock_mode == DeblockMode::Knusperli {
-            // u8 output with Knusperli deblocking: route through f32 deblock path.
-            // Knusperli requires raw DCT coefficients, so it must use the coefficient path.
-            let f32_pixels = parser.to_pixels_f32_deblock(
-                output_format,
-                self.chroma_upsampling,
-                self.deblock_mode,
-                &stop,
-            )?;
-            #[allow(unused_mut)]
-            let mut pixels: Vec<u8> = f32_pixels
-                .iter()
-                .map(|&v| (v * 255.0 + 0.5).clamp(0.0, 255.0) as u8)
-                .collect();
-
-            let (out_w, out_h) = if let Some(crop_region) = self.crop_region {
-                let resolved = crop_region.resolve(visible_w, visible_h, 8)?;
-                pixels = copy_cropped_rect(
-                    &pixels,
-                    visible_w as usize,
-                    resolved.x as usize,
-                    resolved.y as usize,
-                    resolved.width as usize,
-                    resolved.height as usize,
-                    output_format.bytes_per_pixel(),
-                );
-                (resolved.width, resolved.height)
-            } else {
-                (visible_w, visible_h)
-            };
-
-            let extras = finalize_extras(parser.take_extras(), data, forced_exif);
-            let warnings = parser.take_warnings();
-            DecodeResult::new_u8(
-                out_w,
-                out_h,
-                output_format,
-                self.output_target,
-                pixels,
-                extras,
-                warnings,
-            )
         } else {
-            // u8 output path (fast streaming decode).
-            // Boundary4Tap/Auto/AutoStreamable deblocking is applied post-decode.
-            #[allow(unused_mut)]
-            let mut pixels = parser.to_pixels(
-                output_format,
-                self.chroma_upsampling,
-                self.output_target,
-                &stop,
-            )?;
+            let mut pixels = if self.deblock_mode == DeblockMode::Knusperli {
+                let values = parser.to_pixels_f32_deblock(
+                    output_format,
+                    self.chroma_upsampling,
+                    self.deblock_mode,
+                    &stop,
+                )?;
+                let mut bytes =
+                    crate::foundation::alloc::try_with_capacity(values.len(), "deblocked samples")?;
+                bytes.extend(
+                    values
+                        .iter()
+                        .map(|&v| (v * 255.0 + 0.5).clamp(0.0, 255.0) as u8),
+                );
+                bytes
+            } else {
+                parser.to_pixels(
+                    output_format,
+                    self.chroma_upsampling,
+                    self.output_target,
+                    &stop,
+                )?
+            };
 
             // Apply boundary 4-tap deblock as post-processing on interleaved u8 data.
             // This handles Boundary4Tap, Auto (resolved to Boundary4Tap in streaming),
@@ -2593,38 +2549,30 @@ impl DecodeConfig {
                 );
             }
 
-            // Apply ICC profile if enabled and the caller explicitly asked
-            // for color correction. Pixels are always RGB here (CMYK/YCCK
-            // converted earlier in output.rs).
-            //
-            // XYB JPEGs are a special case: the output stage already ran
-            // the inverse XYB → sRGB transform in SIMD, so pixels are
-            // already visibly-correct sRGB. Applying the embedded XYB ICC
-            // profile here would double-transform. Skip for XYB.
-            #[cfg(feature = "moxcms")]
-            {
-                let is_xyb = parser.color_model == color_model::ColorModel::Xyb;
-                if let Some(target) = self.correct_color
-                    && !is_xyb
-                    && output_format != PixelFormat::Gray
-                    && let Some(ref icc_profile) = parser.icc_profile
-                {
-                    match apply_icc_transform(
-                        &pixels,
-                        visible_w as usize,
-                        visible_h as usize,
-                        icc_profile,
-                        target,
-                    ) {
-                        Ok(transformed) => pixels = transformed,
-                        Err(_e) => {
-                            #[cfg(debug_assertions)]
-                            eprintln!(
-                                "Warning: ICC profile transform failed, using original colors: {_e:?}"
-                            );
-                        }
+            #[cfg(any(feature = "lcms", feature = "moxcms"))]
+            if let Some((target, profile)) = correction.zip(parser.icc_profile.as_deref()) {
+                use zenpixels::SampleLayout;
+                let layout = match output_format {
+                    PixelFormat::Rgb => SampleLayout::RGB8,
+                    PixelFormat::Rgba => SampleLayout::RGBA8,
+                    PixelFormat::Bgr => SampleLayout::BGR8,
+                    PixelFormat::Bgra => SampleLayout::BGRA8,
+                    PixelFormat::Bgrx => SampleLayout::BGRX8,
+                    _ => {
+                        return Err(Error::unsupported_feature(
+                            "ICC correction requires RGB output",
+                        ));
                     }
-                }
+                };
+                correct_rows(
+                    &mut pixels,
+                    visible_w as usize,
+                    layout,
+                    profile,
+                    target,
+                    false,
+                    stop,
+                )?;
             }
 
             // Apply user crop region (pixel-level crop of decoded buffer)
@@ -3496,7 +3444,7 @@ impl DecodeConfig {
     }
 
     /// Gets the configured ICC color-management target space, if any.
-    #[cfg(feature = "moxcms")]
+    #[cfg(any(feature = "lcms", feature = "moxcms"))]
     #[must_use]
     pub fn get_correct_color(&self) -> Option<TargetColorSpace> {
         self.correct_color

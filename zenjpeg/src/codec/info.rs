@@ -125,10 +125,7 @@ pub(super) fn decoded_pixel_spec(
     if xyb {
         return Ok(base);
     }
-    if cfg!(feature = "moxcms")
-        && source.icc_profile.is_some()
-        && base.layout().order().is_rgb_family()
-        && corrected.is_some()
+    if source.icc_profile.is_some() && base.layout().order().is_rgb_family() && corrected.is_some()
     {
         let primaries = match corrected {
             Some(TargetColorSpace::DisplayP3) => Primaries::DisplayP3,

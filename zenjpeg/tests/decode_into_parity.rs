@@ -353,6 +353,36 @@ fn icc_correction_is_honoured_by_decode_into() {
         .correct_color(Some(TargetColorSpace::Srgb))
         .decode(&jpeg, Unstoppable)
         .expect("corrected decode");
+    for format in [
+        PixelFormat::Bgr,
+        PixelFormat::Rgba,
+        PixelFormat::Bgra,
+        PixelFormat::Bgrx,
+    ] {
+        let output = Decoder::new()
+            .correct_color(Some(TargetColorSpace::Srgb))
+            .output_format(format)
+            .decode(&jpeg, Unstoppable)
+            .unwrap();
+        let pixels = output.pixels_u8().unwrap();
+        assert_eq!(
+            pixels.len(),
+            W as usize * H as usize * format.bytes_per_pixel()
+        );
+        for (pixel, rgb) in pixels
+            .chunks_exact(format.bytes_per_pixel())
+            .zip(corrected.pixels_u8().unwrap().as_chunks::<3>().0)
+        {
+            if format == PixelFormat::Rgba {
+                assert_eq!(pixel, [rgb[0], rgb[1], rgb[2], 255]);
+            } else {
+                assert_eq!(pixel[..3], [rgb[2], rgb[1], rgb[0]], "{format:?}");
+                if format == PixelFormat::Bgra {
+                    assert_eq!(pixel[3], 255);
+                }
+            }
+        }
+    }
     let ndiff = plain
         .pixels_u8()
         .unwrap()
@@ -492,8 +522,10 @@ fn icc_float_rows_match_selected_backend_and_transfer_exactly() {
             assert_eq!(actual.len(), input.len());
             let mut expected = vec![0f32; W as usize * 3];
             for (row, got) in input
-                .chunks_exact(W as usize * 3)
-                .zip(actual.chunks_exact(W as usize * 3))
+                .as_chunks::<{ W as usize * 3 }>()
+                .0
+                .iter()
+                .zip(actual.as_chunks::<{ W as usize * 3 }>().0)
             {
                 transform
                     .transform_row(
@@ -509,5 +541,43 @@ fn icc_float_rows_match_selected_backend_and_transfer_exactly() {
                 );
             }
         }
+    }
+}
+
+#[cfg(any(feature = "moxcms", feature = "lcms"))]
+#[test]
+fn icc_correction_rejects_unusable_profiles_and_checks_packed_rows() {
+    use zenjpeg::color::icc::{
+        TargetColorSpace::Srgb, apply_icc_transform, apply_icc_transform_f32,
+    };
+    use zenjpeg::decoder::OutputTarget;
+    let rgb = source_rgb(W, H);
+    let icc = wide_gamut_icc();
+    let corrected = apply_icc_transform(&rgb, W as usize, H as usize, &icc, Srgb).unwrap();
+    assert_ne!(corrected, rgb);
+    let samples = [0.75, 0.25, 0.5];
+    assert_ne!(
+        apply_icc_transform_f32(&samples, 1, 1, &icc, Srgb).unwrap(),
+        samples
+    );
+    for width in [0, 2, usize::MAX] {
+        assert!(apply_icc_transform(&rgb[..3], width, 1, &icc, Srgb).is_err());
+    }
+    let mut bad = icc;
+    bad[36..40].fill(0);
+    let jpeg = EncoderConfig::ycbcr(90., ChromaSubsampling::None)
+        .request()
+        .icc_profile(&bad)
+        .encode(bytemuck::cast_slice::<u8, rgb::RGB<u8>>(&rgb), W, H)
+        .unwrap();
+    Decoder::new().decode(&jpeg, Unstoppable).unwrap();
+    for output in [OutputTarget::Srgb8, OutputTarget::LinearF32] {
+        assert!(
+            Decoder::new()
+                .correct_color(Some(Srgb))
+                .output_target(output)
+                .decode(&jpeg, Unstoppable)
+                .is_err()
+        );
     }
 }

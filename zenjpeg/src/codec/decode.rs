@@ -771,8 +771,7 @@ fn push_decoder_native<'a>(
         .stop
         .as_ref()
         .map_or(&enough::Unstoppable as &dyn enough::Stop, |s| s);
-    if cfg!(feature = "moxcms")
-        && cfg.correct_color.is_some()
+    if cfg.correct_color.is_some()
         && job
             .policy
             .as_ref()
@@ -816,8 +815,7 @@ fn push_decoder_native<'a>(
         decode_descriptor(preferred, &header, job.config.inner.correct_color.as_ref())?;
     // The direct buffer and scanline routes do not promise that a requested
     // ICC transform was applied. Refuse before lending any output storage.
-    if cfg!(feature = "moxcms")
-        && cfg.correct_color.is_some()
+    if cfg.correct_color.is_some()
         && !header.is_xyb
         && header.icc_profile.is_some()
         && descriptor.layout().order().is_rgb_family()

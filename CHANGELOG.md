@@ -7,6 +7,7 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 ## [Unreleased]
 
+- Native ICC correction now uses `zenpixels-convert`. Enable `lcms` or `moxcms` for `.correct_color()`. LCMS takes precedence when both are enabled. The shared moxcms settings can change output samples, including out-of-gamut floats. Failed transforms now return an error.
 - Added `YCbCrPlanarEncoder::push_subsampled_view` for strided f32 `zenpixels::PlanarView` input. It borrows the planes directly and preserves chroma alignment across row batches. All planar methods expect centered Y, Cb and Cr samples.
 
 ## [0.9.1] - 2026-12-15

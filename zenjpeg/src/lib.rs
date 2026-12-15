@@ -14,6 +14,7 @@
 //!
 //! **Optional features:**
 //! - `parallel` - Multi-threaded encoding/decoding via rayon
+//! - `lcms` - ICC correction via pure-Rust LCMS, preferred when both providers are enabled
 //! - `moxcms` - ICC color management via moxcms (pure Rust)
 //! - `ultrahdr` - UltraHDR gain map support
 //! - `zencodec` - Unified `zencodec` trait adapters
@@ -146,6 +147,7 @@
 //! |---------|---------|-------------|-------------|
 //! | `decoder` | — | Deprecated no-op (the decoder is always compiled) | Kept so `zenjpeg/decoder` doesn't break downstream |
 //! | `std` | — | Legacy (std is always required) | Kept so `zenjpeg/std` doesn't break downstream |
+//! | `lcms` | ❌ No | ICC correction through pure-Rust LCMS | Color-managed decode pipelines |
 //! | `moxcms` | ❌ No | ICC color management via moxcms (pure Rust) | Color-managed decode pipelines |
 //! | `parallel` | ❌ No | Multi-threaded encoding via rayon | Large images (4K+), server workloads |
 //! | `ultrahdr` | ❌ No | UltraHDR HDR gain map support | Encoding/decoding HDR JPEGs |

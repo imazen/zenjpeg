@@ -1,21 +1,5 @@
-//! ICC color management module.
-//!
-//! Provides unified ICC profile detection and color conversion for JPEG decoding.
-//! Automatically detects XYB profiles and applies appropriate color transformation.
-//!
-//! # Features
-//!
-//! - `moxcms`: Enable color management via moxcms (pure Rust with SIMD)
-//!
-//! # Example
-//!
-//! ```ignore
-//! use zenjpeg::icc::IccDecoder;
-//!
-//! let decoder = IccDecoder::new();
-//! let (rgb, width, height) = decoder.decode_jpeg(&jpeg_data)?;
-//! // ICC profile is automatically applied if present
-//! ```
+//! Embedded ICC detection and explicit RGB correction through zenpixels-convert.
+//! When both providers are enabled, pure-Rust LCMS takes precedence.
 
 #![allow(unused_imports)]
 // Imports used by decoder-only functions
@@ -47,9 +31,7 @@ pub const ICC_PROFILE_SIGNATURE: &[u8; 12] = b"ICC_PROFILE\0";
 
 /// Target color space for ICC profile conversion during decoding.
 ///
-/// With the `moxcms` feature, call `decoder::Decoder::correct_color(Some(target))`
-/// to convert pixels from the embedded ICC profile to this color space.
-/// The target type is always available. The method requires `moxcms`.
+/// Enable `lcms` or `moxcms` for explicit correction during decoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum TargetColorSpace {
@@ -58,7 +40,7 @@ pub enum TargetColorSpace {
     Srgb,
     /// Display P3 (DCI-P3 primaries, sRGB transfer function, D65 white point).
     DisplayP3,
-    /// ITU-R BT.2020 (wide gamut, 2.4 gamma, D65 white point).
+    /// ITU-R BT.2020 (wide gamut, BT.709 transfer, D65 white point).
     Rec2020,
 }
 
@@ -154,44 +136,96 @@ pub fn is_xyb_profile(icc_data: &[u8]) -> bool {
         || icc_data.windows(6).any(|w| w == XYB_UTF16BE)
 }
 
-/// Apply ICC profile transformation to RGB image data.
-///
-/// Converts from the input profile's color space to the specified target.
-/// Apply ICC profile transformation using moxcms (pure Rust).
-#[cfg(feature = "moxcms")]
-pub fn apply_icc_transform(
-    rgb_data: &[u8],
-    _width: usize,
-    _height: usize,
-    icc_profile: &[u8],
+/// Convert packed RGB-family rows through the selected zenpixels backend.
+/// The source ICC defines the encoded samples. The destination uses D65
+/// with the requested primaries and either its native curve or linear light.
+#[cfg(any(feature = "lcms", feature = "moxcms"))]
+pub(crate) fn correct_rows(
+    pixels: &mut [u8],
+    width: usize,
+    layout: zenpixels::SampleLayout,
+    profile: &[u8],
     target: TargetColorSpace,
-) -> Result<Vec<u8>> {
-    use moxcms::{ColorProfile, Layout};
+    linear: bool,
+    stop: &dyn enough::Stop,
+) -> Result<()> {
+    use zenpixels::{
+        AlphaMode, ColorSpace, PixelFormat, Primaries, RenderingIntent, SignalRange, Transfer,
+    };
+    use zenpixels_convert::CmsBackend as _;
 
-    let input_profile = ColorProfile::new_from_slice(icc_profile)
-        .map_err(|e| Error::icc_error(format!("moxcms: {e:?}")))?;
+    stop.check()?;
+    let (primaries, curve) = match target {
+        TargetColorSpace::Srgb => (Primaries::Bt709, Transfer::Srgb),
+        TargetColorSpace::DisplayP3 => (Primaries::DisplayP3, Transfer::Srgb),
+        TargetColorSpace::Rec2020 => (Primaries::Bt2020, Transfer::Bt709),
+    };
+    let transfer = if linear { Transfer::Linear } else { curve };
+    // Both providers accept RGB and RGBA. Normalize byte order within each row.
+    let (layout, swap_rb) = match layout {
+        zenpixels::SampleLayout::BGR8 => (zenpixels::SampleLayout::RGB8, true),
+        zenpixels::SampleLayout::BGRA8 | zenpixels::SampleLayout::BGRX8 => {
+            (zenpixels::SampleLayout::RGBA8, true)
+        }
+        _ => (layout, false),
+    };
+    let alpha = if layout.order().has_alpha_slot() {
+        AlphaMode::Straight
+    } else {
+        AlphaMode::None
+    };
+    let format =
+        |color| PixelFormat::new(layout, color).map_err(|e| Error::icc_error(e.to_string()));
+    let src = format(ColorSpace::icc(
+        profile.into(),
+        3,
+        alpha,
+        RenderingIntent::RelativeColorimetric,
+    ))?;
+    let dst = format(ColorSpace::rgb(
+        primaries,
+        transfer,
+        SignalRange::Full,
+        alpha,
+        None,
+    ))?;
 
-    let output_profile = make_moxcms_target(target);
-
-    let transform = input_profile
-        .create_transform_8bit(
-            Layout::Rgb,
-            &output_profile,
-            Layout::Rgb,
-            moxcms_transform_opts(),
-        )
-        .map_err(|e| Error::icc_error(format!("moxcms transform: {e:?}")))?;
-
-    let mut output = vec![0u8; rgb_data.len()];
-    transform
-        .transform(rgb_data, &mut output)
-        .map_err(|e| Error::icc_error(format!("moxcms transform execution: {e:?}")))?;
-
-    Ok(output)
+    #[cfg(feature = "lcms")]
+    let backend = zenpixels_convert::Lcms;
+    #[cfg(not(feature = "lcms"))]
+    let backend = zenpixels_convert::MoxCms;
+    let transform = backend
+        .build_transform(&src, &dst, None)
+        .map_err(|e| Error::icc_error(e.to_string()))?;
+    let row_bytes = width
+        .checked_mul(layout.bytes_per_pixel())
+        .ok_or_else(|| Error::size_overflow("ICC row"))?;
+    let width = u32::try_from(width).map_err(|_| Error::size_overflow("ICC width"))?;
+    if width == 0 || !pixels.len().is_multiple_of(row_bytes) {
+        return Err(Error::invalid_buffer_size(row_bytes, pixels.len()));
+    }
+    let mut scratch = crate::foundation::alloc::try_alloc_zeroed(row_bytes, "ICC row")?;
+    for row in pixels.chunks_exact_mut(row_bytes) {
+        stop.check()?;
+        if swap_rb {
+            for pixel in row.chunks_exact_mut(layout.bytes_per_pixel()) {
+                pixel.swap(0, 2);
+            }
+        }
+        transform
+            .transform_row(row, &mut scratch, width)
+            .map_err(|e| Error::icc_error(e.to_string()))?;
+        if swap_rb {
+            for pixel in scratch.chunks_exact_mut(layout.bytes_per_pixel()) {
+                pixel.swap(0, 2);
+            }
+        }
+        row.copy_from_slice(&scratch);
+    }
+    Ok(())
 }
 
-/// Fallback when no CMS feature is enabled.
-#[cfg(not(feature = "moxcms"))]
+/// Apply the configured CMS to packed RGB u8 samples in their source transfer.
 pub fn apply_icc_transform(
     rgb_data: &[u8],
     _width: usize,
@@ -199,54 +233,22 @@ pub fn apply_icc_transform(
     _icc_profile: &[u8],
     _target: TargetColorSpace,
 ) -> Result<Vec<u8>> {
-    // No CMS available - return data unchanged
-    // User should enable moxcms feature for ICC support
-    Ok(rgb_data.to_vec())
-}
-
-// ============================================================================
-// f32 ICC transform variants
-// ============================================================================
-
-/// Apply ICC profile transformation to f32 RGB image data.
-///
-/// Input and output are interleaved RGB f32 in [0.0, 1.0] range.
-/// Converts from the input profile's color space to the specified target.
-/// Apply ICC profile transformation to f32 using moxcms (pure Rust).
-#[cfg(feature = "moxcms")]
-pub fn apply_icc_transform_f32(
-    rgb_data: &[f32],
-    _width: usize,
-    _height: usize,
-    icc_profile: &[u8],
-    target: TargetColorSpace,
-) -> Result<Vec<f32>> {
-    use moxcms::{ColorProfile, Layout};
-
-    let input_profile = ColorProfile::new_from_slice(icc_profile)
-        .map_err(|e| Error::icc_error(format!("moxcms: {e:?}")))?;
-
-    let output_profile = make_moxcms_target(target);
-
-    let transform = input_profile
-        .create_transform_f32(
-            Layout::Rgb,
-            &output_profile,
-            Layout::Rgb,
-            moxcms_transform_opts(),
-        )
-        .map_err(|e| Error::icc_error(format!("moxcms f32 transform: {e:?}")))?;
-
-    let mut output = vec![0f32; rgb_data.len()];
-    transform
-        .transform(rgb_data, &mut output)
-        .map_err(|e| Error::icc_error(format!("moxcms f32 transform execution: {e:?}")))?;
-
+    let mut output = crate::foundation::alloc::try_with_capacity(rgb_data.len(), "ICC output")?;
+    output.extend_from_slice(rgb_data);
+    #[cfg(any(feature = "lcms", feature = "moxcms"))]
+    correct_rows(
+        bytemuck::cast_slice_mut(&mut output),
+        _width,
+        zenpixels::SampleLayout::RGB8,
+        _icc_profile,
+        _target,
+        false,
+        &enough::Unstoppable,
+    )?;
     Ok(output)
 }
 
-/// Fallback when no CMS feature is enabled.
-#[cfg(not(feature = "moxcms"))]
+/// Apply the configured CMS to packed RGB f32 samples in their source transfer.
 pub fn apply_icc_transform_f32(
     rgb_data: &[f32],
     _width: usize,
@@ -254,29 +256,19 @@ pub fn apply_icc_transform_f32(
     _icc_profile: &[u8],
     _target: TargetColorSpace,
 ) -> Result<Vec<f32>> {
-    Ok(rgb_data.to_vec())
-}
-
-/// Standard moxcms transform options for ICC color transforms.
-#[cfg(feature = "moxcms")]
-fn moxcms_transform_opts() -> moxcms::TransformOptions {
-    use moxcms::{BarycentricWeightScale, InterpolationMethod, TransformOptions};
-    TransformOptions {
-        allow_use_cicp_transfer: false,
-        barycentric_weight_scale: BarycentricWeightScale::High,
-        interpolation_method: InterpolationMethod::Tetrahedral,
-        ..Default::default()
-    }
-}
-
-/// Create a moxcms `ColorProfile` for the given target.
-#[cfg(feature = "moxcms")]
-fn make_moxcms_target(target: TargetColorSpace) -> moxcms::ColorProfile {
-    match target {
-        TargetColorSpace::Srgb => moxcms::ColorProfile::new_srgb(),
-        TargetColorSpace::DisplayP3 => moxcms::ColorProfile::new_display_p3(),
-        TargetColorSpace::Rec2020 => moxcms::ColorProfile::new_bt2020(),
-    }
+    let mut output = crate::foundation::alloc::try_with_capacity(rgb_data.len(), "ICC output")?;
+    output.extend_from_slice(rgb_data);
+    #[cfg(any(feature = "lcms", feature = "moxcms"))]
+    correct_rows(
+        bytemuck::cast_slice_mut(&mut output),
+        _width,
+        zenpixels::SampleLayout::RGBF32,
+        _icc_profile,
+        _target,
+        false,
+        &enough::Unstoppable,
+    )?;
+    Ok(output)
 }
 
 // ============================================================================
