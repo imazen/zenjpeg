@@ -1124,18 +1124,10 @@ impl<P: Pixel> RgbEncoder<P> {
 
 /// Encoder for planar f32 YCbCr input.
 ///
-/// Use when you have pre-converted YCbCr from video decoders, etc.
-/// Skips RGB->YCbCr conversion entirely.
-///
-/// Only valid with `ColorMode::YCbCr`. XYB mode requires RGB input.
-///
-/// # YCbCr Value Range
-///
-/// Input values should be in the centered range:
-/// - Y: 0.0 to 255.0 (luma)
-/// - Cb, Cr: -128.0 to 127.0 (centered chroma)
-///
-/// This matches the output of standard RGB→YCbCr conversion with BT.601 coefficients.
+/// Use with `ColorMode::YCbCr` to skip RGB conversion. Supply full-range
+/// BT.601 JPEG values derived from nonlinear RGB. Center **all three** planes
+/// by subtracting 128 from unsigned 8-bit code values. Neutral mid-gray is
+/// `(0.0, 0.0, 0.0)`. Keep fractional precision in each sample.
 ///
 /// # Streaming
 ///
@@ -1283,9 +1275,7 @@ impl YCbCrPlanarEncoder {
     /// - `rows`: Number of luma rows to push
     /// - `stop`: Cancellation token (use `Unstoppable` if not needed)
     ///
-    /// # Value Range
-    /// - Y: 0.0 to 255.0
-    /// - Cb, Cr: -128.0 to 127.0
+    /// Y, Cb and Cr are all centered (nominally −128 to 127).
     pub fn push(&mut self, planes: &YCbCrPlanes<'_>, rows: usize, stop: impl Stop) -> Result<()> {
         self.push_planar(planes, rows, false, stop)
     }
@@ -1326,7 +1316,7 @@ impl YCbCrPlanarEncoder {
     /// Push with pre-subsampled chroma.
     ///
     /// Use this when your chroma planes are already at the target subsampled resolution.
-    /// Y plane is still at full resolution.
+    /// Y stays at full resolution. Center Y, Cb and Cr as for [`Self::push`].
     ///
     /// Any luma row count is accepted; partial strips are buffered internally.
     /// If the first luma row of this push is `y`, chroma starts at row
@@ -1357,6 +1347,83 @@ impl YCbCrPlanarEncoder {
         stop: impl Stop,
     ) -> Result<()> {
         self.push_planar(planes, y_rows, true, stop)
+    }
+
+    /// Push all luma rows of a borrowed [`zenpixels::PlanarView`].
+    ///
+    /// Supply exactly three strided f32 planes in any order, with full-resolution Y
+    /// and JPEG-centered Cb and Cr at the configured sampling. The view must have
+    /// identity orientation, a BT.601 matrix and full range. Linear light is unsupported.
+    /// The caller must center **all** samples, including Y, by subtracting 128 from
+    /// unsigned JPEG codes. The encoder does no range conversion or ICC processing.
+    ///
+    /// The view must span the encoder width and start on a horizontal chroma
+    /// boundary. Its vertical chroma phase must match [`Self::rows_pushed`].
+    /// Crop the original view to retain the shared chroma row across odd splits.
+    /// This borrows each plane directly for [`Self::push_subsampled`].
+    pub fn push_subsampled_view(
+        &mut self,
+        view: &zenpixels::PlanarView<'_>,
+        stop: impl Stop,
+    ) -> Result<()> {
+        use zenpixels::{
+            ChromaSiting, MatrixCoefficients, Orientation, PlaneFormat, PlaneRole, SampleType,
+            SignalRange,
+        };
+
+        let (h, v) = (self.subsampling.h_factor(), self.subsampling.v_factor());
+        let (x, y) = view.crop_origin();
+        if view.width() != self.width
+            || !x.is_multiple_of(u32::from(h))
+            || y % u32::from(v) != self.rows_pushed() % u32::from(v)
+            || view.orientation() != Orientation::Identity
+            || view
+                .chroma_siting()
+                .offset_in_luma_pixels_for_divisors(h, v)
+                != ChromaSiting::Center.offset_in_luma_pixels_for_divisors(h, v)
+        {
+            return Err(Error::unsupported_feature(
+                "YCbCr planes require the encoder width and centered JPEG sampling grid",
+            ));
+        }
+        if view.matrix_coefficients() != Some(MatrixCoefficients::BT601)
+            || view.effective_range() != Some(SignalRange::Full)
+            || view
+                .color()
+                .and_then(|c| c.transfer())
+                .is_some_and(|t| t.is_linear())
+        {
+            return Err(Error::unsupported_feature(
+                "YCbCr planes require full-range nonlinear BT.601",
+            ));
+        }
+        if view.planes().len() != 3 {
+            return Err(Error::unsupported_feature(
+                "YCbCr planes require exactly three components",
+            ));
+        }
+        let plane =
+            |role, dx, dy| {
+                let format = PlaneFormat::new(role, SampleType::F32).with_subsampling(dx, dy);
+                view.plane_by_role(role)
+                .filter(|p| p.format() == format)
+                .and_then(|p| p.as_strided_samples::<f32>().ok().flatten())
+                .ok_or_else(|| Error::unsupported_feature(
+                    "YCbCr planes require strided f32 Y, Cb and Cr with matching subsampling",
+                ))
+            };
+        let (y, y_stride) = plane(PlaneRole::Y, 1, 1)?;
+        let (cb, cb_stride) = plane(PlaneRole::Cb, h, v)?;
+        let (cr, cr_stride) = plane(PlaneRole::Cr, h, v)?;
+        let planes = YCbCrPlanes {
+            y,
+            y_stride,
+            cb,
+            cb_stride,
+            cr,
+            cr_stride,
+        };
+        self.push_subsampled(&planes, view.height() as usize, stop)
     }
 
     // Validate every plane before consuming rows, including the final visible
