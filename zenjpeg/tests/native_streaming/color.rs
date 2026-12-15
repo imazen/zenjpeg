@@ -1295,6 +1295,13 @@ fn full_probe_distinguishes_absent_incomplete_and_unfinished() -> Result<(), Err
     }
     let missing = insert(&jpeg, jpeg.len() - 2, &icc_part(&profile(), 1, 2));
     assert!(strict.probe_full_metadata(&missing).is_err());
+    assert!(
+        strict
+            .clone()
+            .job()
+            .streaming_decoder(Cow::Borrowed(&missing), &[])
+            .is_err()
+    );
     let prefix = &jpeg[..jpeg.len() - 2];
     assert!(
         JpegDecoderConfig::new()

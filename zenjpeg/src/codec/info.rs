@@ -459,6 +459,9 @@ mod native_carrier_tests {
             );
             data.extend_from_slice(&base[2..]);
             let mut info = to_image_info(&DecodeConfig::new().read_info(&data).unwrap());
+            if xml == "<x/>" {
+                assert!(!crate::container::is_ultrahdr(&data));
+            }
             assert_eq!(
                 validate_native_carriers(&data, &info, true, &enough::Unstoppable).is_err(),
                 gain,
@@ -468,6 +471,7 @@ mod native_carrier_tests {
             assert_eq!(info.supplements.gain_map, gain, "{xml}");
         };
         check("<x><!-- hdrgm:Version --></x>", false);
+        check("<x/>", false);
         assert_eq!(super::probe_xmp(b"\xffhdrgm:Version"), (true, false));
         check(
             "<r:RDF xmlns:r='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><r:Description xmlns:g='http://ns.adobe.com/hdr-gain-map/1.0/' g:Version='1'><g:Version>2</g:Version></r:Description></r:RDF>",
@@ -485,7 +489,7 @@ mod native_carrier_tests {
             r#"<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
             <r:Description xmlns:c="http://ns.google.com/photos/1.0/container/"
                            xmlns:i="http://ns.google.com/photos/1.0/container/item/">
-            <c:Directory><r:Seq><r:li r:parseType="Resource"><c:Item i:Semantic='GainMap'/>
+            <c:Directory><r:Seq><r:li r:parseType="Resource"><c:Item xmlns:other="urn:other" other:Semantic="GainMap" i:Semantic='GainMap'/>
             </r:li></r:Seq></c:Directory></r:Description></r:RDF>"#,
             true,
         );
