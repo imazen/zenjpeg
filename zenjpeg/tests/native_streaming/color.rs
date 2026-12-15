@@ -732,6 +732,31 @@ fn review_late_icc_correction_cannot_publish_uncorrected_pixels() -> Result<(), 
         .decoder(Cow::Borrowed(&tagged), &[])?
         .decode()?;
     assert_eq!(corrected.pixels().format(), &zenpixels::formats::RGB8_SRGB);
+    let mut rec = config.clone();
+    *rec.inner_mut() = rec
+        .inner()
+        .clone()
+        .correct_color(Some(TargetColorSpace::Rec2020));
+    for (requested, curve) in [
+        (
+            zenpixels::PixelFormat::RGB8_SRGB,
+            zenpixels::Transfer::Bt709,
+        ),
+        (
+            zenpixels::PixelFormat::RGBF32_LINEAR,
+            zenpixels::Transfer::Linear,
+        ),
+    ] {
+        let result = rec
+            .clone()
+            .job()
+            .decoder(Cow::Borrowed(&tagged), &[requested])?
+            .decode()?;
+        let pixels = result.pixels();
+        let format = pixels.format();
+        assert_eq!(format.primaries(), Some(zenpixels::Primaries::Bt2020));
+        assert_eq!(format.transfer(), Some(curve));
+    }
     let (rows, remaining) = transformed.as_chunks::<{ WIDTH as usize * 3 }>();
     assert!(remaining.is_empty());
     for (y, expected) in rows.iter().enumerate() {
