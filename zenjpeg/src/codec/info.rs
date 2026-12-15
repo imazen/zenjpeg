@@ -458,6 +458,18 @@ mod native_carrier_tests {
         );
         validate_native_carriers(&data, &info, true, &enough::Unstoppable).unwrap();
 
+        #[cfg(feature = "metadata")]
+        {
+            let mut malformed = data.clone();
+            let at = malformed.windows(xmp.len()).position(|w| w == xmp).unwrap();
+            malformed[at + xmp.len() - 2] = b'y';
+            let projected = to_image_info(&DecodeConfig::new().read_info(&malformed).unwrap());
+            assert!(
+                validate_native_carriers(&malformed, &projected, true, &enough::Unstoppable)
+                    .is_err()
+            );
+        }
+
         let sos = marker::iter(&data)
             .find(|span| span.kind == MarkerKind::Sos)
             .unwrap();
