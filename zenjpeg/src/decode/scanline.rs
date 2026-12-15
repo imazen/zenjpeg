@@ -24,6 +24,7 @@
 //! }
 //! ```
 
+mod float;
 use alloc::borrow::Cow;
 
 use super::DeblockMode;
@@ -133,6 +134,9 @@ pub struct ScanlineReader<'a> {
     // Coefficient-based mode for decode-time transforms.
     // When Some, we read from pre-decoded/transformed coefficients instead of entropy decoding.
     stored_coeffs: Option<super::DecodedCoefficients>,
+    float: Option<alloc::boxed::Box<float::Rows>>,
+    pub(super) float_orientation: zenpixels::Orientation,
+    pub(super) gray_config: Option<alloc::boxed::Box<super::DecodeConfig>>,
 
     // Streaming bottom-boundary fixup state.
     // When the streaming decoder pre-decodes the next MCU row to provide
@@ -367,6 +371,9 @@ impl<'a> ScanlineReader<'a> {
             color_model,
             planes: plane_matrix(color_model, idct_method)?,
             stored_coeffs: None,
+            float: None,
+            float_orientation: zenpixels::Orientation::Identity,
+            gray_config: None,
             next_mcu_preloaded: false,
             crop: None,
             crop_skip_done: false,
@@ -538,6 +545,9 @@ impl<'a> ScanlineReader<'a> {
             color_model,
             planes: plane_matrix(color_model, idct_method)?,
             stored_coeffs: Some(coeffs),
+            float: None,
+            float_orientation: zenpixels::Orientation::Identity,
+            gray_config: None,
             next_mcu_preloaded: false,
             crop: None,
             crop_skip_done: false,
@@ -649,6 +659,9 @@ impl<'a> ScanlineReader<'a> {
             color_model,
             planes: PlaneMatrix::Identity,
             stored_coeffs: None,
+            float: None,
+            float_orientation: zenpixels::Orientation::Identity,
+            gray_config: None,
             next_mcu_preloaded: false,
             crop: None,
             crop_skip_done: false,
@@ -960,6 +973,9 @@ impl<'a> ScanlineReader<'a> {
             color_model: wave_state.color_model,
             planes: PlaneMatrix::Identity,
             stored_coeffs: None,
+            float: None,
+            float_orientation: zenpixels::Orientation::Identity,
+            gray_config: None,
             next_mcu_preloaded: false,
             crop: None,
             crop_skip_done: false,
@@ -1008,13 +1024,27 @@ impl<'a> ScanlineReader<'a> {
     /// Returns the output width (crop width if set, otherwise image width).
     #[inline]
     pub fn width(&self) -> u32 {
-        self.crop.map_or(self.width, |c| c.width)
+        self.crop.map_or_else(
+            || {
+                self.float_orientation
+                    .output_dimensions(self.width, self.height)
+                    .0
+            },
+            |c| c.width,
+        )
     }
 
     /// Returns the output height (crop height if set, otherwise image height).
     #[inline]
     pub fn height(&self) -> u32 {
-        self.crop.map_or(self.height, |c| c.height)
+        self.crop.map_or_else(
+            || {
+                self.float_orientation
+                    .output_dimensions(self.width, self.height)
+                    .1
+            },
+            |c| c.height,
+        )
     }
 
     /// Returns image info (reflects crop dimensions if set).
@@ -2122,6 +2152,24 @@ impl<'a> ScanlineReader<'a> {
     /// the upsample step. Used by `prepare_streaming_bottom` to decode the
     /// next MCU row separately from upsampling.
     fn decode_mcu_row_streaming(&mut self) -> Result<()> {
+        self.decode_blocks(StripProcessor::idct_block)
+    }
+
+    // The integer route consumes blocks immediately. Float reconstruction
+    // needs all statistics for the current MCU row before its first IDCT.
+    fn decode_blocks(
+        &mut self,
+        mut emit: impl FnMut(
+            &mut StripProcessor,
+            usize,
+            usize,
+            usize,
+            usize,
+            &[i16; 64],
+            u8,
+            &[u16; 64],
+        ),
+    ) -> Result<()> {
         let scan_data = &self.data[self.scan_data_start..];
         let mut decoder = EntropyDecoder::new(scan_data);
 
@@ -2143,6 +2191,7 @@ impl<'a> ScanlineReader<'a> {
         let mcu_cols = self.strip.mcu_cols();
 
         for mcu_x in 0..mcu_cols {
+            self.stop.check()?;
             if self.restart_interval > 0
                 && self.mcu_count > 0
                 && self.mcu_count % self.restart_interval as u32 == 0
@@ -2184,7 +2233,8 @@ impl<'a> ScanlineReader<'a> {
                         self.prev_coeff_counts[comp_idx] =
                             self.prev_coeff_counts[comp_idx].max(coeff_count);
 
-                        self.strip.idct_block(
+                        emit(
+                            &mut self.strip,
                             comp_idx,
                             mcu_x,
                             h,
@@ -2252,6 +2302,9 @@ impl<'a> ScanlineReader<'a> {
         max_rows: usize,
         emit: impl FnMut(usize, RowSrc<'_>),
     ) -> Result<usize> {
+        if self.float.is_some() || self.float_orientation != zenpixels::Orientation::Identity {
+            return Err(Error::invalid_state("cannot switch from linear float rows"));
+        }
         if self.native_output {
             return Err(Error::invalid_state(
                 "native planar mode requires native strip reads",
@@ -2574,6 +2627,9 @@ impl<'a> ScanlineReader<'a> {
         }
         // YCbCr frames convert their planes in f32; the wave-only reader holds
         // 8-bit RGB rows, so it would answer differently from num_threads(1).
+        if self.use_float_rows(false)? {
+            return self.read_float_rows(output, false);
+        }
         self.check_plane_read(
             "read_rows_rgba_f32 converts YCbCr planes in f32, which the wave-parallel \
              reader does not keep (use num_threads(1))",
@@ -2900,6 +2956,9 @@ impl<'a> ScanlineReader<'a> {
         let out_width = self.width() as usize;
         if output.width() < out_width {
             return Err(Error::invalid_buffer_size(out_width, output.width()));
+        }
+        if self.use_float_rows(true)? {
+            return self.read_float_rows(output, true);
         }
         self.check_plane_read(
             "read_rows_gray_linear_f32 needs the luma plane, which the wave-parallel \

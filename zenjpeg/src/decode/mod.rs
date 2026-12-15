@@ -1020,6 +1020,12 @@ impl DecodeConfig {
         // Check if we need a transform — if so, use the buffered pixel-domain path
         let effective_transform = self.compute_effective_transform_from_data(data);
         if effective_transform != crate::lossless::LosslessTransform::None {
+            if self.output_target.is_linear()
+                && let Some(reader) =
+                    self.oriented_float_reader(data, effective_transform.as_orientation(), stop)?
+            {
+                return Ok(reader);
+            }
             return self.scanline_reader_with_transform(data, stop);
         }
 
@@ -1069,7 +1075,7 @@ impl DecodeConfig {
             return self.scanline_reader_deblock_fallback(data, stop);
         }
 
-        let route = Self::classify_scanline_route(&parser)?;
+        let route = self.classify_scanline_route(&parser)?;
         let mcu_height = route.mcu_height;
         let (width, height) = (parser.width, parser.height);
 
@@ -1110,6 +1116,9 @@ impl DecodeConfig {
                     pixels,
                     route.color_model,
                 );
+                if num_components == 1 {
+                    reader.gray_config = Some(alloc::boxed::Box::new(self.clone()));
+                }
                 self.apply_crop(&mut reader, width, height, mcu_height)?;
                 return Ok(reader);
             }
@@ -1245,7 +1254,7 @@ impl DecodeConfig {
         parser.plan().strip()
     }
 
-    fn classify_scanline_route(parser: &parser::JpegParser<'_>) -> Result<ScanlineRoute> {
+    fn classify_scanline_route(&self, parser: &parser::JpegParser<'_>) -> Result<ScanlineRoute> {
         if parser.height == 0 {
             return Err(Error::unsupported_feature(
                 "scanline reader does not support DNL mode (height=0 in SOF)",
@@ -1284,7 +1293,7 @@ impl DecodeConfig {
             ScanlineMode::Pixels
         } else if !needs_coefficients {
             ScanlineMode::Streaming
-        } else if is_grayscale && parser.precision == 8 {
+        } else if is_grayscale && parser.precision == 8 && !self.output_target.is_linear() {
             ScanlineMode::Pixels
         } else {
             ScanlineMode::Coefficients
@@ -1371,6 +1380,53 @@ impl DecodeConfig {
         parser.extract_coefficients()
     }
 
+    // Axis changes require random access to coefficients. Reconstruct the
+    // source pixels in tiles so MCU padding never rotates into view.
+    fn oriented_float_reader<'a>(
+        &self,
+        data: &[u8],
+        orientation: zenpixels::Orientation,
+        stop: &dyn Stop,
+    ) -> Result<Option<ScanlineReader<'a>>> {
+        let mut parser = JpegParser::with_strictness(
+            data,
+            self.max_pixels,
+            self.max_memory,
+            None,
+            self.strictness,
+            self.alloc_pref,
+        )?;
+        parser.read_header_with_stop(stop)?;
+        if parser.precision != 8 || !parser.plan().strip() || parser.mode == JpegMode::Lossless {
+            return Ok(None);
+        }
+        if self.deblock_mode != DeblockMode::Off {
+            return Err(Error::unsupported_feature(
+                "oriented float rows with deblocking",
+            ));
+        }
+        let coeffs = self.decode_buffered_coefficients(&mut parser, stop)?;
+        let mut reader = ScanlineReader::from_coefficients(
+            alloc::borrow::Cow::Borrowed(&[]),
+            coeffs,
+            self.chroma_upsampling,
+            self.effective_idct_method(),
+            self.output_target,
+            self.deblock_mode,
+            self.alloc_pref,
+            parser.color_model,
+            8,
+        )?;
+        reader.float_orientation = orientation;
+        self.apply_crop(
+            &mut reader,
+            orientation.output_dimensions(parser.width, parser.height).0,
+            orientation.output_dimensions(parser.width, parser.height).1,
+            8,
+        )?;
+        Ok(Some(reader))
+    }
+
     /// Internal: create a scanline reader that owns its JPEG data.
     ///
     /// The parser borrows `&vec` temporarily for header parsing, then the
@@ -1381,6 +1437,15 @@ impl DecodeConfig {
         // Check if we need a transform
         let effective_transform = self.compute_effective_transform_from_data(&vec);
         if effective_transform != crate::lossless::LosslessTransform::None {
+            if self.output_target.is_linear()
+                && let Some(reader) = self.oriented_float_reader(
+                    &vec,
+                    effective_transform.as_orientation(),
+                    &enough::Unstoppable,
+                )?
+            {
+                return Ok(reader);
+            }
             return self.scanline_reader_with_transform_owned(vec);
         }
 
@@ -1495,7 +1560,7 @@ impl DecodeConfig {
             )?;
             parser.read_header()?;
 
-            let route = Self::classify_scanline_route(&parser)?;
+            let route = self.classify_scanline_route(&parser)?;
             let mcu_height = route.mcu_height;
 
             if route.mode == ScanlineMode::Coefficients {
@@ -1578,6 +1643,9 @@ impl DecodeConfig {
                     pixels,
                     color_model,
                 );
+                if num_components == 1 {
+                    reader.gray_config = Some(alloc::boxed::Box::new(self.clone()));
+                }
                 self.apply_crop(&mut reader, width, height, mcu_height)?;
                 Ok(reader)
             }

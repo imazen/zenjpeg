@@ -110,7 +110,7 @@ fn rgb_family_layout(format: PixelFormat) -> Result<Layout8> {
 /// symmetric IDCT). Hot path — inlined into the MCU-row loop.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn idct_block_f32_into_plane(
+pub(in crate::decode) fn idct_block_f32_into_plane(
     natural_coeffs: &[i16; DCT_BLOCK_SIZE],
     quant: &[u16; DCT_BLOCK_SIZE],
     biases: &[f32; DCT_BLOCK_SIZE],
@@ -1353,24 +1353,19 @@ impl<'a> JpegParser<'a> {
                             natural_coeffs[zi as usize] = coeffs[i];
                         }
 
-                        // Always use f32 IDCT for f32 output - preserves fractional precision
-                        let dequant = if is_xyb {
-                            dequantize_block(&natural_coeffs, quant)
-                        } else {
-                            dequantize_block_with_bias(&natural_coeffs, quant, biases)
-                        };
-                        let pixels = inverse_dct_8x8(&dequant);
-
-                        for y in 0..DCT_SIZE {
-                            for x in 0..DCT_SIZE {
-                                let px = bx * DCT_SIZE + x;
-                                let py = by * DCT_SIZE + y;
-                                if px < info.comp_width && py < info.comp_height {
-                                    comp_plane_f32[py * info.comp_width + px] =
-                                        pixels[y * DCT_SIZE + x];
-                                }
-                            }
-                        }
+                        idct_block_f32_into_plane(
+                            &natural_coeffs,
+                            quant,
+                            biases,
+                            is_xyb,
+                            true,
+                            comp_plane_f32,
+                            info.comp_width,
+                            bx * 8,
+                            by * 8,
+                            8,
+                            8,
+                        );
                     }
                 }
             }

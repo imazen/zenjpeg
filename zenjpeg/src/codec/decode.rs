@@ -851,7 +851,9 @@ fn push_decoder_native<'a>(
         begun = true;
     }
 
-    let cfg = if u16_uses_native_codes(&descriptor, header.precision) {
+    let cfg = if descriptor.layout().sample() == SampleType::F32 {
+        cfg.output_target(crate::decode::OutputTarget::LinearF32)
+    } else if u16_uses_native_codes(&descriptor, header.precision) {
         cfg.output_target(crate::decode::OutputTarget::Native16)
     } else {
         cfg
@@ -1595,6 +1597,9 @@ impl<'a> JpegDecoder<'a> {
             let wants_f32 = selected.layout().sample() == SampleType::F32;
             if wants_f32 {
                 cfg = cfg.output_target(OutputTarget::LinearF32);
+                if selected.layout().order() == ChannelOrder::Gray {
+                    cfg = cfg.output_format(PixelFormat::Gray);
+                }
             }
 
             // Dimension and pixel limits (including explicit `max_pixels: Some(0)`).

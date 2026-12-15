@@ -1,0 +1,376 @@
+//! Linear-light scanlines for 8-bit DCT frames. Baseline entropy advances
+//! only through the next chroma neighbor. Other scans already own coefficients.
+use super::{ColorModel, DeblockMode, Error, ImgRefMut, Result, ScanlineReader};
+use crate::decode::{
+    ChromaUpsampling,
+    parser::output::idct_block_f32_into_plane,
+    upsample::{upsample_libjpeg_f32_into_stopped, upsample_nearest_f32_stopped},
+};
+use crate::foundation::{
+    alloc::{try_alloc_zeroed_f32, try_with_capacity},
+    consts::JPEG_NATURAL_ORDER,
+};
+use crate::quant::DequantBiasStats;
+use alloc::{boxed::Box, vec::Vec};
+use zenpixels::Orientation;
+
+type Bias = [[f32; 64]; 3];
+
+pub(super) struct Rows {
+    ring: [Vec<[i16; 64]>; 3],
+    loaded: usize,
+    stats: DequantBiasStats,
+    bias: Bias,
+    checkpoints: Vec<Bias>,
+    start: usize,
+    end: usize,
+    band: Vec<f32>,
+    planes: [Vec<f32>; 3],
+    native: Vec<f32>,
+    expanded: Vec<f32>,
+    rgb: Vec<f32>,
+}
+
+impl ScanlineReader<'_> {
+    pub(super) fn use_float_rows(&mut self, gray: bool) -> Result<bool> {
+        if self.float.is_some() {
+            return Ok(true);
+        }
+        if self.current_row != 0
+            || self.native_output
+            || self.precision != 8
+            || self.deblock_mode != DeblockMode::Off
+        {
+            return Ok(false);
+        }
+        if gray
+            && self.num_components == 1
+            && let Some(config) = self.gray_config.take()
+        {
+            // The default progressive grayscale reader stores bytes. Recover
+            // the coefficients only if its first request asks for linear light.
+            let mut reader = config
+                .oriented_float_reader(&self.data, Orientation::Identity, self.stop)?
+                .ok_or_else(|| Error::unsupported_feature("float grayscale sampling"))?;
+            reader.stop = self.stop;
+            reader.progress = self.progress;
+            *self = reader;
+        }
+        Ok(
+            (self.strip.output_target.is_linear() || gray && self.num_components == 1)
+                && (self.dc_tables.is_some() || self.stored_coeffs.is_some())
+                && (!gray || self.num_components == 1),
+        )
+    }
+
+    pub(super) fn read_float_rows(
+        &mut self,
+        mut out: ImgRefMut<'_, f32>,
+        gray: bool,
+    ) -> Result<usize> {
+        self.stop.check()?;
+        let mut state = match self.float.take() {
+            Some(rows) => rows,
+            None => Box::new(Rows::new(self)?),
+        };
+        let n = out.height().min(self.height() as usize - self.current_row);
+        let stride = out.stride();
+        let w = self.width() as usize;
+        let (cx, cy) = self.crop.map_or((0, 0), |c| (c.x as usize, c.y as usize));
+        let buf = out.buf_mut();
+        for i in 0..n {
+            self.stop.check()?;
+            let y = cy + self.current_row;
+            if y >= state.end {
+                state.render(self, y)?;
+            }
+            let offset = ((y - state.start)
+                * self
+                    .float_orientation
+                    .output_dimensions(self.width, self.height)
+                    .0 as usize
+                + cx)
+                * 3;
+            let row = &state.band[offset..offset + w * 3];
+            let dest = &mut buf[i * stride..];
+            for (x, rgb) in row.as_chunks::<3>().0.iter().enumerate() {
+                if gray {
+                    dest[x] = rgb[0];
+                } else {
+                    dest[x * 4..x * 4 + 3].copy_from_slice(rgb);
+                    dest[x * 4 + 3] = 1.0;
+                }
+            }
+            self.current_row += 1;
+            if let Some(progress) = self.progress {
+                progress.advance(1);
+            }
+        }
+        self.float = Some(state);
+        Ok(n)
+    }
+}
+
+fn natural(block: &[i16]) -> [i16; 64] {
+    let mut coefficients = [0; 64];
+    for (&i, &v) in JPEG_NATURAL_ORDER.iter().zip(block) {
+        coefficients[i as usize] = v;
+    }
+    coefficients
+}
+
+impl Rows {
+    fn new(r: &ScanlineReader<'_>) -> Result<Self> {
+        let strip = &r.strip;
+        let mut ring = [Vec::new(), Vec::new(), Vec::new()];
+        if r.stored_coeffs.is_none() {
+            for (c, slot) in ring.iter_mut().enumerate().take(r.num_components as usize) {
+                let count =
+                    3 * strip.mcu_cols() * strip.h_samp[c] as usize * strip.v_samp[c] as usize;
+                *slot = try_with_capacity(count, "float coefficient rows")?;
+                slot.resize(count, [0; 64]);
+            }
+        }
+        let rows = (r.height as usize).div_ceil(strip.mcu_height);
+        let oriented = r.float_orientation != Orientation::Identity;
+        let width = r.float_orientation.output_dimensions(r.width, r.height).0 as usize;
+        // One tile spans up to 128 x 16 pixels. The chroma scratch includes
+        // one adjacent block on each side and space for 2x interpolation.
+        let allocate = |n| try_alloc_zeroed_f32(n, "float row scratch");
+        let mut state = Self {
+            ring,
+            loaded: 0,
+            stats: DequantBiasStats::new(3),
+            bias: [[0.; 64]; 3],
+            checkpoints: try_with_capacity(
+                if oriented { 1 + rows / 4 } else { 0 },
+                "float bias history",
+            )?,
+            start: 0,
+            end: 0,
+            band: allocate(width * 16 * 3)?,
+            planes: [
+                allocate(128 * 16)?,
+                allocate(128 * 16)?,
+                allocate(128 * 16)?,
+            ],
+            native: allocate(144 * 32)?,
+            expanded: allocate(144 * 32)?,
+            rgb: allocate(128 * 16 * 3)?,
+        };
+        // A rotation visits rows out of order. The full-image estimator
+        // refreshes the bias before reconstructing rows 3, 7, 11, ...
+        if oriented {
+            state.checkpoints.push(state.bias);
+            for y in 0..rows {
+                state.gather(r, y)?;
+                if y % 4 == 3 {
+                    state.checkpoints.push(state.bias);
+                }
+            }
+        }
+        Ok(state)
+    }
+
+    fn block<'a>(&'a self, r: &'a ScanlineReader<'_>, c: usize, x: usize, y: usize) -> &'a [i16] {
+        if let Some(stored) = &r.stored_coeffs {
+            return stored.components[c].block_at(x, y);
+        }
+        let cols = r.strip.mcu_cols() * r.strip.h_samp[c] as usize;
+        &self.ring[c][(y % (3 * r.strip.v_samp[c] as usize)) * cols + x]
+    }
+
+    fn gather(&mut self, r: &ScanlineReader<'_>, row: usize) -> Result<()> {
+        for c in 0..r.num_components as usize {
+            let s = &r.strip;
+            let (h, v) = (s.h_samp[c] as usize, s.v_samp[c] as usize);
+            if h != s.max_h_samp as usize || v * 8 != s.mcu_height {
+                continue;
+            }
+            for y in row * v..(row + 1) * v {
+                for x in 0..s.mcu_cols() * h {
+                    if x % 128 == 0 {
+                        r.stop.check()?;
+                    }
+                    let coeff = natural(self.block(r, c, x, y));
+                    self.stats.gather_block(c, &coeff);
+                }
+            }
+            if row % 4 == 3 {
+                self.bias[c] = self.stats.compute_biases(c);
+            }
+        }
+        Ok(())
+    }
+
+    fn prepare(&mut self, r: &mut ScanlineReader<'_>, row: usize) -> Result<()> {
+        let total = (r.height as usize).div_ceil(r.strip.mcu_height);
+        while self.loaded < total.min(row + 2) {
+            let i = self.loaded;
+            if r.stored_coeffs.is_none() {
+                r.decode_blocks(|s, c, x, h, v, block, _, _| {
+                    let (hs, vs) = (s.h_samp[c] as usize, s.v_samp[c] as usize);
+                    self.ring[c][((i % 3 * vs + v) * s.mcu_cols() + x) * hs + h] = *block;
+                })?;
+            }
+            // Chroma lookahead cannot advance the bias for the current row.
+            if i > 0 {
+                self.gather(r, i - 1)?;
+            }
+            self.loaded += 1;
+        }
+        if row + 1 == total {
+            self.gather(r, row)?;
+        }
+        Ok(())
+    }
+
+    fn render(&mut self, r: &mut ScanlineReader<'_>, y: usize) -> Result<()> {
+        let orient = r.float_orientation;
+        let dims = (r.width, r.height);
+        let out = orient.output_dimensions(r.width, r.height);
+        let (sx, sy) = orient.inverse().map_pixel_coordinates((0, y as u32), out);
+        let (mw, mh) = (r.strip.max_h_samp as usize * 8, r.strip.mcu_height);
+        let x0 = sx as usize / mw * mw;
+        let y0 = sy as usize / mh * mh;
+        let src = (r.width as usize, r.height as usize);
+        let end_x = (x0 + mw).min(src.0);
+        let end_y = (y0 + mh).min(src.1);
+        let start = orient.map_pixel_coordinates((x0 as u32, y0 as u32), dims).1;
+        let last = orient
+            .map_pixel_coordinates(((end_x - 1) as u32, (end_y - 1) as u32), dims)
+            .1;
+        self.start = start.min(last) as usize;
+        self.end = start.max(last) as usize + 1;
+        if orient == Orientation::Identity {
+            self.prepare(r, y0 / mh)?;
+        }
+        let quant = r.resolve_quant_tables()?;
+        let (xs, ys) = if orient.swaps_axes() {
+            (x0..end_x, 0..src.1)
+        } else {
+            (0..src.0, y0..end_y)
+        };
+        for ty in ys.clone().step_by(mh) {
+            if !self.checkpoints.is_empty() {
+                self.bias = self.checkpoints[(ty / mh + 1) / 4];
+            }
+            for tx in xs.clone().step_by(128) {
+                r.stop.check()?;
+                let w = 128.min(xs.end - tx);
+                let h = mh.min(ys.end - ty);
+                for (c, q) in quant.iter().enumerate().take(r.num_components as usize) {
+                    self.plane(r, c, q, (tx, ty), (w, h))?;
+                }
+                let [a, b, c] = &self.planes;
+                let count = w * h;
+                let rgb = &mut self.rgb[..count * 3];
+                match r.color_model {
+                    ColorModel::Gray => {
+                        // Match the normalized vector body and scalar tail of
+                        // gray_f32_to_gray_f32 at the *image* boundary.
+                        let tail = (src.0 * src.1) / 8 * 8;
+                        for (i, p) in rgb.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                            let t = a[i] + 128.;
+                            p.fill(if (ty + i / w) * src.0 + tx + i % w >= tail {
+                                t / 255.
+                            } else {
+                                t * (1. / 255.)
+                            });
+                        }
+                    }
+                    ColorModel::Rgb => {
+                        for (i, p) in rgb.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                            *p = [a[i], b[i], c[i]].map(|v| (v + 128.) / 255.);
+                        }
+                    }
+                    _ => crate::color::ycbcr_planes_f32_to_rgb_f32(
+                        &a[..count],
+                        &b[..count],
+                        &c[..count],
+                        rgb,
+                    ),
+                }
+                crate::color::icc::srgb_to_linear_inplace(rgb);
+                for (i, p) in rgb.as_chunks::<3>().0.iter().enumerate() {
+                    let (dx, dy) = orient
+                        .map_pixel_coordinates(((tx + i % w) as u32, (ty + i / w) as u32), dims);
+                    let off = ((dy as usize - self.start) * out.0 as usize + dx as usize) * 3;
+                    self.band[off..off + 3].copy_from_slice(p);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn plane(
+        &mut self,
+        r: &ScanlineReader<'_>,
+        c: usize,
+        q: &[u16; 64],
+        (x, y): (usize, usize),
+        (w, h): (usize, usize),
+    ) -> Result<()> {
+        let s = &r.strip;
+        let sx = (s.max_h_samp / s.h_samp[c]) as usize;
+        let sy = s.mcu_height / (8 * s.v_samp[c] as usize);
+        // Include neighbors only along interpolated axes. Keep the true
+        // first and last columns so the kernel uses the same edge rules.
+        let bounds = |pos: usize, n: usize, scale: usize, limit: usize| {
+            let halo = usize::from(scale > 1);
+            let first = (pos / scale / 8).saturating_sub(halo);
+            let end = ((pos + n).div_ceil(scale * 8) + halo).min(limit.div_ceil(scale * 8));
+            (first, end, (end - first) * 8, pos - first * 8 * scale)
+        };
+        let (bx, ex, stride, left) = bounds(x, w, sx, r.width as usize);
+        let (by, ey, rows, top) = bounds(y, h, sy, r.height as usize);
+        for j in by..ey {
+            for i in bx..ex {
+                let coeff = natural(self.block(r, c, i, j));
+                idct_block_f32_into_plane(
+                    &coeff,
+                    q,
+                    &self.bias[c],
+                    false,
+                    true,
+                    &mut self.native,
+                    stride,
+                    (i - bx) * 8,
+                    (j - by) * 8,
+                    8,
+                    8,
+                );
+            }
+        }
+        let visible_w = stride.min((r.width as usize).div_ceil(sx) - bx * 8);
+        let visible_h = rows.min((r.height as usize).div_ceil(sy) - by * 8);
+        for row in self.native[..visible_h * stride].chunks_exact_mut(stride) {
+            let edge = row[visible_w - 1];
+            row[visible_w..].fill(edge);
+        }
+        for j in visible_h..rows {
+            self.native
+                .copy_within((visible_h - 1) * stride..visible_h * stride, j * stride);
+        }
+        let expand = match s.chroma_upsampling {
+            ChromaUpsampling::Triangle => upsample_libjpeg_f32_into_stopped,
+            ChromaUpsampling::NearestNeighbor => upsample_nearest_f32_stopped,
+        };
+        expand(
+            &self.native[..stride * rows],
+            stride,
+            rows,
+            &mut self.expanded[..(left + w) * (top + h)],
+            left + w,
+            top + h,
+            sx,
+            sy,
+            r.stop,
+        )?;
+        for j in 0..h {
+            let off = (j + top) * (left + w) + left;
+            self.planes[c][j * w..(j + 1) * w].copy_from_slice(&self.expanded[off..off + w]);
+        }
+        Ok(())
+    }
+}
