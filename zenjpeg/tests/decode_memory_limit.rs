@@ -374,10 +374,7 @@ fn float_budget_includes_planes_upsampling_and_output() {
             .clone()
             .max_memory(20_000_000)
             .decode(&data, Unstoppable);
-        assert_memory_limited(
-            &result.err().expect("must account for float planes"),
-            "float",
-        );
+        assert_memory_limited(&result.expect_err("must account for float planes"), "float");
         let budget = config.estimate_memory_usage(1001, 999);
         let image = config
             .max_memory(budget as u64)

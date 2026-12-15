@@ -11,8 +11,8 @@
 //! ## Generic Paths
 //!
 //! - `to_pixels`: General f32 path with bias computation, handles XYB
-//! - `to_pixels_f32`: f32 output normalized to [0.0, 1.0]
-//! - `to_ycbcr_planes_f32`: Raw YCbCr planes for custom processing
+//! - `render_pixels_f32`: f32 output normalized to [0.0, 1.0]
+//! - `render_ycbcr_planes_f32`: Raw YCbCr planes for custom processing
 
 use super::super::idct::inverse_dct_8x8;
 use super::super::idct_int::{idct_int_auto, idct_int_libjpeg};
@@ -212,7 +212,7 @@ fn idct_block_f32_into_plane(
 /// `(base_px, base_py)`, clipped to `(cols_to_copy, rows_to_copy)`.
 ///
 /// Used by the per-component path (frames the fast integer path does not
-/// serve: CMYK/YCCK, exotic sampling) and by `to_ycbcr_planes_f32`. Hot path —
+/// serve: CMYK/YCCK, exotic sampling) and by `render_ycbcr_planes_f32`. Hot path —
 /// inlined into the MCU-row loop.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
@@ -267,12 +267,12 @@ impl<'a> JpegParser<'a> {
     // =========================================================================
 
     /// Set up MCU grid, component info, bias tracking, and f32 planes
-    /// for all three f32 output paths (to_pixels, to_pixels_f32, to_ycbcr).
+    /// for all three f32 output paths (to_pixels, render_pixels_f32, to_ycbcr).
     ///
     /// Returns (comp_infos, bias_stats, component_biases, comp_planes_f32,
     /// mcu_rows, max_h_samp, max_v_samp).
     fn setup_f32_decode(
-        &self,
+        &mut self,
         num_components: usize,
     ) -> Result<(
         Vec<CompInfo>,
@@ -305,6 +305,20 @@ impl<'a> JpegParser<'a> {
             max_v_samp as usize,
             num_components,
         )?;
+
+        // Full-resolution planes are compacted in place. Subsampled planes
+        // stay alive alongside their expanded copies until conversion ends.
+        let area = checked_size_2d(width, height)?;
+        for info in &comp_infos {
+            let padded = checked_size_2d(info.comp_width, info.comp_height)?;
+            let expanded = if info.is_full_res { 0 } else { area };
+            self.charge_memory(
+                padded
+                    .saturating_add(expanded)
+                    .saturating_mul(size_of::<f32>()),
+                "float component planes",
+            )?;
+        }
 
         let bias_stats = DequantBiasStats::new(num_components);
         let component_biases = vec![[0.0f32; DCT_BLOCK_SIZE]; num_components];
@@ -1306,37 +1320,9 @@ impl<'a> JpegParser<'a> {
         Ok(need)
     }
 
-    /// Convert decoded coefficients to f32 pixels, normalized to [0, 1].
-    pub(in crate::decode) fn to_pixels_f32(
-        &self,
-        format: PixelFormat,
-        chroma_upsampling: super::super::ChromaUpsampling,
-        stop: &impl Stop,
-    ) -> Result<Vec<f32>> {
-        self.to_pixels_f32_inner(
-            format,
-            chroma_upsampling,
-            super::super::DeblockMode::Off,
-            stop,
-        )
-    }
-
-    /// Internal f32 pixel conversion with optional deblocking.
-    ///
-    /// When `deblock_mode` is not `Off`, deblocking is applied to component
-    /// planes after IDCT but before chroma upsampling and color conversion.
-    pub(in crate::decode) fn to_pixels_f32_deblock(
-        &self,
-        format: PixelFormat,
-        chroma_upsampling: super::super::ChromaUpsampling,
-        deblock_mode: super::super::DeblockMode,
-        stop: &impl Stop,
-    ) -> Result<Vec<f32>> {
-        self.to_pixels_f32_inner(format, chroma_upsampling, deblock_mode, stop)
-    }
-
-    fn to_pixels_f32_inner(
-        &self,
+    /// Reconstruct normalized f32 pixels, optionally filtering before upsampling.
+    pub(in crate::decode) fn render_pixels_f32(
+        &mut self,
         format: PixelFormat,
         chroma_upsampling: super::super::ChromaUpsampling,
         deblock_mode: super::super::DeblockMode,
@@ -1346,6 +1332,11 @@ impl<'a> JpegParser<'a> {
         if self.coeffs.is_empty() {
             return Err(Error::internal("no decoded data"));
         }
+        let pixels = checked_size_2d(self.width as usize, self.height as usize)?;
+        self.charge_memory(
+            pixels.saturating_mul(format.num_channels() * size_of::<f32>()),
+            "float pixel output",
+        )?;
         let is_xyb = self.color_model == ColorModel::Xyb;
 
         let num_components = self.num_components as usize;
@@ -1581,8 +1572,8 @@ impl<'a> JpegParser<'a> {
     /// Values are in centered range [-128, 127] (raw DCT output).
     /// Chroma planes are upsampled to full resolution. RGB frames are
     /// converted with the BT.601 matrix.
-    pub(in crate::decode) fn to_ycbcr_planes_f32(
-        &self,
+    pub(in crate::decode) fn render_ycbcr_planes_f32(
+        &mut self,
         chroma_upsampling: super::super::ChromaUpsampling,
         stop: &dyn Stop,
     ) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>)> {

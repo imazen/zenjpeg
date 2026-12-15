@@ -420,7 +420,8 @@ impl DecodeConfig {
     ///
     /// Every allocation whose size comes from the header-declared dimensions:
     /// full-frame DCT coefficient storage (baseline, arithmetic, progressive)
-    /// with its per-block count and nonzero-bitmap side tables, and the
+    /// with its per-block count and nonzero-bitmap side tables, padded
+    /// floating-point planes, their upsampled copies and the primary
     /// full-frame pixel output buffer on every path (streaming, fused
     /// parallel, and buffered). Charges accumulate for the whole decode, so a
     /// multi-scan file cannot spend the budget more than once.
@@ -892,13 +893,10 @@ impl DecodeConfig {
 
     /// Estimates peak memory usage for decoding an image of given dimensions.
     ///
-    /// This is useful for checking if an image can be decoded within memory limits
-    /// before attempting to decode it. The estimate includes:
-    /// - Strip buffers for one MCU row (Y, Cb, Cr at 2 bytes per pixel)
-    /// - Output RGB buffer (3 bytes per pixel)
-    ///
-    /// For streaming decode (baseline 4:4:4), no coefficient storage is needed.
-    /// For progressive or subsampled images, add ~128 bytes per DCT block for coefficients.
+    /// Uses the configured output layout and precision. Allows for MCU
+    /// padding, progressive coefficients, row scratch, float reconstruction
+    /// and a second output during conversion. See [`crate::heuristics`] for
+    /// exclusions. Returns `usize::MAX` if the estimate cannot fit.
     ///
     /// # Example
     /// ```
@@ -910,32 +908,19 @@ impl DecodeConfig {
     /// ```
     #[must_use]
     pub fn estimate_memory_usage(&self, width: u32, height: u32) -> usize {
-        let w = width as usize;
-        let h = height as usize;
-
-        // MCU width for strip buffers (padded to 8)
-        let mcu_cols = (w + 7) / 8;
-        let strip_width = mcu_cols * 8;
-        let strip_height = 8; // One MCU row
-
-        // Strip buffers: Y, Cb, Cr each at i16 (2 bytes per pixel)
-        let strip_size = strip_width * strip_height;
-        let strip_total = strip_size * 2 * 3; // 3 components, 2 bytes each
-
-        // Output RGB buffer: 3 bytes per pixel
-        let rgb_size = w * h * 3;
-
-        // Total for streaming decode (baseline 4:4:4)
-        let streaming_total = strip_total + rgb_size;
-
-        // For non-streaming paths (progressive, subsampled), coefficient storage is needed
-        // ~130 bytes per block (64 i16 coefficients + u8 coeff count + alignment)
-        // 3 components, (w/8) * (h/8) blocks per component
-        let blocks_per_component = mcu_cols * ((h + 7) / 8);
-        let coeff_storage = blocks_per_component * 130 * 3;
-
-        // Return worst case (non-streaming)
-        streaming_total.max(coeff_storage + rgb_size)
+        let format = self.output_format.unwrap_or(PixelFormat::Rgb);
+        let channels = format.num_channels();
+        let sample_bytes = if self.output_target.is_f32() {
+            4
+        } else if self.output_target == OutputTarget::Native16 {
+            2
+        } else {
+            1
+        };
+        let bpp = format.bytes_per_pixel().max(channels * sample_bytes);
+        let estimate =
+            crate::heuristics::decode_layout(width, height, bpp, bpp == channels * 4, false);
+        usize::try_from(estimate.peak_memory_bytes_max).unwrap_or(usize::MAX)
     }
 
     /// Creates a pull-based scanline reader for streaming decode.
@@ -2433,16 +2418,12 @@ impl DecodeConfig {
         let mut result = if self.output_target.is_f32() {
             // f32 output path
             #[allow(unused_mut)]
-            let mut pixels = if self.deblock_mode != DeblockMode::Off {
-                parser.to_pixels_f32_deblock(
-                    output_format,
-                    self.chroma_upsampling,
-                    self.deblock_mode,
-                    &stop,
-                )?
-            } else {
-                parser.to_pixels_f32(output_format, self.chroma_upsampling, &stop)?
-            };
+            let mut pixels = parser.render_pixels_f32(
+                output_format,
+                self.chroma_upsampling,
+                self.deblock_mode,
+                &stop,
+            )?;
 
             // Apply ICC profile if enabled and the caller explicitly asked
             // for color correction. Pixels at this point are always RGB
@@ -2517,7 +2498,7 @@ impl DecodeConfig {
         } else if self.deblock_mode == DeblockMode::Knusperli {
             // u8 output with Knusperli deblocking: route through f32 deblock path.
             // Knusperli requires raw DCT coefficients, so it must use the coefficient path.
-            let f32_pixels = parser.to_pixels_f32_deblock(
+            let f32_pixels = parser.render_pixels_f32(
                 output_format,
                 self.chroma_upsampling,
                 self.deblock_mode,
@@ -3309,7 +3290,7 @@ impl DecodeConfig {
         }
 
         // Get the YCbCr planes directly
-        let (y, cb, cr) = parser.to_ycbcr_planes_f32(self.chroma_upsampling, stop)?;
+        let (y, cb, cr) = parser.render_ycbcr_planes_f32(self.chroma_upsampling, stop)?;
 
         // Pass through ICC profile if present
         let icc_profile = parser.icc_profile.clone();
