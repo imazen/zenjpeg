@@ -3,12 +3,12 @@
 # zenjpeg
 
 zenjpeg is a JPEG codec written in pure, safe Rust with row-by-row streaming and optional parallel encoding and decoding.
-It combines original perceptual optimizations with [mozjpeg](https://github.com/mozilla/mozjpeg)’s trellis quantization and [jpegli](https://github.com/google/jpegli)’s adaptive quantization.
+It combines original perceptual optimizations with techniques from [mozjpeg](https://github.com/mozilla/mozjpeg) (trellis quantization and overshoot deringing) and [jpegli](https://github.com/google/jpegli) (adaptive quantization and XYB color).
 
 In our [four-photo benchmark](#performance), zenjpeg decoded progressive JPEGs
-**1.41× as fast as libjpeg-turbo** on one thread. On sequential JPEGs,
-eight workers reached **3× libjpeg-turbo’s single-thread speed**.
-That exploratory run used standard restart (RST) markers every four MCU rows.
+**1.41× as fast as libjpeg-turbo** on one thread. On sequential JPEGs with
+standard restart markers, zenjpeg reached **3× libjpeg-turbo’s speed**.
+This exploratory run used eight zenjpeg workers and one libjpeg-turbo thread.
 
 The codec uses safe SIMD dispatch (`#![forbid(unsafe_code)]`) and supports Ultra HDR
 gain maps, lossless DCT transforms, and JPEG-to-JPEG recompression.
@@ -659,8 +659,8 @@ at the stated settings only.
 On the same photos, single-thread baseline decode took 14.4 ms with zenjpeg
 and 14.0 ms with libjpeg-turbo.
 
-To enable parallel decoding, we encoded on one thread with
-`.progressive(false).restart_mcu_rows_exact(4)`. The markers added
+We added restart (RST) markers every four MCU rows during single-thread
+encoding with `.progressive(false).restart_mcu_rows_exact(4)`. The markers added
 **288 bytes across four files** (0.03%). In an exploratory run, full-buffer
 decode of those files took 15.11 ms with libjpeg-turbo on one thread and
 14.53 ms with zenjpeg on one thread or 4.98 ms with eight workers.
