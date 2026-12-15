@@ -5,9 +5,11 @@ pub fn root() -> std::path::PathBuf {
     codec_corpus::Corpus::new()
         .unwrap()
         .with_max_age(std::time::Duration::MAX)
-        .zip_url(
+        .tar_url(
             &format!("compact-icc-{REVISION}"),
-            &format!("https://github.com/saucecontrol/Compact-ICC-Profiles/archive/{REVISION}.zip"),
+            &format!(
+                "https://github.com/saucecontrol/Compact-ICC-Profiles/archive/{REVISION}.tar.gz"
+            ),
         )
         .expect("pinned ICC corpus must be available")
 }
