@@ -34,11 +34,11 @@ pub(super) struct Rows {
 
 impl ScanlineReader<'_> {
     pub(super) fn use_float_rows(&self, gray: bool) -> bool {
+        // Pixel, predictive and wave readers have a dummy Srgb8 strip.
+        // Native lending also requires Srgb8. Only real DCT strips can be linear.
         self.strip.output_target.is_linear()
             && self.precision == 8
             && self.deblock_mode == DeblockMode::Off
-            && !self.native_output
-            && (self.dc_tables.is_some() || self.stored_coeffs.is_some())
             && (!gray || self.num_components == 1)
     }
 
@@ -125,6 +125,7 @@ impl Rows {
         }
         let rows = (r.height as usize).div_ceil(strip.mcu_height);
         let oriented = r.float_orientation != Orientation::Identity;
+        let checkpoint_count = if oriented { 1 + rows / 4 } else { 0 };
         let width = r.float_orientation.output_dimensions(r.width, r.height).0 as usize;
         // One tile spans up to 128 x 16 pixels. The chroma scratch includes
         // one adjacent block on each side and space for 2x interpolation.
@@ -135,10 +136,7 @@ impl Rows {
             failed: false,
             stats: DequantBiasStats::new(3),
             bias: [[0.; 64]; 3],
-            checkpoints: try_with_capacity(
-                if oriented { 1 + rows / 4 } else { 0 },
-                "float bias history",
-            )?,
+            checkpoints: try_with_capacity(checkpoint_count, "float bias history")?,
             start: 0,
             end: 0,
             band: allocate(width * 16 * 3)?,

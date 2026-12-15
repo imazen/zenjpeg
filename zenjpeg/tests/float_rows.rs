@@ -283,3 +283,74 @@ fn rgb_components_keep_their_identity_and_read_mode() {
         assert_eq!(bytes, &full.pixels_u8().unwrap()[..w * 3]);
     }
 }
+
+#[test]
+fn float_reader_preserves_alternate_modes() {
+    use zenjpeg::decode::DeblockMode;
+    let data = fixture(97, 65, Sub::Quarter, false, false, true);
+    let linear = Decoder::new().output_target(OutputTarget::LinearF32);
+    let filtered = linear.clone().deblock(DeblockMode::Boundary4Tap);
+    assert!(
+        filtered
+            .clone()
+            .transform(Transform::Rotate90)
+            .scanline_reader(&data)
+            .is_err()
+    );
+    for cfg in [Decoder::new(), filtered] {
+        let mut reader = cfg.scanline_reader(&data).unwrap();
+        let mut rgba = [f32::NAN; 97 * 4];
+        assert_eq!(
+            reader
+                .read_rows_rgba_f32(ImgRefMut::new(&mut rgba, 97 * 4, 1))
+                .unwrap(),
+            1
+        );
+        assert!(rgba.chunks_exact(4).all(|p| p[3] == 1.0));
+    }
+    let mut gray = [f32::NAN; 97];
+    let mut reader = linear.scanline_reader(&data).unwrap();
+    assert_eq!(
+        reader
+            .read_rows_gray_linear_f32(ImgRefMut::new(&mut gray, 97, 1))
+            .unwrap(),
+        1
+    );
+    assert!(gray.iter().all(|v| v.is_finite()));
+    let gray = fixture(97, 65, Sub::None, true, true, true);
+    assert_eq!(Decoder::new().scanline_reader(&gray).unwrap().width(), 97);
+}
+
+#[test]
+fn alternate_precision_and_component_models_keep_their_routes() {
+    let deep = include_bytes!("../fuzz/seeds/native/11-p12-c3-sof30-mode0-s1.jpg");
+    let cmyk = include_bytes!("../fuzz/seeds/native/15-p8-c4-sof30-mode0-s1.jpg");
+    let lossless = include_bytes!("../fuzz/seeds/native/46-p8-c1-sof31-mode0-s1.jpg");
+    let linear = Decoder::new().output_target(OutputTarget::LinearF32);
+    let mut reader = linear.scanline_reader(deep).unwrap();
+    let w = reader.width() as usize * 4;
+    let mut row = vec![0.; w];
+    assert_eq!(
+        reader
+            .read_rows_rgba_f32(ImgRefMut::new(&mut row, w, 1))
+            .unwrap(),
+        1
+    );
+    assert!(row.chunks_exact(4).all(|p| p[3] == 1.0));
+    for data in [deep.as_slice(), cmyk.as_slice(), lossless.as_slice()] {
+        let cfg = linear.clone().transform(Transform::Rotate90);
+        let borrowed = cfg.scanline_reader(data).unwrap();
+        let owned = cfg
+            .scanline_reader_cow(std::borrow::Cow::Owned(data.to_vec()))
+            .unwrap();
+        let info = linear.read_info(data).unwrap();
+        assert_eq!(
+            (borrowed.width(), borrowed.height()),
+            (info.dimensions().height, info.dimensions().width)
+        );
+        assert_eq!(
+            (owned.width(), owned.height()),
+            (borrowed.width(), borrowed.height())
+        );
+    }
+}
