@@ -1,5 +1,9 @@
 //! Pre-sampled planar pushes must retain sampling phase across every row split.
 use zenjpeg::encoder::{ChromaSubsampling as Sub, EncoderConfig, Unstoppable, YCbCrPlanes};
+use zenpixels::{
+    ChromaSiting, ColorSpace, MatrixCoefficients, Orientation, PixelRect, PlanarBuf, PlanarView,
+    PlaneFormat, PlaneRole, PlaneView, RowAlign, SampleStride, SampleType, SignalRange,
+};
 
 const SUBS: [Sub; 4] = [
     Sub::None,
@@ -499,4 +503,168 @@ fn every_stop_poll_keeps_reason_and_resumable_buffer_state() {
         }
     }
     eprintln!("planar stop/resume: {checks} injected deadline checkpoints");
+}
+
+#[test]
+fn centered_luma_matches_independent_rgb_decode() {
+    // Full-range BT.601, neutral chroma. Exercise a padded, partial bottom strip.
+    let chroma = [0.0; 20 * 19];
+    for sub in SUBS {
+        for progressive in [false, true] {
+            let config = EncoderConfig::ycbcr(100, sub).progressive(progressive);
+            for (y, expected) in [(-128.0, 0), (0.0, 128), (127.0, 255)] {
+                let planes = YCbCrPlanes {
+                    y: &[y; 20 * 19],
+                    y_stride: 20,
+                    cb: &chroma,
+                    cb_stride: 20,
+                    cr: &chroma,
+                    cr_stride: 20,
+                };
+                for presampled in [false, true] {
+                    let mut enc = config.encode_from_ycbcr_planar(17, 19).unwrap();
+                    if presampled {
+                        enc.push_subsampled(&planes, 19, Unstoppable).unwrap();
+                    } else {
+                        enc.push(&planes, 19, Unstoppable).unwrap();
+                    }
+                    let jpeg = enc.finish().unwrap();
+                    let rgb = jpeg_decoder::Decoder::new(jpeg.as_slice())
+                        .decode()
+                        .unwrap();
+                    assert_eq!(rgb.len(), 17 * 19 * 3);
+                    assert!(
+                        rgb.iter().all(|&c| c == expected),
+                        "{sub:?} progressive={progressive} presampled={presampled} Y={y}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+impl Planes {
+    fn view(&self, sub: Sub) -> PlanarView<'_> {
+        let (w, h) = (self.w as u32, self.h as u32);
+        let (dx, dy) = (sub.h_factor(), sub.v_factor());
+        let (cw, ch) = (self.cw as u32, h.div_ceil(dy.into()));
+        let format = |role| PlaneFormat::new(role, SampleType::F32);
+        // Scramble plane order so the encoder must use roles, not indices.
+        PlanarView::new(
+            w,
+            h,
+            &[
+                PlaneView::from_samples_strided(
+                    &self.cr,
+                    cw,
+                    ch,
+                    SampleStride(self.rs),
+                    format(PlaneRole::Cr).with_subsampling(dx, dy),
+                )
+                .unwrap(),
+                PlaneView::from_samples_strided(
+                    &self.y,
+                    w,
+                    h,
+                    SampleStride(self.ys),
+                    format(PlaneRole::Y),
+                )
+                .unwrap(),
+                PlaneView::from_samples_strided(
+                    &self.cb,
+                    cw,
+                    ch,
+                    SampleStride(self.cs),
+                    format(PlaneRole::Cb).with_subsampling(dx, dy),
+                )
+                .unwrap(),
+            ],
+        )
+        .unwrap()
+        .with_color(ColorSpace::SRGB)
+        .with_matrix_coefficients(MatrixCoefficients::BT601)
+        .with_range_override(SignalRange::Full)
+        .with_chroma_siting(ChromaSiting::Center)
+    }
+}
+
+#[test]
+fn strided_views_match_direct_planes_across_odd_crops() {
+    for sub in SUBS {
+        let mut p = Planes::new(17, 35, sub, 3);
+        for line in p.y.chunks_exact_mut(p.ys) {
+            for y in &mut line[..p.w] {
+                *y -= 128.25;
+            }
+        }
+        let view = p.view(sub);
+        for progressive in [false, true] {
+            let cfg = EncoderConfig::ycbcr(87, sub).progressive(progressive);
+            let expected = p.encode(&cfg, &[p.h]);
+            for ends in [&[35u32][..], &[1, 3, 16, 17, 32, 35]] {
+                let mut enc = cfg.encode_from_ycbcr_planar(17, 35).unwrap();
+                for &end in ends {
+                    let y = enc.rows_pushed();
+                    let part = view.crop(PixelRect::new(0, y, 17, end - y)).unwrap();
+                    enc.push_subsampled_view(&part, Unstoppable).unwrap();
+                    assert_eq!(enc.rows_pushed(), end);
+                }
+                assert_eq!(
+                    enc.finish().unwrap(),
+                    expected,
+                    "{sub:?} progressive={progressive}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn rejected_views_leave_encoder_ready_for_valid_input() {
+    let sub = Sub::Quarter;
+    let p = Planes::new(19, 19, sub, 0);
+    let view = p.view(sub);
+    let crop = |x, y| view.crop(PixelRect::new(x, y, 17, 17)).unwrap();
+    let good = crop(0, 0);
+    let mut cfg = EncoderConfig::ycbcr(87, sub)
+        .encode_from_ycbcr_planar(17, 17)
+        .unwrap();
+    for bad in [
+        view.clone(),
+        crop(1, 0),
+        crop(0, 1),
+        good.clone().with_orientation(Orientation::Rotate180),
+        good.clone().with_color(ColorSpace::LINEAR_SRGB),
+        good.clone().with_range_override(SignalRange::Narrow),
+        good.clone().with_chroma_siting(ChromaSiting::Left),
+        good.clone()
+            .with_matrix_coefficients(MatrixCoefficients::BT709),
+    ] {
+        assert!(cfg.push_subsampled_view(&bad, Unstoppable).is_err());
+        assert_eq!(cfg.rows_pushed(), 0);
+    }
+    let f = |role| PlaneFormat::new(role, SampleType::F32);
+    let y = f(PlaneRole::Y);
+    let cb = f(PlaneRole::Cb).with_subsampling(2, 2);
+    let cr = f(PlaneRole::Cr).with_subsampling(2, 2);
+    for formats in [
+        &[y][..],
+        &[y, f(PlaneRole::Cb), f(PlaneRole::Cr)],
+        &[PlaneFormat::new(PlaneRole::Y, SampleType::U8), cb, cr],
+        &[f(PlaneRole::R), f(PlaneRole::G), f(PlaneRole::B)],
+    ] {
+        let buf = PlanarBuf::new_zeroed(17, 17, formats, RowAlign::Tight)
+            .unwrap()
+            .with_color(ColorSpace::SRGB)
+            .with_matrix_coefficients(MatrixCoefficients::BT601)
+            .with_range_override(SignalRange::Full)
+            .with_chroma_siting(ChromaSiting::Center);
+        assert!(
+            cfg.push_subsampled_view(&buf.as_view(), Unstoppable)
+                .is_err()
+        );
+        assert_eq!(cfg.rows_pushed(), 0);
+    }
+    cfg.push_subsampled_view(&good, Unstoppable).unwrap();
+    cfg.finish().unwrap();
 }
