@@ -748,24 +748,7 @@ impl DecodeConfig {
         data: &[u8],
         preserve: &PreserveConfig,
     ) -> Result<JpegInfo> {
-        let mut parser = JpegParser::with_strictness(
-            data,
-            self.max_pixels,
-            self.max_memory,
-            Some(preserve),
-            self.strictness,
-            self.alloc_pref,
-        )?;
-        parser.read_header()?;
-
-        // Reject height=0 (DNL mode) since read_info cannot resolve it
-        // without scanning image data
-        if parser.height == 0 {
-            return Err(Error::unsupported_feature(
-                "DNL mode (height=0 in SOF) requires full decode to determine height",
-            ));
-        }
-
+        let parser = self.info_parser(data, Some(preserve), &enough::Unstoppable)?;
         let mut info = parser.info();
         if !preserve.exif {
             info.exif = None;
@@ -778,6 +761,33 @@ impl DecodeConfig {
             info.has_icc_profile = false;
         }
         Ok(info)
+    }
+
+    fn info_parser<'a>(
+        &self,
+        data: &'a [u8],
+        preserve: Option<&PreserveConfig>,
+        stop: &dyn enough::Stop,
+    ) -> Result<JpegParser<'a>> {
+        let mut parser = JpegParser::with_strictness(
+            data,
+            self.max_pixels,
+            self.max_memory,
+            preserve,
+            self.strictness,
+            self.alloc_pref,
+        )?;
+        parser.read_header_with_stop(stop)?;
+
+        // Reject height=0 (DNL mode) since read_info cannot resolve it
+        // without scanning image data
+        if parser.height == 0 {
+            return Err(Error::unsupported_feature(
+                "DNL mode (height=0 in SOF) requires full decode to determine height",
+            ));
+        }
+
+        Ok(parser)
     }
 
     /// Inspect recognized metadata throughout the primary image, without
@@ -808,7 +818,9 @@ impl DecodeConfig {
         use crate::container::{MarkerIter, MarkerKind};
         use extras::{detect_segment_type, should_preserve_segment};
         stop.check()?;
-        let mut info = self.read_info_preserving(data, preserve)?;
+        // The primary walk below owns metadata. Avoid collecting a second
+        // header-only set and populating caches just to overwrite them.
+        let mut info = self.info_parser(data, None, stop)?.frame_info();
         let mut extras = DecodedExtras::new();
         let mut retained = 0u64;
         let mut primary_eoi = None;
@@ -882,10 +894,10 @@ impl DecodeConfig {
                 .expect("finalize_extras always supplies an owner");
         }
         stop.check()?;
-        info.icc_profile = extras.icc_profile().map(|bytes| bytes.to_vec());
+        info.icc_profile = extras.reassemble_icc();
         info.has_icc_profile = info.icc_profile.is_some();
         info.exif = extras.exif().map(|bytes| bytes.to_vec());
-        info.xmp = extras.xmp().map(|text| text.to_string());
+        info.xmp = extras.reassemble_xmp();
         info.jfif = extras.jfif();
         Ok((info, extras))
     }

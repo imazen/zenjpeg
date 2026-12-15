@@ -1297,9 +1297,6 @@ impl<'a> JpegParser<'a> {
     }
 
     pub(crate) fn info(&self) -> JpegInfo {
-        let color_space = self.color_model.color_space();
-        let is_xyb = self.color_model == ColorModel::Xyb;
-
         // Extract metadata from extras if available
         let (icc_profile, exif, xmp, jfif) = if let Some(ref extras) = self.extras {
             (
@@ -1317,6 +1314,20 @@ impl<'a> JpegParser<'a> {
             (self.icc_profile.clone(), None, None, None)
         };
 
+        JpegInfo {
+            has_icc_profile: icc_profile.is_some(),
+            icc_profile,
+            exif,
+            xmp,
+            jfif,
+            ..self.frame_info()
+        }
+    }
+
+    pub(super) fn frame_info(&self) -> JpegInfo {
+        let color_space = self.color_model.color_space();
+        let is_xyb = self.color_model == ColorModel::Xyb;
+
         let dims = Dimensions {
             width: self.width,
             height: self.height,
@@ -1330,12 +1341,12 @@ impl<'a> JpegParser<'a> {
             num_components: self.num_components,
             mode: self.mode,
             subsampling,
-            has_icc_profile: icc_profile.is_some(),
+            has_icc_profile: false,
             is_xyb,
-            icc_profile,
-            exif,
-            xmp,
-            jfif,
+            icc_profile: None,
+            exif: None,
+            xmp: None,
+            jfif: None,
         }
     }
 

@@ -527,13 +527,11 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
                 self.orientation,
                 self.policy.as_ref(),
             );
-            // read_info borrows data temporarily and returns owned JpegInfo.
-            let mut header = read_job_info(&self.config.inner, &data, self.policy.as_ref())?;
-            // Streaming pixels use full-file orientation selection, including
-            // post-scan EXIF. Report that same packet rather than header-only EXIF.
-            if cfg.preserve.exif {
-                header.exif = crate::decode::first_exif_segment(&data).map(|s| s.payload.to_vec());
-            }
+            let stop = self
+                .stop
+                .as_ref()
+                .map_or(&enough::Unstoppable as &dyn enough::Stop, |s| s);
+            let header = read_stream_info(&cfg, &data, self.policy.as_ref(), stop)?;
             self.check_progressive_policy(header.mode)?;
             let mut info = to_image_info(&header);
 
@@ -781,18 +779,7 @@ fn push_decoder_native<'a>(
         stop.check().map_err(Error::from)?;
         return Err(Error::policy_rejected("push color correction requires ICC extraction").into());
     }
-    let header = match cfg.read_full_info_preserving(
-        data_ref,
-        &metadata_preserve(job.policy.as_ref()),
-        stop,
-    ) {
-        Ok(info) => info,
-        // Preserve the existing permissive truncated-input decode route.
-        Err(error) if error.is_truncated() && !cfg.strictness.is_strict() => {
-            read_job_info(&cfg, data_ref, job.policy.as_ref())?
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let header = read_stream_info(&cfg, data_ref, job.policy.as_ref(), stop)?;
     job.check_progressive_policy(header.mode)?;
     let transform = cfg.compute_effective_transform_from_data(data_ref);
 
@@ -1217,6 +1204,22 @@ pub(super) fn metadata_preserve(
         }
     }
     preserve
+}
+
+// Both row adapters own the complete input. Only a recoverable truncation
+// permits the provisional header view in place of primary-image metadata.
+fn read_stream_info(
+    config: &crate::decode::DecodeConfig,
+    data: &[u8],
+    policy: Option<&zencodec::decode::DecodePolicy>,
+    stop: &dyn enough::Stop,
+) -> Result<crate::decode::JpegInfo, Error> {
+    match config.read_full_info_preserving(data, &config.preserve, stop) {
+        Err(error) if error.is_truncated() && !config.strictness.is_strict() => {
+            read_job_info(config, data, policy)
+        }
+        result => result,
+    }
 }
 
 fn read_job_info(

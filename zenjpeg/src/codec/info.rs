@@ -286,8 +286,7 @@ pub(super) fn validate_native_carriers(
     use crate::error::Error;
 
     let invalid = || Error::invalid_jpeg_data("invalid or conflicting native JPEG metadata");
-    let mut icc = [None; 256];
-    let mut icc_count = None;
+    let mut icc = crate::container::chunks::IccChunks::new();
     let mut exif = None;
     let mut xmp = None;
     #[cfg(feature = "metadata")]
@@ -329,10 +328,10 @@ pub(super) fn validate_native_carriers(
             }
             MarkerKind::App(1) if bytes.starts_with(b"http://ns.adobe.com/xap/1.0/\0") => {
                 let xml = &bytes[b"http://ns.adobe.com/xap/1.0/\0".len()..];
-                if xml.is_empty()
-                    || core::str::from_utf8(xml).is_err()
-                    || xmp.replace(xml).is_some()
-                {
+                let text = core::str::from_utf8(xml).map_err(|_| invalid())?;
+                #[cfg(feature = "metadata")]
+                zenmeta::xmp::Packet::parse(text).map_err(|_| invalid())?;
+                if text.is_empty() || xmp.replace(xml).is_some() {
                     return Err(invalid());
                 }
             }
@@ -340,15 +339,10 @@ pub(super) fn validate_native_carriers(
                 let [seq, count, payload @ ..] = &bytes[12..] else {
                     return Err(invalid());
                 };
-                if *seq == 0
-                    || seq > count
-                    || payload.is_empty()
-                    || icc_count.is_some_and(|old| old != *count)
-                    || icc[usize::from(*seq)].replace(payload).is_some()
-                {
+                if payload.is_empty() {
                     return Err(invalid());
                 }
-                icc_count = Some(*count);
+                icc.push(*seq, *count, payload).map_err(|_| invalid())?;
             }
             // The encoder's own validated parameter record describes the
             // encoded scan. Re-encoding generates a new coding record.
@@ -380,15 +374,14 @@ pub(super) fn validate_native_carriers(
     {
         return Err(invalid());
     }
-    match (icc_count, info.source_color.icc_profile.as_deref()) {
-        (None, None) => {}
-        (Some(count), Some(profile)) => {
+    let parts = icc.parts().map_err(|_| invalid())?;
+    match (parts.is_empty(), info.source_color.icc_profile.as_deref()) {
+        (true, None) => {}
+        (false, Some(profile)) => {
             zenpixels::validate_icc_structure(profile).map_err(|_| invalid())?;
             let mut remaining = profile;
-            for part in &icc[1..=usize::from(count)] {
-                remaining = remaining
-                    .strip_prefix(part.ok_or_else(invalid)?)
-                    .ok_or_else(invalid)?;
+            for part in parts.iter().flatten() {
+                remaining = remaining.strip_prefix(*part).ok_or_else(invalid)?;
             }
             if !remaining.is_empty() {
                 return Err(invalid());
