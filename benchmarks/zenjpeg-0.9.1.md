@@ -44,6 +44,11 @@ In the exploratory run, full-buffer zenjpeg decode took the following times.
 | Without markers | 14.45 ms | 14.45 ms |
 | With markers | 14.53 ms | 4.98 ms |
 
+On the same files with markers, single-thread libjpeg-turbo took 15.11 ms.
+Dividing by 4.98 ms gives 3.03× throughput with eight zenjpeg workers.
+We also tested sequential files encoded by libjpeg-turbo with the same
+restart spacing. The corresponding times were 16.75 ms and 5.58 ms (3.00×).
+
 The eight-worker result applies to full-buffer decode. Reading 16 rows at a
 time with default upsampling used roughly one core even with eight workers.
 On the first baseline image without markers, one-thread peak RSS fell from
