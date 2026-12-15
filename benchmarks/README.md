@@ -1,9 +1,8 @@
 # zenjpeg benchmarks — methodology & reproduction
 
-How to run zenjpeg's encode/decode comparisons fairly, and where the committed
-result data lives. The headline numbers in the root [README](../README.md)
-"Performance" section come from these protocols; the dated, per-function data
-lives in the result files listed at the bottom.
+For the current README results, see [JPEG speed and memory in 0.9.1](zenjpeg-0.9.1.md)
+and the [timing and peak memory data](zenjpeg-0.9.1.csv). The protocols and
+environment below describe earlier benchmark runs.
 
 ## Fairness guarantees
 

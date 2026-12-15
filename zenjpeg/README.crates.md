@@ -2,9 +2,14 @@
 
 # zenjpeg
 
-Pure-Rust JPEG encoder and decoder with perceptual optimization, streaming encode and decode with bounded memory, adaptive and trellis quantization, XYB color, UltraHDR gain maps, lossless DCT-domain transforms, and JPEG-to-JPEG recompression.
+zenjpeg is a pure Rust JPEG codec with row-by-row streaming and optional parallel encoding and decoding.
+It combines trellis quantization and overshoot deringing from [mozjpeg](https://github.com/mozilla/mozjpeg) with adaptive quantization and XYB color from [jpegli](https://github.com/google/jpegli).
 
-Originated as a port of [jpegli](https://github.com/google/jpegli) (Bruse, Versari, Szabadka, and Alakuijala) from the JPEG XL project and rewritten with safe SIMD dispatch (`#![forbid(unsafe_code)]`, zero C dependencies) and parallel encode/decode.
+On four progressive JPEGs, zenjpeg used **29% less decode time** than libjpeg-turbo
+on one thread. See [performance](#performance) for the files, settings, and encode results.
+
+The codec uses safe SIMD dispatch (`#![forbid(unsafe_code)]`) and supports Ultra HDR
+gain maps, lossless DCT transforms, and JPEG-to-JPEG recompression.
 
 ## Quick Start
 
@@ -97,16 +102,6 @@ set all limits in one value (and reuse them via the request builder), use
 [`Limits`](#per-image-metadata-three-layer-pattern):
 `zenjpeg::encoder::Limits::default().max_pixels(120_000_000).max_memory(512 * 1024 * 1024)`.
 
-## Heritage
-
-Started as a port of [jpegli](https://github.com/google/jpegli) (Bruse, Versari, Szabadka and Alakuijala) from the JPEG XL project. After six rewrites it shares ideas but little code with the original.
-
-**From jpegli:** adaptive quantization, XYB color space, perceptual quant tables, zero-bias coefficient rounding.
-
-**From mozjpeg:** overshoot deringing (enabled by default), trellis quantization, hybrid trellis mode.
-
-**Our own:** pure safe Rust, streaming row-by-row API, parallel encode/decode, deblocking filters, UltraHDR gain maps, JPEG source detection and re-encoding recommendations.
-
 ## Feature Flags
 
 | Feature | Default | Description |
@@ -128,12 +123,9 @@ available without `extended-jpeg`. Applications already using
 arithmetic, 12-bit DCT and predictive lossless decoding. Excluded formats return
 an unsupported-feature error; internal arithmetic precision is unchanged.
 
-The **decoder and trellis quantization are always compiled** — the historical
-`decoder` and `trellis` feature flags are now no-ops kept only so existing
-`features = [...]` lines keep resolving. `auto_optimize()` and the mozjpeg/hybrid
-presets need no feature flag; trellis is data-gated and off by default at runtime,
-turned on via `auto_optimize(true)`. The decoder API is prerelease — expect
-breaking changes.
+The decoder and trellis quantization are always compiled. Remove the old
+`decoder` and `trellis` feature names from dependency declarations.
+The decoder API is prerelease and may change.
 
 ```toml
 # Encode + decode (most common)
@@ -252,8 +244,8 @@ an RGB conversion. HTTP transport/framing remains in the caller.
 
 | Method | Default | Notes |
 |--------|---------|-------|
-| `.progressive(bool)` | `true` | ~3% smaller, ~2x slower |
-| `.auto_optimize(bool)` | `false` | Best quality/size (hybrid trellis) |
+| `.progressive(bool)` | `true` | Set to `false` for a single sequential scan |
+| `.auto_optimize(bool)` | `true` | YCbCr trellis quantization. Set to `false` for faster encoding |
 | `.deringing(bool)` | `true` | Overshoot deringing for documents/graphics |
 | `.separate_chroma_tables(bool)` | `true` | 3 quant tables (Y, Cb, Cr) vs 2 |
 | `.huffman(strategy)` | `Optimize` | Huffman table strategy |
@@ -275,16 +267,19 @@ let config = EncoderConfig::ycbcr(Quality::ApproxButteraugli(1.0), ChromaSubsamp
 
 ### Trellis Modes
 
-**Default (no trellis):** adaptive quantization with perceptual zero-bias. Fast, good quality.
-
-**Hybrid trellis (`auto_optimize(true)`):** combines jpegli AQ with mozjpeg trellis. Best quality/size tradeoff. +1.5 SSIMULACRA2 points vs default at matched file size.
+`EncoderConfig::ycbcr` uses adaptive quantization and trellis quantization by
+default. To keep adaptive quantization and skip the trellis search, use
+`.auto_optimize(false)`. This keeps progressive output enabled.
 
 ```rust
+use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig};
+
 let config = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
-    .auto_optimize(true);
+    .auto_optimize(false);
 ```
 
-**Mozjpeg-compatible presets:** `MozjpegBaseline`, `MozjpegProgressive`, `HybridProgressive`, `HybridMaxCompression` via `ExpertConfig::from_preset()`.
+For mozjpeg-style settings, `ExpertConfig::from_preset()` accepts
+`OptimizationPreset::MozjpegBaseline` and `OptimizationPreset::MozjpegProgressive`.
 
 ### Per-Image Metadata (Three-Layer Pattern)
 
@@ -639,18 +634,43 @@ for the strategy taxonomy, generation-loss math, and calibration provenance.
 
 ## Performance
 
-Decode is competitive with libjpeg-turbo (C+NASM) on baseline and faster on
-progressive; encode lands within ~15–20% of C++ jpegli at matched quality, and
-parallel decode scales near-linearly when restart markers are present. All
-numbers below were measured on a Ryzen 9 7950X (WSL2) with the default compiler
-target (**no** `-C target-cpu=native`). Full methodology, competitor versions,
-and pinned-commit reproduction:
-**[benchmarks/README.md](https://github.com/imazen/zenjpeg/blob/main/benchmarks/README.md)**.
+### Progressive JPEG on one thread
 
+We timed four CLIC photos (11.46 megapixels total) on a Ryzen 9 7900X.
+Every decoder read the same libjpeg-turbo files into full RGB8 buffers.
+Times are means for all four photos over five processes, ten rounds each.
+
+| Codec | Decode | Encode |
+|---|---:|---:|
+| zenjpeg | **33.9 ms** | **64.5 ms** |
+| libjpeg-turbo | 47.9 ms | 78.7 ms |
+| mozjpeg | 47.8 ms | See [trellis results](https://github.com/imazen/zenjpeg/blob/main/benchmarks/zenjpeg-0.9.1.md#encoding) |
+| jpegli | 69.2 ms | 80.6 ms |
+
+The encode column measures progressive 4:2:0 at Q85 with zenjpeg’s
+`.auto_optimize(false)`. The YCbCr default includes trellis search and takes
+longer. Quality scales differ across encoders, so these timings compare speed
+at the stated settings only.
+
+### Baseline JPEG and streaming
+
+On the same photos, single-thread baseline decode took 14.4 ms with zenjpeg
+and 14.0 ms with libjpeg-turbo.
+
+To enable parallel decoding, we encoded on one thread with
+`.progressive(false).restart_mcu_rows_exact(4)`. The markers added
+**288 bytes across four files** (0.03%). In an exploratory run, zenjpeg
+decoded those files in 14.5 ms on one thread and 5.0 ms with eight workers.
+
+For lower memory use, read a strip at a time. On the first baseline image
+(1507 × 2048), a 16-row RGB buffer reduced peak process memory
+from **14.0 to 5.3 MiB**. Progressive decoding still needs coefficient storage.
+
+[Measurements and settings](https://github.com/imazen/zenjpeg/blob/main/benchmarks/zenjpeg-0.9.1.md)
+include IJG libjpeg, the one- and eight-thread runs, scanline timings, and peak memory.
 
 ## Known Limitations
 
-- **Baseline decode speed**: ~6% slower than libjpeg-turbo (C+NASM) on baseline JPEGs with the default Triangle upsampling. Faster on progressive.
 - **XYB decode speed**: XYB images use the f32 pipeline; standard JPEGs use the fast integer IDCT.
 - **XYB file size**: Baseline mode is 2-3% larger than C++ jpegli. Progressive mode matches or beats.
 - **Decoder API is prerelease**: expect breaking changes.
@@ -713,9 +733,7 @@ cargo test --release -- --ignored       # Full suite (needs C++ build + corpus)
 Built on ideas from [jpegli](https://github.com/google/jpegli)
 (Bruse, Versari, Szabadka and Alakuijala — see their [Jpegli paper](https://arxiv.org/abs/2403.18589))
 and [mozjpeg](https://github.com/mozilla/mozjpeg)
-(the mozilla/mozjpeg project). After six rewrites from the initial jpegli port, zenjpeg is an
-independent project with its own architecture, streaming pipeline, and quality
-optimizations.
+(the mozilla/mozjpeg project).
 
 ## Production Supply Chain
 
