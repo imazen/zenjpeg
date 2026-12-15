@@ -1,7 +1,7 @@
 # zenjpeg [![CI](https://img.shields.io/github/actions/workflow/status/imazen/zenjpeg/ci.yml?style=flat-square&label=CI)](https://github.com/imazen/zenjpeg/actions/workflows/ci.yml) [![crates.io](https://img.shields.io/crates/v/zenjpeg?style=flat-square)](https://crates.io/crates/zenjpeg) [![lib.rs](https://img.shields.io/crates/v/zenjpeg?style=flat-square&label=lib.rs&color=blue)](https://lib.rs/crates/zenjpeg) [![docs.rs](https://img.shields.io/docsrs/zenjpeg?style=flat-square)](https://docs.rs/zenjpeg) [![MSRV](https://img.shields.io/badge/MSRV-1.93-blue?style=flat-square)](https://doc.rust-lang.org/cargo/reference/manifest.html#the-rust-version-field) [![license](https://img.shields.io/crates/l/zenjpeg?style=flat-square)](#license)
 
-zenjpeg is a pure Rust JPEG codec with row-by-row streaming and optional parallel encoding and decoding.
-It combines trellis quantization and overshoot deringing from [mozjpeg](https://github.com/mozilla/mozjpeg) with adaptive quantization and XYB color from [jpegli](https://github.com/google/jpegli).
+zenjpeg is a JPEG codec written in pure, safe Rust with row-by-row streaming and optional parallel encoding and decoding.
+It combines original perceptual optimizations with techniques from [mozjpeg](https://github.com/mozilla/mozjpeg) (trellis quantization and overshoot deringing) and [jpegli](https://github.com/google/jpegli) (adaptive quantization and XYB color).
 
 On four progressive JPEGs, zenjpeg used **29% less decode time** than libjpeg-turbo
 on one thread. See [performance](#performance) for the files, settings, and encode results.

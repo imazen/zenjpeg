@@ -16,8 +16,8 @@
   </picture>
 </a>
 
-zenjpeg is a pure Rust JPEG codec with row-by-row streaming and optional parallel encoding and decoding.
-It combines trellis quantization and overshoot deringing from [mozjpeg](https://github.com/mozilla/mozjpeg) with adaptive quantization and XYB color from [jpegli](https://github.com/google/jpegli).
+zenjpeg is a JPEG codec written in pure, safe Rust with row-by-row streaming and optional parallel encoding and decoding.
+It combines original perceptual optimizations with techniques from [mozjpeg](https://github.com/mozilla/mozjpeg) (trellis quantization and overshoot deringing) and [jpegli](https://github.com/google/jpegli) (adaptive quantization and XYB color).
 
 On four progressive JPEGs, zenjpeg used **29% less decode time** than libjpeg-turbo
 on one thread. See [performance](#performance) for the files, settings, and encode results.
