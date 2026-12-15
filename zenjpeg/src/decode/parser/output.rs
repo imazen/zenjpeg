@@ -274,6 +274,7 @@ impl<'a> JpegParser<'a> {
     fn setup_f32_decode(
         &mut self,
         num_components: usize,
+        one_strip: bool,
     ) -> Result<(
         Vec<CompInfo>,
         DequantBiasStats,
@@ -306,11 +307,19 @@ impl<'a> JpegParser<'a> {
             num_components,
         )?;
 
+        let plane_size = |info: &CompInfo| {
+            let rows = if one_strip {
+                DCT_SIZE
+            } else {
+                info.comp_height
+            };
+            checked_size_2d(info.comp_width, rows)
+        };
         // Full-resolution planes are compacted in place. Subsampled planes
         // stay alive alongside their expanded copies until conversion ends.
         let area = checked_size_2d(width, height)?;
         for info in &comp_infos {
-            let padded = checked_size_2d(info.comp_width, info.comp_height)?;
+            let padded = plane_size(info)?;
             let expanded = if info.is_full_res { 0 } else { area };
             self.charge_memory(
                 padded
@@ -325,8 +334,7 @@ impl<'a> JpegParser<'a> {
 
         let mut comp_planes_f32 = Vec::with_capacity(num_components);
         for info in &comp_infos {
-            let size = checked_size_2d(info.comp_width, info.comp_height)?;
-            // Full-image per-component f32 plane → default fallible.
+            let size = plane_size(info)?;
             comp_planes_f32.push(try_alloc_zeroed_f32_pref(
                 self.alloc_pref,
                 true,
@@ -667,6 +675,12 @@ impl<'a> JpegParser<'a> {
 
         let is_xyb = self.color_model == ColorModel::Xyb;
         let num_components = self.num_components as usize;
+        // Full-sampling CMYK/YCCK needs no neighboring chroma rows. Keep
+        // only one row of blocks in each plane, even for progressive input.
+        let one_strip = num_components == 4
+            && self.components[..4]
+                .iter()
+                .all(|c| (c.h_samp_factor, c.v_samp_factor) == (1, 1));
         let (
             comp_infos,
             mut bias_stats,
@@ -675,15 +689,48 @@ impl<'a> JpegParser<'a> {
             mcu_rows,
             max_h_samp,
             max_v_samp,
-        ) = self.setup_f32_decode(num_components)?;
+        ) = self.setup_f32_decode(num_components, one_strip)?;
 
+        if one_strip {
+            let bytes = checked_size_2d(checked_size_2d(width, height)?, format.bytes_per_pixel())?;
+            let mut output =
+                crate::foundation::alloc::try_with_capacity(bytes, "four-component output")?;
+            for row in 0..mcu_rows {
+                self.decode_coeffs_to_planes_f32(
+                    num_components,
+                    &comp_infos,
+                    &mut bias_stats,
+                    &mut component_biases,
+                    &mut comp_planes_f32,
+                    row..row + 1,
+                    is_xyb,
+                    dequant_bias,
+                    stop,
+                )?;
+                let rows = DCT_SIZE.min(height - row * DCT_SIZE);
+                for (plane, info) in comp_planes_f32.iter_mut().zip(&comp_infos) {
+                    for y in 0..rows {
+                        let start = y * info.comp_width;
+                        plane.copy_within(start..start + width, y * width);
+                    }
+                }
+                output.extend_from_slice(&self.dispatch_planes_to_output_u8(
+                    format,
+                    &comp_planes_f32,
+                    width,
+                    rows,
+                    stop,
+                )?);
+            }
+            return Ok(output);
+        }
         self.decode_coeffs_to_planes_f32(
             num_components,
             &comp_infos,
             &mut bias_stats,
             &mut component_biases,
             &mut comp_planes_f32,
-            mcu_rows,
+            0..mcu_rows,
             is_xyb,
             dequant_bias,
             stop,
@@ -716,12 +763,13 @@ impl<'a> JpegParser<'a> {
         bias_stats: &mut DequantBiasStats,
         component_biases: &mut [[f32; DCT_BLOCK_SIZE]],
         comp_planes_f32: &mut [Vec<f32>],
-        mcu_rows: usize,
+        mcu_rows: core::ops::Range<usize>,
         is_xyb: bool,
         dequant_bias: bool,
         stop: &dyn Stop,
     ) -> Result<()> {
-        for imcu_row in 0..mcu_rows {
+        let first = mcu_rows.start;
+        for imcu_row in mcu_rows {
             stop.check()?;
             for comp_idx in 0..num_components {
                 let info = &comp_infos[comp_idx];
@@ -747,7 +795,7 @@ impl<'a> JpegParser<'a> {
                         continue;
                     }
 
-                    let base_py = by * DCT_SIZE;
+                    let base_py = (by - first * info.v_samp) * DCT_SIZE;
                     let rows_to_copy = DCT_SIZE.min(info.comp_height.saturating_sub(base_py));
 
                     for bx in 0..info.comp_blocks_h {
@@ -1348,7 +1396,7 @@ impl<'a> JpegParser<'a> {
             mcu_rows,
             max_h_samp,
             max_v_samp,
-        ) = self.setup_f32_decode(num_components)?;
+        ) = self.setup_f32_decode(num_components, false)?;
 
         // Process MCU row by MCU row
         for imcu_row in 0..mcu_rows {
@@ -1597,7 +1645,7 @@ impl<'a> JpegParser<'a> {
             mcu_rows,
             max_h_samp,
             max_v_samp,
-        ) = self.setup_f32_decode(num_components)?;
+        ) = self.setup_f32_decode(num_components, false)?;
 
         // Process MCU row by MCU row
         for imcu_row in 0..mcu_rows {
