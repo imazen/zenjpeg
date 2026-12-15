@@ -306,7 +306,7 @@ fn float_reader_preserves_alternate_modes() {
                 .unwrap(),
             1
         );
-        assert!(rgba.chunks_exact(4).all(|p| p[3] == 1.0));
+        assert!(rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 1.0));
     }
     let mut gray = [f32::NAN; 97];
     let mut reader = linear.scanline_reader(&data).unwrap();
@@ -336,7 +336,7 @@ fn alternate_precision_and_component_models_keep_their_routes() {
             .unwrap(),
         1
     );
-    assert!(row.chunks_exact(4).all(|p| p[3] == 1.0));
+    assert!(row.as_chunks::<4>().0.iter().all(|p| p[3] == 1.0));
     for data in [deep.as_slice(), cmyk.as_slice(), lossless.as_slice()] {
         let cfg = linear.clone().transform(Transform::Rotate90);
         let borrowed = cfg.scanline_reader(data).unwrap();
