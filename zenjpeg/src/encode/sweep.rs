@@ -5,13 +5,13 @@
 //! This module turns that space into a **finite, auditable list of
 //! encode cells**:
 //!
-//! 1. **Strata** — the caller picks concrete values per axis
-//!    ([`SweepAxes`]; curated defaults in [`SweepAxes::rd_core`] /
-//!    [`SweepAxes::modes_full`]). Invalid combinations
+//! 1. **Strata** — choose values for each axis in [`crate::encoder::SweepAxes`]
+//!    or use [`crate::encoder::SweepAxes::rd_core`] or
+//!    [`crate::encoder::SweepAxes::modes_full`]. Invalid combinations
 //!    (`EncoderConfig::validate()`) are skipped and *reported*, never
 //!    silently lost.
-//! 2. **Quality grid** — [`QualityGrid`] encodes the sweep discipline:
-//!    the step-5 floor for benchmarks, denser grids for training. Low-q
+//! 2. **Quality grid** — [`crate::encoder::QualityGrid`] sets the step-5
+//!    floor for benchmarks and denser grids for training. Low-q
 //!    coverage is never thinned preferentially.
 //! 3. **Fingerprint dedup** — every cell gets a byte-identity
 //!    fingerprint over its *resolved* state, including quant tables,
@@ -20,11 +20,11 @@
 //!    use 16-bit tables when all values fit in 8 bits, collapse into one
 //!    encode with the merged IDs recorded as aliases. The encode record
 //!    can preserve separate quality dials even when tables match.
-//! 4. **Budget ladder** — [`SweepBuilder::with_budget`] reduces
+//! 4. **Budget ladder** — [`crate::encoder::SweepBuilder::with_budget`] reduces
 //!    deterministically: collapse low-tier mode axes to their first
-//!    value (recorded in [`SweepPlan::dropped`]), then coarsen the
+//!    value (recorded in [`crate::encoder::SweepPlan::dropped`]), then coarsen the
 //!    quality grid uniformly (endpoints kept, never below 11 points),
-//!    and finally set [`SweepPlan::over_budget`] rather than sample
+//!    and finally set [`crate::encoder::SweepPlan::over_budget`] rather than sample
 //!    silently. No silent caps.
 //!
 //! 5. **Queue ordering** — cells are emitted main-effects-first: the
@@ -33,7 +33,7 @@
 //!    then interaction combos, with milder deviations before extreme
 //!    ones. Quality runs ascending *within* each stratum so an RD curve
 //!    is never half-measured: a truncated queue is safe at any stratum
-//!    boundary. [`SweepCell::deviations`] exposes the priority class.
+//!    boundary. [`crate::encoder::SweepCell::deviations`] exposes the priority class.
 //!
 //! # Scalar bounds and step provenance
 //!
@@ -45,10 +45,10 @@
 //! | coupling.exponent (SCALAR) | 0.5–2.0 | 0.5, 2.0 probes (at scale −4, clamped) | historical sweep grid {0.5, 1, 2} — completed 2026-06-12 (1.0 is the default; spelling it would alias plain cpl−4) |
 //! | jpegli AQ strength (direct) | n/a | **axis blocked on encoder knob** | `aq_enabled` is bool-only; the AQ *field* shape has no config-exposed strength scalar — `quant/aq/mod.rs` bakes `mul = K_AC_QUANT × dampen`, `add = (1−dampen) × base_level` from jpegli constants + distance. A continuous AQ-strength axis needs an ExpertConfig knob first (e.g. an AQ-field strength multiplier); until then the continuous AQ-domain dials are the aq_coupling scale/exponent ladders above |
 //! | delta_dc_weight | 0.0–5.0 | 1.0 probe | expert.rs: 0..+1 % size, diminishing above 2.0. Validated 2026-06-10: SIZE claim holds, but quality collapses at q≤70 (SSIM2 −8..−36 on photos) — probe retained for response-surface mapping; NOT a default candidate, and possibly mis-scaled (worth a look before trusting sweeps that include it) |
-//! | chroma_distance_scales | [0.1, 5.0] each | [0.5,0.5], [2,2], [1,2], [2,1] | clamp range; asymmetric probes exercise the per-channel axes. Validated: [1,2] vs [2,1] distinct on 42/42 cells (Cb/Cr independently wired) |
+//! | chroma_distance_scales | `[0.1, 5.0]` each | `[0.5,0.5]`, `[2,2]`, `[1,2]`, `[2,1]` | Swapping Cb and Cr scales from `[1,2]` to `[2,1]` gave distinct results in all 42 cells. |
 //! | moz chroma_quality Δ | −30..0 useful | −10, −20 (relative to grid q, clamped 1..=100) | mozjpeg's two-quality idiom drops chroma 10–20 below luma; response-surface probes, RD validation pending. Relative form per the playbook (absolute values are wrong at most grid points) |
 //! | pre_blur σ | 0.0–1.0 | 0.4 | ~5 % size win on photos (validated −11 % best case; synthetic aligned patterns can INFLATE up to +450 % — checker8's DCT degenerates) |
-//! | quality | 1–100 | grids in [`QualityGrid`] | step-5 floor / training-dense per sweep discipline |
+//! | quality | 1–100 | grids in [`crate::encoder::QualityGrid`] | step-5 floor / training-dense per sweep discipline |
 //!
 //! Empirical validation harness: `examples/sweep_validate.rs` (run
 //! 2026-06-10, results in `benchmarks/sweep_validate_2026-06-10.tsv`).
@@ -64,7 +64,7 @@
 //! harness (the 66-combo validated grid), not these curated axes.
 //!
 //! The plan is **per config-cell**; multiply by corpus images and size
-//! buckets with [`SweepPlan::encodes`] to get the real encode count.
+//! buckets with [`crate::encoder::SweepPlan::encodes`] to get the real encode count.
 //! Persistence of encoded bytes/diffmaps and metric scoring belong to
 //! the harness consuming this plan (zenmetrics / coefficient), not here.
 

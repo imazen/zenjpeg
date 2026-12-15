@@ -1478,8 +1478,8 @@ impl EncoderConfig {
     /// knobs this encode actually used instead of a fingerprint estimate,
     /// plus a CRC of the quantization tables so they can tell when it no
     /// longer describes the file. 31 bytes for one generation, then 20 bytes
-    /// for each additional generation. See
-    /// [`crate::detect::record`].
+    /// for each additional generation. The `metadata` feature enables
+    /// the reader in `detect::record`.
     #[must_use]
     pub fn encode_record(mut self, enable: bool) -> Self {
         self.encode_record = enable;

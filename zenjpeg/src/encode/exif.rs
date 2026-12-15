@@ -149,7 +149,7 @@ impl ExifFields {
     ///
     /// Returns `None` if no fields are set.
     ///
-    /// Serialization is delegated to [`zencodec::exif::Exif`] — the
+    /// Serialization is delegated to [`zenmeta::exif::Exif`] — the
     /// canonical authoring path (little-endian, type-2 ASCII strings,
     /// NUL-terminated count-inclusive, inline-if-≤4-bytes, out-of-line
     /// values padded to even offsets per TIFF 6.0 word alignment).

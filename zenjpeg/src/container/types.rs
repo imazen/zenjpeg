@@ -11,8 +11,8 @@
 //!   image entries identified by [`MpImageType`] codes (primary,
 //!   disparity, panorama, thumbnails, etc.). See [`MpfEntry`].
 //!
-//! The parsers that consume these types live in [`super::xmp`] and
-//! [`super::mpf`].
+//! [`crate::container::mpf`] uses these types. The `metadata` feature also
+//! enables the `container::xmp` parser.
 
 use alloc::string::String;
 use alloc::vec::Vec;

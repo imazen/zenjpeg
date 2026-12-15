@@ -10,7 +10,7 @@
 //!   boundary discontinuities and distributes corrections across low frequencies.
 //!   Best at low quality (Q5–Q30).
 //!
-//! Use [`detect::content`](crate::detect::content) to choose the right strategy
+//! With the `metadata` feature, use `detect::content` to choose a strategy
 //! based on content type and quality level.
 
 pub mod boundary;

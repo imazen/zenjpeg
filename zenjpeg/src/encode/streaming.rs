@@ -1736,7 +1736,7 @@ impl StreamingEncoder {
     ///
     /// `TinyFileMode::Auto` no longer uses pixel-count crossover
     /// heuristics: the plain sequential stream is emitted, and when it
-    /// lands at or below [`ENTROPY_TRIAL_MAX_BYTES`](ENTROPY_TRIAL_MAX_BYTES)
+    /// lands at or below [`ENTROPY_TRIAL_MAX_BYTES`]
     /// the tiny-file shared-table variant is also serialized and the
     /// smaller wins — identical pixels, exact `min(bytes)`. `Force`
     /// activates tiny tables whenever structurally possible; `Off`

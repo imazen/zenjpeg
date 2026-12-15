@@ -184,9 +184,9 @@ transport scheduling, oracle tests, and measured results.
 ### Incremental Native Planar & Adaptive HTTP Streaming
 
 Enable `features = ["zencodec", "parallel"]` for multi-worker native decode
-waves and restart encoding. This is the unpublished 0.6 pixel / zencodec 0.2
-integration API. Preserve stored orientation and use `&[]` for unconverted
-format selection: default auto-orientation can buffer rotated JPEGs.
+waves and restart encoding with zenpixels 0.6 and zencodec 0.2. Preserve
+stored orientation and pass `&[]` to keep the source format. Default
+auto-orientation can buffer rotated JPEGs.
 
 ```rust
 use zenjpeg::{JpegDecoderConfig, JpegIncrementalDecoder, StreamThreadConfig};
@@ -387,7 +387,12 @@ See [docs/DECODER_PATHS.md](https://github.com/imazen/zenjpeg/blob/main/zenjpeg/
 | `read_rows_rgba8()` / `read_rows_bgra8()` | 4 | With alpha=255 |
 | `read_rows_rgbx8()` / `read_rows_bgrx8()` | 4 | With pad=255 |
 | `read_rows_rgba_f32()` | 16 | Linear f32 RGBA |
-| `read_rows_gray8()` / `read_rows_gray_f32()` | 1/4 | Grayscale |
+| `read_rows_gray8()` / `read_rows_gray_f32()` | 1 / 4 | Nonlinear grayscale |
+| `read_rows_gray_linear_f32()` | 4 | Linear-light grayscale |
+
+For linear grayscale through `zencodec`, request `GRAYF32_LINEAR`. In 0.9.1,
+push decoding now matches streaming. In 0.9.0, push decoding returned
+nonlinear samples with a linear format descriptor.
 
 ### Deblocking
 
@@ -745,6 +750,10 @@ independent project with its own architecture, streaming pipeline, and quality
 optimizations.
 
 ## Production Supply Chain
+
+`aligned-vec` keeps the encoder’s adaptive quantization buffers aligned to
+32 bytes and the decoder’s float scratch storage aligned to 4 bytes.
+`memchr` searches for JPEG markers in scan data and metadata.
 
 Pure Rust with zero C/FFI runtime dependencies. Core dependencies are Imazen's own safe SIMD/codec stack (`archmage`, `magetypes`, `safe_unaligned_simd`, `zenyuv`, `linear-srgb`, `garb`, `zenpixels`, `zencodec`, `zenmeta`, `enough`, `how-far`, `whereat`) plus minimal vetted Rust utilities (`aligned-vec`, `bytemuck`, `imgref`, `memchr`, `rgb`, `thiserror`, `tinyvec`). Optional features add `zenpixels-convert` with `lcms` (`zencodec`/`ultrahdr`), `zentone` (`ultrahdr`), `moxcms` (`moxcms`), `zenresize` (`layout`), and `rayon` (`parallel`).
 

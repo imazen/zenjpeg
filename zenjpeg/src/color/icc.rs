@@ -47,11 +47,9 @@ pub const ICC_PROFILE_SIGNATURE: &[u8; 12] = b"ICC_PROFILE\0";
 
 /// Target color space for ICC profile conversion during decoding.
 ///
-/// When [`Decoder::correct_color`](crate::decode::Decoder::correct_color) is set
-/// to `Some(target)`, embedded ICC profiles are converted to this target color space.
-///
-/// When the `moxcms` feature is disabled, the type is still available for API
-/// compatibility but color conversion is a no-op.
+/// With the `moxcms` feature, call `decoder::Decoder::correct_color(Some(target))`
+/// to convert pixels from the embedded ICC profile to this color space.
+/// The target type is always available. The method requires `moxcms`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum TargetColorSpace {
@@ -76,7 +74,7 @@ const XYB_PROFILE_MARKER: &[u8] = b"XYB";
 ///
 /// Only a complete, consistently numbered chunk set is returned. Chunk
 /// payloads are borrowed during validation and the output is allocated fallibly
-/// after checking [`MAX_ICC_PROFILE_SIZE`](crate::foundation::alloc::MAX_ICC_PROFILE_SIZE).
+/// after checking the 16 MiB profile size limit.
 /// A complete legacy single chunk numbered 0 of 1 remains readable.
 pub fn extract_icc_profile(jpeg_data: &[u8]) -> Option<Vec<u8>> {
     if !jpeg_data.starts_with(&[0xff, 0xd8]) {

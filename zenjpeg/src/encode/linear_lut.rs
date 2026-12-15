@@ -76,7 +76,7 @@ pub fn linear_to_srgb_fast(x: f32) -> f32 {
     linear_to_srgb_255(x) / 255.0
 }
 
-/// Convert linear f32 [0,1] to sRGB f32 [0, 255] using fast computation.
+/// Convert linear f32 `[0, 1]` to sRGB f32 `[0, 255]` using fast computation.
 #[inline]
 pub fn linear_f32_to_srgb_255_fast(x: f32) -> f32 {
     linear_to_srgb_255(x)

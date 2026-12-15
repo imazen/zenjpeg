@@ -49,7 +49,7 @@ pub enum Error {
     /// [`zencodec::ErrorCategory`] is preserved (as opposed to
     /// [`Zenjpeg`](Self::Zenjpeg), which flattens to `Internal`). Used at
     /// call sites where the underlying `crate::error::Error` implements
-    /// [`zencodec::CategorizedError`] and the category is captured before
+    /// [`zencodec::errors::CategorizedError`] and the category is captured before
     /// the typed cause is formatted away to a `String`.
     #[error("zenjpeg error: {message}")]
     ZenjpegCategorized {

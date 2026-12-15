@@ -231,10 +231,8 @@ pub enum ErrorKind {
     /// ([`InvalidJpegData`](Self::InvalidJpegData)). Distinguishing this case
     /// lets [`category()`](zencodec::errors::CategorizedError::category) report
     /// `ErrorCategory::Image(ImageError::Unsupported(UnsupportedImageKind::Type))`
-    /// instead of `Malformed` — mirrors
-    /// [`crate::detect::ProbeError::NotJpeg`], which makes the same
-    /// distinction on the lightweight header-probe path (caterr Pattern-B
-    /// follow-up finding #2).
+    /// instead of `Malformed`. With the `metadata` feature, the header probe
+    /// makes the same distinction through `detect::ProbeError::NotJpeg`.
     #[error("not a JPEG file: missing SOI marker")]
     NotAJpegFile,
     /// Input data is truncated or corrupted.
@@ -306,7 +304,7 @@ pub enum ErrorKind {
         limit: u64,
     },
     /// The request was valid and understood, but a configured policy
-    /// declined it — e.g. [`JpegDecoderConfig`](crate::JpegDecoderConfig)'s
+    /// declined it — e.g. `JpegDecoderConfig`'s
     /// progressive-JPEG policy rejecting a progressive image. Neither
     /// malformed input nor a missing feature: maps to
     /// `ErrorCategory::Policy(PolicyKind::Decode)`.

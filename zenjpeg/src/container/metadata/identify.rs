@@ -573,7 +573,7 @@ pub struct IccChunk<'a> {
     pub data: &'a [u8],
 }
 
-/// APP2 ISO 21496-1 gain map metadata ([`zencodec::ISO_21496_1_URN`]).
+/// APP2 ISO 21496-1 gain map metadata ([`zenmeta::gainmap::ISO_21496_1_URN`]).
 ///
 /// Neither `Copy` nor `Eq`, so parsed fields (floating-point values among
 /// them) can be added later.

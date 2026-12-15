@@ -9,18 +9,18 @@
 //!
 //! | Surface | Shape | Use when |
 //! |---|---|---|
-//! | [`EncoderConfig`] builder methods | per-axis setters | normal tuning (quality, scan, chroma, [`TrellisConfig`]) |
+//! | [`EncoderConfig`] builder methods | per-axis setters | normal tuning (quality, scan, chroma, [`crate::encoder::TrellisConfig`]) |
 //! | `InternalParams` (`__expert` feature) | partial-merge `Option<_>` bundle | cross-codec pickers / calibration sweeps overriding a few axes |
 //! | [`ExpertConfig`] (this module) | complete flat parameter vector incl. raw 3×64 tables | optimizers that own *every* knob and build configs from scratch |
 //!
 //! # Design
 //!
-//! The encoder has 3 config types ([`EncodingTables`], [`TrellisConfig`],
+//! The encoder has 3 config types ([`crate::encoder::EncodingTables`], [`crate::encoder::TrellisConfig`],
 //! [`EncoderConfig`]) at different altitudes. `ExpertConfig` flattens them:
 //!
 //! - **One set of trellis parameters.** The `aq_trellis_coupling` field maps
-//!   onto [`AqCoupling`]: `0.0` = fixed-lambda mozjpeg trellis, non-zero =
-//!   AQ-coupled per-block lambda (the old "hybrid" mode).
+//!   onto [`crate::encoder::AqCoupling`]. Zero selects a fixed lambda.
+//!   Nonzero values adjust lambda per block using adaptive quantization.
 //! - **All fields `pub`** for direct mutation by optimizers.
 //! - **No mode booleans** for coupled vs standalone — coupling strength is the control.
 //!
