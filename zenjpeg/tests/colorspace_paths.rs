@@ -4605,3 +4605,31 @@ fn gray_dc_ramp_resolves_integer_half_steps_exactly() {
     }
     f.finish("gray DC half steps");
 }
+
+#[test]
+fn full_sampling_four_component_scratch_is_one_strip() {
+    let (width, height) = (97, 129);
+    for block in [dc_only, with_ac] {
+        for transform in [0, 2] {
+            let jpeg = jpeg_writer::write(&Spec {
+                width,
+                height,
+                comps: (1..=4).map(|id| Comp { id, h: 1, v: 1 }).collect(),
+                block: &block,
+                restart_interval: 0,
+                quant: 8,
+                segments: vec![Segment::PreFrame(app14(transform))],
+            });
+            for format in [PixelFormat::Rgb, PixelFormat::Cmyk] {
+                let expected = decode_fmt(&jpeg, UPS[0], 1, format);
+                let actual = Decoder::new()
+                    .num_threads(1)
+                    .output_format(format)
+                    .max_memory(200_000)
+                    .decode(&jpeg, Unstoppable)
+                    .unwrap();
+                assert_eq!(actual.pixels_u8().unwrap(), expected);
+            }
+        }
+    }
+}
