@@ -7,6 +7,12 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 ## [Unreleased]
 
+## [0.9.1] - Unreleased
+
+- Fixed `zencodec` push decoding of `GRAYF32_LINEAR`. Grayscale samples now use the same linear-light values as streaming reads, including padded output rows.
+- Fixed Ultra HDR reconstruction when the SDR base carries a synthesized BT.2020 profile with the sRGB transfer curve. Ultra HDR base conversion and `zencodec` linear ICC encoding now use pure-Rust LCMS. Native `.correct_color()` and XYB decoding still use `moxcms`.
+- Removed unused test dependencies and excluded research examples, regression data and a duplicate README from the crate package.
+
 ## [0.9.0] - 2026-12-10
 
 - Drop `ultrahdr-core` completely: power `zenjpeg::ultrahdr` directly on `zenpixels 0.6`, `zenpixels-convert 0.6.1`, `zentone 0.3.0`, `zenmeta 0.1`, and `linear-srgb 0.7.1`, with unified `zenjpeg::error::Result` on `assemble_ultrahdr_jpeg`, `HdrReconstructor`, and `#[non_exhaustive]` `GainMapConfig` builders.

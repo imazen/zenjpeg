@@ -3,7 +3,7 @@
 //! Tests 2K/4K resolutions with different configurations:
 //! - Subsampling: 4:4:4 and 4:2:0
 //! - Mode: Baseline and Progressive
-//! - Huffman: Standard and Optimized
+//! - Huffman: Standard or optimized for baseline, optimized for progressive
 //!
 //! No I/O or decode operations - pure encode timing.
 
@@ -78,11 +78,6 @@ fn bench_encode_matrix(c: &mut Criterion) {
         EncodeConfig {
             subsampling: ChromaSubsampling::None,
             progressive: true,
-            optimize_huffman: false,
-        },
-        EncodeConfig {
-            subsampling: ChromaSubsampling::None,
-            progressive: true,
             optimize_huffman: true,
         },
         // YCbCr 4:2:0 configurations
@@ -95,11 +90,6 @@ fn bench_encode_matrix(c: &mut Criterion) {
             subsampling: ChromaSubsampling::Quarter,
             progressive: false,
             optimize_huffman: true,
-        },
-        EncodeConfig {
-            subsampling: ChromaSubsampling::Quarter,
-            progressive: true,
-            optimize_huffman: false,
         },
         EncodeConfig {
             subsampling: ChromaSubsampling::Quarter,
@@ -127,7 +117,7 @@ fn bench_encode_matrix(c: &mut Criterion) {
                         .encode_from_bytes(width as u32, height as u32, PixelLayout::Rgb8Srgb)
                         .unwrap();
                     enc.push_packed(black_box(data), Unstoppable).unwrap();
-                    enc.finish()
+                    enc.finish().unwrap()
                 });
             });
         }
@@ -165,7 +155,7 @@ fn bench_encode_quick(c: &mut Criterion) {
                     .encode_from_bytes(width, height, PixelLayout::Rgb8Srgb)
                     .unwrap();
                 enc.push_packed(black_box(data), Unstoppable).unwrap();
-                enc.finish()
+                enc.finish().unwrap()
             });
         });
     }

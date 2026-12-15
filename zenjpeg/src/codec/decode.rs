@@ -970,7 +970,7 @@ fn push_decoder_native<'a>(
                 let float_stride = dst_stride / 4;
                 let f_out =
                     ImgRefMut::new_stride(float_slice, row_bytes / 4, batch_max, float_stride);
-                reader.read_rows_gray_f32(f_out)?
+                reader.read_rows_gray_linear_f32(f_out)?
             }
             (SampleType::F32, ChannelOrder::Rgb | ChannelOrder::Rgba) => {
                 // read_rows_rgba_f32 always writes 4 f32 channels; descriptor
