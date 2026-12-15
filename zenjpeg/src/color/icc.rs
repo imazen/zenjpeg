@@ -156,6 +156,35 @@ impl TargetColorSpace {
     }
 }
 
+#[cfg(any(feature = "lcms", feature = "moxcms"))]
+fn cms_error(e: whereat::At<zenpixels_convert::ConvertError>) -> Error {
+    use zenpixels_convert::ConvertError;
+    match e.error() {
+        ConvertError::Cancelled(reason) => Error::from(*reason),
+        ConvertError::AllocationFailed
+        | ConvertError::Buffer(zenpixels::BufferError::AllocationFailed) => {
+            Error::allocation_failed(0, "ICC transform")
+        }
+        _ => Error::icc_error(e.to_string()),
+    }
+}
+
+#[cfg(any(feature = "lcms", feature = "moxcms"))]
+pub(crate) fn rgb8_layout(format: crate::types::PixelFormat) -> Result<zenpixels::SampleLayout> {
+    use crate::types::PixelFormat;
+    use zenpixels::SampleLayout;
+    match format {
+        PixelFormat::Rgb => Ok(SampleLayout::RGB8),
+        PixelFormat::Rgba => Ok(SampleLayout::RGBA8),
+        PixelFormat::Bgr => Ok(SampleLayout::BGR8),
+        PixelFormat::Bgra => Ok(SampleLayout::BGRA8),
+        PixelFormat::Bgrx => Ok(SampleLayout::BGRX8),
+        _ => Err(Error::unsupported_feature(
+            "ICC correction requires RGB output",
+        )),
+    }
+}
+
 /// Convert packed RGB-family rows through the selected zenpixels backend.
 /// The source ICC defines the encoded samples. The destination uses D65
 /// with the requested primaries and either its native curve or linear light.
@@ -203,7 +232,6 @@ pub(crate) fn correct_rows(
     let backend = zenpixels_convert::Lcms;
     #[cfg(not(feature = "lcms"))]
     let backend = zenpixels_convert::MoxCms;
-    let cms_error = |e: whereat::At<ConvertError>| Error::icc_error(e.to_string());
     let transform = if let Some(profile) = request.profile {
         let source = ColorSpace::icc(
             profile.into(),
@@ -211,21 +239,13 @@ pub(crate) fn correct_rows(
             alpha,
             RenderingIntent::RelativeColorimetric,
         );
-        match PixelFormat::new(layout, source) {
-            Ok(src) => match backend.build_transform(&src, &dst, None) {
-                Ok(transform) => Some(transform),
-                Err(e)
-                    if matches!(
-                        e.error(),
-                        ConvertError::CmsBackendFailed | ConvertError::UnsupportedRoute
-                    ) =>
-                {
-                    None
-                }
-                Err(e) => return Err(cms_error(e)),
-            },
-            Err(e) if matches!(e.error(), zenpixels::ColorError::InvalidIccProfile) => None,
-            Err(e) => return Err(Error::icc_error(e.to_string())),
+        let setup = PixelFormat::new(layout, source)
+            .map_err(|e| whereat::at!(ConvertError::from(*e.error())))
+            .and_then(|src| backend.build_transform(&src, &dst, None));
+        match setup {
+            Ok(transform) => Some(transform),
+            Err(e) if request.fallback.permits_rgb(e.error()) => None,
+            Err(e) => return Err(cms_error(e)),
         }
     } else {
         if request.fallback != IccFallback::AssumeSrgbOrApproximateCmyk {
@@ -244,8 +264,6 @@ pub(crate) fn correct_rows(
     }
     let transform = if let Some(transform) = transform {
         transform
-    } else if request.fallback == IccFallback::Reject {
-        return Err(Error::icc_error("unusable embedded ICC profile".into()));
     } else if request.target == TargetColorSpace::Srgb {
         if linear {
             for row in pixels.chunks_exact_mut(row_bytes) {
@@ -381,6 +399,26 @@ mod tests {
         let error =
             pixel_buffer_error(192, "ICC test")(whereat::at!(BufferError::InsufficientData));
         assert!(matches!(error.kind(), ErrorKind::IccError(_)));
+    }
+
+    #[test]
+    #[cfg(any(feature = "lcms", feature = "moxcms"))]
+    fn icc_fallback_does_not_mask_limits_or_stop_reasons() {
+        use crate::{decoder::IccFallback, error::ErrorKind};
+        use zenpixels_convert::ConvertError;
+        let fallback = IccFallback::AssumeSrgbOrApproximateCmyk;
+        assert!(!fallback.permits_rgb(&ConvertError::AllocationFailed));
+        assert!(matches!(
+            cms_error(whereat::at!(ConvertError::AllocationFailed)).kind(),
+            ErrorKind::AllocationFailed { .. }
+        ));
+        let stop = ConvertError::Cancelled(enough::StopReason::TimedOut);
+        assert!(!fallback.permits_rgb(&stop));
+        assert!(matches!(
+            cms_error(whereat::at!(stop)).kind(),
+            ErrorKind::Cancelled(enough::StopReason::TimedOut)
+        ));
+        assert!(rgb8_layout(crate::types::PixelFormat::Cmyk).is_err());
     }
 
     #[test]

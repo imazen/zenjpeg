@@ -109,6 +109,22 @@ pub enum IccFallback {
     /// interpreting that RGB as sRGB. Raw CMYK output always preserves the inks.
     AssumeSrgbOrApproximateCmyk,
 }
+
+#[cfg(any(feature = "lcms", feature = "moxcms"))]
+impl IccFallback {
+    /// Only profile setup may recover. A row failure must stop the decode.
+    pub(crate) fn permits_rgb(self, error: &zenpixels_convert::ConvertError) -> bool {
+        use zenpixels_convert::ConvertError;
+        self != Self::Reject
+            && matches!(
+                error,
+                ConvertError::InvalidFormat(zenpixels::ColorError::InvalidIccProfile)
+                    | ConvertError::CmsBackendFailed
+                    | ConvertError::UnsupportedRoute
+            )
+    }
+}
+
 // `extract_icc_profile` only scans APP2 `ICC_PROFILE` markers and returns the raw
 // bytes — it does no color management, so it is NOT gated behind `moxcms`. Gating
 // it forced consumers that just need the source profile (e.g. transcoders) to pull

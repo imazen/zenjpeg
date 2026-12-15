@@ -402,7 +402,6 @@ impl DecodeConfig {
     /// Defaults to [`crate::decoder::IccFallback::Reject`]. Cancellation, allocation
     /// failures and row processing errors still propagate to the caller.
     #[cfg(any(feature = "lcms", feature = "moxcms"))]
-    #[must_use]
     pub fn with_icc_fallback(mut self, fallback: crate::decoder::IccFallback) -> Self {
         self.icc_fallback = fallback;
         self
@@ -2571,19 +2570,7 @@ impl DecodeConfig {
                     profile: (parser.num_components != 4).then_some(profile),
                     fallback: self.icc_fallback,
                 };
-                use zenpixels::SampleLayout;
-                let layout = match output_format {
-                    PixelFormat::Rgb => SampleLayout::RGB8,
-                    PixelFormat::Rgba => SampleLayout::RGBA8,
-                    PixelFormat::Bgr => SampleLayout::BGR8,
-                    PixelFormat::Bgra => SampleLayout::BGRA8,
-                    PixelFormat::Bgrx => SampleLayout::BGRX8,
-                    _ => {
-                        return Err(Error::unsupported_feature(
-                            "ICC correction requires RGB output",
-                        ));
-                    }
-                };
+                let layout = crate::color::icc::rgb8_layout(output_format)?;
                 correct_rows(
                     &mut pixels,
                     visible_w as usize,
