@@ -30,7 +30,10 @@
 //! `full-f32` and `scanline-f32` checksum every linear RGB sample as bits.
 //! The latter also checks alpha and consumes a reusable 16-row RGBA batch.
 //!
-//! TSV row:
+//! `estimate width height` prints the serial layout models separately, in
+//! KiB (typical, upper). The row model covers RGB8 only.
+//!
+//! Decode TSV row:
 //!   mode  file_bytes  w  h  pixels  pre_rss_kb  vmhwm_kb  marginal_kb  bytes_per_px  checksum
 
 use enough::Unstoppable;
@@ -121,7 +124,26 @@ fn main() {
         eprintln!(
             "       mem_probe_decode gen <out.jpg> <w> <h> <444|422|420|440|xyb> <prog|base> [dri]"
         );
+        eprintln!("       mem_probe_decode estimate <w> <h>");
         std::process::exit(2);
+    }
+    if a[1] == "estimate" {
+        use zenjpeg::decode::PixelFormat;
+        use zenjpeg::heuristics::{estimate_decode, estimate_decode_streaming};
+        let w = a[2].parse().expect("width");
+        let h = a[3].parse().expect("height");
+        for (mode, model) in [
+            ("scanline", estimate_decode_streaming(w, h)),
+            ("full", estimate_decode(w, h, PixelFormat::Rgb)),
+            ("full-f32", estimate_decode(w, h, PixelFormat::RgbF32)),
+        ] {
+            println!(
+                "{mode}\t{w}\t{h}\t{}\t{}",
+                model.peak_memory_bytes.div_ceil(1024),
+                model.peak_memory_bytes_max.div_ceil(1024)
+            );
+        }
+        return;
     }
     if a[1] == "gen" {
         gen_jpeg(&a);
