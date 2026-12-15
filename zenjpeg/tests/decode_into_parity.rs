@@ -581,3 +581,73 @@ fn icc_correction_rejects_unusable_profiles_and_checks_packed_rows() {
         );
     }
 }
+
+#[cfg(any(feature = "lcms", feature = "moxcms"))]
+#[test]
+fn icc_fallback_preserves_rgb_transfer_and_separates_cmyk() {
+    use zenjpeg::decoder::{IccFallback, OutputTarget, TargetColorSpace};
+    let request = Decoder::new().correct_color(Some(TargetColorSpace::Srgb));
+    let rgb = source_rgb(W, H);
+    let tagged = EncoderConfig::ycbcr(90., ChromaSubsampling::None)
+        .request()
+        .icc_profile(b"not an ICC profile")
+        .encode(bytemuck::cast_slice::<u8, rgb::RGB<u8>>(&rgb), W, H)
+        .unwrap();
+    let assume = request.clone().with_icc_fallback(IccFallback::AssumeSrgb);
+    for output in [
+        OutputTarget::Srgb8,
+        OutputTarget::SrgbF32,
+        OutputTarget::LinearF32,
+    ] {
+        let plain = Decoder::new()
+            .output_target(output)
+            .decode(&tagged, Unstoppable)
+            .unwrap();
+        let fallback = assume
+            .clone()
+            .output_target(output)
+            .decode(&tagged, Unstoppable)
+            .unwrap();
+        assert_eq!(plain.pixels_u8(), fallback.pixels_u8());
+        assert_eq!(
+            plain.pixels_f32().map(bytemuck::cast_slice::<_, u32>),
+            fallback.pixels_f32().map(bytemuck::cast_slice::<_, u32>)
+        );
+    }
+    let converted = assume
+        .clone()
+        .correct_color(Some(TargetColorSpace::DisplayP3))
+        .decode(&tagged, Unstoppable)
+        .unwrap();
+    assert_ne!(
+        converted.pixels_u8(),
+        Decoder::new()
+            .decode(&tagged, Unstoppable)
+            .unwrap()
+            .pixels_u8()
+    );
+    let cmyk = include_bytes!("testdata/cymk.jpg");
+    let bad = [
+        &cmyk[..2],
+        b"\xff\xe2\0\x13ICC_PROFILE\0\x01\x01bad",
+        &cmyk[2..],
+    ]
+    .concat();
+    assert!(request.clone().decode(&bad, Unstoppable).is_err());
+    assert!(assume.decode(&bad, Unstoppable).is_err());
+    let permissive = request
+        .clone()
+        .with_icc_fallback(IccFallback::AssumeSrgbOrApproximateCmyk);
+    let original = Decoder::new().decode(cmyk, Unstoppable).unwrap();
+    let approximated = permissive.decode(&bad, Unstoppable).unwrap();
+    assert_eq!(original.pixels_u8(), approximated.pixels_u8());
+    let raw = Decoder::new()
+        .output_format(PixelFormat::Cmyk)
+        .decode(cmyk, Unstoppable)
+        .unwrap();
+    let preserved = request
+        .output_format(PixelFormat::Cmyk)
+        .decode(&bad, Unstoppable)
+        .unwrap();
+    assert_eq!(raw.pixels_u8(), preserved.pixels_u8());
+}

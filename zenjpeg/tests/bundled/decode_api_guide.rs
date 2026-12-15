@@ -1356,11 +1356,12 @@ fn block_smoothing() {
 // ============================================================================
 
 /// `.correct_color()` enables ICC profile application.
-/// (Actual transform requires cms feature; without it, this is a no-op.)
+/// This example opts in to returning sRGB pixels for a malformed profile.
 #[test]
 fn correct_color_toggle() {
     let jpeg = test_jpeg_with_icc();
     let result = Decoder::new()
+        .with_icc_fallback(zenjpeg::decoder::IccFallback::AssumeSrgb)
         .correct_color(Some(TargetColorSpace::Srgb))
         .decode(&jpeg, Unstoppable);
     assert!(result.is_ok());
