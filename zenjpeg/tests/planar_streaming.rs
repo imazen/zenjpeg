@@ -626,7 +626,7 @@ fn rejected_views_leave_encoder_ready_for_valid_input() {
     let view = p.view(sub);
     let crop = |x, y| view.crop(PixelRect::new(x, y, 17, 17)).unwrap();
     let good = crop(0, 0);
-    let mut cfg = EncoderConfig::ycbcr(87, sub)
+    let mut enc = EncoderConfig::ycbcr(87, sub)
         .encode_from_ycbcr_planar(17, 17)
         .unwrap();
     for bad in [
@@ -640,8 +640,8 @@ fn rejected_views_leave_encoder_ready_for_valid_input() {
         good.clone()
             .with_matrix_coefficients(MatrixCoefficients::BT709),
     ] {
-        assert!(cfg.push_subsampled_view(&bad, Unstoppable).is_err());
-        assert_eq!(cfg.rows_pushed(), 0);
+        assert!(enc.push_subsampled_view(&bad, Unstoppable).is_err());
+        assert_eq!(enc.rows_pushed(), 0);
     }
     let f = |role| PlaneFormat::new(role, SampleType::F32);
     let y = f(PlaneRole::Y);
@@ -650,6 +650,7 @@ fn rejected_views_leave_encoder_ready_for_valid_input() {
     for formats in [
         &[y][..],
         &[y, f(PlaneRole::Cb), f(PlaneRole::Cr)],
+        &[y, cb, f(PlaneRole::Cr)],
         &[PlaneFormat::new(PlaneRole::Y, SampleType::U8), cb, cr],
         &[f(PlaneRole::R), f(PlaneRole::G), f(PlaneRole::B)],
     ] {
@@ -660,11 +661,32 @@ fn rejected_views_leave_encoder_ready_for_valid_input() {
             .with_range_override(SignalRange::Full)
             .with_chroma_siting(ChromaSiting::Center);
         assert!(
-            cfg.push_subsampled_view(&buf.as_view(), Unstoppable)
+            enc.push_subsampled_view(&buf.as_view(), Unstoppable)
                 .is_err()
         );
-        assert_eq!(cfg.rows_pushed(), 0);
+        assert_eq!(enc.rows_pushed(), 0);
     }
-    cfg.push_subsampled_view(&good, Unstoppable).unwrap();
-    cfg.finish().unwrap();
+    let banded = PlanarBuf::new_banded(17, 17, &[y, cb, cr], zenpixels::BandSizing::RowsPerBand(4))
+        .unwrap()
+        .with_color(ColorSpace::SRGB)
+        .with_matrix_coefficients(MatrixCoefficients::BT601)
+        .with_range_override(SignalRange::Full)
+        .with_chroma_siting(ChromaSiting::Center);
+    assert!(
+        enc.push_subsampled_view(&banded.as_view(), Unstoppable)
+            .is_err()
+    );
+    assert_eq!(enc.rows_pushed(), 0);
+    let stop = Deadline {
+        polls: Default::default(),
+        fail_at: 0,
+    };
+    let err = enc.push_subsampled_view(&good, stop).unwrap_err();
+    assert!(matches!(
+        err.kind(),
+        zenjpeg::encoder::ErrorKind::Cancelled(enough::StopReason::TimedOut)
+    ));
+    assert_eq!(enc.rows_pushed(), 0);
+    enc.push_subsampled_view(&good, Unstoppable).unwrap();
+    enc.finish().unwrap();
 }

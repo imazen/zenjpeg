@@ -7,6 +7,8 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 ## [Unreleased]
 
+- Added `YCbCrPlanarEncoder::push_subsampled_view` for strided f32 `zenpixels::PlanarView` input. It borrows the planes directly and preserves chroma alignment across row batches. All planar methods expect centered Y, Cb and Cr samples.
+
 ## [0.9.1] - Unreleased
 
 - Fixed `zencodec` push decoding of `GRAYF32_LINEAR`. Grayscale samples now use the same linear-light values as streaming reads, including padded output rows.

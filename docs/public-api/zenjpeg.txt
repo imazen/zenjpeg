@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjpeg.txt 2028 lines (supported surface) | zenjpeg.features.txt 749 added (features: boundary-rd,controlled-decode,extended-jpeg,extended-metadata,inventory,layout,metadata,metadata-rewrite,moxcms,parallel,recompress,recompress-expert,ultrahdr,web-sys,zencodec) | zenjpeg.internal.txt 3601 lines (1036 hidden + 7216 excluded-feature)
+# files: zenjpeg.txt 2029 lines (supported surface) | zenjpeg.features.txt 749 added (features: boundary-rd,controlled-decode,extended-jpeg,extended-metadata,inventory,layout,metadata,metadata-rewrite,moxcms,parallel,recompress,recompress-expert,ultrahdr,web-sys,zencodec) | zenjpeg.internal.txt 3602 lines (1036 hidden + 7219 excluded-feature)
 
 ## summary
 #
@@ -15,7 +15,7 @@
 #   pub consts/statics                        113
 #   pub macros                                  2
 #   free functions                             68
-#   inherent methods                          641
+#   inherent methods                          642
 #   struct fields                             432
 #   enum variants                             464
 #   re-exports                                  2
@@ -30,14 +30,14 @@
 #   deblock                          16
 #   decoder                         620
 #   detect                          145
-#   encoder                         665
+#   encoder                         666
 #   heuristics                       24
 #   lossless                         43
 #   profile                           7
 #   streaming                         7
 #   target_quality                   18
 
-## items (1862 lines)
+## items (1863 lines)
 
 pub mod zenjpeg
 pub mod blur
@@ -1773,6 +1773,7 @@ pub fn encoder::YCbCrPlanarEncoder::finish_to<W: core::io::write::Write>(self, W
 pub fn encoder::YCbCrPlanarEncoder::height(&self) -> u32
 pub fn encoder::YCbCrPlanarEncoder::push(&mut self, &encoder::YCbCrPlanes<'_>, usize, impl enough::Stop) -> encoder::Result<()>
 pub fn encoder::YCbCrPlanarEncoder::push_subsampled(&mut self, &encoder::YCbCrPlanes<'_>, usize, impl enough::Stop) -> encoder::Result<()>
+pub fn encoder::YCbCrPlanarEncoder::push_subsampled_view(&mut self, &zenpixels::planar::PlanarView<'_>, impl enough::Stop) -> encoder::Result<()>
 pub fn encoder::YCbCrPlanarEncoder::rows_pushed(&self) -> u32
 pub fn encoder::YCbCrPlanarEncoder::rows_remaining(&self) -> u32
 pub fn encoder::YCbCrPlanarEncoder::width(&self) -> u32
