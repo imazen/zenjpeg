@@ -17,12 +17,12 @@
 </a>
 
 zenjpeg is a JPEG codec written in pure, safe Rust with row-by-row streaming and optional parallel encoding and decoding.
-It combines original perceptual optimizations with techniques from [mozjpeg](https://github.com/mozilla/mozjpeg) (trellis quantization and overshoot deringing) and [jpegli](https://github.com/google/jpegli) (adaptive quantization and XYB color).
+It combines original perceptual optimizations with [mozjpeg](https://github.com/mozilla/mozjpeg)’s trellis quantization and [jpegli](https://github.com/google/jpegli)’s adaptive quantization.
 
 In our [four-photo benchmark](#performance), zenjpeg decoded progressive JPEGs
-**1.41× as fast as libjpeg-turbo** on one thread. On sequential JPEGs with
-standard restart (RST) markers every four MCU rows, eight zenjpeg workers
-reached **3× libjpeg-turbo’s single-thread speed** in an exploratory run.
+**1.41× as fast as libjpeg-turbo** on one thread. On sequential JPEGs,
+eight workers reached **3× libjpeg-turbo’s single-thread speed**.
+That exploratory run used standard restart (RST) markers every four MCU rows.
 
 The codec uses safe SIMD dispatch (`#![forbid(unsafe_code)]`) and supports Ultra HDR
 gain maps, lossless DCT transforms, and JPEG-to-JPEG recompression.
