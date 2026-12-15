@@ -7,10 +7,11 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 ## [Unreleased]
 
+- Added `YCbCrPlanarEncoder::push_subsampled_view` for strided f32 `zenpixels::PlanarView` input. It borrows the planes directly and preserves chroma alignment across row batches. All planar methods expect centered Y, Cb and Cr samples.
 - Pull and push readers now report primary-image metadata through EOI, including late EXIF, XMP and split ICC profiles. Strict full probes reject incomplete profiles. Both row readers refuse unavailable ICC conversion before returning pixels.
 - Full probes account for retained carriers and assembled metadata together. Native preservation validates XMP structure with zenmeta when the `metadata` feature is enabled.
 
-## [0.9.1] - Unreleased
+## [0.9.1] - 2026-12-15
 
 - Fixed `zencodec` push decoding of `GRAYF32_LINEAR`. Grayscale samples now use the same linear-light values as streaming reads, including padded output rows.
 - Fixed Ultra HDR reconstruction when the SDR base carries a synthesized BT.2020 profile with the sRGB transfer curve. Ultra HDR base conversion and `zencodec` linear ICC encoding now use pure-Rust LCMS. Native `.correct_color()` and XYB decoding still use `moxcms`.

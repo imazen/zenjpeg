@@ -1863,19 +1863,35 @@ impl EncoderConfig {
 
     /// Create an encoder from planar YCbCr data.
     ///
-    /// Use this when you have pre-converted YCbCr from video decoders, etc.
-    /// Skips RGB->YCbCr conversion entirely.
-    ///
-    /// Only valid with `ColorMode::YCbCr`. XYB mode requires RGB input.
+    /// Use with `ColorMode::YCbCr` to skip RGB conversion. Supply centered
+    /// f32 values for all three planes, including luma.
     ///
     /// # Example
-    /// ```ignore
-    /// use zenjpeg::{EncoderConfig, ChromaSubsampling, Unstoppable};
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    ///     use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, Unstoppable};
+    ///     use zenpixels::{ChromaSiting, ColorSpace, MatrixCoefficients, PlanarBuf,
+    ///         PlaneFormat, PlaneRole, RowAlign, SampleType, SignalRange};
     ///
-    /// let config = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter);
-    /// let mut enc = config.encode_from_ycbcr_planar(1920, 1080)?;
-    /// enc.push(&planes, height, Unstoppable)?;
-    /// let jpeg = enc.finish()?;
+    ///     // One 4:2:0 MCU strip. The zeroed planes represent neutral mid-gray.
+    ///     let formats = [
+    ///         PlaneFormat::new(PlaneRole::Y, SampleType::F32),
+    ///         PlaneFormat::new(PlaneRole::Cb, SampleType::F32).with_subsampling(2, 2),
+    ///         PlaneFormat::new(PlaneRole::Cr, SampleType::F32).with_subsampling(2, 2),
+    ///     ];
+    ///     let strip = PlanarBuf::new_zeroed(17, 16, &formats, RowAlign::Samples(8))?
+    ///         .with_color(ColorSpace::SRGB)
+    ///         .with_matrix_coefficients(MatrixCoefficients::BT601)
+    ///         .with_range_override(SignalRange::Full)
+    ///         .with_chroma_siting(ChromaSiting::Center);
+    ///     let view = strip.as_view();
+    ///     let config = EncoderConfig::ycbcr(85, ChromaSubsampling::Quarter);
+    ///     let mut encoder = config.encode_from_ycbcr_planar(17, 16)?;
+    ///     encoder.push_subsampled_view(&view, Unstoppable)?;
+    ///     let jpeg = encoder.finish()?;
+    ///     assert!(jpeg.starts_with(&[0xff, 0xd8]));
+    /// #     Ok(())
+    /// # }
     /// ```
     pub fn encode_from_ycbcr_planar(&self, width: u32, height: u32) -> Result<YCbCrPlanarEncoder> {
         self.validate()?;

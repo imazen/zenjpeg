@@ -1086,6 +1086,8 @@ mod banded_ultrahdr_tests {
 
     #[test]
     fn banded_hdr_and_sdr_encode_matches_single_slab() {
+        // Compare storage layouts under one backend, even during dispatch permutation tests.
+        let _guard = archmage::testing::lock_token_testing();
         let (w, h) = (16u32, 16u32);
         let fmt = zenpixels::PixelFormat::RGBAF32_LINEAR;
         let mut hdr_slab = PixelBuf::new(w, h, fmt.clone()).unwrap();

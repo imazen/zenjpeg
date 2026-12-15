@@ -522,7 +522,8 @@ impl PixelLayout {
 
 /// Planar YCbCr data for a strip of rows.
 ///
-/// Each plane has its own stride. All planes are f32.
+/// Each stride counts f32 samples. Supply full-range BT.601 JPEG code values
+/// with 128 subtracted from Y, Cb and Cr (nominally −128 to 127).
 #[derive(Clone, Copy, Debug)]
 pub struct YCbCrPlanes<'a> {
     pub y: &'a [f32],
