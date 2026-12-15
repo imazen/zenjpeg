@@ -215,22 +215,9 @@ fn adapters_match_every_float_sample() {
                         .unwrap();
                     let pushed = sink.as_pixel_view().unwrap();
                     assert_eq!(pushed.height(), pixels.height());
+                    assert_eq!(pushed.format(), &format);
                     for y in 0..pixels.height() {
-                        if format == P::RGBF32_LINEAR && pushed.format() == &P::RGBAF32_LINEAR {
-                            for (a, b) in pushed
-                                .row(y)
-                                .as_chunks::<16>()
-                                .0
-                                .iter()
-                                .zip(pixels.row(y).as_chunks::<12>().0)
-                            {
-                                assert_eq!(&a[..12], b);
-                                assert_eq!(&a[12..], &1.0f32.to_ne_bytes());
-                            }
-                        } else {
-                            assert_eq!(pushed.format(), &format);
-                            assert_eq!(pushed.row(y), pixels.row(y));
-                        }
+                        assert_eq!(pushed.row(y), pixels.row(y));
                     }
                 }
             }
