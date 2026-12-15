@@ -70,7 +70,7 @@ pub struct ScanlineReader<'a> {
     // Raw JPEG data (unused in buffered mode).
     // `Cow::Borrowed` when created from a slice; `Cow::Owned` when the caller
     // donates a `Vec<u8>` so the reader can be `'static`.
-    data: Cow<'a, [u8]>,
+    pub(super) data: Cow<'a, [u8]>,
 
     // Image dimensions
     width: u32,
@@ -136,7 +136,7 @@ pub struct ScanlineReader<'a> {
     stored_coeffs: Option<super::DecodedCoefficients>,
     float: Option<alloc::boxed::Box<float::Rows>>,
     pub(super) float_orientation: zenpixels::Orientation,
-    pub(super) gray_config: Option<alloc::boxed::Box<super::DecodeConfig>>,
+    pub(super) integer_fallback: Option<alloc::boxed::Box<super::DecodeConfig>>,
 
     // Streaming bottom-boundary fixup state.
     // When the streaming decoder pre-decodes the next MCU row to provide
@@ -373,7 +373,7 @@ impl<'a> ScanlineReader<'a> {
             stored_coeffs: None,
             float: None,
             float_orientation: zenpixels::Orientation::Identity,
-            gray_config: None,
+            integer_fallback: None,
             next_mcu_preloaded: false,
             crop: None,
             crop_skip_done: false,
@@ -547,7 +547,7 @@ impl<'a> ScanlineReader<'a> {
             stored_coeffs: Some(coeffs),
             float: None,
             float_orientation: zenpixels::Orientation::Identity,
-            gray_config: None,
+            integer_fallback: None,
             next_mcu_preloaded: false,
             crop: None,
             crop_skip_done: false,
@@ -661,7 +661,7 @@ impl<'a> ScanlineReader<'a> {
             stored_coeffs: None,
             float: None,
             float_orientation: zenpixels::Orientation::Identity,
-            gray_config: None,
+            integer_fallback: None,
             next_mcu_preloaded: false,
             crop: None,
             crop_skip_done: false,
@@ -975,7 +975,7 @@ impl<'a> ScanlineReader<'a> {
             stored_coeffs: None,
             float: None,
             float_orientation: zenpixels::Orientation::Identity,
-            gray_config: None,
+            integer_fallback: None,
             next_mcu_preloaded: false,
             crop: None,
             crop_skip_done: false,
@@ -2302,8 +2302,18 @@ impl<'a> ScanlineReader<'a> {
         max_rows: usize,
         emit: impl FnMut(usize, RowSrc<'_>),
     ) -> Result<usize> {
-        if self.float.is_some() || self.float_orientation != zenpixels::Orientation::Identity {
+        if self.float.is_some() {
             return Err(Error::invalid_state("cannot switch from linear float rows"));
+        }
+        // A caller may select an integer read even with a float target. Use
+        // the ordinary post-IDCT transform for that first read.
+        if let Some(config) = self.integer_fallback.take() {
+            self.stored_coeffs = None;
+            let data = core::mem::replace(&mut self.data, Cow::Borrowed(&[]));
+            let mut reader = config.scanline_reader_cow(data)?;
+            reader.stop = self.stop;
+            reader.progress = self.progress;
+            *self = reader;
         }
         if self.native_output {
             return Err(Error::invalid_state(
@@ -2609,6 +2619,10 @@ impl<'a> ScanlineReader<'a> {
 
     /// Read rows into a linear f32 RGBA buffer.
     ///
+    /// Select [`crate::decoder::OutputTarget::LinearF32`] before reading
+    /// to preserve fractional samples on supported 8-bit DCT frames.
+    /// Keep using linear float reads once reconstruction has started.
+    ///
     /// Output is in linear light (not sRGB gamma), alpha 1.0. Integer samples
     /// (gray and RGB frames, decoded RGB rows) are linearized through the
     /// exact 8-bit sRGB table; YCbCr frames convert to RGB in f32 first.
@@ -2620,15 +2634,24 @@ impl<'a> ScanlineReader<'a> {
     /// that reader holds RGB rows, not the planes. Use `num_threads(1)`.
     ///
     /// Returns the number of rows actually written.
-    pub fn read_rows_rgba_f32(&mut self, mut output: ImgRefMut<'_, f32>) -> Result<usize> {
-        let row_len = self.width() as usize * 4;
+    pub fn read_rows_rgba_f32(&mut self, output: ImgRefMut<'_, f32>) -> Result<usize> {
+        self.read_rgb_float(output, true)
+    }
+
+    pub(crate) fn read_rgb_float(
+        &mut self,
+        mut output: ImgRefMut<'_, f32>,
+        alpha: bool,
+    ) -> Result<usize> {
+        let channels = 3 + usize::from(alpha);
+        let row_len = self.width() as usize * channels;
         if output.width() < row_len {
             return Err(Error::invalid_buffer_size(row_len, output.width()));
         }
         // YCbCr frames convert their planes in f32; the wave-only reader holds
         // 8-bit RGB rows, so it would answer differently from num_threads(1).
-        if self.use_float_rows(false)? {
-            return self.read_float_rows(output, false);
+        if self.use_float_rows(false) {
+            return self.read_float_rows(output, channels);
         }
         self.check_plane_read(
             "read_rows_rgba_f32 converts YCbCr planes in f32, which the wave-parallel \
@@ -2641,7 +2664,8 @@ impl<'a> ScanlineReader<'a> {
         self.read_rows_with(max_rows, |i, row| {
             let out = &mut buf[i * stride..i * stride + row_len];
             let mut put = |px: usize, r: f32, g: f32, b: f32| {
-                out[px * 4..px * 4 + 4].copy_from_slice(&[r, g, b, 1.0]);
+                out[px * channels..(px + 1) * channels]
+                    .copy_from_slice(&[r, g, b, 1.0][..channels]);
             };
             match row {
                 RowSrc::Native(..) => {
@@ -2957,8 +2981,8 @@ impl<'a> ScanlineReader<'a> {
         if output.width() < out_width {
             return Err(Error::invalid_buffer_size(out_width, output.width()));
         }
-        if self.use_float_rows(true)? {
-            return self.read_float_rows(output, true);
+        if self.use_float_rows(true) {
+            return self.read_float_rows(output, 1);
         }
         self.check_plane_read(
             "read_rows_gray_linear_f32 needs the luma plane, which the wave-parallel \

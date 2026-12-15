@@ -224,3 +224,62 @@ fn adapters_match_every_float_sample() {
         }
     }
 }
+
+#[allow(dead_code)]
+#[path = "support/jpeg_writer.rs"]
+mod jpeg_writer;
+
+#[test]
+fn rgb_components_keep_their_identity_and_read_mode() {
+    use jpeg_writer::{Comp, Segment, Spec, app14, dc_block};
+    let data = jpeg_writer::write(&Spec {
+        width: 97,
+        height: 65,
+        comps: b"RGB".iter().map(|&id| Comp { id, h: 1, v: 1 }).collect(),
+        block: &|c, x, y| {
+            let mut block = dc_block(32 + (c * 68 + x + y) as u8);
+            block[2] = -5;
+            block
+        },
+        restart_interval: 7,
+        quant: 8,
+        segments: vec![Segment::PreFrame(app14(0))],
+    });
+    for transform in [Transform::None, Transform::Rotate90] {
+        check(&data, false, transform, true, ChromaUpsampling::Triangle);
+        let cfg = Decoder::new()
+            .transform(transform)
+            .output_target(OutputTarget::LinearF32);
+        let mut reader = cfg.scanline_reader(&data).unwrap();
+        let w = reader.width() as usize;
+        let mut pixels = vec![0.; w * 4];
+        reader
+            .read_rows_rgba_f32(ImgRefMut::new(&mut pixels, w * 4, 1))
+            .unwrap();
+        let mut bytes = vec![0; w * 3];
+        assert!(
+            reader
+                .read_rows_rgb8(ImgRefMut::new(&mut bytes, w * 3, 1))
+                .is_err()
+        );
+        let mut integer = cfg.scanline_reader(&data).unwrap();
+        assert_eq!(
+            integer
+                .read_rows_rgb8(ImgRefMut::new(&mut bytes, w * 3, 1))
+                .unwrap(),
+            1
+        );
+        if transform == Transform::None {
+            assert!(
+                integer
+                    .read_rows_rgba_f32(ImgRefMut::new(&mut pixels, w * 4, 1))
+                    .is_err()
+            );
+        }
+        let full = cfg
+            .output_target(OutputTarget::Srgb8)
+            .decode(&data, Unstoppable)
+            .unwrap();
+        assert_eq!(bytes, &full.pixels_u8().unwrap()[..w * 3]);
+    }
+}

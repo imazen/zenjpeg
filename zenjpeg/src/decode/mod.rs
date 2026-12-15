@@ -1021,9 +1021,10 @@ impl DecodeConfig {
         let effective_transform = self.compute_effective_transform_from_data(data);
         if effective_transform != crate::lossless::LosslessTransform::None {
             if self.output_target.is_linear()
-                && let Some(reader) =
+                && let Some(mut reader) =
                     self.oriented_float_reader(data, effective_transform.as_orientation(), stop)?
             {
+                reader.data = alloc::borrow::Cow::Borrowed(data);
                 return Ok(reader);
             }
             return self.scanline_reader_with_transform(data, stop);
@@ -1116,9 +1117,6 @@ impl DecodeConfig {
                     pixels,
                     route.color_model,
                 );
-                if num_components == 1 {
-                    reader.gray_config = Some(alloc::boxed::Box::new(self.clone()));
-                }
                 self.apply_crop(&mut reader, width, height, mcu_height)?;
                 return Ok(reader);
             }
@@ -1285,8 +1283,8 @@ impl DecodeConfig {
             );
         // The strip renders grayscale 1x1 and the three-plane shapes with
         // factors up to 2 for YCbCr / RGB (`PathPlan::strip`); everything else
-        // decodes to pixels up front. Grayscale progressive also stays on
-        // pixels: its gray buffer already serves every read natively.
+        // decodes to pixels up front. Progressive grayscale uses coefficients
+        // for linear float output to avoid rounding through gray bytes.
         let mode = if !(plan.strip()
             || is_grayscale && crate::decode::precision::is_12_bit(parser.precision))
         {
@@ -1418,12 +1416,11 @@ impl DecodeConfig {
             8,
         )?;
         reader.float_orientation = orientation;
-        self.apply_crop(
-            &mut reader,
-            orientation.output_dimensions(parser.width, parser.height).0,
-            orientation.output_dimensions(parser.width, parser.height).1,
-            8,
-        )?;
+        reader.integer_fallback = Some(alloc::boxed::Box::new(
+            self.clone().output_target(OutputTarget::Srgb8),
+        ));
+        let (w, h) = orientation.output_dimensions(parser.width, parser.height);
+        self.apply_crop(&mut reader, w, h, 8)?;
         Ok(Some(reader))
     }
 
@@ -1438,12 +1435,13 @@ impl DecodeConfig {
         let effective_transform = self.compute_effective_transform_from_data(&vec);
         if effective_transform != crate::lossless::LosslessTransform::None {
             if self.output_target.is_linear()
-                && let Some(reader) = self.oriented_float_reader(
+                && let Some(mut reader) = self.oriented_float_reader(
                     &vec,
                     effective_transform.as_orientation(),
                     &enough::Unstoppable,
                 )?
             {
+                reader.data = Cow::Owned(vec);
                 return Ok(reader);
             }
             return self.scanline_reader_with_transform_owned(vec);
@@ -1643,9 +1641,6 @@ impl DecodeConfig {
                     pixels,
                     color_model,
                 );
-                if num_components == 1 {
-                    reader.gray_config = Some(alloc::boxed::Box::new(self.clone()));
-                }
                 self.apply_crop(&mut reader, width, height, mcu_height)?;
                 Ok(reader)
             }

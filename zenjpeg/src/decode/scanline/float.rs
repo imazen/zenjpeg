@@ -19,6 +19,7 @@ type Bias = [[f32; 64]; 3];
 pub(super) struct Rows {
     ring: [Vec<[i16; 64]>; 3],
     loaded: usize,
+    failed: bool,
     stats: DequantBiasStats,
     bias: Bias,
     checkpoints: Vec<Bias>,
@@ -32,57 +33,50 @@ pub(super) struct Rows {
 }
 
 impl ScanlineReader<'_> {
-    pub(super) fn use_float_rows(&mut self, gray: bool) -> Result<bool> {
-        if self.float.is_some() {
-            return Ok(true);
-        }
-        if self.current_row != 0
-            || self.native_output
-            || self.precision != 8
-            || self.deblock_mode != DeblockMode::Off
-        {
-            return Ok(false);
-        }
-        if gray
-            && self.num_components == 1
-            && let Some(config) = self.gray_config.take()
-        {
-            // The default progressive grayscale reader stores bytes. Recover
-            // the coefficients only if its first request asks for linear light.
-            let mut reader = config
-                .oriented_float_reader(&self.data, Orientation::Identity, self.stop)?
-                .ok_or_else(|| Error::unsupported_feature("float grayscale sampling"))?;
-            reader.stop = self.stop;
-            reader.progress = self.progress;
-            *self = reader;
-        }
-        Ok(
-            (self.strip.output_target.is_linear() || gray && self.num_components == 1)
-                && (self.dc_tables.is_some() || self.stored_coeffs.is_some())
-                && (!gray || self.num_components == 1),
-        )
+    pub(super) fn use_float_rows(&self, gray: bool) -> bool {
+        self.strip.output_target.is_linear()
+            && self.precision == 8
+            && self.deblock_mode == DeblockMode::Off
+            && !self.native_output
+            && (self.dc_tables.is_some() || self.stored_coeffs.is_some())
+            && (!gray || self.num_components == 1)
     }
 
     pub(super) fn read_float_rows(
         &mut self,
         mut out: ImgRefMut<'_, f32>,
-        gray: bool,
+        channels: usize,
     ) -> Result<usize> {
+        let n = out.height().min(self.height() as usize - self.current_row);
+        if n == 0 {
+            return Ok(0);
+        }
         self.stop.check()?;
         let mut state = match self.float.take() {
+            Some(rows) if rows.failed => {
+                self.float = Some(rows);
+                return Err(Error::invalid_state("interrupted float reconstruction"));
+            }
             Some(rows) => rows,
+            None if self.current_row != 0 => {
+                return Err(Error::invalid_state("cannot switch to linear float rows"));
+            }
             None => Box::new(Rows::new(self)?),
         };
-        let n = out.height().min(self.height() as usize - self.current_row);
+
         let stride = out.stride();
         let w = self.width() as usize;
         let (cx, cy) = self.crop.map_or((0, 0), |c| (c.x as usize, c.y as usize));
         let buf = out.buf_mut();
         for i in 0..n {
-            self.stop.check()?;
             let y = cy + self.current_row;
-            if y >= state.end {
-                state.render(self, y)?;
+            if y >= state.end
+                && let Err(err) = state.render(self, y)
+            {
+                // Entropy or bias state may have advanced partway through the band.
+                state.failed = true;
+                self.float = Some(state);
+                return Err(err);
             }
             let offset = ((y - state.start)
                 * self
@@ -93,13 +87,11 @@ impl ScanlineReader<'_> {
                 * 3;
             let row = &state.band[offset..offset + w * 3];
             let dest = &mut buf[i * stride..];
-            for (x, rgb) in row.as_chunks::<3>().0.iter().enumerate() {
-                if gray {
-                    dest[x] = rgb[0];
-                } else {
-                    dest[x * 4..x * 4 + 3].copy_from_slice(rgb);
-                    dest[x * 4 + 3] = 1.0;
-                }
+            for (dst, rgb) in dest[..w * channels]
+                .chunks_exact_mut(channels)
+                .zip(row.as_chunks::<3>().0)
+            {
+                dst.copy_from_slice(&[rgb[0], rgb[1], rgb[2], 1.0][..channels]);
             }
             self.current_row += 1;
             if let Some(progress) = self.progress {
@@ -140,6 +132,7 @@ impl Rows {
         let mut state = Self {
             ring,
             loaded: 0,
+            failed: false,
             stats: DequantBiasStats::new(3),
             bias: [[0.; 64]; 3],
             checkpoints: try_with_capacity(

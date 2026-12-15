@@ -384,3 +384,25 @@ compared with `decode()` running the same arm (hence
 tested: give each site an anchor outside its own arm. Repeat this whenever a
 gate or a conversion site changes.
 
+
+### Linear float scanlines
+
+Select `OutputTarget::LinearF32` before the first linear read. For 8-bit DCT
+grayscale, YCbCr and RGB frames supported by the strip reader with deblocking
+off, the reader shares the full decoder's floating-point IDCT, interpolation
+and linearization. Use a consistent read mode. The default `Srgb8` reader
+continues to linearize rounded grayscale samples. Controlled decoding still
+declines float output before delivery.
+
+The interleaved baseline path retains three MCU rows of coefficients for
+chroma context. The ring uses 128 bytes per block. The reconstructed band
+uses 192 bytes per output column, plus 84 KiB of reusable tile storage.
+Progressive and non-interleaved scans use their retained coefficient grids.
+An orientation change requires random access to coefficients and 768 bytes
+per bias checkpoint (initially and after each four source MCU rows). These
+amounts are in addition to ordinary reader state, compressed input and the
+caller's strided batch. Cropping reduces delivery dimensions while the
+reconstruction band still spans the oriented width.
+
+`tests/float_rows.rs` compares float bits, channel count, opaque alpha,
+unwritten padding, sampling modes, all eight orientations and cropped edges.
