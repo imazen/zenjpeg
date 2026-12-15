@@ -32,7 +32,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
 # Color management
-# Native color correction and XYB decoding use the optional moxcms feature.
+# Direct comparator for the benchmark utilities.
 moxcms = { version = "0.9.2", features = ["options"] }
 
 # Image I/O (for testing)

@@ -67,8 +67,6 @@ memchr = "2.8.4"  # SIMD byte search — used in detect::scanner to find marker 
 linear-srgb = { workspace = true }
 whereat = { workspace = true }  # Error tracing with location tracking
 thiserror = { workspace = true }  # Error derive macros
-# Native XYB decoding and explicit color correction.
-moxcms = { workspace = true, optional = true }
 rayon = { workspace = true, optional = true }  # For parallel encoding
 # Fast SIMD RGB→YCbCr conversion via zenyuv (in-workspace crate, mandatory).
 zenyuv = { workspace = true }
@@ -206,8 +204,9 @@ parallel = ["dep:rayon"]
 # The knob set and defaults are evolvable — coefficient (#94, #103) will use this
 # feature for broader parameter-space exploration with GPU-backed metrics.
 boundary-rd = []
-# Color management via moxcms (pure Rust with SIMD). Required for .correct_color() and XYB.
-moxcms = ["dep:moxcms"]
+# Native ICC correction. Prefer LCMS when both features are unified.
+moxcms = ["dep:zenpixels-convert", "zenpixels-convert/cms-moxcms"]
+lcms = ["dep:zenpixels-convert", "zenpixels-convert/cms-lcms"]
 # ── Internal / dev-only features (prefixed with __ to signal "don't use") ──
 # FFI tests against C++ jpegli (requires git submodule + cmake + C++ toolchain)
 __ffi-tests = []

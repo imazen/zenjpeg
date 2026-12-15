@@ -92,7 +92,7 @@ fn push_missing_eoi_obeys_strictness_without_publishing_in_strict_mode() -> Resu
     Ok(())
 }
 
-#[cfg(feature = "moxcms")]
+#[cfg(any(feature = "lcms", feature = "moxcms"))]
 #[test]
 fn correction_request_keeps_existing_xyb_gray_and_untagged_push_behavior() -> Result<(), Error> {
     let mut correction = JpegDecoderConfig::new();
@@ -625,7 +625,7 @@ impl zencodec::decode::DecodeRowSink for AdmissionCount {
 }
 
 #[test]
-#[cfg(feature = "moxcms")]
+#[cfg(any(feature = "lcms", feature = "moxcms"))]
 fn signoff_suppressed_icc_correction_cannot_admit_push_sink() -> Result<(), Error> {
     let untagged = base(false);
     let icc = icc_part(&profile(), 1, 1);

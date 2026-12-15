@@ -435,7 +435,7 @@ fn xyb_decode_correct_without_moxcms() {
 /// Runs identically under both `--features moxcms` and without — `correct_color`
 /// is a no-op for XYB in either build.
 #[test]
-#[cfg(feature = "moxcms")]
+#[cfg(any(feature = "lcms", feature = "moxcms"))]
 fn xyb_decode_byte_equal_with_and_without_correct_color() {
     use zenjpeg::color::icc::TargetColorSpace;
     let w = 128u32;

@@ -330,11 +330,8 @@ fn wide_gamut_icc() -> Vec<u8> {
 /// source gamut while `codec::info::decode_descriptor` labels them sRGB —
 /// a mislabelling nothing downstream can detect.
 ///
-/// Gated on `moxcms` because that is the feature that makes `correct_color` do
-/// anything: without it `apply_icc_transform` returns the input unchanged, so
-/// there would be no difference to detect. The gate is a compile-time feature,
-/// not a runtime skip.
-#[cfg(feature = "moxcms")]
+/// Run with either native CMS backend, including feature unification.
+#[cfg(any(feature = "lcms", feature = "moxcms"))]
 #[test]
 fn icc_correction_is_honoured_by_decode_into() {
     use zenjpeg::color::icc::TargetColorSpace;
@@ -417,6 +414,100 @@ fn decode_into_matches_decode_on_restart_marked_subsampled_files() {
             dec.decode_into(&jpeg, format, &mut buf, Unstoppable)
                 .unwrap_or_else(|e| panic!("{sub:?} {format:?}: {e}"));
             assert_eq!(&buf[..], want.pixels_u8().unwrap(), "{sub:?} {format:?}");
+        }
+    }
+}
+
+#[cfg(any(feature = "moxcms", feature = "lcms"))]
+#[test]
+fn icc_float_rows_match_selected_backend_and_transfer_exactly() {
+    use zenjpeg::decoder::{OutputTarget, TargetColorSpace};
+    use zenpixels::{
+        AlphaMode, ColorSpace, PixelFormat as Format, Primaries, RenderingIntent, SampleLayout,
+        SignalRange, Transfer,
+    };
+    use zenpixels_convert::CmsBackend as _;
+
+    #[cfg(feature = "lcms")]
+    let backend = zenpixels_convert::Lcms;
+    #[cfg(not(feature = "lcms"))]
+    let backend = zenpixels_convert::MoxCms;
+    let rgb = source_rgb(W, H);
+    let icc = wide_gamut_icc();
+    let jpeg = EncoderConfig::ycbcr(95.0, ChromaSubsampling::None)
+        .request()
+        .icc_profile(&icc)
+        .encode(bytemuck::cast_slice::<u8, rgb::RGB<u8>>(&rgb), W, H)
+        .unwrap();
+    let plain = Decoder::new()
+        .output_target(OutputTarget::SrgbF32)
+        .decode(&jpeg, Unstoppable)
+        .unwrap();
+    let input = plain.pixels_f32().unwrap();
+    let src = Format::new(
+        SampleLayout::RGBF32,
+        ColorSpace::icc(
+            icc.into(),
+            3,
+            AlphaMode::None,
+            RenderingIntent::RelativeColorimetric,
+        ),
+    )
+    .unwrap();
+    for (target, primaries, curve) in [
+        (TargetColorSpace::Srgb, Primaries::Bt709, Transfer::Srgb),
+        (
+            TargetColorSpace::DisplayP3,
+            Primaries::DisplayP3,
+            Transfer::Srgb,
+        ),
+        (
+            TargetColorSpace::Rec2020,
+            Primaries::Bt2020,
+            Transfer::Bt709,
+        ),
+    ] {
+        for (output, transfer) in [
+            (OutputTarget::SrgbF32, curve),
+            (OutputTarget::LinearF32, Transfer::Linear),
+        ] {
+            let dst = Format::new(
+                SampleLayout::RGBF32,
+                ColorSpace::rgb(
+                    primaries,
+                    transfer,
+                    SignalRange::Full,
+                    AlphaMode::None,
+                    None,
+                ),
+            )
+            .unwrap();
+            let transform = backend.build_transform(&src, &dst, None).unwrap();
+            let actual = Decoder::new()
+                .correct_color(Some(target))
+                .output_target(output)
+                .decode(&jpeg, Unstoppable)
+                .unwrap();
+            let actual = actual.pixels_f32().unwrap();
+            assert_eq!(actual.len(), input.len());
+            let mut expected = vec![0f32; W as usize * 3];
+            for (row, got) in input
+                .chunks_exact(W as usize * 3)
+                .zip(actual.chunks_exact(W as usize * 3))
+            {
+                transform
+                    .transform_row(
+                        bytemuck::cast_slice(row),
+                        bytemuck::cast_slice_mut(&mut expected),
+                        W,
+                    )
+                    .unwrap();
+                assert_eq!(
+                    bytemuck::cast_slice::<_, u32>(got),
+                    bytemuck::cast_slice::<_, u32>(&expected),
+                    "{target:?} {output:?}"
+                );
+            }
         }
     }
 }

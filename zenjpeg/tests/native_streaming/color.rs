@@ -681,13 +681,11 @@ fn review_icc_discard_refuses_wide_gamut_before_header() -> Result<(), Error> {
     Ok(())
 }
 
-#[cfg(feature = "moxcms")]
+#[cfg(any(feature = "moxcms", feature = "lcms"))]
 #[test]
 fn review_late_icc_correction_cannot_publish_uncorrected_pixels() -> Result<(), Error> {
-    use moxcms::{
-        BarycentricWeightScale, ColorProfile, InterpolationMethod, Layout, TransformOptions,
-    };
     use zenjpeg::decoder::TargetColorSpace;
+    use zenpixels_convert::CmsBackend as _;
 
     let input = base(false);
     let icc = profile();
@@ -699,19 +697,22 @@ fn review_late_icc_correction_cannot_publish_uncorrected_pixels() -> Result<(), 
     let samples: Vec<_> = (0..HEIGHT)
         .flat_map(|y| plain.pixels().row(y).iter().copied())
         .collect();
-    let cms = ColorProfile::new_from_slice(&icc)?.create_transform_8bit(
-        Layout::Rgb,
-        &ColorProfile::new_srgb(),
-        Layout::Rgb,
-        TransformOptions {
-            allow_use_cicp_transfer: false,
-            barycentric_weight_scale: BarycentricWeightScale::High,
-            interpolation_method: InterpolationMethod::Tetrahedral,
-            ..Default::default()
-        },
+    let source = zenpixels::PixelFormat::new(
+        zenpixels::SampleLayout::RGB8,
+        zenpixels::ColorSpace::icc(
+            icc.as_slice().into(),
+            3,
+            zenpixels::AlphaMode::None,
+            zenpixels::RenderingIntent::RelativeColorimetric,
+        ),
     )?;
+    #[cfg(feature = "lcms")]
+    let provider = zenpixels_convert::Lcms;
+    #[cfg(not(feature = "lcms"))]
+    let provider = zenpixels_convert::MoxCms;
+    let cms = provider.build_transform(&source, &zenpixels::formats::RGB8_SRGB, None)?;
     let mut transformed = vec![0; samples.len()];
-    cms.transform(&samples, &mut transformed)?;
+    cms.transform_row(&samples, &mut transformed, WIDTH * HEIGHT)?;
     assert_ne!(
         samples, transformed,
         "the independent transform must change samples"
