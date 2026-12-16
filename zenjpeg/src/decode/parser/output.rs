@@ -28,6 +28,7 @@ use crate::decode::color_model::ColorModel;
 use crate::error::{Error, Result};
 use crate::foundation::alloc::{
     checked_size_2d, try_alloc_maybeuninit_pref, try_alloc_zeroed_f32_pref, try_alloc_zeroed_pref,
+    try_with_capacity,
 };
 use crate::foundation::consts::{DCT_BLOCK_SIZE, DCT_SIZE, JPEG_NATURAL_ORDER};
 use crate::quant::{
@@ -66,23 +67,34 @@ fn upsample_fractional(
             (phase % divisor) as f32 / divisor as f32,
         )
     };
-    let at = |x: usize, y: usize| input.buf()[y * input.stride() + x];
-    for (y, row) in output.rows_mut().enumerate() {
-        stop.check()?;
-        match mode {
-            super::super::ChromaUpsampling::NearestNeighbor => {
+    let (buf, stride, in_w) = (input.buf(), input.stride(), input.width());
+    let out_w = output.width();
+    // The horizontal taps repeat on every row: compute them once, not per pixel.
+    match mode {
+        super::super::ChromaUpsampling::NearestNeighbor => {
+            let mut columns = try_with_capacity(out_w, "fractional nearest columns")?;
+            columns.extend((0..out_w).map(|x| (2 * x + 1) * h / (2 * max_h)));
+            for (y, row) in output.rows_mut().enumerate() {
+                stop.check()?;
                 let sy = (2 * y + 1) * v / (2 * max_v);
-                for (x, sample) in row.iter_mut().enumerate() {
-                    *sample = at((2 * x + 1) * h / (2 * max_h), sy);
+                let src = &buf[sy * stride..][..in_w];
+                for (sample, &x) in row.iter_mut().zip(&columns) {
+                    *sample = src[x];
                 }
             }
-            super::super::ChromaUpsampling::Triangle => {
+        }
+        super::super::ChromaUpsampling::Triangle => {
+            let mut columns = try_with_capacity(out_w, "fractional triangle columns")?;
+            columns.extend((0..out_w).map(|x| taps(x, h, max_h, in_w)));
+            for (y, row) in output.rows_mut().enumerate() {
+                stop.check()?;
                 let (y0, y1, dy) = taps(y, v, max_v, input.height());
-                for (x, sample) in row.iter_mut().enumerate() {
-                    let (x0, x1, dx) = taps(x, h, max_h, input.width());
-                    let horizontal = |j| at(x0, j) + (at(x1, j) - at(x0, j)) * dx;
-                    let top = horizontal(y0);
-                    *sample = top + (horizontal(y1) - top) * dy;
+                let near = &buf[y0 * stride..][..in_w];
+                let far = &buf[y1 * stride..][..in_w];
+                for (sample, &(x0, x1, dx)) in row.iter_mut().zip(&columns) {
+                    let top = near[x0] + (near[x1] - near[x0]) * dx;
+                    let bottom = far[x0] + (far[x1] - far[x0]) * dx;
+                    *sample = top + (bottom - top) * dy;
                 }
             }
         }
