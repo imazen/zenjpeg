@@ -933,6 +933,97 @@ fn encoder_rgb_fixtures_every_path_agrees() {
 // 4. Shapes that must never reach a kernel built for another shape
 // ===========================================================================
 
+/// A green block alternates between 32 and 224. At 3:2 its first edge
+/// falls between pixels 11 and 12. Their centers are 1/6 and 5/6 of the
+/// way from sample 7 to sample 8. At 4:3 the edge cuts through pixel 10.
+#[test]
+fn fractional_sampling_places_block_edges_on_the_frame_grid() {
+    for vertical in [false, true] {
+        for (max, factor, positions, nearest, triangle) in [
+            (
+                3,
+                2,
+                [8, 11, 12, 23, 24, 36],
+                [32, 32, 224, 224, 32, 224],
+                [32, 64, 192, 192, 64, 192],
+            ),
+            (
+                4,
+                3,
+                [8, 10, 11, 21, 31, 32],
+                [32, 32, 224, 32, 32, 224],
+                [32, 104, 224, 104, 56, 200],
+            ),
+        ] {
+            let axis = |s| if vertical { (1, s) } else { (s, 1) };
+            let layout = Layout {
+                name: "fractional",
+                samp: [axis(max), axis(factor), axis(1)],
+                size: (41, 41),
+            };
+            let jpeg = frame(layout, Signal::Rgb, true, &|_, x, y| {
+                let block = if vertical { y } else { x };
+                dc_block(if block % 2 == 0 { 32 } else { 224 })
+            });
+            for (ups, expected) in [
+                (ChromaUpsampling::NearestNeighbor, nearest),
+                (ChromaUpsampling::Triangle, triangle),
+            ] {
+                for pixels in [decode_rgb(&jpeg, ups, 1), decode_f32_as_u8(&jpeg, ups)] {
+                    let actual = positions
+                        .map(|p: usize| pixels[3 * (if vertical { p * 41 } else { p }) + 1]);
+                    assert_eq!(
+                        actual, expected,
+                        "{max}:{factor} vertical={vertical} {ups:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Compare every nearest sample with the corresponding native sample from
+/// an RGB frame containing the same DCT blocks at full resolution.
+#[test]
+fn fractional_sampling_preserves_native_samples() {
+    let layout = Layout {
+        name: "two axes",
+        samp: [(3, 1), (2, 2), (1, 3)],
+        size: (53, 37),
+    };
+    // Two block rows per MCU keep the reference below four MCU rows.
+    // At four the float decoder starts biasing only full-resolution planes.
+    let full = Layout {
+        samp: [(1, 2); 3],
+        ..layout
+    };
+    for (_, block) in CONTENTS {
+        let jpeg = frame(layout, Signal::Rgb, false, block);
+        let native = frame(full, Signal::Rgb, false, block);
+        let decode = |data: &[u8]| {
+            decoder(ChromaUpsampling::NearestNeighbor, 1)
+                .output_target(OutputTarget::SrgbF32)
+                .decode(data, Unstoppable)
+                .unwrap()
+                .into_pixels_f32()
+                .unwrap()
+        };
+        let src = decode(&native);
+        let dst = decode(&jpeg);
+        for y in 0..37 {
+            for x in 0..53 {
+                // Green sample centers repeat in groups of two per three pixels.
+                let sample = |p: usize| p / 3 * 2 + [0, 1, 1][p % 3];
+                assert_eq!(
+                    dst[(y * 53 + x) * 3 + 1].to_bits(),
+                    src[(sample(y) * 53 + sample(x)) * 3 + 1].to_bits(),
+                    "({x},{y})"
+                );
+            }
+        }
+    }
+}
+
 /// R1 / R2 / pre-existing: fractional ratios (3x1 luma over 2x1 chroma), and
 /// oversampled grayscale, with MCU-row DRI over >= 1024 MCUs. No panic, and
 /// the parallel entry points agree with the sequential ones.
