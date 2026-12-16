@@ -476,9 +476,13 @@ fn gray_float_callbacks_respect_transfer_and_native_precision() {
         include_bytes!("../fuzz/seeds/native/01-p12-c1-sof30-mode0-s1.jpg").as_slice(),
         image.as_slice(),
     ];
-    for target in [OutputTarget::LinearF32, OutputTarget::LinearF32Precise] {
-        let start = if target.is_precise() { 3 } else { 0 };
-        for data in &inputs[start..] {
+    let native = &inputs[..3];
+    for (target, cases) in [
+        (OutputTarget::SrgbF32, native),
+        (OutputTarget::LinearF32, &inputs[..]),
+        (OutputTarget::LinearF32Precise, &inputs[3..]),
+    ] {
+        for data in cases {
             let cfg = Decoder::new()
                 .output_format(PixelFormat::Gray)
                 .output_target(target);

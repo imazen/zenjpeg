@@ -262,13 +262,16 @@ impl Rows {
                         // Match the normalized vector body and scalar tail of
                         // gray_f32_to_gray_f32 at the *image* boundary.
                         let tail = (src.0 * src.1) / 8 * 8;
-                        for (i, p) in rgb.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-                            let t = a[i] + 128.;
-                            p.fill(if (ty + i / w) * src.0 + tx + i % w >= tail {
-                                t / 255.
-                            } else {
-                                t * (1. / 255.)
-                            });
+                        for (j, row) in rgb.chunks_exact_mut(w * 3).enumerate() {
+                            let start = (ty + j) * src.0 + tx;
+                            for (x, p) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                                let t = a[j * w + x] + 128.;
+                                p.fill(if start + x >= tail {
+                                    t / 255.
+                                } else {
+                                    t * (1. / 255.)
+                                });
+                            }
                         }
                     }
                     ColorModel::Rgb => {
@@ -284,6 +287,13 @@ impl Rows {
                     ),
                 }
                 crate::color::icc::srgb_to_linear_inplace(rgb);
+                if orient == Orientation::Identity {
+                    for (j, row) in rgb.chunks_exact(w * 3).enumerate() {
+                        let off = (j * src.0 + tx) * 3;
+                        self.band[off..off + row.len()].copy_from_slice(row);
+                    }
+                    continue;
+                }
                 for (i, p) in rgb.as_chunks::<3>().0.iter().enumerate() {
                     let (dx, dy) = orient
                         .map_pixel_coordinates(((tx + i % w) as u32, (ty + i / w) as u32), dims);
