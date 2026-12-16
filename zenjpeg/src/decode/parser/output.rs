@@ -1262,40 +1262,13 @@ impl<'a> JpegParser<'a> {
         Ok(need)
     }
 
-    /// Convert decoded coefficients to f32 pixels, normalized to [0, 1].
-    pub(in crate::decode) fn to_pixels_f32(
-        &self,
-        format: PixelFormat,
-        chroma_upsampling: super::super::ChromaUpsampling,
-        stop: &impl Stop,
-    ) -> Result<Vec<f32>> {
-        self.to_pixels_f32_inner(
-            format,
-            chroma_upsampling,
-            super::super::DeblockMode::Off,
-            stop,
-        )
-    }
-
-    /// Internal f32 pixel conversion with optional deblocking.
-    ///
-    /// When `deblock_mode` is not `Off`, deblocking is applied to component
-    /// planes after IDCT but before chroma upsampling and color conversion.
-    pub(in crate::decode) fn to_pixels_f32_deblock(
+    /// Reconstruct normalized f32 pixels, optionally filtering before upsampling.
+    pub(in crate::decode) fn render_pixels_f32(
         &self,
         format: PixelFormat,
         chroma_upsampling: super::super::ChromaUpsampling,
         deblock_mode: super::super::DeblockMode,
-        stop: &impl Stop,
-    ) -> Result<Vec<f32>> {
-        self.to_pixels_f32_inner(format, chroma_upsampling, deblock_mode, stop)
-    }
-
-    fn to_pixels_f32_inner(
-        &self,
-        format: PixelFormat,
-        chroma_upsampling: super::super::ChromaUpsampling,
-        deblock_mode: super::super::DeblockMode,
+        target: super::super::OutputTarget,
         stop: &impl Stop,
     ) -> Result<Vec<f32>> {
         stop.check()?;
@@ -1324,7 +1297,7 @@ impl<'a> JpegParser<'a> {
                     .as_ref()
                     .ok_or(Error::internal("missing quantization table"))?;
 
-                if !is_xyb {
+                if target.uses_dequant_bias() && !is_xyb {
                     self.gather_bias_stats(imcu_row, comp_idx, info, &mut bias_stats);
                     if info.is_full_res && imcu_row % 4 == 3 {
                         component_biases[comp_idx] = bias_stats.compute_biases(comp_idx);
@@ -1358,7 +1331,7 @@ impl<'a> JpegParser<'a> {
                             quant,
                             biases,
                             is_xyb,
-                            true,
+                            target.uses_dequant_bias(),
                             comp_plane_f32,
                             info.comp_width,
                             bx * 8,

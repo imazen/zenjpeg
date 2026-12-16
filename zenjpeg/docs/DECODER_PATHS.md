@@ -170,13 +170,12 @@ Entropy decode runs for full image (DC predictor chain), but IDCT only runs for 
 
 ### Output types
 
-| `OutputTarget` | Pixel type | Precision | Speed |
-|---------------|------------|-----------|-------|
-| `Srgb8` (default) | `u8` | Standard | Fastest |
-| `SrgbF32` | `f32` | Standard | ~same |
-| `LinearF32` | `f32` | Standard + linearize | ~same |
-| `SrgbF32Precise` | `f32` | Laplacian dequant bias | 1.5-2x slower |
-| `LinearF32Precise` | `f32` | Laplacian + linearize | 1.5-2x slower |
+For 8-bit DCT frames the collected decoder uses an integer IDCT for
+`Srgb8` and a floating-point IDCT for the four f32 targets.
+`SrgbF32` retains the encoded transfer and `LinearF32` linearizes it.
+Only `SrgbF32Precise` and `LinearF32Precise` gather coefficient statistics
+for Laplacian dequantization bias. This applies to full-resolution planes
+starting at the fourth MCU row. XYB skips bias.
 
 ### Pixel formats
 
@@ -398,7 +397,7 @@ The interleaved baseline path retains three MCU rows of coefficients for
 chroma context. The ring uses 128 bytes per block. The reconstructed band
 uses 192 bytes per output column, plus 84 KiB of reusable tile storage.
 Progressive and non-interleaved scans use their retained coefficient grids.
-An orientation change requires random access to coefficients and 768 bytes
+An orientation change requires random access to coefficients. LinearF32Precise also needs 768 bytes
 per bias checkpoint (initially and after each four source MCU rows). These
 amounts are in addition to ordinary reader state, compressed input and the
 caller's strided batch. Cropping reduces delivery dimensions while the

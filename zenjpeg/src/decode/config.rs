@@ -696,13 +696,10 @@ impl core::fmt::Display for DecodeWarning {
 ///
 /// # Variants
 ///
-/// | Variant | Type | Transfer | IDCT | Speed |
-/// |---------|------|----------|------|-------|
-/// | `Srgb8` | u8 | sRGB gamma | Clamped integer | Fastest |
-/// | `SrgbF32` | f32 | sRGB gamma | Unclamped integer | ~same |
-/// | `LinearF32` | f32 | Linear light | Unclamped integer + linearize | ~same |
-/// | `SrgbF32Precise` | f32 | sRGB gamma | f32 + Laplacian biases | ~1.5-2x slower |
-/// | `LinearF32Precise` | f32 | Linear light | f32 + Laplacian biases | ~1.5-2x slower |
+/// For 8-bit DCT images, collected float output uses a floating-point IDCT.
+/// The Precise variants additionally apply Laplacian bias to full-resolution
+/// components, except XYB. Linear targets convert sRGB to linear light after
+/// reconstruction. Native-depth integer reconstruction has separate limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum OutputTarget {
@@ -717,36 +714,27 @@ pub enum OutputTarget {
     /// RGB retains the source primaries and transfer function; no range expansion.
     Native16,
 
-    /// f32 sRGB output (gamma-encoded, \[0,1\] nominal) with unclamped integer IDCT.
-    ///
-    /// Same speed as `Srgb8` but preserves ringing outside \[0, 255\] as values
-    /// outside \[0.0, 1.0\]. Useful for high-quality resampling or compositing
-    /// where clamping artifacts would be visible.
+    /// Gamma-encoded sRGB from the f32 IDCT, without Laplacian bias.
+    /// Samples may extend outside the nominal range of 0 to 1.
     SrgbF32,
 
-    /// f32 linear light output (\[0,1\] nominal) with unclamped integer IDCT.
-    ///
-    /// Same as `SrgbF32` but applies sRGB→linear transfer function after
-    /// color conversion. Use for physically-correct blending, compositing,
-    /// or machine learning pipelines that expect linear input.
+    /// Linear-light RGB from the f32 IDCT, without Laplacian bias.
     LinearF32,
 
     /// f32 sRGB output with Laplacian dequantization biases (Price & Rabbani 2000).
     ///
     /// Uses f32 IDCT with per-coefficient biases computed from DCT statistics.
-    /// Produces measurably higher quality reconstruction at the cost of
-    /// ~1.5-2x slower decoding. Closely matches C++ jpegli decoder behavior.
+    /// Bias estimates update every four MCU rows. Their benefit depends on the image.
     SrgbF32Precise,
 
     /// f32 linear light output with Laplacian dequantization biases.
     ///
     /// Combines the quality benefits of `SrgbF32Precise` with linear-light output.
-    /// Best reconstruction quality available.
     LinearF32Precise,
 }
 
 impl OutputTarget {
-    /// Returns `true` if output is f32 (any variant except `Srgb8`).
+    /// Returns `true` if output is f32.
     #[inline]
     #[must_use]
     pub fn is_f32(self) -> bool {

@@ -2496,16 +2496,13 @@ impl DecodeConfig {
         let mut result = if self.output_target.is_f32() {
             // f32 output path
             #[allow(unused_mut)]
-            let mut pixels = if self.deblock_mode != DeblockMode::Off {
-                parser.to_pixels_f32_deblock(
-                    output_format,
-                    self.chroma_upsampling,
-                    self.deblock_mode,
-                    &stop,
-                )?
-            } else {
-                parser.to_pixels_f32(output_format, self.chroma_upsampling, &stop)?
-            };
+            let mut pixels = parser.render_pixels_f32(
+                output_format,
+                self.chroma_upsampling,
+                self.deblock_mode,
+                self.output_target,
+                &stop,
+            )?;
 
             // Apply ICC profile if enabled and the caller explicitly asked
             // for color correction. Pixels at this point are always RGB
@@ -2580,10 +2577,11 @@ impl DecodeConfig {
         } else if self.deblock_mode == DeblockMode::Knusperli {
             // u8 output with Knusperli deblocking: route through f32 deblock path.
             // Knusperli requires raw DCT coefficients, so it must use the coefficient path.
-            let f32_pixels = parser.to_pixels_f32_deblock(
+            let f32_pixels = parser.render_pixels_f32(
                 output_format,
                 self.chroma_upsampling,
                 self.deblock_mode,
+                self.output_target,
                 &stop,
             )?;
             #[allow(unused_mut)]

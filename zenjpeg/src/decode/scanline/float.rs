@@ -124,7 +124,8 @@ impl Rows {
             }
         }
         let rows = (r.height as usize).div_ceil(strip.mcu_height);
-        let oriented = r.float_orientation != Orientation::Identity;
+        let oriented =
+            strip.output_target.uses_dequant_bias() && r.float_orientation != Orientation::Identity;
         let checkpoint_count = if oriented { 1 + rows / 4 } else { 0 };
         let width = r.float_orientation.output_dimensions(r.width, r.height).0 as usize;
         // One tile spans up to 128 x 16 pixels. The chroma scratch includes
@@ -205,12 +206,12 @@ impl Rows {
                 })?;
             }
             // Chroma lookahead cannot advance the bias for the current row.
-            if i > 0 {
+            if r.strip.output_target.uses_dequant_bias() && i > 0 {
                 self.gather(r, i - 1)?;
             }
             self.loaded += 1;
         }
-        if row + 1 == total {
+        if r.strip.output_target.uses_dequant_bias() && row + 1 == total {
             self.gather(r, row)?;
         }
         Ok(())
@@ -323,7 +324,7 @@ impl Rows {
                     q,
                     &self.bias[c],
                     false,
-                    true,
+                    s.output_target.uses_dequant_bias(),
                     &mut self.native,
                     stride,
                     (i - bx) * 8,
