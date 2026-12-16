@@ -1,7 +1,7 @@
 //! WASM SIMD128 encode kernels (wasm32 only).
 //!
 //! Uses `i32x4_dot_i16x8` (pmaddwd equivalent) for matrix multiply and
-//! `u8x16_narrow_i16x8_u` for saturating narrow. Processes 8 pixels per
+//! `i16x8_narrow_i32x4` + `u8x16_narrow_i16x8` for saturating narrow. Processes 8 pixels per
 //! iteration. Matches the integer math of the AVX2/NEON kernels exactly
 //! for dispatch parity.
 
@@ -10,11 +10,86 @@
 use crate::types::{ForwardCoeffs, PREC, Strides, pack_i16_pair};
 use archmage::prelude::*;
 
+/// 16 bytes of `rgb` from `off`.
+#[rite]
+fn load16(_token: archmage::Wasm128Token, rgb: &[u8], off: usize) -> v128 {
+    v128_load(<&[u8; 16]>::try_from(&rgb[off..off + 16]).unwrap())
+}
+
+/// `[R, G]` and `[B, 0]` i16 pairs (`i32x4_dot_i16x8` operands) of 8 pixels
+/// from their 24 bytes: `lo` = bytes 0..16 (pixels 0..4) and `hi` = bytes
+/// 8..24 (pixels 4..8, starting at byte 4). Shuffle indices 16.. are zero.
+#[rite]
+fn rgb8_pairs(_token: archmage::Wasm128Token, lo: v128, hi: v128) -> [v128; 4] {
+    let z = u8x16_splat(0);
+    [
+        i8x16_shuffle::<0, 16, 1, 16, 3, 16, 4, 16, 6, 16, 7, 16, 9, 16, 10, 16>(lo, z),
+        i8x16_shuffle::<2, 16, 16, 16, 5, 16, 16, 16, 8, 16, 16, 16, 11, 16, 16, 16>(lo, z),
+        i8x16_shuffle::<4, 16, 5, 16, 7, 16, 8, 16, 10, 16, 11, 16, 13, 16, 14, 16>(hi, z),
+        i8x16_shuffle::<6, 16, 16, 16, 9, 16, 16, 16, 12, 16, 16, 16, 15, 16, 16, 16>(hi, z),
+    ]
+}
+
+/// Cb and Cr of one 2×8 block (four each) at PREC + 1, from the rows'
+/// vertical averages `lo` (bytes 0..16) and `hi` (bytes 8..24): the sums of
+/// horizontal pixel pairs times the coefficients, clamped to 0..=255.
+#[rite]
+fn chroma4(
+    _token: archmage::Wasm128Token,
+    lo: v128,
+    hi: v128,
+    cb: [v128; 2],
+    cr: [v128; 2],
+    bias: v128,
+) -> ([u8; 4], [u8; 4]) {
+    // Bytes 16.. are `hi`. The B lanes repeat B in the odd i16 lanes, which
+    // the coefficient pair `[c_b, 0]` multiplies by zero.
+    let even_rg = i8x16_shuffle::<0, 1, 6, 7, 20, 21, 26, 27, 0, 0, 0, 0, 0, 0, 0, 0>(lo, hi);
+    let odd_rg = i8x16_shuffle::<3, 4, 9, 10, 23, 24, 29, 30, 0, 0, 0, 0, 0, 0, 0, 0>(lo, hi);
+    let even_b = i8x16_shuffle::<2, 2, 8, 8, 22, 22, 28, 28, 0, 0, 0, 0, 0, 0, 0, 0>(lo, hi);
+    let odd_b = i8x16_shuffle::<5, 5, 11, 11, 25, 25, 31, 31, 0, 0, 0, 0, 0, 0, 0, 0>(lo, hi);
+    let sum = |e, o| i16x8_add(u16x8_extend_low_u8x16(e), u16x8_extend_low_u8x16(o));
+    let (rg, bz) = (sum(even_rg, odd_rg), sum(even_b, odd_b));
+    let channel = |[c_rg, c_b0]: [v128; 2]| {
+        let v = i32x4_add(
+            i32x4_add(i32x4_dot_i16x8(rg, c_rg), i32x4_dot_i16x8(bz, c_b0)),
+            bias,
+        );
+        i32x4_shr(v, PREC as u32 + 1)
+    };
+    // Saturating narrows clamp exactly like `clamp(0, 255)`.
+    let w = i16x8_narrow_i32x4(channel(cb), channel(cr));
+    let b = u64x2_extract_lane::<0>(u8x16_narrow_i16x8(w, w)).to_le_bytes();
+    ([b[0], b[1], b[2], b[3]], [b[4], b[5], b[6], b[7]])
+}
+
+/// One output channel of 8 pixels: `(pair · coefficients + bias) >> PREC`,
+/// clamped to 0..=255.
+#[rite]
+fn channel8(
+    _token: archmage::Wasm128Token,
+    pairs: &[v128; 4],
+    c_rg: v128,
+    c_b0: v128,
+    bias: v128,
+) -> [u8; 8] {
+    let half = |rg, bz| {
+        let v = i32x4_add(
+            i32x4_add(i32x4_dot_i16x8(rg, c_rg), i32x4_dot_i16x8(bz, c_b0)),
+            bias,
+        );
+        i32x4_shr(v, PREC as u32)
+    };
+    // Saturating narrows clamp exactly like `clamp(0, 255)`.
+    let w = i16x8_narrow_i32x4(half(pairs[0], pairs[1]), half(pairs[2], pairs[3]));
+    u64x2_extract_lane::<0>(u8x16_narrow_i16x8(w, w)).to_le_bytes()
+}
+
 /// 4:4:4 WASM SIMD128 encode kernel. Returns number of pixels processed
 /// (multiple of 8).
 #[arcane(import_intrinsics)]
 pub(crate) fn rgb_to_yuv444_wasm(
-    _token: archmage::Wasm128Token,
+    token: archmage::Wasm128Token,
     rgb: &[u8],
     y_out: &mut [u8],
     cb_out: &mut [u8],
@@ -37,79 +112,14 @@ pub(crate) fn rgb_to_yuv444_wasm(
     for blk in 0..blocks {
         let base = blk * 8;
 
-        // Deinterleave 8 RGB pixels into R/G/B i16 arrays.
-        let mut ra = [0i16; 8];
-        let mut ga = [0i16; 8];
-        let mut ba = [0i16; 8];
-        for i in 0..8 {
-            let p = (base + i) * 3;
-            ra[i] = rgb[p] as i16;
-            ga[i] = rgb[p + 1] as i16;
-            ba[i] = rgb[p + 2] as i16;
-        }
-
-        // Process 8 pixels as two halves of 4.
-        let mut y_i16 = [0i16; 8];
-        let mut cb_i16 = [0i16; 8];
-        let mut cr_i16 = [0i16; 8];
-
-        for half in 0..2 {
-            let off = half * 4;
-
-            // Interleave RG pairs: [R0, G0, R1, G1, R2, G2, R3, G3]
-            let rg = i16x8(
-                ra[off],
-                ga[off],
-                ra[off + 1],
-                ga[off + 1],
-                ra[off + 2],
-                ga[off + 2],
-                ra[off + 3],
-                ga[off + 3],
-            );
-            // B+zero pairs: [B0, 0, B1, 0, B2, 0, B3, 0]
-            let bz = i16x8(ba[off], 0, ba[off + 1], 0, ba[off + 2], 0, ba[off + 3], 0);
-
-            // pmaddwd equivalent: i32x4_dot_i16x8(rg, y_rg) computes
-            //   [r0*yr + g0*yg, r1*yr + g1*yg, r2*yr + g2*yg, r3*yr + g3*yg]
-            let y_val = i32x4_add(
-                i32x4_add(i32x4_dot_i16x8(rg, y_rg), i32x4_dot_i16x8(bz, y_b0)),
-                y_bias_v,
-            );
-            let cb_val = i32x4_add(
-                i32x4_add(i32x4_dot_i16x8(rg, cb_rg), i32x4_dot_i16x8(bz, cb_b0)),
-                uv_bias_v,
-            );
-            let cr_val = i32x4_add(
-                i32x4_add(i32x4_dot_i16x8(rg, cr_rg), i32x4_dot_i16x8(bz, cr_b0)),
-                uv_bias_v,
-            );
-
-            // Arithmetic shift right by PREC (integer truncating divide by 2^PREC).
-            let y_s = i32x4_shr(y_val, PREC as u32);
-            let cb_s = i32x4_shr(cb_val, PREC as u32);
-            let cr_s = i32x4_shr(cr_val, PREC as u32);
-
-            // Extract 4 lanes per channel.
-            y_i16[off] = i32x4_extract_lane::<0>(y_s).clamp(0, 255) as i16;
-            y_i16[off + 1] = i32x4_extract_lane::<1>(y_s).clamp(0, 255) as i16;
-            y_i16[off + 2] = i32x4_extract_lane::<2>(y_s).clamp(0, 255) as i16;
-            y_i16[off + 3] = i32x4_extract_lane::<3>(y_s).clamp(0, 255) as i16;
-            cb_i16[off] = i32x4_extract_lane::<0>(cb_s).clamp(0, 255) as i16;
-            cb_i16[off + 1] = i32x4_extract_lane::<1>(cb_s).clamp(0, 255) as i16;
-            cb_i16[off + 2] = i32x4_extract_lane::<2>(cb_s).clamp(0, 255) as i16;
-            cb_i16[off + 3] = i32x4_extract_lane::<3>(cb_s).clamp(0, 255) as i16;
-            cr_i16[off] = i32x4_extract_lane::<0>(cr_s).clamp(0, 255) as i16;
-            cr_i16[off + 1] = i32x4_extract_lane::<1>(cr_s).clamp(0, 255) as i16;
-            cr_i16[off + 2] = i32x4_extract_lane::<2>(cr_s).clamp(0, 255) as i16;
-            cr_i16[off + 3] = i32x4_extract_lane::<3>(cr_s).clamp(0, 255) as i16;
-        }
-
-        for i in 0..8 {
-            y_out[base + i] = y_i16[i] as u8;
-            cb_out[base + i] = cb_i16[i] as u8;
-            cr_out[base + i] = cr_i16[i] as u8;
-        }
+        let p = base * 3;
+        let pairs = rgb8_pairs(token, load16(token, rgb, p), load16(token, rgb, p + 8));
+        let y = channel8(token, &pairs, y_rg, y_b0, y_bias_v);
+        let cb = channel8(token, &pairs, cb_rg, cb_b0, uv_bias_v);
+        let cr = channel8(token, &pairs, cr_rg, cr_b0, uv_bias_v);
+        y_out[base..base + 8].copy_from_slice(&y);
+        cb_out[base..base + 8].copy_from_slice(&cb);
+        cr_out[base..base + 8].copy_from_slice(&cr);
     }
     blocks * 8
 }
@@ -119,7 +129,7 @@ pub(crate) fn rgb_to_yuv444_wasm(
 /// horizontal, pmaddwd at PREC+1) for dispatch parity.
 #[arcane(import_intrinsics)]
 pub(crate) fn rgb_to_yuv420_wasm(
-    _token: archmage::Wasm128Token,
+    token: archmage::Wasm128Token,
     rgb: &[u8],
     y_out: &mut [u8],
     cb_out: &mut [u8],
@@ -159,84 +169,20 @@ pub(crate) fn rgb_to_yuv420_wasm(
             let px = cx * 8;
 
             // --- Y plane for top and bottom rows (8 pixels each) ---
-            for (y_dst_off, src_off) in [(y_top_off, top_off), (y_bot_off, bot_off)] {
-                let mut ra = [0i16; 8];
-                let mut ga = [0i16; 8];
-                let mut ba = [0i16; 8];
-                for i in 0..8 {
-                    let p = src_off + (px + i) * 3;
-                    ra[i] = rgb[p] as i16;
-                    ga[i] = rgb[p + 1] as i16;
-                    ba[i] = rgb[p + 2] as i16;
-                }
-                for half in 0..2 {
-                    let off = half * 4;
-                    let rg = i16x8(
-                        ra[off],
-                        ga[off],
-                        ra[off + 1],
-                        ga[off + 1],
-                        ra[off + 2],
-                        ga[off + 2],
-                        ra[off + 3],
-                        ga[off + 3],
-                    );
-                    let bz = i16x8(ba[off], 0, ba[off + 1], 0, ba[off + 2], 0, ba[off + 3], 0);
-                    let y_val = i32x4_add(
-                        i32x4_add(i32x4_dot_i16x8(rg, y_rg), i32x4_dot_i16x8(bz, y_b0)),
-                        y_bias_v,
-                    );
-                    let y_s = i32x4_shr(y_val, PREC as u32);
-                    for lane in 0..4 {
-                        let v = match lane {
-                            0 => i32x4_extract_lane::<0>(y_s),
-                            1 => i32x4_extract_lane::<1>(y_s),
-                            2 => i32x4_extract_lane::<2>(y_s),
-                            _ => i32x4_extract_lane::<3>(y_s),
-                        };
-                        y_out[y_dst_off + px + off + lane] = v.clamp(0, 255) as u8;
-                    }
-                }
-            }
+            let (t, bt) = (top_off + px * 3, bot_off + px * 3);
+            let (tlo, thi) = (load16(token, rgb, t), load16(token, rgb, t + 8));
+            let (blo, bhi) = (load16(token, rgb, bt), load16(token, rgb, bt + 8));
+            let y = channel8(token, &rgb8_pairs(token, tlo, thi), y_rg, y_b0, y_bias_v);
+            y_out[y_top_off + px..y_top_off + px + 8].copy_from_slice(&y);
+            let y = channel8(token, &rgb8_pairs(token, blo, bhi), y_rg, y_b0, y_bias_v);
+            y_out[y_bot_off + px..y_bot_off + px + 8].copy_from_slice(&y);
 
-            // --- Chroma: avg_epu8 vertical, pair-sum horizontal ---
-            // Replicates AVX2 exactly via scalar arithmetic (same rounding).
-            // This could be SIMDified with v128 avg + narrow, but the scalar
-            // integer form is byte-identical and keeps dispatch parity trivial.
-            for i in 0..4 {
-                let col_a = px + i * 2;
-                let col_b = col_a + 1;
-                let i00 = top_off + col_a * 3;
-                let i01 = top_off + col_b * 3;
-                let i10 = bot_off + col_a * 3;
-                let i11 = bot_off + col_b * 3;
-                // avg_epu8 vertical: (a + b + 1) / 2
-                let r_v0 = (rgb[i00] as i32 + rgb[i10] as i32 + 1) / 2;
-                let r_v1 = (rgb[i01] as i32 + rgb[i11] as i32 + 1) / 2;
-                let g_v0 = (rgb[i00 + 1] as i32 + rgb[i10 + 1] as i32 + 1) / 2;
-                let g_v1 = (rgb[i01 + 1] as i32 + rgb[i11 + 1] as i32 + 1) / 2;
-                let b_v0 = (rgb[i00 + 2] as i32 + rgb[i10 + 2] as i32 + 1) / 2;
-                let b_v1 = (rgb[i01 + 2] as i32 + rgb[i11 + 2] as i32 + 1) / 2;
-                // maddubs pair-sum
-                let r_ps = r_v0 + r_v1;
-                let g_ps = g_v0 + g_v1;
-                let b_ps = b_v0 + b_v1;
-                cb_out[cb_row_off + cx * 4 + i] = ((r_ps * coeffs.cb_r as i32
-                    + g_ps * coeffs.cb_g as i32
-                    + b_ps * coeffs.cb_b as i32
-                    + coeffs.uv_bias_420)
-                    >> (PREC + 1))
-                    .clamp(0, 255) as u8;
-                cr_out[cr_row_off + cx * 4 + i] = ((r_ps * coeffs.cr_r as i32
-                    + g_ps * coeffs.cr_g as i32
-                    + b_ps * coeffs.cr_b as i32
-                    + coeffs.uv_bias_420)
-                    >> (PREC + 1))
-                    .clamp(0, 255) as u8;
-            }
-            // Silence unused-variable warnings when SIMD splats aren't used here
-            // (the SIMD chroma path is not vectorized at this granularity).
-            let _ = (cb_rg, cb_b0, cr_rg, cr_b0, uv_bias_420_v);
+            // Chroma: avg_epu8 vertical, pair-sum horizontal, as AVX2.
+            let (lo, hi) = (u8x16_avgr(tlo, blo), u8x16_avgr(thi, bhi));
+            let (cb, cr) = chroma4(token, lo, hi, [cb_rg, cb_b0], [cr_rg, cr_b0], uv_bias_420_v);
+            let c = cx * 4;
+            cb_out[cb_row_off + c..cb_row_off + c + 4].copy_from_slice(&cb);
+            cr_out[cr_row_off + c..cr_row_off + c + 4].copy_from_slice(&cr);
         }
     }
 
