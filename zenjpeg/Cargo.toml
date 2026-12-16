@@ -359,6 +359,10 @@ name = "decode_compare"
 harness = false
 
 [[bench]]
+name = "pixel_boundary"
+harness = false
+
+[[bench]]
 name = "decode_zenbench"
 harness = false
 required-features = ["zencodec"]
