@@ -74,6 +74,7 @@ and zenjpeg (`decode/parser/markers.rs`, `decode/parser/scan.rs`, `decode/parser
 | **Se > 63** | Not checked (deferred to entropy) | Fatal | Fatal |
 | **Ah > 13** | Not checked | Fatal | Fatal (validated, commit d12d699) |
 | **Al > 13** | Not checked | Fatal | Fatal (validated, commit d12d699) |
+| **Interleaved MCU > 10 blocks** (T.81 B.2.3) | Fatal ("Sampling factors too large for interleaved scan") | Not compared | Fatal in `Strict`; other levels decode with `DecodeWarning::InterleavedMcuTooLarge` |
 
 ## APP Markers
 

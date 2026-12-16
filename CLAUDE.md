@@ -605,6 +605,7 @@ Four levels controlling error tolerance during decode:
 | Malformed segment | Error | Error | Error | Skip |
 | Bad Huffman idx | Error | Error | Error | Clamp to 0 |
 | Malformed DNL | Error | Error | Error | Skip |
+| Interleaved MCU > 10 blocks | Error | Warn | Warn | Warn |
 
 Test results (commit 8d26d2c, 177-file conformance corpus):
 
