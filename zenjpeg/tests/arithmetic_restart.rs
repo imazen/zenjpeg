@@ -130,3 +130,137 @@ fn arithmetic_restart_across_scan_types() {
         assert_eq!(pixels.pixels_u8().unwrap(), expected);
     }
 }
+
+// Real encoder output: libjpeg-turbo 3.2.1 arithmetic files with restart
+// intervals, each paired with its lossless jpegtran Huffman transcode (an
+// independent reading of the same coefficients). See
+// tests/testdata/arithmetic_restart/generate.sh.
+//
+// libjpeg-turbo's encoder never leaves termination bytes before RSTn, so the
+// files alone cannot reach #299. Zero bytes before a marker equal the zeros a
+// decoder supplies after it, and FF fill bytes may precede any marker
+// (T.81 B.1.1.2), so padding every RSTn must not change one coefficient.
+// libjpeg-turbo 3.2.1 decodes 960 such padded variants to identical pixels.
+const ORACLE_FIXTURES: [&str; 8] = [
+    "16x16_2x2_r1B_seq_q95",
+    "37x29_2x2_r1B_seq_q95",
+    "37x29_2x2_r3B_prog_q95",
+    "37x29_4x1_r1_seq_q95",
+    "37x29_gray_r7B_prog_q50",
+    "64x48_1x1_r2B_prog_q95",
+    "64x48_1x2_r3B_seq_q50",
+    "200x9_2x2_r1_prog_q95",
+];
+
+fn oracle_fixture(name: &str) -> Vec<u8> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/testdata/arithmetic_restart")
+        .join(name);
+    std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+}
+
+/// Copies a JPEG, inserting `pad` before every RSTn in entropy-coded data.
+/// Returns the copy and the number of markers padded.
+fn pad_restart_markers(data: &[u8], pad: &[u8]) -> (Vec<u8>, usize) {
+    let mut out = data[..2].to_vec();
+    let (mut i, mut padded) = (2, 0);
+    while data[i + 1] != 0xd9 {
+        let len = usize::from(u16::from_be_bytes([data[i + 2], data[i + 3]]));
+        out.extend_from_slice(&data[i..i + 2 + len]);
+        let is_sos = data[i + 1] == 0xda;
+        i += 2 + len;
+        if !is_sos {
+            continue;
+        }
+        loop {
+            match (data[i], data[i + 1]) {
+                (0xff, 0xd0..=0xd7) => {
+                    out.extend_from_slice(pad);
+                    out.extend_from_slice(&data[i..i + 2]);
+                    padded += 1;
+                    i += 2;
+                }
+                (0xff, 0x00) => {
+                    out.extend_from_slice(&data[i..i + 2]);
+                    i += 2;
+                }
+                (0xff, 0xff) | (0..=0xfe, _) => {
+                    out.push(data[i]);
+                    i += 1;
+                }
+                (0xff, _) => break,
+            }
+        }
+    }
+    out.extend_from_slice(&data[i..]);
+    (out, padded)
+}
+
+#[test]
+fn arithmetic_restart_matches_libjpeg_turbo_with_padded_markers() {
+    let decoders = [
+        Decoder::new().strict(),
+        Decoder::new(),
+        Decoder::new().permissive(),
+    ];
+    for name in ORACLE_FIXTURES {
+        let arith = oracle_fixture(&format!("{name}.arith.jpg"));
+        let huff = oracle_fixture(&format!("{name}.huff.jpg"));
+        let oracle = Decoder::new()
+            .strict()
+            .decode_coefficients(&huff, Unstoppable)
+            .unwrap();
+        let h_max = oracle.components.iter().map(|c| c.h_samp).max().unwrap();
+        let v_max = oracle.components.iter().map(|c| c.v_samp).max().unwrap();
+        let format = if oracle.components.len() == 1 {
+            PixelFormat::Gray
+        } else {
+            PixelFormat::Rgb
+        };
+        let oracle_pixels = Decoder::new()
+            .output_format(format)
+            .decode(&huff, Unstoppable)
+            .unwrap();
+        for pad in [&[][..], &[0], &[0, 0, 0], &[0xff, 0xff], &[0, 0, 0xff]] {
+            let (data, padded) = pad_restart_markers(&arith, pad);
+            assert!(padded > 0 || name.starts_with("16x16"), "{name}: no RSTn");
+            for decoder in &decoders {
+                let what = format!("{name} pad {pad:02x?} {:?}", decoder.get_strictness());
+                let coeffs = decoder
+                    .decode_coefficients(&data, Unstoppable)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                for (ci, (got, want)) in
+                    coeffs.components.iter().zip(&oracle.components).enumerate()
+                {
+                    // Compare the visible grid, ceil(ceil(X * H / Hmax) / 8)
+                    // blocks wide; padding blocks of non-interleaved scans
+                    // are not coded and jpegtran may rewrite them.
+                    let bw = (oracle.width as usize * usize::from(want.h_samp))
+                        .div_ceil(usize::from(h_max))
+                        .div_ceil(8);
+                    let bh = (oracle.height as usize * usize::from(want.v_samp))
+                        .div_ceil(usize::from(v_max))
+                        .div_ceil(8);
+                    for by in 0..bh {
+                        for bx in 0..bw {
+                            assert_eq!(
+                                got.block_at(bx, by),
+                                want.block_at(bx, by),
+                                "{what}: component {ci} block ({bx}, {by})"
+                            );
+                        }
+                    }
+                }
+                let pixels = decoder
+                    .clone()
+                    .output_format(format)
+                    .decode(&data, Unstoppable)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert!(
+                    pixels.pixels_u8() == oracle_pixels.pixels_u8(),
+                    "{what}: pixels"
+                );
+            }
+        }
+    }
+}
