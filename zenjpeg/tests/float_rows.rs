@@ -637,3 +637,67 @@ fn gray_float_callbacks_respect_transfer_and_native_precision() {
         }
     }
 }
+
+/// Separate reconstruction from the transfer function by feeding the exact
+/// same encoded samples to both linearization paths. No ICC or gamut change.
+#[test]
+fn jpeg_linear_and_shared_extended_transfer_use_their_respective_ranges() {
+    use zenpixels::{ColorSpace, PixelFormat as Format, SampleLayout};
+    use zenpixels_convert::{ConvertPolicy, RowPlan};
+
+    let encoded = Format::new(SampleLayout::RGBF32, ColorSpace::SRGB).unwrap();
+    let plan = RowPlan::build(
+        encoded,
+        Format::RGBF32_LINEAR,
+        &ConvertPolicy::lossless(),
+        None,
+    )
+    .unwrap();
+    let width = 97;
+    let mut saw_overshoot = false;
+    for flat in [true, false] {
+        let data = fixture(width, 65, Sub::Quarter, false, false, flat);
+        let decode = |target| {
+            Decoder::new()
+                .output_target(target)
+                .decode(&data, Unstoppable)
+                .unwrap()
+                .into_pixels_f32()
+                .unwrap()
+        };
+        let encoded = decode(OutputTarget::SrgbF32);
+        let linear = decode(OutputTarget::LinearF32);
+        assert_eq!(encoded.len(), linear.len());
+        let stride = width as usize * 3;
+        let mut converted = vec![0f32; stride];
+        let mut extended = vec![0f32; stride];
+        for (src, dst) in encoded
+            .chunks_exact(stride)
+            .zip(linear.chunks_exact(stride))
+        {
+            plan.convert_row(
+                bytemuck::cast_slice(src),
+                bytemuck::cast_slice_mut(&mut converted),
+                width,
+            )
+            .unwrap();
+            extended.copy_from_slice(src);
+            linear_srgb::default::srgb_to_linear_extended_slice(&mut extended);
+            for ((&s, &d), (&actual, &expected)) in
+                src.iter().zip(dst).zip(converted.iter().zip(&extended))
+            {
+                assert_eq!(
+                    d.to_bits(),
+                    linear_srgb::default::srgb_to_linear(s).to_bits()
+                );
+                assert_eq!(actual.to_bits(), expected.to_bits());
+                if s > 1.01 {
+                    saw_overshoot = true;
+                    assert_eq!(d, 1.0);
+                    assert!(actual > 1.0);
+                }
+            }
+        }
+    }
+    assert!(saw_overshoot);
+}
