@@ -2996,6 +2996,12 @@ impl<'a> ScanlineReader<'a> {
         self.read_rows_with(max_rows, |i, row| {
             let out = &mut buf[i * stride..i * stride + out_width];
             match row {
+                RowSrc::Native(samples, 1, _) => {
+                    let max = ((1u32 << precision) - 1) as f32;
+                    for (o, &sample) in out.iter_mut().zip(samples) {
+                        *o = srgb_to_linear_f32(sample as f32 / max);
+                    }
+                }
                 RowSrc::Native(..) => {
                     let max = ((1u32 << precision) - 1) as f32;
                     for (x, o) in out.iter_mut().enumerate() {

@@ -3046,6 +3046,8 @@ impl DecodeConfig {
     /// The callback receives a [`RowSliceF32`] borrowing the decoder's internal buffer.
     ///
     /// Supported formats: [`PixelFormat::RgbaF32`], [`GrayF32`](PixelFormat::GrayF32).
+    /// RGBA rows are linear. Gray rows use the encoded transfer unless the
+    /// output target requests linear light.
     ///
     /// # Example
     ///
@@ -3113,6 +3115,9 @@ impl DecodeConfig {
             let img = ImgRefMut::new(&mut row_buf, row_floats, 1);
             let read = match format {
                 PixelFormat::RgbaF32 => reader.read_rows_rgba_f32(img)?,
+                PixelFormat::GrayF32 if self.output_target.is_linear() => {
+                    reader.read_rows_gray_linear_f32(img)?
+                }
                 PixelFormat::GrayF32 => reader.read_rows_gray_f32(img)?,
                 _ => unreachable!(),
             };
