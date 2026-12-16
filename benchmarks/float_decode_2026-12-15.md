@@ -101,3 +101,20 @@ On 227×149 12-bit YCbCr (testorig12), medians in ms were 0.50 / 0.40 / 0.58 for
 | Gray 8 predictive | 2.73 / 2.70 / 2.87 | 2.83 / 2.95 |
 
 See [decoder paths](../zenjpeg/docs/DECODER_PATHS.md) for buffering and the precise scope of the row equivalence tests. This evaluation excludes ICC conversions, HDR gain-map reconstruction, parallel scaling and encoder throughput.
+
+## Converting the same pixels with zenpixels-convert
+
+A separate check on the same Q85 fixtures isolated the transfer from JPEG reconstruction. It passed the collected encoded float samples to `RowPlan` (zenpixels-convert 0.6.2) with sRGB source, linear sRGB destination, `ConvertPolicy::lossless()`, no ICC transform. Each native linear result matched the clamped `linear-srgb` 0.7.1 function exactly. Each converted result matched its extended function exactly, both with default accelerators and with `WEB_SDR`. The comparison covered 24 files, 40 combinations including bias, with sequential, progressive, XYB and native-depth cases.
+
+| Input | Samples outside 0–1 | Largest absolute linear difference |
+|---|---|---|
+| Gray | 11 / 262,144 | 0.00153 |
+| RGB | 741 / 786,432 | 0.05233 |
+| YCbCr 4:2:0 | 992 / 786,432 | 0.16740 |
+| YCbCr 4:4:4 | 1,060 / 786,432 | 0.24485 |
+| XYB BQuarter | 0 / 786,432 | 0.00000060 |
+| YCbCr 12-bit (testorig12) | 0 / 101,469 | 0.00000054 |
+
+Within 0–1 the native and extended functions differed by at most 0.00000060 on the unbiased samples. With 4:4:4, an encoded 1.1008043 yielded 1.0 native and 1.2448455 extended. Selecting `GamutPolicy::Clip` reduced the maximum difference on that file to 0.00000060. For a separate gray8-to-linear test all 256 codes matched the native byte lookup table exactly.
+
+For 4:2:0, `PixelFormat::Gray` returns JPEG luma. Converting the decoded RGB8 to gray8 with `ConvertPolicy::permissive()` used encoded BT.709 weights and changed 121,507 / 262,144 pixels by up to 10 codes relative to luma. Selecting encoded BT.601 weights reduced the differences to 1,147 pixels by up to 5 codes. Recovering luma after RGB quantization is a different operation from reading it directly.

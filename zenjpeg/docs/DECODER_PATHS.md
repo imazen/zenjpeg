@@ -63,7 +63,7 @@ let mut reader = Decoder::new()
 ### Maximum reconstruction quality
 
 ```rust
-// Path D4: dequant bias. +0.4 zensim at Q95, slower.
+// Path D4 applies Laplacian bias. Quality depends on the image.
 let img = Decoder::new()
     .dequant_bias(true) // forces f32 IDCT + Laplacian bias
     .decode(&jpeg, stop)?;
@@ -142,7 +142,7 @@ Entropy decode runs for full image (DC predictor chain), but IDCT only runs for 
 | Method | Default | Effect on path |
 |--------|---------|---------------|
 | `.output_format(PixelFormat)` | `Rgb` | `Gray` is served for one- and three-component frames (on a YCbCr frame `decode` skips the RGB-only fused parallel path for the streaming luma path); `Cmyk` comes from four-component frames |
-| `.output_target(OutputTarget)` | `Srgb8` | `decode()`: f32 targets take Path D. Scanline readers keep their route but never the wave |
+| `.output_target(OutputTarget)` | `Srgb8` | `decode()`: f32 targets take Path D. Scanline f32 reads use float reconstruction on supported strips |
 | `.chroma_upsampling(ChromaUpsampling)` | `Triangle` | `LibjpegCompat` auto-selects Libjpeg IDCT |
 | `.fancy_upsampling(bool)` | `true` | `false` → `NearestNeighbor` |
 | `.idct_method(IdctMethod)` | auto | Overrides IDCT selection |
@@ -305,12 +305,11 @@ performance only; the pixels are the sequential paths'.
 
 ### Route and output target
 
-`OutputTarget` changes the IDCT output the strip keeps, not the route: the
-streaming and coefficient scanline routes both honour it. With an f32 target
-the strip keeps the unclamped IDCT output (ringing below 0 and above 255
-survives), f32 reads convert it as is, and 8-bit reads convert it and clamp
-the result. So 8-bit reads of one file can differ between targets (by design),
-but never between routes, thread counts or SIMD tiers.
+With an f32 target, f32 reads of supported strips use the float IDCT
+([linear float scanlines](#linear-float-scanlines)). The following rules concern the integer strip. With an
+ordinary f32 target, it retains ringing below 0 and above 255 for component
+reads. Byte reads clamp the result. Keep the same target when comparing
+bytes across reader routes, thread counts or SIMD tiers.
 
 Two rules make that hold:
 
@@ -328,7 +327,7 @@ Two rules make that hold:
   the wave route (`compute_wave_state`); they take the strip at every thread
   count.
 
-### Reads derived from RGB
+### Reads derived from RGB on the 8-bit integer path
 
 For RGB frames (and readers that hold decoded RGB: sampling shapes the strip
 does not serve, CMYK, XYB, transform and deblock fallbacks) the scanline reads
@@ -348,8 +347,8 @@ grayscale readers hold a one-byte gray buffer and return it directly.)
 - `Decoder::decode_to_ycbcr_f32`: the BT.601 matrix applied to the R, G, B
   planes.
 
-Integer samples (gray, Y, RGB) linearize through the 8-bit table on every
-path; YCbCr frames' `read_rows_rgba_f32` converts the planes to RGB in f32
+Otherwise gray and Y codes, and the RGB codes of `read_rows_rgba_f32`, use
+the 8-bit lookup table. For YCbCr, `read_rows_rgba_f32` converts the planes to RGB in f32
 first. Wave-only readers (`parallel`, nearest 4:2:2/4:2:0, MCU-row DRI,
 >= 1024 MCUs, `Srgb8` target, deblock off) keep decoded RGB rows, so on YCbCr
 frames the reads that need the upsampled planes (`gray8`, `gray_f32`,
@@ -417,3 +416,48 @@ reconstruction band still spans the oriented width.
 
 `tests/float_rows.rs` compares float bits, channel count, opaque alpha,
 unwritten padding, sampling modes, all eight orientations and cropped edges.
+
+### JPEG reconstruction and pixel conversion
+
+Choose the reconstruction first and the destination color space second.
+
+| Decision | Where it belongs |
+|---|---|
+| Recover samples from the JPEG | zenjpeg handles coefficient precision, dequantization, IDCT, chroma placement and interpolation, the JPEG Y′CbCr matrix and inverse XYB. |
+| Describe the pixels at handoff | zenpixels carries the sample layout, range, primaries, transfer and color context. Describe the samples actually delivered, especially after a transform. |
+| Change the interpretation or representation for a consumer | zenpixels-convert handles requested transfers, gamut or ICC transforms, channel layout, depth reduction and dithering. A codec can perform a conversion during decode when it honors the same policy. |
+
+For example, direct grayscale from a Y′CbCr JPEG can read the encoded Y′
+component. Reducing decoded RGB to gray computes a new value. Even with
+encoded BT.601 weights, rounding and clipping in RGB can change the result.
+For physical luminance, linearize before weighting and use the source primaries.
+
+#### Which float path?
+
+For an sRGB image with color correction off, the following choices give
+different guarantees.
+
+- **Bounded linear samples.** Request `LinearF32` directly. The native sRGB
+  transfer clamps its input to 0–1. A supported linear scanline decode and
+  collected decode with the same settings must return identical sample bits.
+- **Extended samples.** Collect `SrgbF32`, describe the encoded samples with
+  their actual source color, then convert to linear float with
+  `zenpixels_convert::RowPlan` and `ConvertPolicy::lossless()`. Negative values
+  and values above one survive the extended sRGB transfer. JPEG ringing can
+  cause these excursions even in ordinary SDR photographs.
+- **Already decoded bytes.** Converting bytes to linear float uses a lookup
+  table. It preserves the available codes. Fractional IDCT and chroma values
+  lost during byte decoding cannot be recovered by widening.
+
+The bounded and extended sRGB functions in `linear-srgb` use different
+approximations even within 0–1. Setting `GamutPolicy::Clip` on a conversion
+does not select the native transfer kernel. The test in `tests/float_rows.rs`
+feeds identical encoded samples to both paths and checks each against its
+specified function, including overshoot.
+
+A transfer function alone cannot convert primaries. With an embedded RGB
+profile, either request a supported in-decoder transform or pass the
+uncorrected pixels and profile to a color-managed converter. Apply the
+profile once. For XYB the decoder has already inverted the XYB encoding.
+For CMYK retain the ink channels if a print transform is needed. Approximate
+RGB cannot recover the original inks.

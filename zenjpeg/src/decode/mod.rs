@@ -644,18 +644,16 @@ impl DecodeConfig {
         self
     }
 
-    /// Apply optimal Laplacian dequantization biases (Price & Rabbani 2000).
+    /// Apply Laplacian dequantization biases (Price & Rabbani 2000).
     ///
     /// Convenience method equivalent to
     /// `.output_target(OutputTarget::SrgbF32Precise)`.
     ///
     /// When enabled, the decoder computes per-coefficient biases from DCT
-    /// coefficient statistics and applies them during dequantization. This
-    /// reduces reconstruction error compared to the default midpoint
-    /// reconstruction, producing measurably higher quality output.
-    ///
-    /// Tradeoff: bypasses the fast integer IDCT path, using f32 dequantization
-    /// and IDCT instead. Expect ~1.3-2x slower decoding.
+    /// coefficient statistics and applies them during dequantization.
+    /// This costs extra work and can improve or reduce quality. Enabling
+    /// this shortcut replaces a previously selected linear target. For
+    /// linear output with bias, select [`OutputTarget::LinearF32Precise`].
     pub fn dequant_bias(mut self, enable: bool) -> Self {
         if enable {
             self.output_target = OutputTarget::SrgbF32Precise;
