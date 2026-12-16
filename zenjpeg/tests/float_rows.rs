@@ -42,8 +42,21 @@ fn fixture(w: u32, h: u32, sub: Sub, progressive: bool, gray: bool, flat: bool) 
 }
 
 fn check(jpeg: &[u8], gray: bool, transform: Transform, crop: bool, ups: ChromaUpsampling) {
+    for target in [OutputTarget::LinearF32, OutputTarget::LinearF32Precise] {
+        check_target(jpeg, gray, transform, crop, ups, target);
+    }
+}
+
+fn check_target(
+    jpeg: &[u8],
+    gray: bool,
+    transform: Transform,
+    crop: bool,
+    ups: ChromaUpsampling,
+    target: OutputTarget,
+) {
     let mut decoder = Decoder::new()
-        .output_target(OutputTarget::LinearF32)
+        .output_target(target)
         .transform(transform)
         .chroma_upsampling(ups)
         .output_format(if gray {
@@ -228,6 +241,59 @@ fn adapters_match_every_float_sample() {
 #[allow(dead_code)]
 #[path = "support/jpeg_writer.rs"]
 mod jpeg_writer;
+
+/// Both frames contain the same 13 x 6 blocks per channel. Grouping two
+/// block rows per MCU keeps the control below the fourth MCU row, when
+/// Precise first applies its adaptive bias.
+#[test]
+fn ordinary_float_samples_are_independent_of_bias_windows() {
+    use jpeg_writer::{Comp, Segment, Spec, app14};
+    let frame = |v| {
+        jpeg_writer::write(&Spec {
+            width: 97,
+            height: 47,
+            comps: b"RGB".iter().map(|&id| Comp { id, h: 1, v }).collect(),
+            block: &|c, x, y| {
+                let mut b = [0; 64];
+                b[0] = ((c + x + y) % 111) as i16 - 50;
+                b[1] = ((c * 13 + x * 17 + y * 9) % 11) as i16 - 5;
+                b[4] = ((c + x * 3 + y) % 7) as i16 - 3;
+                b
+            },
+            restart_interval: 0,
+            quant: 8,
+            segments: vec![Segment::PreFrame(app14(0))],
+        })
+    };
+    let (single, double) = (frame(1), frame(2));
+    for (plain, precise) in [
+        (OutputTarget::SrgbF32, OutputTarget::SrgbF32Precise),
+        (OutputTarget::LinearF32, OutputTarget::LinearF32Precise),
+    ] {
+        let decode = |jpeg: &[u8], target| {
+            Decoder::new()
+                .output_target(target)
+                .decode(jpeg, Unstoppable)
+                .unwrap()
+                .into_pixels_f32()
+                .unwrap()
+        };
+        let control = decode(&double, precise);
+        for jpeg in [&single, &double] {
+            let actual = decode(jpeg, plain);
+            for (i, (a, b)) in actual.iter().zip(&control).enumerate() {
+                assert_eq!(a.to_bits(), b.to_bits(), "{plain:?} sample {i}");
+            }
+        }
+        let biased = decode(&single, precise);
+        let first = biased
+            .iter()
+            .zip(&control)
+            .position(|(a, b)| a.to_bits() != b.to_bits())
+            .unwrap();
+        assert_eq!(first / (97 * 3), 24);
+    }
+}
 
 #[test]
 fn rgb_components_keep_their_identity_and_read_mode() {
