@@ -420,3 +420,49 @@ fn alternate_precision_and_component_models_keep_their_routes() {
         );
     }
 }
+
+#[test]
+fn float_bias_excludes_xyb_and_knusperli_still_reconstructs_bytes() {
+    use zenjpeg::decode::DeblockMode;
+    use zenjpeg::encoder::XybSubsampling;
+    let pixels: Vec<u8> = (0..65 * 47 * 3usize)
+        .map(|i| (i.wrapping_mul(9173) ^ (i >> 3)) as u8)
+        .collect();
+    let data = EncoderConfig::xyb(82, XybSubsampling::BQuarter)
+        .encode_bytes(&pixels, 65, 47, PixelLayout::Rgb8Srgb)
+        .unwrap();
+    let decode = |target| {
+        Decoder::new()
+            .output_target(target)
+            .decode(&data, Unstoppable)
+            .unwrap()
+            .into_pixels_f32()
+            .unwrap()
+    };
+    assert_eq!(
+        decode(OutputTarget::LinearF32)
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+        decode(OutputTarget::LinearF32Precise)
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>()
+    );
+
+    let data = fixture(97, 65, Sub::Quarter, false, false, true);
+    let decoder = Decoder::new().deblock(DeblockMode::Knusperli);
+    let bytes = decoder.decode(&data, Unstoppable).unwrap();
+    let floats = decoder
+        .output_target(OutputTarget::SrgbF32)
+        .decode(&data, Unstoppable)
+        .unwrap();
+    for (&b, &v) in bytes
+        .pixels_u8()
+        .unwrap()
+        .iter()
+        .zip(floats.pixels_f32().unwrap())
+    {
+        assert_eq!(b, (v * 255. + 0.5).clamp(0., 255.) as u8);
+    }
+}
