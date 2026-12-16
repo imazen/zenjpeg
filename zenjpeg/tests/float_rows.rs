@@ -466,3 +466,38 @@ fn float_bias_excludes_xyb_and_knusperli_still_reconstructs_bytes() {
         assert_eq!(b, (v * 255. + 0.5).clamp(0., 255.) as u8);
     }
 }
+
+#[test]
+fn gray_float_callbacks_respect_transfer_and_native_precision() {
+    let image = fixture(97, 65, Sub::None, false, true, false);
+    let inputs = [
+        include_bytes!("../fuzz/seeds/native/30-p2-c1-sof31-mode0-s1.jpg").as_slice(),
+        include_bytes!("../fuzz/seeds/native/46-p8-c1-sof31-mode0-s1.jpg").as_slice(),
+        include_bytes!("../fuzz/seeds/native/01-p12-c1-sof30-mode0-s1.jpg").as_slice(),
+        image.as_slice(),
+    ];
+    for target in [OutputTarget::LinearF32, OutputTarget::LinearF32Precise] {
+        let start = if target.is_precise() { 3 } else { 0 };
+        for data in &inputs[start..] {
+            let cfg = Decoder::new()
+                .output_format(PixelFormat::Gray)
+                .output_target(target);
+            let full = cfg.decode(data, Unstoppable).unwrap();
+            let mut samples = Vec::new();
+            cfg.decode_rows_f32(
+                data,
+                PixelFormat::GrayF32,
+                |r| {
+                    samples.extend(r.as_slice().iter().map(|v| v.to_bits()));
+                    Ok(())
+                },
+                Unstoppable,
+            )
+            .unwrap();
+            assert_eq!(samples.len(), full.pixels_f32().unwrap().len());
+            for (i, (&bits, &v)) in samples.iter().zip(full.pixels_f32().unwrap()).enumerate() {
+                assert_eq!(bits, v.to_bits(), "{target:?} sample {i}");
+            }
+        }
+    }
+}
