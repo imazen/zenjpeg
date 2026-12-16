@@ -156,10 +156,11 @@ fn quantize_block_impl(
 
     // Quantize DC coefficient (simple rounding - DC trellis is optional)
     {
-        let x = src[0].abs();
+        // Unsigned like the AC quotients, so saturated input cannot overflow.
+        let x = src[0].unsigned_abs();
         let sign = if src[0] < 0 { -1i16 } else { 1i16 };
-        let q = 8 * qtable[0] as i32;
-        let qval = ((x + q / 2) / q).min(max_dc_val);
+        let q = 8 * u32::from(qtable[0]);
+        let qval = ((x + q / 2) / q).min(max_dc_val.unsigned_abs());
         quantized[0] = (qval as i16) * sign;
     }
 
@@ -663,6 +664,28 @@ mod tests {
                 &config,
             );
             assert!(out[1..].iter().all(|c| c.unsigned_abs() <= 1023), "v = {v}");
+        }
+    }
+
+    /// Saturated DC clamps to the frame's DC limit with its sign, as
+    /// saturated AC does, instead of overflowing `x + q / 2`.
+    #[test]
+    fn saturated_dc_coefficient() {
+        for max_dc in [1023, 16383] {
+            for v in [i32::MAX, i32::MIN] {
+                let mut src = [0; DCT_BLOCK_SIZE];
+                src[0] = v;
+                let mut out = [0i16; DCT_BLOCK_SIZE];
+                trellis_quantize_block_with_max_dc(
+                    &src,
+                    &mut out,
+                    &create_qtable(),
+                    &create_ac_table(),
+                    &TrellisConfig::default(),
+                    max_dc,
+                );
+                assert_eq!(i32::from(out[0]), max_dc * v.signum(), "v = {v}");
+            }
         }
     }
 }
