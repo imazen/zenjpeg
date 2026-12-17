@@ -278,10 +278,7 @@ pub(crate) fn correct_rows(
         None,
     ))?;
 
-    #[cfg(feature = "lcms")]
-    let backend = zenpixels_convert::Lcms;
-    #[cfg(not(feature = "lcms"))]
-    let backend = zenpixels_convert::MoxCms;
+    let backend = BACKEND;
     let transform = if let Source::Icc(profile) = request.source {
         let source = ColorSpace::icc(
             profile.into(),
@@ -370,6 +367,12 @@ fn unit(v: f32) -> f32 {
     if v > 0.0 { v.min(1.0) } else { 0.0 }
 }
 
+/// The CMS that corrects decoded samples: LCMS when enabled, else moxcms.
+#[cfg(feature = "lcms")]
+const BACKEND: zenpixels_convert::Lcms = zenpixels_convert::Lcms;
+#[cfg(all(feature = "moxcms", not(feature = "lcms")))]
+const BACKEND: zenpixels_convert::MoxCms = zenpixels_convert::MoxCms;
+
 /// Map a gray frame's samples, expanded to RGB, from its profile (or sRGB)
 /// to the target curve on one channel, then write the result to R, G and B.
 #[cfg(any(feature = "lcms", feature = "moxcms"))]
@@ -398,10 +401,7 @@ fn correct_gray_rows(
             pixels.len(),
         ));
     };
-    #[cfg(feature = "lcms")]
-    let backend = zenpixels_convert::Lcms;
-    #[cfg(not(feature = "lcms"))]
-    let backend = zenpixels_convert::MoxCms;
+    let backend = BACKEND;
     // Float throughout: LCMS's 8-bit gray pipeline loses up to 10 codes in
     // the shadows (linear gray 2 became 12, where sRGB gives 22).
     let sample = layout.sample().byte_size();
