@@ -1253,7 +1253,7 @@ pub enum OwnedDecodedPixels {
 // DecodeResult — unified output type
 // ============================================================================
 
-/// Unified decode result, replacing `DecodedImage` and `DecodedImageF32`.
+/// Unified decode result for every [`OutputTarget`].
 ///
 /// Contains decoded pixel data in u8, native-range u16, or f32 format depending
 /// on the [`OutputTarget`]. Use [`Self::pixels`] for a typed view, or the

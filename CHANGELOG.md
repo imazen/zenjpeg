@@ -8,6 +8,7 @@ All notable changes to zenjpeg are documented here. Earlier history
 ## [Unreleased]
 
 - Fixed Ultra HDR luma gain maps (`encode_ultrahdr_luma`, `encode_ultrahdr_with_curve`) restoring tones below SDR white too bright, by up to 0.76 stops: `GainMapConfig::new()` now starts the boost range at 0.5 instead of 1.0, so the map can darken the levels the luma curve brightens.
+- Removed `decoder::DecodedImage` and `decoder::DecodedImageF32`. Nothing could create or return either; decodes return `DecodeResult` (`pixels_u8`/`into_pixels_u8`, `pixels_f32`/`into_pixels_f32`, `extras`, `warnings`).
 - Sped up wasm32 (SIMD128) encodes that use adaptive quantization: the AQ fuzzy erosion no longer compiles `f32::min/max` to slow NaN fix-up sequences. In Chromium (V8) at 1 MP, ~1.3x faster encodes without trellis and ~1.1x faster default encodes, byte-identical output.
 - `Strictness::Strict` now rejects interleaved scans with more than the 10 blocks per MCU that T.81 allows, as libjpeg-turbo and jpegli do. Other levels still decode them and report the new `DecodeWarning::InterleavedMcuTooLarge`.
 - Fixed incorrect pixels after restart markers in arithmetic-coded JPEGs (#299).
