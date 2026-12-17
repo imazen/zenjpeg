@@ -382,12 +382,23 @@ pub fn compute_aq_strength_map_impl(
 
     // 3. PerBlockModulations - SIMD accelerated
     // C++ uses y_quant_01 = quant_table[1] (first AC coefficient)
-    // This is passed in directly from the quant table, NOT computed from distance
+    // This is passed in directly from the quant table, NOT computed from distance.
+    // The per-block kernel reads 8 rows and one column past every block, so pad
+    // the original unscaled input to whole blocks plus that column by
+    // replicating its last row and column, as jpegli and streaming AQ do.
+    let padded_w = width_blocks * 8 + 1;
+    let padded_h = height_blocks * 8;
+    let mut padded = try_alloc_zeroed(padded_w * padded_h)?;
+    for (y, dst) in padded.chunks_exact_mut(padded_w).enumerate() {
+        let src = &y_plane[y.min(height - 1) * width..][..width];
+        dst[..width].copy_from_slice(src);
+        dst[width..].fill(src[width - 1]);
+    }
     per_block_modulations_simd(
         y_quant_01,
-        y_plane, // Use original unscaled input, not input_scaled
-        width,
-        height,
+        &padded,
+        padded_w,
+        padded_h,
         width_blocks,
         height_blocks,
         &mut quant_field,

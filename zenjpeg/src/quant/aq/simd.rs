@@ -578,101 +578,49 @@ fn fast_log2(x: f32) -> f32 {
     e as f32 + log2_f
 }
 
-/// Compute sum of ratio_of_derivatives(inv=true) for an 8x8 block.
-/// Generic over SIMD backend.
+/// Sums one 8x8 block's high-frequency differences and inverted gamma ratios.
+///
+/// Returns `(hf_sum, gamma_sum)`. `hf_sum` adds |p - right| (first 7 columns)
+/// and |p - below| (first 7 rows) into one accumulator, row by row, as jpegli's
+/// `HfModulation` does. `block` must hold 8 rows of `stride` and one column
+/// past the block; callers fill rows and columns past the image by
+/// replicating its last row and column, as jpegli pads its input. The sums
+/// are reduced as `((a0+a1)+(a2+a3))+((a4+a5)+(a6+a7))`.
+///
+/// Every operation and its order match the x86 kernel
+/// (`archmage_impl::mage_hf_gamma_sum_8x8`), so all tiers produce the same bits.
 #[inline(always)]
-fn gamma_modulation_sum_8x8_generic<T: F32x8Backend>(
-    token: T,
-    block: &[f32],
-    stride: usize,
-    _block_x: usize,
-    block_y: usize,
-    _img_width: usize,
-    img_height: usize,
-) -> f32 {
-    let bias = GenericF32x8::<T>::splat_t(token, K_BIAS);
-    let mut sum = GenericF32x8::<T>::zero_t(token);
-
-    // The buffer is guaranteed to have 8 columns per block row due to MCU-aligned
-    // allocation. For edge blocks, the extra columns contain replicated edge values,
-    // which is correct for normalization (same pixel value contributes multiple times).
-    for dy in 0..8 {
-        let y = block_y + dy;
-        if y >= img_height {
-            continue;
-        }
-
-        let row_start = dy * stride;
-
-        // Process all 8 pixels - buffer has MCU-aligned padding with edge replication
-        if row_start + 8 <= block.len() {
-            let row = load_f32x8(token, block, row_start);
-            let ratio = ratio_of_derivatives_inv_x8_generic(token, row + bias);
-            sum += ratio;
-        }
-    }
-
-    // Horizontal sum using SIMD reduce_add
-    sum.reduce_add()
-}
-
-/// Compute HF modulation sum: |p - right| + |p - below| for 8x8 block.
-/// Generic over SIMD backend.
-#[inline(always)]
-fn hf_modulation_sum_8x8_generic<T: F32x8Backend>(
-    token: T,
-    block: &[f32],
-    stride: usize,
-    _block_x: usize,
-    block_y: usize,
-    _img_width: usize,
-    img_height: usize,
-) -> f32 {
-    // Mask to zero out the 8th element for horizontal differences
+fn hf_gamma_sum_8x8_generic<T: F32x8Backend>(token: T, block: &[f32], stride: usize) -> (f32, f32) {
     let mask_first_7 =
         GenericF32x8::<T>::from_array_t(token, [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0]);
+    let bias = GenericF32x8::<T>::splat_t(token, K_BIAS);
+    let mut hf = GenericF32x8::<T>::zero_t(token);
+    let mut gamma = GenericF32x8::<T>::zero_t(token);
 
-    let mut h_sum = GenericF32x8::<T>::zero_t(token);
-    let mut v_sum = GenericF32x8::<T>::zero_t(token);
-
-    // The buffer is guaranteed to have 8 columns per block row due to MCU-aligned
-    // allocation. For edge blocks, the extra columns contain replicated edge values,
-    // which give 0 differences (correct for normalization).
     for dy in 0..8 {
-        let y = block_y + dy;
-        if y >= img_height {
-            continue;
-        }
-
         let row_start = dy * stride;
-
-        // Horizontal differences: |p - p_right| for positions 0..6
-        // Buffer has 9 valid elements per row (8 + 1 for rightward shift)
-        if row_start + 9 <= block.len() {
-            let p = load_f32x8(token, block, row_start);
-            let p_right = load_f32x8(token, block, row_start + 1);
-            // Mask out 8th element (position 7->8 difference not needed), accumulate
-            h_sum += (p - p_right).abs() * mask_first_7;
+        let row = load_f32x8(token, block, row_start);
+        let right = load_f32x8(token, block, row_start + 1);
+        hf += (row - right).abs() * mask_first_7;
+        if dy < 7 {
+            hf += (row - load_f32x8(token, block, row_start + stride)).abs();
         }
-
-        // Vertical differences: |p - p_below| for first 7 rows
-        if dy < 7 && y + 1 < img_height {
-            let next_row_start = (dy + 1) * stride;
-            if row_start + 8 <= block.len() && next_row_start + 8 <= block.len() {
-                let p = load_f32x8(token, block, row_start);
-                let p_below = load_f32x8(token, block, next_row_start);
-                v_sum += (p - p_below).abs();
-            }
-        }
+        gamma += ratio_of_derivatives_inv_x8_generic(token, row + bias);
     }
 
-    // Single horizontal reduction at the end
-    h_sum.reduce_add() + v_sum.reduce_add()
+    let pairwise = |v: GenericF32x8<T>| {
+        let a = v.to_array();
+        ((a[0] + a[1]) + (a[2] + a[3])) + ((a[4] + a[5]) + (a[6] + a[7]))
+    };
+    (pairwise(hf), pairwise(gamma))
 }
 
 /// Full per_block_modulations with SIMD acceleration.
 ///
 /// Replaces per_block_modulations_scalar with SIMD-optimized inner loops.
+/// `input` is padded: `width` is its stride, at least `block_w * 8 + 1`, and it
+/// holds `block_h * 8` rows, with rows and columns past the image replicating
+/// its last row and column.
 pub fn per_block_modulations_simd(
     y_quant_01: f32,
     input: &[f32],
@@ -723,12 +671,16 @@ pub fn per_block_modulations_simd(
 /// # Parameters
 /// - `input`: Input Y plane data
 /// - `stride`: Row stride in input buffer (may be padded for SIMD alignment)
-/// - `img_width`: Actual image width (for edge clamping)
-/// - `img_height`: Actual image height (for edge clamping)
+/// - `img_width`, `img_height`: unused. Each block reads all 8 rows and the
+///   column past it from `input`, so the caller pads the image to whole blocks
+///   plus one column by replicating its last row and column, as jpegli does.
 /// - `by`: Block row index
 /// - `block_w`: Number of blocks in row
-/// - `aq_row`: Output AQ values (one per block)
+/// - `aq_row`: Fuzzy erosion values in, AQ values out (one per block)
 /// - `mul`, `add`: Final transform coefficients
+///
+/// Every tier returns the same bits as the x86 kernel
+/// [`mage_per_block_modulations_row`](crate::quant::aq::simd::mage_per_block_modulations_row).
 pub fn per_block_modulations_row(
     input: &[f32],
     stride: usize,
@@ -751,8 +703,8 @@ fn per_block_modulations_row_impl(
     token: Token,
     input: &[f32],
     stride: usize,
-    img_width: usize,
-    img_height: usize,
+    _img_width: usize,
+    _img_height: usize,
     by: usize,
     block_w: usize,
     aq_row: &mut [f32],
@@ -782,40 +734,25 @@ fn per_block_modulations_row_impl(
         // Get fuzzy erosion value
         let fuzzy_val = aq_row[bx];
 
-        // 1. ComputeMask (inlined)
+        // 1. ComputeMask, with the x86 kernel's operations and order
         let v1 = (fuzzy_val * K_MASK_MUL0).max(1e-3);
+        let v1_sq = v1 * v1;
         let v2 = 1.0 / (v1 + K_MASK_OFFSET2);
-        let v3 = 1.0 / (v1 * v1 + K_MASK_OFFSET3);
-        let v4 = 1.0 / (v1 * v1 + K_MASK_OFFSET4);
-        // Use FMA for weighted sum
-        let mut out_val = K_MASK_MUL4.mul_add(
-            v4,
-            K_MASK_MUL2.mul_add(v2, K_MASK_MUL3.mul_add(v3, K_MASK_BASE)),
-        );
+        let v3 = 1.0 / (v1_sq + K_MASK_OFFSET3);
+        let v4 = 1.0 / (v1_sq + K_MASK_OFFSET4);
+        let mut out_val = K_MASK_BASE + K_MASK_MUL4 * v4 + K_MASK_MUL2 * v2 + K_MASK_MUL3 * v3;
 
-        // 2. HfModulation with SIMD
-        let block_offset = y_start * stride + x_start;
-        let block = &input[block_offset..];
-        let hf_sum = hf_modulation_sum_8x8_generic(
-            token, block, stride, x_start, y_start, img_width, img_height,
-        );
+        // 2. HfModulation and 3. GammaModulation in one pass over the block
+        let block = &input[y_start * stride + x_start..];
+        let (hf_sum, gamma_sum) = hf_gamma_sum_8x8_generic(token, block, stride);
         out_val += hf_sum * K_SUM_COEFF;
-
-        // 3. GammaModulation with SIMD and fast_log2
-        let gamma_sum = gamma_modulation_sum_8x8_generic(
-            token, block, stride, x_start, y_start, img_width, img_height,
-        );
         let overall_ratio = gamma_sum * K_SCALE;
-        let log_ratio = if overall_ratio > 0.0 {
-            fast_log2(overall_ratio)
-        } else {
-            0.0
-        };
-        out_val += K_GAMMA * log_ratio;
+        if overall_ratio > 0.0 {
+            out_val += K_GAMMA * fast_log2(overall_ratio);
+        }
 
-        // 4. Final transform using fast_exp2 approximation
-        // Note: (out_val * LOG2_E).exp2() = exp(out_val)
-        let quant_field = fast_exp2(out_val * LOG2_E).mul_add(mul, add);
+        // 4. Final transform: exp(out_val) * mul + add
+        let quant_field = fast_exp2(out_val * LOG2_E) * mul + add;
         aq_row[bx] = quant_field;
     }
 }
@@ -3768,5 +3705,117 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod per_block_modulations_tier_tests {
+    use super::*;
+
+    /// The x86 kernel these tests compare against needs AVX2 and FMA. Other unit
+    /// tests disable SIMD tiers process-wide while holding the token-testing lock,
+    /// so hold it too and fail rather than skip when the tier is missing.
+    fn locked_v3_token() -> (archmage::testing::TokenTestGuard, archmage::X64V3Token) {
+        let guard = archmage::testing::lock_token_testing();
+        let token = archmage::X64V3Token::summon()
+            .expect("the x86 AQ kernel comparison needs an x86-64-v3 (AVX2 + FMA) CPU");
+        (guard, token)
+    }
+
+    /// The generic row kernel returns the x86 kernel's bits on every tier,
+    /// including blocks whose lower rows replicate the image's last row.
+    #[test]
+    fn generic_row_kernel_matches_the_x86_kernel_bit_for_bit() {
+        let (_dispatch, v3) = locked_v3_token();
+        let block_w = 4usize;
+        let stride = block_w * 8 + 1;
+        let mut seed = 0x9e37_79b9u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / 16_777_216.0
+        };
+        for valid_rows in 1..=8usize {
+            let mut input = vec![0f32; stride * 8];
+            for y in 0..8 {
+                for x in 0..stride {
+                    input[y * stride + x] = if y < valid_rows {
+                        next() * 0.9 + 0.02
+                    } else {
+                        input[(valid_rows - 1) * stride + x]
+                    };
+                }
+            }
+            let fuzzy: Vec<f32> = (0..block_w).map(|_| next() * 0.5).collect();
+            let (mul, add) = (0.841 * 0.7, 0.12);
+
+            let mut expected = fuzzy.clone();
+            mage_per_block_modulations_row(v3, &input, stride, 0, block_w, &mut expected, mul, add);
+            let mut scalar = fuzzy.clone();
+            per_block_modulations_row_impl_scalar(
+                archmage::ScalarToken,
+                &input,
+                stride,
+                block_w * 8,
+                valid_rows,
+                0,
+                block_w,
+                &mut scalar,
+                mul,
+                add,
+            );
+            let mut generic_v3 = fuzzy.clone();
+            per_block_modulations_row_impl_v3(
+                v3,
+                &input,
+                stride,
+                block_w * 8,
+                valid_rows,
+                0,
+                block_w,
+                &mut generic_v3,
+                mul,
+                add,
+            );
+            let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(
+                bits(&scalar),
+                bits(&expected),
+                "scalar, {valid_rows} valid rows"
+            );
+            assert_eq!(
+                bits(&generic_v3),
+                bits(&expected),
+                "generic v3, {valid_rows} valid rows"
+            );
+        }
+    }
+
+    /// A non-finite sample makes the gamma sum NaN. Both kernels then skip the
+    /// gamma term and return the same value.
+    #[test]
+    fn non_finite_luma_gives_the_x86_kernel_bits() {
+        let (_dispatch, v3) = locked_v3_token();
+        let stride = 8 + 1;
+        let mut input: Vec<f32> = (0..stride * 8).map(|i| (i % 7) as f32 * 0.1).collect();
+        input[0] = f32::INFINITY;
+        let (mul, add) = (0.6, 0.12);
+
+        let mut expected = [0.2f32];
+        mage_per_block_modulations_row(v3, &input, stride, 0, 1, &mut expected, mul, add);
+        let mut scalar = [0.2f32];
+        per_block_modulations_row_impl_scalar(
+            archmage::ScalarToken,
+            &input,
+            stride,
+            8,
+            8,
+            0,
+            1,
+            &mut scalar,
+            mul,
+            add,
+        );
+        assert!(expected[0].is_finite(), "{}", expected[0]);
+        assert_eq!(scalar[0].to_bits(), expected[0].to_bits());
     }
 }
