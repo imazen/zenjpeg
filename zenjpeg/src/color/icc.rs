@@ -387,6 +387,17 @@ fn correct_gray_rows(
     };
     use zenpixels_convert::{CmsBackend as _, ConvertError};
 
+    let bpp = layout.bytes_per_pixel();
+    // Whole rows of at least one pixel, and room for the f32 row buffers.
+    let row_bytes = width
+        .checked_mul(bpp)
+        .filter(|&n| n > 0 && pixels.len().is_multiple_of(n) && width.checked_mul(12).is_some());
+    let (Some(row_bytes), Ok(columns)) = (row_bytes, u32::try_from(width)) else {
+        return Err(Error::invalid_buffer_size(
+            width.saturating_mul(bpp),
+            pixels.len(),
+        ));
+    };
     #[cfg(feature = "lcms")]
     let backend = zenpixels_convert::Lcms;
     #[cfg(not(feature = "lcms"))]
@@ -394,9 +405,8 @@ fn correct_gray_rows(
     // Float throughout: LCMS's 8-bit gray pipeline loses up to 10 codes in
     // the shadows (linear gray 2 became 12, where sRGB gives 22).
     let sample = layout.sample().byte_size();
-    let format = |color| {
-        PixelFormat::new(SampleLayout::GRAYF32, color)
-            .map_err(|e| whereat::at!(ConvertError::from(*e.error())))
+    let format = |layout, color| {
+        PixelFormat::new(layout, color).map_err(|e| whereat::at!(ConvertError::from(*e.error())))
     };
     let target = ColorSpace::rgb(
         primaries,
@@ -405,18 +415,15 @@ fn correct_gray_rows(
         AlphaMode::None,
         None,
     );
-    let dst = PixelFormat::new(SampleLayout::RGBF32, target)
-        .map_err(|e| Error::icc_error(e.to_string()))?;
-    let assume_srgb = || {
-        format(ColorSpace::gray_full(Transfer::Srgb))
-            .and_then(|src| backend.build_transform(&src, &dst, None))
-            .map_err(cms_error)
+    let build = |source| {
+        let dst = format(SampleLayout::RGBF32, target.clone())?;
+        backend.build_transform(&format(SampleLayout::GRAYF32, source)?, &dst, None)
     };
+    let assume_srgb = || build(ColorSpace::gray_full(Transfer::Srgb)).map_err(cms_error);
     let transform = match profile {
         Some(profile) => {
             let intent = RenderingIntent::RelativeColorimetric;
-            let source = ColorSpace::icc(profile.into(), 1, AlphaMode::None, intent);
-            match format(source).and_then(|src| backend.build_transform(&src, &dst, None)) {
+            match build(ColorSpace::icc(profile.into(), 1, AlphaMode::None, intent)) {
                 Ok(transform) => transform,
                 Err(e) if request.fallback.permits_rgb(e.error()) => assume_srgb()?,
                 Err(e) => return Err(cms_error(e)),
@@ -424,16 +431,8 @@ fn correct_gray_rows(
         }
         None => assume_srgb()?,
     };
-    let bpp = layout.bytes_per_pixel();
-    let row_bytes = width
-        .checked_mul(bpp)
-        .ok_or_else(|| Error::size_overflow("ICC row"))?;
     let mut source = crate::foundation::alloc::try_alloc_zeroed(4 * width, "ICC row")?;
     let mut target = crate::foundation::alloc::try_alloc_zeroed(12 * width, "ICC row")?;
-    let width = u32::try_from(width).map_err(|_| Error::size_overflow("ICC width"))?;
-    if width == 0 || !pixels.len().is_multiple_of(row_bytes) {
-        return Err(Error::invalid_buffer_size(row_bytes, pixels.len()));
-    }
     for row in pixels.chunks_exact_mut(row_bytes) {
         stop.check()?;
         let gray: &mut [f32] = bytemuck::cast_slice_mut(&mut source);
@@ -444,7 +443,7 @@ fn correct_gray_rows(
             };
         }
         transform
-            .transform_row(&source, &mut target, width)
+            .transform_row(&source, &mut target, columns)
             .map_err(cms_error)?;
         // R, G and B of a neutral are equal; the B/R order needs no swap.
         let rgb: &[f32] = bytemuck::cast_slice(&target);
@@ -554,6 +553,40 @@ mod tests {
         let error =
             pixel_buffer_error(192, "ICC test")(whereat::at!(BufferError::InsufficientData));
         assert!(matches!(error.kind(), ErrorKind::IccError(_)));
+    }
+
+    /// Gray correction refuses a buffer that is not whole rows of at least
+    /// one pixel, before it allocates or builds a transform.
+    #[test]
+    #[cfg(any(feature = "lcms", feature = "moxcms"))]
+    fn gray_correction_refuses_partial_rows() {
+        use zenpixels::{Primaries, SampleLayout, Transfer};
+        let encoding = (Primaries::Bt709, Transfer::Srgb);
+        for (width, len) in [(0, 0), (4, 13), (usize::MAX, 12)] {
+            let request = Correction {
+                target: TargetColorSpace::Srgb,
+                source: Source::Gray(None),
+                fallback: crate::decoder::IccFallback::Reject,
+            };
+            let mut pixels = vec![0u8; len];
+            let result = correct_gray_rows(
+                &mut pixels,
+                width,
+                SampleLayout::RGB8,
+                None,
+                encoding,
+                request,
+                &enough::Unstoppable,
+            );
+            let error = result.expect_err("partial rows were corrected");
+            assert!(
+                matches!(
+                    error.kind(),
+                    crate::error::ErrorKind::InvalidBufferSize { .. }
+                ),
+                "{width} x {len}: {error}"
+            );
+        }
     }
 
     #[test]

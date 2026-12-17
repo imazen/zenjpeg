@@ -591,9 +591,9 @@ impl<'a> JpegParser<'a> {
     /// Take the extras out of the parser (for use after decode).
     pub(super) fn take_extras(&mut self) -> Option<DecodedExtras> {
         let mut extras = self.extras.take()?;
-        if let Some(config) = &self.preserve_config {
-            extras.drop_standard_icc(config.icc);
-        }
+        // Extras exist only while a preservation config does.
+        let icc = self.preserve_config.as_ref().map(|config| config.icc);
+        extras.drop_standard_icc(icc.unwrap_or_default());
         Some(extras).filter(|e| !e.is_empty())
     }
 
