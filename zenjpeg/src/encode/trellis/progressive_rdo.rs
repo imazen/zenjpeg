@@ -2799,6 +2799,8 @@ mod tests {
 
     #[test]
     fn hybrid_presets_roundtrip_and_deterministic_parallel() {
+        // XYB bytes depend on the SIMD tier; other tests toggle dispatch.
+        let _guard = archmage::testing::lock_token_testing();
         let (w, h) = (256u32, 160u32);
         let rgb = make_patterned_rgb(w as usize, h as usize);
 
