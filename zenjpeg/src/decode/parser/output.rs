@@ -28,6 +28,7 @@ use crate::decode::color_model::ColorModel;
 use crate::error::{Error, Result};
 use crate::foundation::alloc::{
     checked_size_2d, try_alloc_maybeuninit_pref, try_alloc_zeroed_f32_pref, try_alloc_zeroed_pref,
+    try_with_capacity,
 };
 use crate::foundation::consts::{DCT_BLOCK_SIZE, DCT_SIZE, JPEG_NATURAL_ORDER};
 use crate::quant::{
@@ -41,6 +42,65 @@ use super::{CompInfo, JpegParser};
 /// Maximum pixels processed per cooperative cancellation check in full-frame
 /// conversion, relayout, and copy loops.
 const STOP_PIXEL_BATCH: usize = 16_384;
+
+/// Expand a centered JPEG component without rounding its sampling ratio.
+/// Only the visible part of the strided IDCT plane participates, so the
+/// last interpolation tap cannot read block padding.
+fn upsample_fractional(
+    input: imgref::ImgRef<'_, f32>,
+    mut output: imgref::ImgRefMut<'_, f32>,
+    (h, v): (usize, usize),
+    (max_h, max_v): (usize, usize),
+    mode: super::super::ChromaUpsampling,
+    stop: &dyn Stop,
+) -> Result<()> {
+    // In source sample coordinates the output center is
+    // (p + 1/2) * factor / max - 1/2. Keep the phase exact until interpolation.
+    let taps = |p: usize, factor: usize, max: usize, len: usize| {
+        let center = (2 * p + 1) * factor;
+        let divisor = 2 * max;
+        let phase = center.saturating_sub(max);
+        let left = phase / divisor;
+        (
+            left,
+            (left + 1).min(len - 1),
+            (phase % divisor) as f32 / divisor as f32,
+        )
+    };
+    let (buf, stride, in_w) = (input.buf(), input.stride(), input.width());
+    let out_w = output.width();
+    // The horizontal taps repeat on every row: compute them once, not per pixel.
+    match mode {
+        super::super::ChromaUpsampling::NearestNeighbor => {
+            let mut columns = try_with_capacity(out_w, "fractional nearest columns")?;
+            columns.extend((0..out_w).map(|x| (2 * x + 1) * h / (2 * max_h)));
+            for (y, row) in output.rows_mut().enumerate() {
+                stop.check()?;
+                let sy = (2 * y + 1) * v / (2 * max_v);
+                let src = &buf[sy * stride..][..in_w];
+                for (sample, &x) in row.iter_mut().zip(&columns) {
+                    *sample = src[x];
+                }
+            }
+        }
+        super::super::ChromaUpsampling::Triangle => {
+            let mut columns = try_with_capacity(out_w, "fractional triangle columns")?;
+            columns.extend((0..out_w).map(|x| taps(x, h, max_h, in_w)));
+            for (y, row) in output.rows_mut().enumerate() {
+                stop.check()?;
+                let (y0, y1, dy) = taps(y, v, max_v, input.height());
+                let near = &buf[y0 * stride..][..in_w];
+                let far = &buf[y1 * stride..][..in_w];
+                for (sample, &(x0, x1, dx)) in row.iter_mut().zip(&columns) {
+                    let top = near[x0] + (near[x1] - near[x0]) * dx;
+                    let bottom = far[x0] + (far[x1] - far[x0]) * dx;
+                    *sample = top + (bottom - top) * dy;
+                }
+            }
+        }
+    }
+    Ok(())
+}
 
 /// Relayout packed 8-bit pixels in bounded batches, checking `stop` before each batch.
 fn relayout_u8_stopped(
@@ -397,22 +457,35 @@ impl<'a> JpegParser<'a> {
         for (comp_idx, info) in comp_infos.iter().enumerate() {
             stop.check()?;
             let plane = if info.h_samp < max_h_samp as usize || info.v_samp < max_v_samp as usize {
-                let scale_x = max_h_samp as usize / info.h_samp;
-                let scale_y = max_v_samp as usize / info.v_samp;
+                let (max_h, max_v) = (max_h_samp as usize, max_v_samp as usize);
+                let real_w = (width * info.h_samp).div_ceil(max_h);
+                let real_h = (height * info.v_samp).div_ceil(max_v);
+                let mut upsampled = try_alloc_zeroed_f32_pref(
+                    self.alloc_pref,
+                    true,
+                    output_size,
+                    "f32 upsample plane",
+                )?;
+                if !max_h.is_multiple_of(info.h_samp) || !max_v.is_multiple_of(info.v_samp) {
+                    upsample_fractional(
+                        imgref::ImgRef::new_stride(
+                            &comp_planes_f32[comp_idx],
+                            real_w,
+                            real_h,
+                            info.comp_width,
+                        ),
+                        imgref::ImgRefMut::new(&mut upsampled, width, height),
+                        (info.h_samp, info.v_samp),
+                        (max_h, max_v),
+                        chroma_upsampling,
+                        stop,
+                    )?;
+                    planes_f32.push(upsampled);
+                    continue;
+                }
 
-                // Edge-replicate the block-padding region of the chroma plane
-                // before upsampling, mirroring libjpeg-turbo's
-                // `set_bottom_pointers`. Non-MCU-aligned images have stale
-                // IDCT output in the padding rows/columns, and the fancy
-                // upsamplers read `input[(in_y+1) * stride + in_x]` at image
-                // boundaries, which otherwise lands inside the garbage region.
-                //
-                // Only touches O(comp_width + comp_height) elements in the
-                // padding area; MCU-aligned files skip it entirely.
-                let real_w =
-                    (width * info.h_samp + (max_h_samp as usize) - 1) / (max_h_samp as usize);
-                let real_h =
-                    (height * info.v_samp + (max_v_samp as usize) - 1) / (max_v_samp as usize);
+                // Integer triangle filters read the next sample from the padded
+                // plane. Replicate the last visible samples across the IDCT padding.
                 let pad_right = real_w < info.comp_width && real_w > 0;
                 let pad_bottom = real_h < info.comp_height && real_h > 0;
 
@@ -453,51 +526,22 @@ impl<'a> JpegParser<'a> {
                     }
                 }
 
-                let comp_plane: &[f32] = &comp_planes_f32[comp_idx];
-
-                match chroma_upsampling {
-                    super::super::ChromaUpsampling::Triangle => {
-                        let mut upsampled = try_alloc_zeroed_f32_pref(
-                            self.alloc_pref,
-                            true,
-                            output_size,
-                            "f32 libjpeg upsample plane",
-                        )?;
-                        upsample_libjpeg_f32_into_stopped(
-                            comp_plane,
-                            info.comp_width,
-                            info.comp_height,
-                            &mut upsampled,
-                            width,
-                            height,
-                            scale_x,
-                            scale_y,
-                            stop,
-                        )?;
-                        upsampled
-                    }
-                    super::super::ChromaUpsampling::NearestNeighbor => {
-                        // Full-image upsampled f32 plane → default fallible.
-                        let mut upsampled = try_alloc_zeroed_f32_pref(
-                            self.alloc_pref,
-                            true,
-                            output_size,
-                            "f32 nearest upsample plane",
-                        )?;
-                        upsample_nearest_f32_stopped(
-                            comp_plane,
-                            info.comp_width,
-                            info.comp_height,
-                            &mut upsampled,
-                            width,
-                            height,
-                            scale_x,
-                            scale_y,
-                            stop,
-                        )?;
-                        upsampled
-                    }
-                }
+                let expand = match chroma_upsampling {
+                    super::super::ChromaUpsampling::Triangle => upsample_libjpeg_f32_into_stopped,
+                    super::super::ChromaUpsampling::NearestNeighbor => upsample_nearest_f32_stopped,
+                };
+                expand(
+                    &comp_planes_f32[comp_idx],
+                    info.comp_width,
+                    info.comp_height,
+                    &mut upsampled,
+                    width,
+                    height,
+                    max_h / info.h_samp,
+                    max_v / info.v_samp,
+                    stop,
+                )?;
+                upsampled
             } else {
                 // Full-resolution planes need only lose their block padding.
                 // Move ownership instead of allocating/zeroing/copying another

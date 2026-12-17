@@ -6,7 +6,7 @@
 //! - Encoder integration (`TrellisContext`) — applies
 //!   [`AqCoupling`](super::compat::AqCoupling) per block when active
 
-use super::ac::trellis_quantize_block_with_max_dc;
+use super::ac::{AcRateLut, trellis_quantize_block_prepared};
 use super::compat::TrellisConfig;
 use super::{RateTable, trellis_quantize_block};
 use crate::encode::dct::forward_dct_8x8;
@@ -70,9 +70,9 @@ pub fn dct_f32_to_i32(coeffs: &[f32; DCT_BLOCK_SIZE]) -> [i32; DCT_BLOCK_SIZE] {
 
 /// Hybrid quantization: jpegli AQ + mozjpeg trellis.
 ///
-/// Runs trellis quantization with a pre-configured lambda. The caller
-/// (typically `TrellisContext::quantize_block`) is responsible for
-/// computing any AQ-adjusted [`TrellisConfig`] before calling this function.
+/// Runs trellis quantization with a pre-configured lambda. The caller is
+/// responsible for computing any AQ-adjusted [`TrellisConfig`] before calling
+/// this function.
 ///
 /// # Arguments
 /// * `dct_coeffs` - DCT coefficients in f32 (jpegli format)
@@ -82,6 +82,7 @@ pub fn dct_f32_to_i32(coeffs: &[f32; DCT_BLOCK_SIZE]) -> [i32; DCT_BLOCK_SIZE] {
 ///
 /// # Returns
 /// Quantized coefficients ready for entropy coding
+#[allow(dead_code)] // public with `__test-utils`; the encoder uses `TrellisContext`
 pub fn hybrid_quantize_block(
     dct_coeffs: &[f32; DCT_BLOCK_SIZE],
     base_quant: &[u16; DCT_BLOCK_SIZE],
@@ -140,6 +141,8 @@ pub(crate) fn quantize_block_dispatch(
 /// config applies verbatim (classic fixed-lambda mozjpeg behaviour).
 pub(crate) struct TrellisContext {
     rate_tables: StandardRateTables,
+    luma_ac_lut: AcRateLut,
+    chroma_ac_lut: AcRateLut,
     config: TrellisConfig,
 }
 
@@ -154,8 +157,11 @@ impl std::fmt::Debug for TrellisContext {
 impl TrellisContext {
     /// Creates a trellis quantization context.
     pub(crate) fn new(config: TrellisConfig) -> Self {
+        let rate_tables = StandardRateTables::new();
         Self {
-            rate_tables: StandardRateTables::new(),
+            luma_ac_lut: AcRateLut::new(&rate_tables.luma_ac),
+            chroma_ac_lut: AcRateLut::new(&rate_tables.chroma_ac),
+            rate_tables,
             config,
         }
     }
@@ -187,23 +193,20 @@ impl TrellisContext {
         is_luma: bool,
         max_dc_val: i32,
     ) -> [i16; DCT_BLOCK_SIZE] {
-        let ac_table = if is_luma {
-            &self.rate_tables.luma_ac
+        let lut = if is_luma {
+            &self.luma_ac_lut
         } else {
-            &self.rate_tables.chroma_ac
+            &self.chroma_ac_lut
         };
 
         let trellis_config = self.block_config(aq_strength, !is_luma);
-        if max_dc_val == 1023 {
-            return hybrid_quantize_block(dct_coeffs, quant, ac_table, &trellis_config);
-        }
         let dct_i32 = dct_f32_to_i32(dct_coeffs);
         let mut quantized = [0i16; DCT_BLOCK_SIZE];
-        trellis_quantize_block_with_max_dc(
+        trellis_quantize_block_prepared(
             &dct_i32,
             &mut quantized,
             quant,
-            ac_table,
+            lut,
             &trellis_config,
             max_dc_val,
         );
@@ -447,6 +450,29 @@ mod tests {
         let luma = c.compute_adjustment(0.5, false);
         let chroma = c.compute_adjustment(0.5, true);
         assert!((chroma - luma * 0.5).abs() < 1e-6);
+    }
+
+    /// The context's prebuilt luma and chroma rate lookups give the
+    /// standalone trellis result.
+    #[test]
+    fn context_matches_standalone_trellis() {
+        let cfg = TrellisConfig::default();
+        let ctx = TrellisContext::new(cfg);
+        let qtable: [u16; DCT_BLOCK_SIZE] = core::array::from_fn(|i| 2 + (i % 13) as u16);
+        let dct: [f32; DCT_BLOCK_SIZE] =
+            core::array::from_fn(|i| ((i * 37) % 23) as f32 * 3.0 - 33.0);
+        let tables = [
+            (true, RateTable::standard_luma_ac()),
+            (false, RateTable::standard_chroma_ac()),
+        ];
+        let outputs = tables.map(|(is_luma, rt)| {
+            let mut want = [0i16; DCT_BLOCK_SIZE];
+            trellis_quantize_block(&dct_f32_to_i32(&dct), &mut want, &qtable, &rt, &cfg);
+            assert_eq!(ctx.quantize_block(&dct, &qtable, 0.1, is_luma), want);
+            want
+        });
+        // The block tells the two tables apart, so a swap would be caught.
+        assert_ne!(outputs[0], outputs[1]);
     }
 
     #[test]

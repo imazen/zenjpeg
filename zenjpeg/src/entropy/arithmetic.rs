@@ -6,6 +6,7 @@
 //! This is a pure Rust port of libjpeg-turbo's jdarith.c implementation.
 
 use crate::error::{Error, Result, ScanRead, ScanResult};
+use enough::Stop;
 
 /// Number of DC statistics bins per table.
 pub const DC_STAT_BINS: usize = 64;
@@ -368,24 +369,21 @@ impl<'data> ArithmeticDecoder<'data> {
         self.restarts_to_go = self.restart_interval as u32;
     }
 
-    fn process_restart(&mut self) -> Result<()> {
-        if let Some(marker) = self.state.unread_marker.take()
-            && !(0xD0..=0xD7).contains(&marker)
-        {
+    fn process_restart(&mut self, stop: &impl Stop) -> Result<()> {
+        // Renormalization can finish the last decision without reading the
+        // marker. Drain any termination bytes using the same FF stuffing and
+        // fill rules as normal input. Never read past a prefetched marker.
+        while self.state.unread_marker.is_none() {
+            if self.state.position == self.state.data.len() {
+                return Err(Error::truncated_data("arithmetic restart marker"));
+            }
+            stop.check()?;
+            self.state.get_byte();
+        }
+        if !matches!(self.state.unread_marker.take(), Some(0xd0..=0xd7)) {
             return Err(Error::invalid_jpeg_data("expected restart marker"));
         }
-
-        for tbl in &mut self.dc_stats {
-            tbl.fill(0);
-        }
-        for tbl in &mut self.ac_stats {
-            tbl.fill(0);
-        }
-        self.last_dc_val = [0; 4];
-        self.dc_context = [0; 4];
-        self.state.reset();
-        self.restarts_to_go = self.restart_interval as u32;
-
+        self.reset_for_scan();
         Ok(())
     }
 
@@ -395,12 +393,17 @@ impl<'data> ArithmeticDecoder<'data> {
     /// For interleaved scans, call after all blocks of all components in the MCU.
     /// For single-component progressive AC scans, each block is its own MCU.
     pub fn check_restart_mcu(&mut self) -> Result<()> {
+        self.check_restart_mcu_stopped(&enough::Unstoppable)
+    }
+
+    pub(crate) fn check_restart_mcu_stopped(&mut self, stop: &impl Stop) -> Result<()> {
         if self.restart_interval == 0 {
             return Ok(());
         }
-        self.restarts_to_go -= 1;
-        if self.restarts_to_go == 0 {
-            self.process_restart()?;
+        if self.restarts_to_go == 1 {
+            self.process_restart(stop)?;
+        } else {
+            self.restarts_to_go -= 1;
         }
         Ok(())
     }
@@ -786,6 +789,28 @@ impl<'data> ArithmeticDecoder<'data> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restart_stops_at_the_next_interval() {
+        let mut decoder = ArithmeticDecoder::new(&[0, 0xff, 0, 0xff, 0xd0, 7]);
+        decoder.set_restart_interval(2);
+        decoder.check_restart_mcu().unwrap();
+        assert_eq!(decoder.position(), 0);
+        struct Deadline;
+        impl Stop for Deadline {
+            fn check(&self) -> core::result::Result<(), enough::StopReason> {
+                Err(enough::StopReason::TimedOut)
+            }
+        }
+        let err = decoder.check_restart_mcu_stopped(&Deadline).unwrap_err();
+        assert!(matches!(
+            err.kind(),
+            crate::error::ErrorKind::Cancelled(enough::StopReason::TimedOut)
+        ));
+        assert_eq!(decoder.position(), 0);
+        decoder.check_restart_mcu().unwrap();
+        assert_eq!(decoder.position(), 5);
+    }
 
     #[test]
     fn test_decoder_creation() {

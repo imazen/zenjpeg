@@ -14,8 +14,8 @@
 #   pub consts/statics                        319
 #   free functions                            363
 #   inherent methods                         1198
-#   struct fields                             761
-#   enum variants                             510
+#   struct fields                             762
+#   enum variants                             511
 #   re-exports                                 14
 #   trait roster entries (type × trait)       640
 #   auto-trait-complete types                 122
@@ -26,7 +26,7 @@
 #   alloc                             1
 #   color                           110
 #   container                        31
-#   decode                          392
+#   decode                          394
 #   decoder                          51
 #   detect                           46
 #   encode                         1476
@@ -44,7 +44,7 @@
 #   types                           138
 #   ultrahdr                         11
 
-## items (3371 lines)
+## items (3373 lines)
 
 #[non_exhaustive] #[repr(u8)] pub enum types::ColorSpace [also: decode]
 #[non_exhaustive] pub enum color::icc::TargetColorSpace
@@ -2203,6 +2203,8 @@ pub decode::DecodeWarning::DnlHeightConflict::dnl_height: u32
 pub decode::DecodeWarning::DnlHeightConflict::sof_height: u32
 pub decode::DecodeWarning::ExtraneousBytesSkipped
 pub decode::DecodeWarning::ExtraneousBytesSkipped::count: u32
+pub decode::DecodeWarning::InterleavedMcuTooLarge
+pub decode::DecodeWarning::InterleavedMcuTooLarge::blocks_per_mcu: u32
 pub decode::DecodeWarning::InvalidHuffmanCode
 pub decode::DecodeWarning::MalformedSegmentSkipped
 pub decode::DecodeWarning::MissingHuffmanTables

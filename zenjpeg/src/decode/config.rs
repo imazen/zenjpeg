@@ -615,6 +615,18 @@ pub enum DecodeWarning {
     ///
     /// Recovered in Balanced, Lenient, and Permissive modes.
     ArithmeticBadCode,
+
+    /// An interleaved scan's MCU has more than the 10 blocks ITU-T T.81
+    /// allows (B.2.3: the sum of `H × V` over the scan's components is at
+    /// most 10).
+    ///
+    /// Rejected under `Strict`, as libjpeg-turbo and jpegli reject it under
+    /// every setting; decoded normally under `Balanced`, `Lenient` and
+    /// `Permissive`. A scan holding a single component is not limited.
+    InterleavedMcuTooLarge {
+        /// Blocks in one MCU of the offending scan.
+        blocks_per_mcu: u32,
+    },
 }
 
 impl core::fmt::Display for DecodeWarning {
@@ -681,6 +693,11 @@ impl core::fmt::Display for DecodeWarning {
                     "arithmetic coding overflow (bad code); treated as end-of-scan"
                 )
             }
+            Self::InterleavedMcuTooLarge { blocks_per_mcu } => write!(
+                f,
+                "interleaved scan has {} blocks per MCU; T.81 allows at most 10",
+                blocks_per_mcu
+            ),
         }
     }
 }

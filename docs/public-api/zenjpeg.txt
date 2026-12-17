@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjpeg.txt 2029 lines (supported surface) | zenjpeg.features.txt 755 added (features: boundary-rd,controlled-decode,extended-jpeg,extended-metadata,inventory,layout,lcms,metadata,metadata-rewrite,moxcms,parallel,recompress,recompress-expert,ultrahdr,web-sys,zencodec) | zenjpeg.internal.txt 3604 lines (1038 hidden + 7219 excluded-feature)
+# files: zenjpeg.txt 2031 lines (supported surface) | zenjpeg.features.txt 755 added (features: boundary-rd,controlled-decode,extended-jpeg,extended-metadata,inventory,layout,lcms,metadata,metadata-rewrite,moxcms,parallel,recompress,recompress-expert,ultrahdr,web-sys,zencodec) | zenjpeg.internal.txt 3606 lines (1038 hidden + 7221 excluded-feature)
 
 ## summary
 #
@@ -16,8 +16,8 @@
 #   pub macros                                  2
 #   free functions                             68
 #   inherent methods                          642
-#   struct fields                             432
-#   enum variants                             464
+#   struct fields                             433
+#   enum variants                             465
 #   re-exports                                  2
 #   trait roster entries (type × trait)       620
 #   auto-trait-complete types                 134
@@ -28,7 +28,7 @@
 #   blur                              1
 #   container                       297
 #   deblock                          16
-#   decoder                         620
+#   decoder                         622
 #   detect                          145
 #   encoder                         666
 #   heuristics                       24
@@ -37,7 +37,7 @@
 #   streaming                         7
 #   target_quality                   18
 
-## items (1863 lines)
+## items (1865 lines)
 
 pub mod zenjpeg
 pub mod blur
@@ -361,6 +361,8 @@ pub decoder::DecodeWarning::DnlHeightConflict::dnl_height: u32
 pub decoder::DecodeWarning::DnlHeightConflict::sof_height: u32
 pub decoder::DecodeWarning::ExtraneousBytesSkipped
 pub decoder::DecodeWarning::ExtraneousBytesSkipped::count: u32
+pub decoder::DecodeWarning::InterleavedMcuTooLarge
+pub decoder::DecodeWarning::InterleavedMcuTooLarge::blocks_per_mcu: u32
 pub decoder::DecodeWarning::InvalidHuffmanCode
 pub decoder::DecodeWarning::MalformedSegmentSkipped
 pub decoder::DecodeWarning::MissingHuffmanTables

@@ -122,6 +122,11 @@ pub struct ProcessArgs {
     #[arg(long, value_enum, default_value_t = OrientArg::default())]
     pub orient: OrientArg,
 
+    /// Allow lossless transforms to trim partial MCU edges.
+    /// MPF images must retain the same proportional region.
+    #[arg(long)]
+    pub trim: bool,
+
     // -- Quality ---------------------------------------------------------
     /// Exact quality target (0-100, bypasses smart detection).
     #[arg(short, long, group = "quality_target")]
@@ -715,6 +720,11 @@ pub struct TransformArgs {
     /// Apply EXIF orientation and reset tag.
     #[arg(long)]
     pub auto_orient: bool,
+
+    /// Allow lossless transforms to trim partial MCU edges.
+    /// MPF images must retain the same proportional region.
+    #[arg(long)]
+    pub trim: bool,
 }
 
 // ============================================================================
@@ -827,6 +837,7 @@ fn main() -> Result<()> {
                     rotate: None,
                     flip: None,
                     orient: OrientArg::default(),
+                    trim: false,
                     quality: None,
                     distance: None,
                     search_ssim2: None,
