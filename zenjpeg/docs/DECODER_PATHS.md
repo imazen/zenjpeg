@@ -336,8 +336,9 @@ grayscale readers hold a one-byte gray buffer and return it directly.)
   `(19595 R + 38470 G + 7471 B + 32768) >> 16`.
 - `read_rows_gray_f32` / `read_rows_ycbcr_f32`: the BT.601 matrix
   (`foundation::consts::YCBCR_*`) in f32, normalized.
-- `read_rows_gray_linear_f32`: linearize each channel through the exact 8-bit
-  sRGB table, then weight.
+- `read_rows_gray_linear_f32`: the sRGB curve applied to the
+  `read_rows_gray_f32` value, so RGB and YCbCr storage of one picture give
+  the same linear gray.
 - `read_rows_ycbcr_native_i16`: an error for RGB, XYB and CMYK/YCCK frames
   (they have no native YCbCr planes) and for readers that hold decoded pixels.
 - `Decoder::decode_to_ycbcr_f32`: the BT.601 matrix applied to the R, G, B
@@ -386,12 +387,19 @@ gate or a conversion site changes.
 
 ### Linear float scanlines
 
-Select `OutputTarget::LinearF32` before the first linear read. For 8-bit DCT
-grayscale, YCbCr and RGB frames supported by the strip reader with deblocking
-off, the reader shares the full decoder's floating-point IDCT, interpolation
-and linearization. Use a consistent read mode. The default `Srgb8` reader
-continues to linearize rounded grayscale samples. Controlled decoding still
-declines float output before delivery.
+With an f32 target (`SrgbF32`, `LinearF32` or a `Precise` form), f32 reads of
+8-bit DCT grayscale, YCbCr and RGB frames on the strip reader, with deblocking
+off, share the full decoder's floating-point IDCT, interpolation,
+dequantization bias and transfer: they return the bits `decode()` returns with
+the same settings. Gray reads reconstruct only Y of a YCbCr frame and take the
+BT.601 luma of an RGB frame's reconstructed samples; linear gray is the sRGB
+curve applied to that value. A reader keeps its first float read (RGBA,
+encoded gray or linear gray) and refuses another. A rotated reader with
+deblocking or ICC correction takes the transform route, which serves
+`decode()`'s pixels. Other readers (the default `Srgb8` target, deblocking,
+readers holding decoded RGB) convert their integer samples; each read's
+documentation gives the rule. Controlled decoding still declines float
+output before delivery.
 
 The interleaved baseline path retains three MCU rows of coefficients for
 chroma context. The ring uses 128 bytes per block. The reconstructed band
