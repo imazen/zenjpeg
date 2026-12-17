@@ -1395,11 +1395,13 @@ impl DecodeConfig {
             self.alloc_pref,
         )?;
         parser.read_header_with_stop(stop)?;
-        // Deblocking filters integer pixels: the transform route serves it.
+        // Deblocking filters integer pixels and ICC correction runs in
+        // decode(): the transform route serves both.
         if parser.precision != 8
             || !parser.plan().strip()
             || parser.mode == JpegMode::Lossless
             || self.deblock_mode != DeblockMode::Off
+            || self.correct_color.is_some()
         {
             return Ok(None);
         }
