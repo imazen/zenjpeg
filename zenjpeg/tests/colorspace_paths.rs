@@ -40,7 +40,9 @@ use enough::Unstoppable;
 use imgref::ImgRefMut;
 use jpeg_writer::{Comp, Segment, Spec, app14, dc_block, jfif, resignal};
 use std::borrow::Cow;
-use zenjpeg::decode::{ChromaUpsampling, CropRegion, Decoder, OutputTarget};
+use zenjpeg::decode::{
+    ChromaUpsampling, CropRegion, DecodeWarning, Decoder, OutputTarget, Strictness,
+};
 use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout, XybSubsampling};
 use zenjpeg::types::{ColorSpace, PixelFormat};
 
@@ -992,6 +994,146 @@ fn crafted_sampling_shapes_never_panic_and_agree() {
         }
     }
     f.finish("crafted sampling shapes");
+}
+
+/// Every entry point under `level`, reading the whole image; `Err` carries
+/// the error text. `num_threads(0)` reaches the fused and wave paths under
+/// `parallel`.
+fn entry_results(jpeg: &[u8], level: Strictness) -> Vec<(String, Result<(), String>)> {
+    let dec = |threads: usize| Decoder::new().strictness(level).num_threads(threads);
+    fn text(e: impl std::fmt::Display) -> String {
+        e.to_string()
+    }
+    let mut v = Vec::new();
+    for threads in [1usize, 0] {
+        let decoded = dec(threads).decode(jpeg, Unstoppable);
+        v.push((
+            format!("decode t{threads}"),
+            decoded.map(drop).map_err(text),
+        ));
+        let mut dst = vec![0u8; FW as usize * FH as usize * 3];
+        let into = dec(threads).decode_into(jpeg, PixelFormat::Rgb, &mut dst, Unstoppable);
+        v.push((
+            format!("decode_into t{threads}"),
+            into.map(drop).map_err(text),
+        ));
+        for owned in [false, true] {
+            let read = || -> Result<(), String> {
+                let d = dec(threads);
+                let mut r = if owned {
+                    d.scanline_reader_cow(Cow::Owned(jpeg.to_vec()))
+                } else {
+                    d.scanline_reader(jpeg)
+                }
+                .map_err(text)?;
+                let (w, h) = (r.width() as usize, r.height() as usize);
+                let mut out = vec![0u8; w * 3 * h];
+                let mut row = 0;
+                while row < h {
+                    let img = ImgRefMut::new(&mut out[row * w * 3..], w * 3, h - row);
+                    let got = r.read_rows_rgb8(img).map_err(text)?;
+                    if got == 0 {
+                        return Err(format!("reader stalled at row {row}"));
+                    }
+                    row += got;
+                }
+                Ok(())
+            };
+            v.push((format!("scanline t{threads} owned={owned}"), read()));
+        }
+    }
+    let f32 = Decoder::new()
+        .strictness(level)
+        .output_target(OutputTarget::SrgbF32)
+        .decode(jpeg, Unstoppable);
+    v.push(("decode SrgbF32".into(), f32.map(drop).map_err(text)));
+    let coefficients = Decoder::new()
+        .strictness(level)
+        .decode_coefficients(jpeg, Unstoppable);
+    v.push((
+        "decode_coefficients".into(),
+        coefficients.map(drop).map_err(text),
+    ));
+    v
+}
+
+/// T.81 B.2.3 limits an interleaved scan's MCU to 10 blocks (the sum of
+/// H x V). Strict refuses a larger MCU on every entry point, as libjpeg-turbo
+/// and jpegli do under any setting; the other levels decode it and report
+/// `InterleavedMcuTooLarge`. Exactly 10 blocks, and an oversampled
+/// one-component scan (not interleaved, so not limited), pass Strict silently.
+#[test]
+fn interleaved_mcu_block_limit_follows_strictness() {
+    let mut f = Failures::default();
+    let shapes: [(&str, Vec<(u8, u8)>, Option<u32>); 5] = [
+        ("3x3 over 1x1", vec![(3, 3), (1, 1), (1, 1)], Some(11)),
+        ("2x2 all three", vec![(2, 2), (2, 2), (2, 2)], Some(12)),
+        ("3x3 over 2x2", vec![(3, 3), (2, 2), (2, 2)], Some(17)),
+        ("4x2 over 1x1", vec![(4, 2), (1, 1), (1, 1)], None),
+        ("gray 4x4", vec![(4, 4)], None),
+    ];
+    for (name, samp, over) in shapes {
+        let comps = samp
+            .iter()
+            .zip(1u8..)
+            .map(|(&(h, v), id)| Comp { id, h, v })
+            .collect();
+        let mut spec = Spec {
+            width: FW,
+            height: FH,
+            comps,
+            block: &with_ac,
+            restart_interval: 0,
+            quant: 8,
+            segments: vec![],
+        };
+        spec.restart_interval = spec.mcu_cols() as u16;
+        let jpeg = jpeg_writer::write(&spec);
+        let want: Vec<DecodeWarning> = over
+            .map(|blocks_per_mcu| DecodeWarning::InterleavedMcuTooLarge { blocks_per_mcu })
+            .into_iter()
+            .collect();
+
+        for (entry, result) in entry_results(&jpeg, Strictness::Strict) {
+            match (over, result) {
+                (Some(_), Ok(())) => f.check(false, || {
+                    format!("{name}: Strict {entry} accepted an over-limit MCU")
+                }),
+                (Some(_), Err(e)) => f.check(e.contains("more than 10 blocks"), || {
+                    format!("{name}: Strict {entry} failed for another reason: {e}")
+                }),
+                (None, Err(e)) => f.check(false, || format!("{name}: Strict {entry}: {e}")),
+                (None, Ok(())) => {}
+            }
+        }
+        for level in [
+            Strictness::Balanced,
+            Strictness::Lenient,
+            Strictness::Permissive,
+        ] {
+            for (entry, result) in entry_results(&jpeg, level) {
+                if let Err(e) = result {
+                    f.check(false, || format!("{name}: {level:?} {entry}: {e}"));
+                }
+            }
+            for threads in [1usize, 0] {
+                match Decoder::new()
+                    .strictness(level)
+                    .num_threads(threads)
+                    .decode(&jpeg, Unstoppable)
+                {
+                    Ok(image) => f.check(image.warnings() == want.as_slice(), || {
+                        format!(
+                            "{name}: {level:?} decode t{threads} warned {:?}, want {want:?}",
+                            image.warnings()
+                        )
+                    }),
+                    Err(e) => f.check(false, || format!("{name}: {level:?} t{threads}: {e}")),
+                }
+            }
+        }
+    }
+    f.finish("interleaved MCU block limit");
 }
 
 // ===========================================================================

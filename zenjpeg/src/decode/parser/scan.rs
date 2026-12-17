@@ -159,6 +159,8 @@ impl<'a> JpegParser<'a> {
             ));
         }
 
+        self.check_interleaved_mcu_size(scan_components.iter().map(|&(c, _, _)| c))?;
+
         // Components keep the quantization table in force at their first scan.
         for &(component, _, _) in &scan_components {
             if self.component_quant[component].is_none() {
