@@ -454,6 +454,26 @@ fn float_reader_preserves_alternate_modes() {
         1
     );
     assert!(gray.iter().all(|v| v.is_finite()));
+    // Reconstructed rows hold one form (linear RGB, gray, linear gray), so a
+    // reader keeps its first float read; another read refuses mid-image.
+    let read = |r: &mut zenjpeg::decode::ScanlineReader<'_>, kind: usize| {
+        let mut buf = [0.0f32; 97 * 4];
+        match kind {
+            0 => r.read_rows_rgba_f32(ImgRefMut::new(&mut buf, 97 * 4, 1)),
+            1 => r.read_rows_gray_f32(ImgRefMut::new(&mut buf[..97], 97, 1)),
+            _ => r.read_rows_gray_linear_f32(ImgRefMut::new(&mut buf[..97], 97, 1)),
+        }
+    };
+    for (first, second) in [(0, 1), (1, 2), (2, 0)] {
+        let mut reader = linear.scanline_reader(&data).unwrap();
+        assert_eq!(read(&mut reader, first).unwrap(), 1);
+        let err = read(&mut reader, second).unwrap_err();
+        assert!(
+            err.to_string().contains("cannot switch float rows"),
+            "{err}"
+        );
+        assert_eq!(read(&mut reader, first).unwrap(), 1);
+    }
     let gray = fixture(97, 65, Sub::None, true, true, true);
     assert_eq!(Decoder::new().scanline_reader(&gray).unwrap().width(), 97);
 }
