@@ -385,7 +385,8 @@ impl DecodeConfig {
     ///
     /// Untagged frames are sRGB. A frame whose profile is identified as the
     /// target space is returned unchanged. A gray frame's profile maps its
-    /// one channel to the target curve. Gray and CMYK output are not corrected.
+    /// one channel to the target curve; float gray samples are clamped to the
+    /// profile's [0, 1] domain first. Gray and CMYK output are not corrected.
     /// Only `decode()` and `decode_into()` correct: scanline readers and
     /// `decode_rows*` refuse a correction that would change the samples.
     ///

@@ -357,6 +357,19 @@ pub(crate) fn correct_rows(
     Ok(())
 }
 
+/// Clamp a gray sample to the [0, 1] domain its profile is defined on; NaN
+/// becomes 0.
+///
+/// Decoded float samples ring slightly outside it. LCMS evaluates a gray
+/// curve there unbounded and moxcms (0.9.3 on) clamps, so the clamp gives
+/// both backends the same input. RGB input needs none: both already clamp
+/// RGB curve input. Output is not clamped: a target that cannot hold a
+/// source colour returns components below 0 or above 1.
+#[cfg(any(feature = "lcms", feature = "moxcms"))]
+fn unit(v: f32) -> f32 {
+    if v > 0.0 { v.min(1.0) } else { 0.0 }
+}
+
 /// Map a gray frame's samples, expanded to RGB, from its profile (or sRGB)
 /// to the target curve on one channel, then write the result to R, G and B.
 #[cfg(any(feature = "lcms", feature = "moxcms"))]
@@ -426,7 +439,7 @@ fn correct_gray_rows(
         let gray: &mut [f32] = bytemuck::cast_slice_mut(&mut source);
         for (value, pixel) in gray.iter_mut().zip(row.chunks_exact(bpp)) {
             *value = match sample {
-                4 => bytemuck::pod_read_unaligned(&pixel[..4]),
+                4 => unit(bytemuck::pod_read_unaligned(&pixel[..4])),
                 _ => f32::from(pixel[0]) / 255.0,
             };
         }
