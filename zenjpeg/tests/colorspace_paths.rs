@@ -1213,12 +1213,23 @@ fn interleaved_mcu_block_limit_follows_strictness() {
                     .num_threads(threads)
                     .decode(&jpeg, Unstoppable)
                 {
-                    Ok(image) => f.check(image.warnings() == want.as_slice(), || {
-                        format!(
-                            "{name}: {level:?} decode t{threads} warned {:?}, want {want:?}",
-                            image.warnings()
-                        )
-                    }),
+                    Ok(image) => {
+                        f.check(image.warnings() == want.as_slice(), || {
+                            format!(
+                                "{name}: {level:?} decode t{threads} warned {:?}, want {want:?}",
+                                image.warnings()
+                            )
+                        });
+                        for (w, n) in image.warnings().iter().zip(over) {
+                            let text = w.to_string();
+                            f.check(
+                                text == format!(
+                                    "interleaved scan has {n} blocks per MCU; T.81 allows at most 10"
+                                ),
+                                || format!("{name}: warning text {text:?}"),
+                            );
+                        }
+                    }
                     Err(e) => f.check(false, || format!("{name}: {level:?} t{threads}: {e}")),
                 }
             }
