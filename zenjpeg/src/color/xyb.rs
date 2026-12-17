@@ -458,7 +458,8 @@ fn generic_linear_rgb_to_scaled_xyb<T: magetypes::simd::backends::F32x8Convert>(
     let g = f32x8::<T>::from_array_t(token, g_arr);
     let b_in = f32x8::<T>::from_array_t(token, b_arr);
 
-    // Opsin absorbance matrix (real FMA on supporting hardware)
+    // Opsin absorbance matrix. Fused multiply-adds round once on every backend,
+    // so every SIMD tier produces the same planes.
     let m00 = f32x8::<T>::splat_t(token, m[0]);
     let m01 = f32x8::<T>::splat_t(token, m[1]);
     let m02 = f32x8::<T>::splat_t(token, m[2]);
@@ -473,9 +474,9 @@ fn generic_linear_rgb_to_scaled_xyb<T: magetypes::simd::backends::F32x8Convert>(
     let neg_bias_cbrt = f32x8::<T>::splat_t(token, neg_bias_cbrt_val);
     let half = f32x8::<T>::splat_t(token, 0.5);
 
-    let mixed0 = m00.mul_add_relaxed(r, m01.mul_add_relaxed(g, m02.mul_add_relaxed(b_in, bias)));
-    let mixed1 = m10.mul_add_relaxed(r, m11.mul_add_relaxed(g, m12.mul_add_relaxed(b_in, bias)));
-    let mixed2 = m20.mul_add_relaxed(r, m21.mul_add_relaxed(g, m22.mul_add_relaxed(b_in, bias)));
+    let mixed0 = m00.mul_add_fused(r, m01.mul_add_fused(g, m02.mul_add_fused(b_in, bias)));
+    let mixed1 = m10.mul_add_fused(r, m11.mul_add_fused(g, m12.mul_add_fused(b_in, bias)));
+    let mixed2 = m20.mul_add_fused(r, m21.mul_add_fused(g, m22.mul_add_fused(b_in, bias)));
 
     let mixed0 = mixed0.max(zero);
     let mixed1 = mixed1.max(zero);
@@ -555,12 +556,9 @@ fn generic_linear_rgb_to_xyb_inplace<T: magetypes::simd::backends::F32x8Convert>
         let g = f32x8::<T>::from_array_t(token, g_arr);
         let b_in = f32x8::<T>::from_array_t(token, b_arr);
 
-        let mixed0 =
-            m00.mul_add_relaxed(r, m01.mul_add_relaxed(g, m02.mul_add_relaxed(b_in, bias)));
-        let mixed1 =
-            m10.mul_add_relaxed(r, m11.mul_add_relaxed(g, m12.mul_add_relaxed(b_in, bias)));
-        let mixed2 =
-            m20.mul_add_relaxed(r, m21.mul_add_relaxed(g, m22.mul_add_relaxed(b_in, bias)));
+        let mixed0 = m00.mul_add_fused(r, m01.mul_add_fused(g, m02.mul_add_fused(b_in, bias)));
+        let mixed1 = m10.mul_add_fused(r, m11.mul_add_fused(g, m12.mul_add_fused(b_in, bias)));
+        let mixed2 = m20.mul_add_fused(r, m21.mul_add_fused(g, m22.mul_add_fused(b_in, bias)));
 
         let mixed0 = mixed0.max(zero);
         let mixed1 = mixed1.max(zero);

@@ -460,7 +460,7 @@
     "ycbcr/None/Box/q100/progressivefalse": {
       "cases": 96,
       "independent_turbo": true,
-      "rgb_sha256": "d86fd598fc751b313bf94b78c7d05bb35c3c9bdad9c6dae41cde4db9d0da3fce"
+      "rgb_sha256": "e3b3fc4d92bdb62910045189389c597af4e8469f4278673eb2b66dbc0c22820e"
     },
     "ycbcr/None/Box/q40/progressivetrue": {
       "cases": 96,
@@ -475,7 +475,7 @@
     "ycbcr/None/GammaAware/q100/progressivefalse": {
       "cases": 96,
       "independent_turbo": true,
-      "rgb_sha256": "eefa857d8224baecdca69e3f6e3018672ab6df9df57cc928b84d9c0831fb93c5"
+      "rgb_sha256": "dcee3dd50f382de7289835b8d6123901e09e1d365658f7754e44bd84b4a892fd"
     },
     "ycbcr/None/GammaAware/q40/progressivetrue": {
       "cases": 96,
@@ -490,7 +490,7 @@
     "ycbcr/None/GammaAwareIterative/q100/progressivefalse": {
       "cases": 96,
       "independent_turbo": true,
-      "rgb_sha256": "00132487cbf31f0674a5e2c7a407ca98cce8a5503c94236822954065a8b743fc"
+      "rgb_sha256": "efaf119b30092286b2da42130df56d2efc0c9baf623aa8c29d650bc2d4d23eb5"
     },
     "ycbcr/None/GammaAwareIterative/q40/progressivetrue": {
       "cases": 96,
