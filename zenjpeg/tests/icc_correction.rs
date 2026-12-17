@@ -12,7 +12,7 @@ use zenjpeg::decoder::{
 };
 use zenjpeg::decoder::{ErrorKind, Result, StandardProfile};
 use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout};
-use zenpixels_convert::icc_profiles::DISPLAY_P3_V4;
+use zenpixels_convert::icc_profiles::{ADOBE_RGB, DISPLAY_P3_V4};
 
 const W: usize = 48;
 const H: usize = 32;
@@ -219,6 +219,7 @@ fn drop_standard_removes_only_an_identified_srgb_profile() {
             Some(StandardProfile::DisplayP3),
         ),
         ("P3 mentioning sRGB", &mentions_srgb[..], None),
+        ("Adobe RGB", ADOBE_RGB, None),
     ] {
         let all = extras(icc, IccPreserve::All);
         assert_eq!(all.icc_profile(), Some(icc), "{label}");
@@ -228,6 +229,46 @@ fn drop_standard_removes_only_an_identified_srgb_profile() {
         let want = kept.then_some(icc);
         assert_eq!(dropped.icc_profile(), want, "{label}");
     }
+}
+
+/// Untagged gray is sRGB gray. Targets on the sRGB curve leave it unchanged,
+/// Rec.2020 applies its BT.709 curve, and an unusable profile recovered as
+/// sRGB takes the same conversion; without a fallback it is refused.
+#[test]
+fn untagged_gray_is_converted_as_srgb() {
+    let src: Vec<u8> = (0..W * H).map(|i| (i * 7 % 251) as u8).collect();
+    let gray = EncoderConfig::grayscale(90)
+        .encode_bytes(&src, W as u32, H as u32, PixelLayout::Gray8Srgb)
+        .unwrap();
+    let to = |target| Decoder::new().correct_color(Some(target));
+    let plain = u8_pixels(&Decoder::new(), &gray, PixelFormat::Rgb);
+    for target in [TargetColorSpace::Srgb, TargetColorSpace::DisplayP3] {
+        let corrected = u8_pixels(&to(target), &gray, PixelFormat::Rgb);
+        assert_eq!(corrected, plain, "{target:?}");
+    }
+    let rec2020 = u8_pixels(&to(TargetColorSpace::Rec2020), &gray, PixelFormat::Rgb);
+    for (p, q) in plain
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(rec2020.as_chunks::<3>().0)
+    {
+        let l = linear_srgb::default::srgb_to_linear(f32::from(p[0]) / 255.0);
+        let v = if l < 0.018 {
+            4.5 * l
+        } else {
+            1.099 * l.powf(0.45) - 0.099
+        };
+        assert!((f32::from(q[0]) - 255.0 * v).abs() <= 1.0, "{p:?} -> {q:?}");
+        assert!(q.iter().all(|&c| c == q[0]), "{q:?}");
+    }
+    let broken = tagged(&gray, &[0x55; 132]);
+    let recovered = to(TargetColorSpace::Rec2020).with_icc_fallback(IccFallback::AssumeSrgb);
+    assert_eq!(u8_pixels(&recovered, &broken, PixelFormat::Rgb), rec2020);
+    let refused = to(TargetColorSpace::Rec2020)
+        .output_format(PixelFormat::Rgb)
+        .decode(&broken, Unstoppable);
+    assert!(refused.is_err(), "an unusable gray profile was corrected");
 }
 
 /// A gray frame's profile maps its one channel to the target curve. Here the
