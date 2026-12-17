@@ -1714,7 +1714,7 @@ fn build_empirical_progressive_models(
     cr_blocks: &[[i16; DCT_BLOCK_SIZE]],
     is_color: bool,
     unseen_bits: u8,
-    use_parallel: bool,
+    #[cfg_attr(not(feature = "parallel"), allow(unused_variables))] use_parallel: bool,
 ) -> Result<(
     [ComponentProgModel; 3],
     [RateTable; 3],
@@ -1758,36 +1758,25 @@ fn build_empirical_progressive_models(
     let cheaper = |a: (usize, PricedScans), b: (usize, PricedScans)| {
         if (b.1.5, b.0) < (a.1.5, a.0) { b } else { a }
     };
+    let mut best = None;
     #[cfg(feature = "parallel")]
-    let best = if use_parallel && candidate_scripts.len() > 1 {
-        candidate_scripts
+    if use_parallel && candidate_scripts.len() > 1 {
+        let priced = candidate_scripts
             .par_iter()
             .enumerate()
             .map(|(i, script)| price(script).map(|priced| (i, priced)))
-            .try_reduce_with(|a, b| Ok(cheaper(a, b)))
-            .transpose()?
-    } else {
-        None
-    };
-    #[cfg(not(feature = "parallel"))]
-    let best: Option<(usize, PricedScans)> = {
-        let _ = use_parallel;
-        None
-    };
-    let best = match best {
-        Some(best) => Some(best),
-        None => {
-            let mut best = None;
-            for (i, script) in candidate_scripts.iter().enumerate() {
-                let priced = (i, price(script)?);
-                best = Some(match best {
-                    Some(current) => cheaper(current, priced),
-                    None => priced,
-                });
-            }
-            best
+            .try_reduce_with(|a, b| Ok(cheaper(a, b)));
+        best = priced.transpose()?;
+    }
+    if best.is_none() {
+        for (i, script) in candidate_scripts.iter().enumerate() {
+            let priced = (i, price(script)?);
+            best = Some(match best {
+                Some(current) => cheaper(current, priced),
+                None => priced,
+            });
         }
-    };
+    }
     let (index, priced) =
         best.ok_or_else(|| Error::internal("no progressive scan script candidates"))?;
     let scans = candidate_scripts.swap_remove(index);
