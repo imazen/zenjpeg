@@ -53,19 +53,27 @@ pub fn linear_rgb16_to_ycbcr(r: u16, g: u16, b: u16) -> (f32, f32, f32) {
 // f32 input conversion
 // ============================================================================
 
-/// Convert linear f32 [0, 1] to sRGB [0, 255].
+/// Clamp a linear sample to the [0, 1] the linear input layouts describe.
+///
+/// Above 1 (including +inf) is white, below 0 and NaN are black (`f32::clamp`
+/// would keep NaN). The SIMD kernels use `max(0)` then `min(1)`, which
+/// magetypes specifies to return the number for a NaN operand, as `f32::max`
+/// does, on every backend.
+#[inline]
+pub(crate) fn clamp_unit(x: f32) -> f32 {
+    if x > 0.0 { x.min(1.0) } else { 0.0 }
+}
+
+/// Convert linear f32 to sRGB [0, 255], clamping to [0, 1] first
+/// ([`clamp_unit`]).
 ///
 /// Uses direct transfer function computation (no LUTs).
-/// Values > 1.0 are tone-mapped with Reinhard.
 #[inline]
 pub fn linear_to_srgb_255(x: f32) -> f32 {
+    let x = clamp_unit(x);
     if x <= 0.0 {
         return 0.0;
     }
-
-    // Handle HDR with Reinhard tone mapping
-    let x = if x > 1.0 { x / (1.0 + x) } else { x };
-
     linear_to_srgb(x) * 255.0
 }
 
@@ -158,20 +166,18 @@ mod simd_fused {
         linear_to_srgb_255_simd(token, linear).to_array()
     }
 
-    /// Fused linear f32->Reinhard->sRGB->x255 for 8 values.
-    #[arcane]
-    pub(super) fn linear_to_srgb_255_x8_v3(token: X64V3Token, x: &[f32; 8]) -> [f32; 8] {
+    /// [`clamp_unit`] on 8 lanes.
+    #[rite]
+    fn clamp_unit_x8(token: X64V3Token, x: &[f32; 8]) -> mt_f32x8 {
         let zero = mt_f32x8::zero_t(token);
         let one = mt_f32x8::splat_t(token, 1.0);
-        let v = mt_f32x8::from_array_t(token, *x).max(zero);
+        mt_f32x8::from_array_t(token, *x).max(zero).min(one)
+    }
 
-        // Reinhard tone mapping for HDR values: x / (1 + x)
-        // For values <= 1.0, use as-is
-        let reinhard = v / (one + v);
-        let mask = v.simd_gt(one);
-        let clamped = mt_f32x8::blend(mask, reinhard, v);
-
-        linear_to_srgb_255_simd(token, clamped).to_array()
+    /// Fused linear f32->clamp->sRGB->x255 for 8 values.
+    #[arcane]
+    pub(super) fn linear_to_srgb_255_x8_v3(token: X64V3Token, x: &[f32; 8]) -> [f32; 8] {
+        linear_to_srgb_255_simd(token, clamp_unit_x8(token, x)).to_array()
     }
 
     /// Fused linear RGB16->sRGB->YCbCr for 8 pixels.
@@ -215,17 +221,8 @@ mod simd_fused {
         g: &[f32; 8],
         b: &[f32; 8],
     ) -> ([f32; 8], [f32; 8], [f32; 8]) {
-        let zero = mt_f32x8::zero_t(token);
-        let one = mt_f32x8::splat_t(token, 1.0);
-
-        // Reinhard tone mapping + sRGB for each channel
-        let process = |x: &[f32; 8]| -> mt_f32x8 {
-            let v = mt_f32x8::from_array_t(token, *x).max(zero);
-            let reinhard = v / (one + v);
-            let mask = v.simd_gt(one);
-            let clamped = mt_f32x8::blend(mask, reinhard, v);
-            linear_to_srgb_255_simd(token, clamped)
-        };
+        let process =
+            |x: &[f32; 8]| -> mt_f32x8 { linear_to_srgb_255_simd(token, clamp_unit_x8(token, x)) };
 
         let r = process(r);
         let g = process(g);
@@ -261,7 +258,7 @@ mod simd_fused {
 /// `_neon` variant inside a module that does not exist on aarch64.
 ///
 /// So each 8-value kernel runs the x4 NEON transfer twice. The surrounding
-/// arithmetic (Reinhard, the BT.601 matrix) stays 4-wide to match, which keeps
+/// arithmetic (the clamp, the BT.601 matrix) stays 4-wide to match, which keeps
 /// the operation order per lane identical to the scalar reference.
 #[cfg(target_arch = "aarch64")]
 mod simd_fused_neon {
@@ -278,16 +275,10 @@ mod simd_fused_neon {
         F32x4::from_array_t(token, srgb) * F32x4::splat_t(token, 255.0)
     }
 
-    /// Reinhard tone-map for HDR values, identical in form to the x86 body:
-    /// `x > 1` uses `x / (1 + x)`, otherwise `x` unchanged; negatives clamped.
+    /// [`clamp_unit`] on 4 lanes, identical in form to the x86 body.
     #[rite]
-    fn reinhard_x4(token: NeonToken, x: F32x4) -> F32x4 {
-        let zero = F32x4::zero_t(token);
-        let one = F32x4::splat_t(token, 1.0);
-        let v = x.max(zero);
-        let reinhard = v / (one + v);
-        let mask = v.simd_gt(one);
-        F32x4::blend(mask, reinhard, v)
+    fn clamp_unit_x4(token: NeonToken, x: F32x4) -> F32x4 {
+        x.max(F32x4::zero_t(token)).min(F32x4::splat_t(token, 1.0))
     }
 
     #[rite]
@@ -307,7 +298,7 @@ mod simd_fused_neon {
         for h in 0..2 {
             let lo = h * 4;
             let v = F32x4::from_array_t(token, [x[lo], x[lo + 1], x[lo + 2], x[lo + 3]]);
-            let r = linear_to_srgb_255_x4(token, reinhard_x4(token, v)).to_array();
+            let r = linear_to_srgb_255_x4(token, clamp_unit_x4(token, v)).to_array();
             out[lo..lo + 4].copy_from_slice(&r);
         }
         out
@@ -379,9 +370,9 @@ mod simd_fused_neon {
         };
         for h in 0..2 {
             let lo = h * 4;
-            let rr = linear_to_srgb_255_x4(token, reinhard_x4(token, load(r, lo)));
-            let gg = linear_to_srgb_255_x4(token, reinhard_x4(token, load(g, lo)));
-            let bb = linear_to_srgb_255_x4(token, reinhard_x4(token, load(b, lo)));
+            let rr = linear_to_srgb_255_x4(token, clamp_unit_x4(token, load(r, lo)));
+            let gg = linear_to_srgb_255_x4(token, clamp_unit_x4(token, load(g, lo)));
+            let bb = linear_to_srgb_255_x4(token, clamp_unit_x4(token, load(b, lo)));
             let (y, cb, cr) = ycbcr_x4(token, rr, gg, bb);
             oy[lo..lo + 4].copy_from_slice(&y.to_array());
             ocb[lo..lo + 4].copy_from_slice(&cb.to_array());
@@ -483,9 +474,9 @@ impl LinearDispatch {
     }
 }
 
-/// Convert 8 linear f32 values [0,infinity) to sRGB [0, 255].
+/// Convert 8 linear f32 values to sRGB [0, 255], clamping each to [0, 1]
+/// first ([`clamp_unit`]).
 ///
-/// Values > 1.0 are tone-mapped with Reinhard: x / (1 + x).
 /// Uses fused SIMD on x86_64 (archmage + linear-srgb tokens), scalar elsewhere.
 #[cfg(any(test, feature = "__test-utils"))]
 #[inline(always)]
@@ -498,8 +489,7 @@ pub fn linear_to_srgb_255_x8(x: &[f32; 8]) -> [f32; 8] {
 fn linear_to_srgb_255_x8_scalar(x: &[f32; 8]) -> [f32; 8] {
     let mut buf = [0.0f32; 8];
     for i in 0..8 {
-        let v = x[i].max(0.0);
-        buf[i] = if v > 1.0 { v / (1.0 + v) } else { v };
+        buf[i] = clamp_unit(x[i]);
     }
     linear_srgb::default::linear_to_srgb_slice(&mut buf);
     for i in 0..8 {
@@ -687,17 +677,36 @@ mod tests {
     }
 
     #[test]
-    fn test_hdr_handling() {
-        // Values > 1.0 should be tone-mapped, not clipped
-        let hdr_2 = linear_f32_to_srgb_255_fast(2.0);
-        let hdr_10 = linear_f32_to_srgb_255_fast(10.0);
-
-        // Both should be < 255 (tone mapped)
-        assert!(hdr_2 < 255.0 && hdr_2 > 200.0, "HDR 2.0 = {}", hdr_2);
-        assert!(hdr_10 < 255.0 && hdr_10 > hdr_2, "HDR 10.0 = {}", hdr_10);
-
-        // Should be monotonically increasing
-        assert!(hdr_10 > hdr_2);
+    fn test_out_of_range_clamps() {
+        // The linear layouts describe [0, 1]. Reinhard applied only above 1
+        // jumped from white at 1.0 to 188 just above it.
+        let white = linear_f32_to_srgb_255_fast(1.0);
+        for x in [1.000_000_1, 2.0, 10.0, f32::MAX, f32::INFINITY] {
+            assert_eq!(linear_f32_to_srgb_255_fast(x), white, "{x}");
+        }
+        for x in [-0.5, f32::NEG_INFINITY, f32::NAN] {
+            assert_eq!(linear_f32_to_srgb_255_fast(x), 0.0, "{x}");
+        }
+        let lanes = [
+            1.000_000_1,
+            2.0,
+            f32::INFINITY,
+            f32::NAN,
+            -1.0,
+            0.5,
+            1.0,
+            0.0,
+        ];
+        let got = linear_to_srgb_255_x8(&lanes);
+        let want = lanes.map(linear_f32_to_srgb_255_fast);
+        for i in 0..8 {
+            assert!(
+                (got[i] - want[i]).abs() < 1e-3,
+                "lane {i}: {} vs {}",
+                got[i],
+                want[i]
+            );
+        }
     }
 
     #[test]
@@ -830,7 +839,7 @@ mod arm_linear_lut_tests {
     ///
     /// Inputs deliberately span the sRGB piecewise knee (0.0031308), the
     /// linear segment below it, the power segment above, exact 0 and 1, and
-    /// HDR values > 1 that trigger Reinhard — a transfer curve can agree in
+    /// values > 1 that hit the clamp — a transfer curve can agree in
     /// midtones while a branch or a clamp is wrong at a boundary.
     fn probe_f32() -> [f32; 8] {
         [0.0, 0.001, 0.0031308, 0.01, 0.2, 0.5, 1.0, 4.0]
