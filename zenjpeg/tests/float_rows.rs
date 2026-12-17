@@ -1,4 +1,5 @@
-//! Linear f32 output must be independent of the delivery schedule.
+//! f32 output must be independent of the delivery schedule: scanline rows
+//! equal collected decoding bit for bit, for every f32 target and read.
 use enough::Unstoppable;
 use imgref::ImgRefMut;
 use zenjpeg::decode::{ChromaUpsampling, CropRegion, Decoder, OutputTarget, PixelFormat};
@@ -41,15 +42,44 @@ fn fixture(w: u32, h: u32, sub: Sub, progressive: bool, gray: bool, flat: bool) 
     encoder.finish().unwrap()
 }
 
-fn check(jpeg: &[u8], gray: bool, transform: Transform, crop: bool, ups: ChromaUpsampling) {
-    for target in [OutputTarget::LinearF32, OutputTarget::LinearF32Precise] {
-        check_target(jpeg, gray, transform, crop, ups, target);
+/// The collected target with `target`'s reconstruction and the given transfer.
+fn with_transfer(target: OutputTarget, linear: bool) -> OutputTarget {
+    match (target.is_precise(), linear) {
+        (false, false) => OutputTarget::SrgbF32,
+        (false, true) => OutputTarget::LinearF32,
+        (true, false) => OutputTarget::SrgbF32Precise,
+        (true, true) => OutputTarget::LinearF32Precise,
     }
 }
 
+/// Gray frames read gray; colour frames read linear RGBA and gray (Y or luma).
+fn reads(gray_frame: bool) -> &'static [bool] {
+    if gray_frame { &[true] } else { &[false, true] }
+}
+
+/// `gray` reads gray (both transfers) from any frame; otherwise linear RGBA.
+fn check(jpeg: &[u8], gray: bool, transform: Transform, crop: bool, ups: ChromaUpsampling) {
+    for target in [
+        OutputTarget::SrgbF32,
+        OutputTarget::LinearF32,
+        OutputTarget::SrgbF32Precise,
+        OutputTarget::LinearF32Precise,
+    ] {
+        let reads: &[Option<bool>] = if gray {
+            &[Some(false), Some(true)]
+        } else {
+            &[None]
+        };
+        for &read in reads {
+            check_target(jpeg, read, transform, crop, ups, target);
+        }
+    }
+}
+
+/// `gray`: `Some(linear)` reads gray in that transfer, `None` linear RGBA.
 fn check_target(
     jpeg: &[u8],
-    gray: bool,
+    gray: Option<bool>,
     transform: Transform,
     crop: bool,
     ups: ChromaUpsampling,
@@ -59,7 +89,7 @@ fn check_target(
         .output_target(target)
         .transform(transform)
         .chroma_upsampling(ups)
-        .output_format(if gray {
+        .output_format(if gray.is_some() {
             PixelFormat::Gray
         } else {
             PixelFormat::Rgb
@@ -67,10 +97,14 @@ fn check_target(
     if crop {
         decoder = decoder.crop(CropRegion::pixels(3, 5, 43, 47));
     }
-    let full = decoder.decode(jpeg, Unstoppable).unwrap();
+    let full = decoder
+        .clone()
+        .output_target(with_transfer(target, gray.unwrap_or(true)))
+        .decode(jpeg, Unstoppable)
+        .unwrap();
     let (w, h) = (full.width() as usize, full.height() as usize);
     let expected = full.pixels_f32().unwrap();
-    let channels = if gray { 1 } else { 4 };
+    let channels = if gray.is_some() { 1 } else { 4 };
     let stride = w * channels + 5;
     let mut rows = vec![f32::NAN; stride * 19];
     let mut reader = decoder.scanline_reader(jpeg).unwrap();
@@ -79,10 +113,10 @@ fn check_target(
     for batch in [1, 7, 3, 19, 2].into_iter().cycle() {
         rows.fill(f32::NAN);
         let view = ImgRefMut::new_stride(&mut rows, w * channels, batch, stride);
-        let n = if gray {
-            reader.read_rows_gray_linear_f32(view)
-        } else {
-            reader.read_rows_rgba_f32(view)
+        let n = match gray {
+            Some(true) => reader.read_rows_gray_linear_f32(view),
+            Some(false) => reader.read_rows_gray_f32(view),
+            None => reader.read_rows_rgba_f32(view),
         }
         .unwrap();
         if n == 0 {
@@ -90,16 +124,16 @@ fn check_target(
         }
         for (i, row) in rows.chunks_exact(stride).take(n).enumerate() {
             for x in 0..w {
-                let count = if gray { 1 } else { 3 };
+                let count = if gray.is_some() { 1 } else { 3 };
                 for c in 0..count {
                     assert_eq!(
                         row[x * channels + c].to_bits(),
                         expected[((y + i) * w + x) * count + c].to_bits(),
-                        "{transform:?} {ups:?} {w}x{h} at ({x},{}) channel {c}",
+                        "{target:?} gray {gray:?} {transform:?} {ups:?} {w}x{h} at ({x},{}) channel {c}",
                         y + i
                     );
                 }
-                if !gray {
+                if gray.is_none() {
                     assert_eq!(row[x * 4 + 3], 1.0);
                 }
             }
@@ -129,9 +163,12 @@ fn linear_samples_match_across_mcu_boundaries() {
                         ChromaUpsampling::Triangle,
                         ChromaUpsampling::NearestNeighbor,
                     ] {
-                        check(&data, gray, Transform::None, false, ups);
-                        if w > 64 {
-                            check(&data, gray, Transform::None, true, ups);
+                        // Colour frames also read gray (Y).
+                        for &read_gray in reads(gray) {
+                            check(&data, read_gray, Transform::None, false, ups);
+                            if w > 64 {
+                                check(&data, read_gray, Transform::None, true, ups);
+                            }
                         }
                     }
                 }
@@ -162,7 +199,9 @@ fn float_orientation_is_after_reconstruction() {
                     Transform::Transverse,
                 ] {
                     for crop in [false, true] {
-                        check(&data, gray, t, crop, ChromaUpsampling::Triangle);
+                        for &read_gray in reads(gray) {
+                            check(&data, read_gray, t, crop, ChromaUpsampling::Triangle);
+                        }
                     }
                 }
             }
@@ -242,6 +281,24 @@ fn adapters_match_every_float_sample() {
 #[path = "support/jpeg_writer.rs"]
 mod jpeg_writer;
 
+/// An RGB-signalled frame (APP14 transform 0, component ids "RGB").
+fn rgb_frame() -> Vec<u8> {
+    use jpeg_writer::{Comp, Segment, Spec, app14, dc_block};
+    jpeg_writer::write(&Spec {
+        width: 97,
+        height: 65,
+        comps: b"RGB".iter().map(|&id| Comp { id, h: 1, v: 1 }).collect(),
+        block: &|c, x, y| {
+            let mut block = dc_block(32 + (c * 68 + x + y) as u8);
+            block[2] = -5;
+            block
+        },
+        restart_interval: 7,
+        quant: 8,
+        segments: vec![Segment::PreFrame(app14(0))],
+    })
+}
+
 /// Both frames contain the same 13 x 6 blocks per channel. Grouping two
 /// block rows per MCU keeps the control below the fourth MCU row, when
 /// Precise first applies its adaptive bias.
@@ -297,22 +354,11 @@ fn ordinary_float_samples_are_independent_of_bias_windows() {
 
 #[test]
 fn rgb_components_keep_their_identity_and_read_mode() {
-    use jpeg_writer::{Comp, Segment, Spec, app14, dc_block};
-    let data = jpeg_writer::write(&Spec {
-        width: 97,
-        height: 65,
-        comps: b"RGB".iter().map(|&id| Comp { id, h: 1, v: 1 }).collect(),
-        block: &|c, x, y| {
-            let mut block = dc_block(32 + (c * 68 + x + y) as u8);
-            block[2] = -5;
-            block
-        },
-        restart_interval: 7,
-        quant: 8,
-        segments: vec![Segment::PreFrame(app14(0))],
-    });
+    let data = rgb_frame();
     for transform in [Transform::None, Transform::Rotate90] {
         check(&data, false, transform, true, ChromaUpsampling::Triangle);
+        // Gray of an RGB frame is the BT.601 luma of R, G, B in both transfers.
+        check(&data, true, transform, true, ChromaUpsampling::Triangle);
         let cfg = Decoder::new()
             .transform(transform)
             .output_target(OutputTarget::LinearF32);
@@ -356,13 +402,38 @@ fn float_reader_preserves_alternate_modes() {
     let data = fixture(97, 65, Sub::Quarter, false, false, true);
     let linear = Decoder::new().output_target(OutputTarget::LinearF32);
     let filtered = linear.clone().deblock(DeblockMode::Boundary4Tap);
-    assert!(
-        filtered
-            .clone()
-            .transform(Transform::Rotate90)
+    // Deblocking filters integer pixels, so a deblocked reader serves those
+    // pixels. A rotation no longer refuses: its rows equal the collected
+    // integer pixels linearized through the exact 8-bit table.
+    for mode in [DeblockMode::Boundary4Tap, DeblockMode::Knusperli] {
+        let cfg = Decoder::new().deblock(mode).transform(Transform::Rotate90);
+        let bytes = cfg.decode(&data, Unstoppable).unwrap();
+        let (w, h) = (bytes.width() as usize, bytes.height() as usize);
+        let mut rows = vec![f32::NAN; w * 4 * h];
+        let mut reader = cfg
+            .output_target(OutputTarget::LinearF32)
             .scanline_reader(&data)
-            .is_err()
-    );
+            .unwrap();
+        let mut y = 0;
+        while y < h {
+            let view = ImgRefMut::new(&mut rows[y * w * 4..], w * 4, h - y);
+            y += reader.read_rows_rgba_f32(view).unwrap();
+        }
+        for (i, (p, b)) in rows
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(bytes.pixels_u8().unwrap().as_chunks::<3>().0)
+            .enumerate()
+        {
+            let want = b.map(|v| linear_srgb::default::srgb_u8_to_linear(v).to_bits());
+            assert_eq!(
+                [p[0], p[1], p[2]].map(f32::to_bits),
+                want,
+                "{mode:?} pixel {i}"
+            );
+        }
+    }
     for cfg in [Decoder::new(), filtered] {
         let mut reader = cfg.scanline_reader(&data).unwrap();
         let mut rgba = [f32::NAN; 97 * 4];
@@ -469,17 +540,22 @@ fn float_bias_excludes_xyb_and_knusperli_still_reconstructs_bytes() {
 
 #[test]
 fn gray_float_callbacks_respect_transfer_and_native_precision() {
+    // Gray, YCbCr (Y) and RGB (BT.601 luma) frames read as gray.
     let image = fixture(97, 65, Sub::None, false, true, false);
+    let ycbcr = fixture(97, 65, Sub::Quarter, true, false, false);
+    let rgb = rgb_frame();
     let inputs = [
         include_bytes!("../fuzz/seeds/native/30-p2-c1-sof31-mode0-s1.jpg").as_slice(),
         include_bytes!("../fuzz/seeds/native/46-p8-c1-sof31-mode0-s1.jpg").as_slice(),
         include_bytes!("../fuzz/seeds/native/01-p12-c1-sof30-mode0-s1.jpg").as_slice(),
         image.as_slice(),
+        ycbcr.as_slice(),
+        rgb.as_slice(),
     ];
-    let native = &inputs[..3];
     for (target, cases) in [
-        (OutputTarget::SrgbF32, native),
+        (OutputTarget::SrgbF32, &inputs[..]),
         (OutputTarget::LinearF32, &inputs[..]),
+        (OutputTarget::SrgbF32Precise, &inputs[3..]),
         (OutputTarget::LinearF32Precise, &inputs[3..]),
     ] {
         for data in cases {

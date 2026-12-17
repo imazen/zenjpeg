@@ -1020,7 +1020,7 @@ impl DecodeConfig {
         // Check if we need a transform — if so, use the buffered pixel-domain path
         let effective_transform = self.compute_effective_transform_from_data(data);
         if effective_transform != crate::lossless::LosslessTransform::None {
-            if self.output_target.is_linear()
+            if self.output_target.is_f32()
                 && let Some(mut reader) =
                     self.oriented_float_reader(data, effective_transform.as_orientation(), stop)?
             {
@@ -1284,14 +1284,14 @@ impl DecodeConfig {
         // The strip renders grayscale 1x1 and the three-plane shapes with
         // factors up to 2 for YCbCr / RGB (`PathPlan::strip`); everything else
         // decodes to pixels up front. Progressive grayscale uses coefficients
-        // for linear float output to avoid rounding through gray bytes.
+        // for f32 output to avoid rounding through gray bytes.
         let mode = if !(plan.strip()
             || is_grayscale && crate::decode::precision::is_12_bit(parser.precision))
         {
             ScanlineMode::Pixels
         } else if !needs_coefficients {
             ScanlineMode::Streaming
-        } else if is_grayscale && parser.precision == 8 && !self.output_target.is_linear() {
+        } else if is_grayscale && parser.precision == 8 && !self.output_target.is_f32() {
             ScanlineMode::Pixels
         } else {
             ScanlineMode::Coefficients
@@ -1395,13 +1395,13 @@ impl DecodeConfig {
             self.alloc_pref,
         )?;
         parser.read_header_with_stop(stop)?;
-        if parser.precision != 8 || !parser.plan().strip() || parser.mode == JpegMode::Lossless {
+        // Deblocking filters integer pixels: the transform route serves it.
+        if parser.precision != 8
+            || !parser.plan().strip()
+            || parser.mode == JpegMode::Lossless
+            || self.deblock_mode != DeblockMode::Off
+        {
             return Ok(None);
-        }
-        if self.deblock_mode != DeblockMode::Off {
-            return Err(Error::unsupported_feature(
-                "oriented float rows with deblocking",
-            ));
         }
         let coeffs = self.decode_buffered_coefficients(&mut parser, stop)?;
         let mut reader = ScanlineReader::from_coefficients(
@@ -1434,7 +1434,7 @@ impl DecodeConfig {
         // Check if we need a transform
         let effective_transform = self.compute_effective_transform_from_data(&vec);
         if effective_transform != crate::lossless::LosslessTransform::None {
-            if self.output_target.is_linear()
+            if self.output_target.is_f32()
                 && let Some(mut reader) = self.oriented_float_reader(
                     &vec,
                     effective_transform.as_orientation(),
@@ -3047,7 +3047,10 @@ impl DecodeConfig {
     ///
     /// Supported formats: [`PixelFormat::RgbaF32`], [`GrayF32`](PixelFormat::GrayF32).
     /// RGBA rows are linear. Gray rows use the encoded transfer unless the
-    /// output target requests linear light.
+    /// output target requests linear light. With an f32
+    /// [`OutputTarget`] on 8-bit DCT frames without deblocking, rows equal
+    /// [`decode`](Self::decode) to [`PixelFormat::Rgb`] or
+    /// [`PixelFormat::Gray`] in the same transfer and precision, bit for bit.
     ///
     /// # Example
     ///

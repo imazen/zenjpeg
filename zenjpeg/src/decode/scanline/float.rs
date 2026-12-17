@@ -1,5 +1,6 @@
-//! Linear-light scanlines for 8-bit DCT frames. Baseline entropy advances
-//! only through the next chroma neighbor. Other scans already own coefficients.
+//! Floating-point scanlines for 8-bit DCT frames under an f32 output target:
+//! linear RGB, and gray in either transfer. Baseline entropy advances only
+//! through the next chroma neighbor. Other scans already own coefficients.
 use super::{ColorModel, DeblockMode, Error, ImgRefMut, Result, ScanlineReader};
 use crate::decode::{
     ChromaUpsampling,
@@ -8,7 +9,7 @@ use crate::decode::{
 };
 use crate::foundation::{
     alloc::{try_alloc_zeroed_f32, try_with_capacity},
-    consts::JPEG_NATURAL_ORDER,
+    consts::{JPEG_NATURAL_ORDER, YCBCR_B_TO_Y, YCBCR_G_TO_Y, YCBCR_R_TO_Y},
 };
 use crate::quant::DequantBiasStats;
 use alloc::{boxed::Box, vec::Vec};
@@ -30,38 +31,56 @@ pub(super) struct Rows {
     native: Vec<f32>,
     expanded: Vec<f32>,
     rgb: Vec<f32>,
+    /// Gray of a colour frame: every pixel carries the collected decoder's
+    /// gray sample (Y, or BT.601 luma of R, G, B) in all three channels.
+    luma: bool,
+    /// Keep the sRGB-encoded samples instead of linearizing them.
+    encoded: bool,
 }
 
 impl ScanlineReader<'_> {
     pub(super) fn use_float_rows(&self, gray: bool) -> bool {
         // Pixel, predictive and wave readers have a dummy Srgb8 strip.
-        // Native lending also requires Srgb8. Only real DCT strips can be linear.
-        self.strip.output_target.is_linear()
+        // Native lending also requires Srgb8. Only real DCT strips carry f32.
+        self.strip.output_target.is_f32()
             && self.precision == 8
             && self.deblock_mode == DeblockMode::Off
-            && (!gray || self.num_components == 1)
+            && (!gray
+                || matches!(
+                    self.color_model,
+                    ColorModel::Gray | ColorModel::YCbCr | ColorModel::Rgb
+                ))
     }
 
+    /// `encoded` keeps gray samples sRGB-encoded; RGB rows are always linear.
     pub(super) fn read_float_rows(
         &mut self,
         mut out: ImgRefMut<'_, f32>,
         channels: usize,
+        encoded: bool,
     ) -> Result<usize> {
         let n = out.height().min(self.height() as usize - self.current_row);
         if n == 0 {
             return Ok(0);
         }
         self.stop.check()?;
+        let luma = channels == 1 && self.color_model != ColorModel::Gray;
         let mut state = match self.float.take() {
             Some(rows) if rows.failed => {
                 self.float = Some(rows);
                 return Err(Error::invalid_state("interrupted float reconstruction"));
             }
+            Some(rows) if (rows.luma, rows.encoded) != (luma, encoded) => {
+                self.float = Some(rows);
+                return Err(Error::invalid_state(
+                    "cannot switch float rows between gray, colour and transfers",
+                ));
+            }
             Some(rows) => rows,
             None if self.current_row != 0 => {
-                return Err(Error::invalid_state("cannot switch to linear float rows"));
+                return Err(Error::invalid_state("cannot switch to float rows"));
             }
-            None => Box::new(Rows::new(self)?),
+            None => Box::new(Rows::new(self, luma, encoded)?),
         };
 
         let stride = out.stride();
@@ -112,7 +131,7 @@ fn natural(block: &[i16]) -> [i16; 64] {
 }
 
 impl Rows {
-    fn new(r: &ScanlineReader<'_>) -> Result<Self> {
+    fn new(r: &ScanlineReader<'_>, luma: bool, encoded: bool) -> Result<Self> {
         let strip = &r.strip;
         let mut ring = [Vec::new(), Vec::new(), Vec::new()];
         if r.stored_coeffs.is_none() {
@@ -149,6 +168,8 @@ impl Rows {
             native: allocate(144 * 32)?,
             expanded: allocate(144 * 32)?,
             rgb: allocate(128 * 16 * 3)?,
+            luma,
+            encoded,
         };
         // A rotation visits rows out of order. The full-image estimator
         // refreshes the bias before reconstructing rows 3, 7, 11, ...
@@ -251,14 +272,23 @@ impl Rows {
                 r.stop.check()?;
                 let w = 128.min(xs.end - tx);
                 let h = mh.min(ys.end - ty);
-                for (c, q) in quant.iter().enumerate().take(r.num_components as usize) {
+                // Gray of a YCbCr frame needs only the Y plane.
+                let planes = if self.luma && r.color_model == ColorModel::YCbCr {
+                    1
+                } else {
+                    r.num_components as usize
+                };
+                for (c, q) in quant.iter().enumerate().take(planes) {
                     self.plane(r, c, q, (tx, ty), (w, h))?;
                 }
                 let [a, b, c] = &self.planes;
                 let count = w * h;
                 let rgb = &mut self.rgb[..count * 3];
                 match r.color_model {
-                    ColorModel::Gray => {
+                    // The Y plane of a YCbCr frame takes the gray path.
+                    ColorModel::Gray | ColorModel::YCbCr
+                        if r.color_model == ColorModel::Gray || self.luma =>
+                    {
                         // Match the normalized vector body and scalar tail of
                         // gray_f32_to_gray_f32 at the *image* boundary.
                         let tail = (src.0 * src.1) / 8 * 8;
@@ -274,6 +304,12 @@ impl Rows {
                             }
                         }
                     }
+                    ColorModel::Rgb if self.luma => {
+                        for (i, p) in rgb.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                            let [red, green, blue] = [a[i], b[i], c[i]].map(|v| (v + 128.) / 255.);
+                            p.fill(YCBCR_R_TO_Y * red + YCBCR_G_TO_Y * green + YCBCR_B_TO_Y * blue);
+                        }
+                    }
                     ColorModel::Rgb => {
                         for (i, p) in rgb.as_chunks_mut::<3>().0.iter_mut().enumerate() {
                             *p = [a[i], b[i], c[i]].map(|v| (v + 128.) / 255.);
@@ -286,7 +322,9 @@ impl Rows {
                         rgb,
                     ),
                 }
-                crate::color::icc::srgb_to_linear_inplace(rgb);
+                if !self.encoded {
+                    crate::color::icc::srgb_to_linear_inplace(rgb);
+                }
                 if orient == Orientation::Identity {
                     for (j, row) in rgb.chunks_exact(w * 3).enumerate() {
                         let off = (j * src.0 + tx) * 3;

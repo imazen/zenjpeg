@@ -2303,7 +2303,7 @@ impl<'a> ScanlineReader<'a> {
         emit: impl FnMut(usize, RowSrc<'_>),
     ) -> Result<usize> {
         if self.float.is_some() {
-            return Err(Error::invalid_state("cannot switch from linear float rows"));
+            return Err(Error::invalid_state("cannot switch from float rows"));
         }
         // A caller may select an integer read even with a float target. Use
         // the ordinary post-IDCT transform for that first read.
@@ -2619,13 +2619,18 @@ impl<'a> ScanlineReader<'a> {
 
     /// Read rows into a linear f32 RGBA buffer.
     ///
-    /// Select [`crate::decoder::OutputTarget::LinearF32`] before reading
-    /// to preserve fractional samples on supported 8-bit DCT frames.
-    /// Keep using linear float reads once reconstruction has started.
+    /// Output is in linear light (not sRGB gamma), alpha 1.0.
     ///
-    /// Output is in linear light (not sRGB gamma), alpha 1.0. Integer samples
-    /// (gray and RGB frames, decoded RGB rows) are linearized through the
-    /// exact 8-bit sRGB table; YCbCr frames convert to RGB in f32 first.
+    /// Select an f32 [`OutputTarget`](crate::decoder::OutputTarget) before
+    /// reading to keep fractional samples. On 8-bit DCT frames with deblocking
+    /// off, rows are then reconstructed in floating point and equal collected
+    /// decoding to RGB with the linear target of the same precision
+    /// (`LinearF32` or `LinearF32Precise`) bit for bit. Once reconstruction has
+    /// started, keep to the same read: RGB(A), gray or linear gray.
+    ///
+    /// Otherwise (the default `Srgb8` target, deblocking, readers holding
+    /// decoded RGB) integer samples are linearized through the exact 8-bit
+    /// sRGB table; YCbCr frames convert to RGB in f32 first.
     ///
     /// On a wave-parallel reader of a YCbCr frame (`parallel`, nearest-neighbour
     /// 4:2:2 / 4:2:0, MCU-row restart markers, >= 1024 MCUs; see
@@ -2651,7 +2656,7 @@ impl<'a> ScanlineReader<'a> {
         // YCbCr frames convert their planes in f32; the wave-only reader holds
         // 8-bit RGB rows, so it would answer differently from num_threads(1).
         if self.use_float_rows(false) {
-            return self.read_float_rows(output, channels);
+            return self.read_float_rows(output, channels, false);
         }
         self.check_plane_read(
             "read_rows_rgba_f32 converts YCbCr planes in f32, which the wave-parallel \
@@ -2900,8 +2905,12 @@ impl<'a> ScanlineReader<'a> {
     ///
     /// Grayscale frames return their samples, YCbCr frames their Y plane, RGB
     /// frames (and readers holding decoded RGB) the BT.601 luma of R, G, B.
-    /// With an f32 [`OutputTarget`](crate::decoder::OutputTarget) the gray and
-    /// Y samples come from the unclamped IDCT, so ringing can leave [0, 1].
+    /// With an f32 [`OutputTarget`](crate::decoder::OutputTarget) the samples
+    /// are not clamped, so ringing can leave [0, 1]. On 8-bit DCT frames with
+    /// deblocking off they are then reconstructed in floating point and equal
+    /// collected decoding to gray with the sRGB target of the same precision
+    /// (`SrgbF32` or `SrgbF32Precise`) bit for bit; keep to this read once
+    /// reconstruction has started.
     ///
     /// On a wave-parallel reader of a YCbCr frame (`parallel`, nearest-neighbour
     /// 4:2:2 / 4:2:0, MCU-row restart markers, >= 1024 MCUs; see
@@ -2914,6 +2923,9 @@ impl<'a> ScanlineReader<'a> {
         let out_width = self.width() as usize;
         if output.width() < out_width {
             return Err(Error::invalid_buffer_size(out_width, output.width()));
+        }
+        if self.use_float_rows(true) {
+            return self.read_float_rows(output, 1, true);
         }
         self.check_plane_read(
             "read_rows_gray_f32 needs the luma plane, which the wave-parallel reader \
@@ -2964,10 +2976,17 @@ impl<'a> ScanlineReader<'a> {
 
     /// Read rows into a linear f32 grayscale buffer, range [0, 1].
     ///
-    /// Grayscale and YCbCr frames linearize their gray / Y samples; RGB
-    /// frames (and readers holding decoded RGB) linearize R, G, B and then
-    /// take the BT.601 weighted sum. Samples go through the exact 8-bit sRGB
-    /// table, so every reader mode returns the same bits.
+    /// Each sample is the sRGB decoding curve applied to the gray sample
+    /// [`read_rows_gray_f32`](Self::read_rows_gray_f32) defines: the gray or Y
+    /// sample, or for RGB frames (and readers holding decoded RGB) the BT.601
+    /// luma of R, G, B. A picture therefore gets the same linear gray whether
+    /// it was stored as YCbCr or as RGB. 8-bit gray and Y samples go through
+    /// the exact 8-bit sRGB table, so every reader mode returns the same bits.
+    /// With an f32 [`OutputTarget`](crate::decoder::OutputTarget) and
+    /// deblocking off, 8-bit gray, YCbCr and RGB frames instead reconstruct in
+    /// floating point and equal collected decoding to gray with the linear
+    /// target of the same precision bit for bit; keep to this read once
+    /// reconstruction has started.
     ///
     /// On a wave-parallel reader of a YCbCr frame (`parallel`, nearest-neighbour
     /// 4:2:2 / 4:2:0, MCU-row restart markers, >= 1024 MCUs; see
@@ -2982,7 +3001,7 @@ impl<'a> ScanlineReader<'a> {
             return Err(Error::invalid_buffer_size(out_width, output.width()));
         }
         if self.use_float_rows(true) {
-            return self.read_float_rows(output, 1);
+            return self.read_float_rows(output, 1, false);
         }
         self.check_plane_read(
             "read_rows_gray_linear_f32 needs the luma plane, which the wave-parallel \
@@ -2991,66 +3010,48 @@ impl<'a> ScanlineReader<'a> {
         let planes = self.planes;
         let (max_rows, stride) = (output.height(), output.stride());
         let buf = output.buf_mut();
-        let weighted = |r: f32, g: f32, b: f32| 0.299 * r + 0.587 * g + 0.114 * b;
         let precision = self.precision;
         self.read_rows_with(max_rows, |i, row| {
             let out = &mut buf[i * stride..i * stride + out_width];
+            // 8-bit gray and Y samples use the table; other gray samples are
+            // fractional, so the row is linearized after the gray is formed.
             match row {
-                RowSrc::Native(samples, 1, _) => {
-                    let max = ((1u32 << precision) - 1) as f32;
-                    for (o, &sample) in out.iter_mut().zip(samples) {
-                        *o = srgb_to_linear_f32(sample as f32 / max);
-                    }
-                }
                 RowSrc::Native(..) => {
                     let max = ((1u32 << precision) - 1) as f32;
                     for (x, o) in out.iter_mut().enumerate() {
-                        let [r, g, b] = row
-                            .rgb16(x, precision, planes)
-                            .map(|v| srgb_to_linear_f32(v as f32 / max));
-                        *o = weighted(r, g, b);
-                    }
-                }
-                RowSrc::Planes(y, _, _) if precision != 8 && planes != PlaneMatrix::Identity => {
-                    let max = ((1u32 << precision) - 1) as f32;
-                    for (dst, &sample) in out.iter_mut().zip(y) {
-                        *dst = srgb_to_linear_f32(sample as f32 / max);
+                        *o = row.gray16(x, precision, planes) as f32 / max;
                     }
                 }
                 RowSrc::Planes(..) if precision != 8 => {
                     let max = ((1u32 << precision) - 1) as f32;
                     for (x, o) in out.iter_mut().enumerate() {
-                        let [r, g, b] = row
-                            .rgb16(x, precision, planes)
-                            .map(|v| srgb_to_linear_f32(v as f32 / max));
-                        *o = weighted(r, g, b);
+                        *o = row.gray16(x, precision, planes) as f32 / max;
                     }
                 }
                 RowSrc::Planes(c0, c1, c2) if planes == PlaneMatrix::Identity => {
                     for (o, ((&r, &g), &b)) in out.iter_mut().zip(c0.iter().zip(c1).zip(c2)) {
-                        *o = weighted(lin_i16(r), lin_i16(g), lin_i16(b));
+                        *o = rgb_luma_f32(u8c(r), u8c(g), u8c(b));
                     }
                 }
                 RowSrc::Planes(c0, _, _) => {
                     for (o, &v) in out.iter_mut().zip(c0) {
                         *o = lin_i16(v);
                     }
+                    return;
                 }
                 RowSrc::Rgb8(rgb) => {
                     for (o, p) in out.iter_mut().zip(rgb.as_chunks::<3>().0.iter()) {
-                        *o = weighted(
-                            srgb_to_linear(p[0]),
-                            srgb_to_linear(p[1]),
-                            srgb_to_linear(p[2]),
-                        );
+                        *o = rgb_luma_f32(p[0], p[1], p[2]);
                     }
                 }
                 RowSrc::Gray8(gray) => {
                     for (o, &v) in out.iter_mut().zip(gray) {
                         *o = srgb_to_linear(v);
                     }
+                    return;
                 }
             }
+            crate::color::icc::srgb_to_linear_inplace(out);
         })
     }
 
