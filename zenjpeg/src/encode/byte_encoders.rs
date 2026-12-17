@@ -281,7 +281,12 @@ impl BytesEncoder {
         use crate::encode::streaming::StreamingEncoder as SE;
         use crate::types::PixelFormat;
 
-        let pixel_format: PixelFormat = layout.into();
+        // Pre-converted YCbCr is sized like RGB of its sample type; the
+        // processor copies it instead of converting (`ycbcr_input`).
+        let pixel_format: PixelFormat = match layout {
+            PixelLayout::YCbCrF32 => PixelFormat::RgbF32,
+            other => other.into(),
+        };
         let subsampling = match config.color_mode {
             super::encoder_types::ColorMode::YCbCr { subsampling } => subsampling.into(),
             super::encoder_types::ColorMode::Xyb { .. } => crate::types::Subsampling::S444,
@@ -289,7 +294,9 @@ impl BytesEncoder {
             super::encoder_types::ColorMode::Rgb => crate::types::Subsampling::S444,
         };
 
-        let mut builder = SE::new(width, height).pixel_format(pixel_format);
+        let mut builder = SE::new(width, height)
+            .pixel_format(pixel_format)
+            .ycbcr_input(layout.is_ycbcr());
 
         if let super::encoder_types::ColorMode::Xyb { subsampling } = config.color_mode {
             builder = builder.use_xyb(true).xyb_subsampling(subsampling);

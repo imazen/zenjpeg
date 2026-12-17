@@ -428,9 +428,12 @@ pub enum PixelLayout {
     GrayF32Linear,
 
     // === Pre-converted YCbCr (skip RGB->YCbCr conversion) ===
-    /// YCbCr interleaved, 3 bytes/pixel, u8
+    /// YCbCr interleaved, 3 bytes/pixel, u8: JPEG's full-range BT.601
+    /// samples (Y 0-255, Cb and Cr centred on 128), stored without
+    /// conversion. Requires YCbCr color mode.
     YCbCr8,
-    /// YCbCr interleaved, 12 bytes/pixel, f32
+    /// YCbCr interleaved, 12 bytes/pixel, f32, in the same 0-255 range as
+    /// `YCbCr8`.
     YCbCrF32,
 }
 

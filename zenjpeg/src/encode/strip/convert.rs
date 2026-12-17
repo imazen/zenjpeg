@@ -73,6 +73,34 @@ impl StripProcessor {
     /// Copies YCbCr f32 data to strip buffers with level shift.
     ///
     /// Converts from centered [-128, 127] to JPEG range [0, 255].
+    /// Copy interleaved Y, Cb, Cr rows (u8 for `PixelFormat::Rgb`, f32 for
+    /// `PixelFormat::RgbF32`, both 0-255) into the strip buffers, as
+    /// [`Self::copy_ycbcr_to_strips`] stores centred planes after its shift.
+    pub(super) fn copy_interleaved_ycbcr(&mut self, strip: &[u8], strip_height: usize) {
+        let width = self.layout.width;
+        let padded_width = self.layout.padded_width;
+        let float = self.pixel_format == PixelFormat::RgbF32;
+        let bpp = if float { 12 } else { 3 };
+        for row in 0..strip_height {
+            let src = &strip[row * width * bpp..(row + 1) * width * bpp];
+            for (x, pixel) in src.chunks_exact(bpp).enumerate() {
+                let [y, cb, cr] = if float {
+                    bytemuck::pod_read_unaligned::<[f32; 3]>(pixel)
+                } else {
+                    [
+                        f32::from(pixel[0]),
+                        f32::from(pixel[1]),
+                        f32::from(pixel[2]),
+                    ]
+                };
+                self.y_strip[row * padded_width + x] = y;
+                self.cb_strip[row * width + x] = cb;
+                self.cr_strip[row * width + x] = cr;
+            }
+            PlaneStripMut::new(&mut self.y_strip, padded_width).pad_row_right(row, width);
+        }
+    }
+
     pub(super) fn copy_ycbcr_to_strips(
         &mut self,
         y_row: &[f32],
