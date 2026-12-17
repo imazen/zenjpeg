@@ -245,6 +245,10 @@ stored on the parser (`decode/color_model.rs`):
   the chroma is 1x1 (the MCU every MCU-walking kernel is written for).
   Fractional ratios, asymmetric chroma, chroma above component 0, 4:1:1 and
   oversampled grayscale are `Other`.
+  For fractional ratios the buffered decoder maps frame pixel centers to the
+  component grid. Nearest picks the higher sample on an exact tie. Triangle
+  interpolates between visible sample centers and extends the edges. The
+  native component-row reader still rejects fractional ratios.
 
 Every entry point (`read_info`, `decode`, `decode_into`, `scanline_reader`
 borrowed or owned, `decode_coefficients`, the wave reader) reads the header up

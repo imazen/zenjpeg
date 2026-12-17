@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use zenjpeg::lossless::{self, LosslessTransform, TransformConfig};
+use zenjpeg::lossless::{self, EdgeHandling, LosslessTransform, TransformConfig};
 
 use crate::TransformArgs;
 use crate::batch;
@@ -50,14 +50,23 @@ fn transform_one(
     let data =
         std::fs::read(path).with_context(|| format!("failed to read '{}'", path.display()))?;
 
+    let edge_handling = if args.trim {
+        EdgeHandling::TrimPartialBlocks
+    } else {
+        EdgeHandling::RejectPartialBlocks
+    };
     let output = if args.auto_orient {
-        lossless::apply_exif_orientation(&data, enough::Unstoppable)
-            .map_err(|e| anyhow::anyhow!("orientation failed: {e}"))?
+        lossless::apply_exif_orientation_with_edge_handling(
+            &data,
+            edge_handling,
+            enough::Unstoppable,
+        )
+        .map_err(|e| anyhow::anyhow!("orientation failed: {e}"))?
     } else {
         let xform = determine_transform(args)?;
         let config = TransformConfig {
             transform: xform,
-            ..Default::default()
+            edge_handling,
         };
         lossless::transform(&data, &config, enough::Unstoppable)
             .map_err(|e| anyhow::anyhow!("transform failed: {e}"))?

@@ -146,7 +146,7 @@ impl<'a> JpegParser<'a> {
                     // DRI counts MCUs, and here one MCU is one data unit.
                     unit_count += 1;
                     if unit_count < total_units {
-                        decoder.check_restart_mcu()?;
+                        decoder.check_restart_mcu_stopped(stop)?;
                     }
                 }
             }
@@ -212,7 +212,7 @@ impl<'a> JpegParser<'a> {
                 // DRI counts MCUs. Skip on the last MCU — no trailing restart.
                 mcu_count += 1;
                 if mcu_count < total_mcus {
-                    decoder.check_restart_mcu()?;
+                    decoder.check_restart_mcu_stopped(stop)?;
                 }
             }
         }
@@ -489,7 +489,7 @@ impl<'a> JpegParser<'a> {
                 // Handle restart markers at the MCU level.
                 mcu_count += 1;
                 if mcu_count < total_mcus {
-                    decoder.check_restart_mcu()?;
+                    decoder.check_restart_mcu_stopped(stop)?;
                 }
             }
         }
@@ -533,7 +533,7 @@ impl<'a> JpegParser<'a> {
                 // Handle restart markers at the MCU level.
                 mcu_count += 1;
                 if mcu_count < total_mcus {
-                    decoder.check_restart_mcu()?;
+                    decoder.check_restart_mcu_stopped(stop)?;
                 }
             }
         }
@@ -577,7 +577,7 @@ impl<'a> JpegParser<'a> {
                 // Each block is one MCU in a single-component scan.
                 block_count += 1;
                 if block_count < total_blocks {
-                    decoder.check_restart_mcu()?;
+                    decoder.check_restart_mcu_stopped(stop)?;
                 }
             }
         }
@@ -613,7 +613,7 @@ impl<'a> JpegParser<'a> {
                 // Each block is one MCU in a single-component scan.
                 block_count += 1;
                 if block_count < total_blocks {
-                    decoder.check_restart_mcu()?;
+                    decoder.check_restart_mcu_stopped(stop)?;
                 }
             }
         }
@@ -666,7 +666,7 @@ impl<'a> JpegParser<'a> {
                 // Each block is one MCU in a single-component scan.
                 block_count += 1;
                 if block_count < total_blocks {
-                    decoder.check_restart_mcu()?;
+                    decoder.check_restart_mcu_stopped(stop)?;
                 }
             }
         }
@@ -717,7 +717,7 @@ impl<'a> JpegParser<'a> {
                 // Each block is one MCU in a single-component scan.
                 block_count += 1;
                 if block_count < total_blocks {
-                    decoder.check_restart_mcu()?;
+                    decoder.check_restart_mcu_stopped(stop)?;
                 }
             }
         }

@@ -40,7 +40,9 @@ use enough::Unstoppable;
 use imgref::ImgRefMut;
 use jpeg_writer::{Comp, Segment, Spec, app14, dc_block, jfif, resignal};
 use std::borrow::Cow;
-use zenjpeg::decode::{ChromaUpsampling, CropRegion, Decoder, OutputTarget};
+use zenjpeg::decode::{
+    ChromaUpsampling, CropRegion, DecodeWarning, Decoder, OutputTarget, Strictness,
+};
 use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout, XybSubsampling};
 use zenjpeg::types::{ColorSpace, PixelFormat};
 
@@ -933,6 +935,97 @@ fn encoder_rgb_fixtures_every_path_agrees() {
 // 4. Shapes that must never reach a kernel built for another shape
 // ===========================================================================
 
+/// A green block alternates between 32 and 224. At 3:2 its first edge
+/// falls between pixels 11 and 12. Their centers are 1/6 and 5/6 of the
+/// way from sample 7 to sample 8. At 4:3 the edge cuts through pixel 10.
+#[test]
+fn fractional_sampling_places_block_edges_on_the_frame_grid() {
+    for vertical in [false, true] {
+        for (max, factor, positions, nearest, triangle) in [
+            (
+                3,
+                2,
+                [8, 11, 12, 23, 24, 36],
+                [32, 32, 224, 224, 32, 224],
+                [32, 64, 192, 192, 64, 192],
+            ),
+            (
+                4,
+                3,
+                [8, 10, 11, 21, 31, 32],
+                [32, 32, 224, 32, 32, 224],
+                [32, 104, 224, 104, 56, 200],
+            ),
+        ] {
+            let axis = |s| if vertical { (1, s) } else { (s, 1) };
+            let layout = Layout {
+                name: "fractional",
+                samp: [axis(max), axis(factor), axis(1)],
+                size: (41, 41),
+            };
+            let jpeg = frame(layout, Signal::Rgb, true, &|_, x, y| {
+                let block = if vertical { y } else { x };
+                dc_block(if block % 2 == 0 { 32 } else { 224 })
+            });
+            for (ups, expected) in [
+                (ChromaUpsampling::NearestNeighbor, nearest),
+                (ChromaUpsampling::Triangle, triangle),
+            ] {
+                for pixels in [decode_rgb(&jpeg, ups, 1), decode_f32_as_u8(&jpeg, ups)] {
+                    let actual = positions
+                        .map(|p: usize| pixels[3 * (if vertical { p * 41 } else { p }) + 1]);
+                    assert_eq!(
+                        actual, expected,
+                        "{max}:{factor} vertical={vertical} {ups:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Compare every nearest sample with the corresponding native sample from
+/// an RGB frame containing the same DCT blocks at full resolution.
+#[test]
+fn fractional_sampling_preserves_native_samples() {
+    let layout = Layout {
+        name: "two axes",
+        samp: [(3, 1), (2, 2), (1, 3)],
+        size: (53, 37),
+    };
+    // Two block rows per MCU keep the reference below four MCU rows.
+    // At four the float decoder starts biasing only full-resolution planes.
+    let full = Layout {
+        samp: [(1, 2); 3],
+        ..layout
+    };
+    for (_, block) in CONTENTS {
+        let jpeg = frame(layout, Signal::Rgb, false, block);
+        let native = frame(full, Signal::Rgb, false, block);
+        let decode = |data: &[u8]| {
+            decoder(ChromaUpsampling::NearestNeighbor, 1)
+                .output_target(OutputTarget::SrgbF32)
+                .decode(data, Unstoppable)
+                .unwrap()
+                .into_pixels_f32()
+                .unwrap()
+        };
+        let src = decode(&native);
+        let dst = decode(&jpeg);
+        for y in 0..37 {
+            for x in 0..53 {
+                // Green sample centers repeat in groups of two per three pixels.
+                let sample = |p: usize| p / 3 * 2 + [0, 1, 1][p % 3];
+                assert_eq!(
+                    dst[(y * 53 + x) * 3 + 1].to_bits(),
+                    src[(sample(y) * 53 + sample(x)) * 3 + 1].to_bits(),
+                    "({x},{y})"
+                );
+            }
+        }
+    }
+}
+
 /// R1 / R2 / pre-existing: fractional ratios (3x1 luma over 2x1 chroma), and
 /// oversampled grayscale, with MCU-row DRI over >= 1024 MCUs. No panic, and
 /// the parallel entry points agree with the sequential ones.
@@ -992,6 +1085,146 @@ fn crafted_sampling_shapes_never_panic_and_agree() {
         }
     }
     f.finish("crafted sampling shapes");
+}
+
+/// Every entry point under `level`, reading the whole image; `Err` carries
+/// the error text. `num_threads(0)` reaches the fused and wave paths under
+/// `parallel`.
+fn entry_results(jpeg: &[u8], level: Strictness) -> Vec<(String, Result<(), String>)> {
+    let dec = |threads: usize| Decoder::new().strictness(level).num_threads(threads);
+    fn text(e: impl std::fmt::Display) -> String {
+        e.to_string()
+    }
+    let mut v = Vec::new();
+    for threads in [1usize, 0] {
+        let decoded = dec(threads).decode(jpeg, Unstoppable);
+        v.push((
+            format!("decode t{threads}"),
+            decoded.map(drop).map_err(text),
+        ));
+        let mut dst = vec![0u8; FW as usize * FH as usize * 3];
+        let into = dec(threads).decode_into(jpeg, PixelFormat::Rgb, &mut dst, Unstoppable);
+        v.push((
+            format!("decode_into t{threads}"),
+            into.map(drop).map_err(text),
+        ));
+        for owned in [false, true] {
+            let read = || -> Result<(), String> {
+                let d = dec(threads);
+                let mut r = if owned {
+                    d.scanline_reader_cow(Cow::Owned(jpeg.to_vec()))
+                } else {
+                    d.scanline_reader(jpeg)
+                }
+                .map_err(text)?;
+                let (w, h) = (r.width() as usize, r.height() as usize);
+                let mut out = vec![0u8; w * 3 * h];
+                let mut row = 0;
+                while row < h {
+                    let img = ImgRefMut::new(&mut out[row * w * 3..], w * 3, h - row);
+                    let got = r.read_rows_rgb8(img).map_err(text)?;
+                    if got == 0 {
+                        return Err(format!("reader stalled at row {row}"));
+                    }
+                    row += got;
+                }
+                Ok(())
+            };
+            v.push((format!("scanline t{threads} owned={owned}"), read()));
+        }
+    }
+    let f32 = Decoder::new()
+        .strictness(level)
+        .output_target(OutputTarget::SrgbF32)
+        .decode(jpeg, Unstoppable);
+    v.push(("decode SrgbF32".into(), f32.map(drop).map_err(text)));
+    let coefficients = Decoder::new()
+        .strictness(level)
+        .decode_coefficients(jpeg, Unstoppable);
+    v.push((
+        "decode_coefficients".into(),
+        coefficients.map(drop).map_err(text),
+    ));
+    v
+}
+
+/// T.81 B.2.3 limits an interleaved scan's MCU to 10 blocks (the sum of
+/// H x V). Strict refuses a larger MCU on every entry point, as libjpeg-turbo
+/// and jpegli do under any setting; the other levels decode it and report
+/// `InterleavedMcuTooLarge`. Exactly 10 blocks, and an oversampled
+/// one-component scan (not interleaved, so not limited), pass Strict silently.
+#[test]
+fn interleaved_mcu_block_limit_follows_strictness() {
+    let mut f = Failures::default();
+    let shapes: [(&str, Vec<(u8, u8)>, Option<u32>); 5] = [
+        ("3x3 over 1x1", vec![(3, 3), (1, 1), (1, 1)], Some(11)),
+        ("2x2 all three", vec![(2, 2), (2, 2), (2, 2)], Some(12)),
+        ("3x3 over 2x2", vec![(3, 3), (2, 2), (2, 2)], Some(17)),
+        ("4x2 over 1x1", vec![(4, 2), (1, 1), (1, 1)], None),
+        ("gray 4x4", vec![(4, 4)], None),
+    ];
+    for (name, samp, over) in shapes {
+        let comps = samp
+            .iter()
+            .zip(1u8..)
+            .map(|(&(h, v), id)| Comp { id, h, v })
+            .collect();
+        let mut spec = Spec {
+            width: FW,
+            height: FH,
+            comps,
+            block: &with_ac,
+            restart_interval: 0,
+            quant: 8,
+            segments: vec![],
+        };
+        spec.restart_interval = spec.mcu_cols() as u16;
+        let jpeg = jpeg_writer::write(&spec);
+        let want: Vec<DecodeWarning> = over
+            .map(|blocks_per_mcu| DecodeWarning::InterleavedMcuTooLarge { blocks_per_mcu })
+            .into_iter()
+            .collect();
+
+        for (entry, result) in entry_results(&jpeg, Strictness::Strict) {
+            match (over, result) {
+                (Some(_), Ok(())) => f.check(false, || {
+                    format!("{name}: Strict {entry} accepted an over-limit MCU")
+                }),
+                (Some(_), Err(e)) => f.check(e.contains("more than 10 blocks"), || {
+                    format!("{name}: Strict {entry} failed for another reason: {e}")
+                }),
+                (None, Err(e)) => f.check(false, || format!("{name}: Strict {entry}: {e}")),
+                (None, Ok(())) => {}
+            }
+        }
+        for level in [
+            Strictness::Balanced,
+            Strictness::Lenient,
+            Strictness::Permissive,
+        ] {
+            for (entry, result) in entry_results(&jpeg, level) {
+                if let Err(e) = result {
+                    f.check(false, || format!("{name}: {level:?} {entry}: {e}"));
+                }
+            }
+            for threads in [1usize, 0] {
+                match Decoder::new()
+                    .strictness(level)
+                    .num_threads(threads)
+                    .decode(&jpeg, Unstoppable)
+                {
+                    Ok(image) => f.check(image.warnings() == want.as_slice(), || {
+                        format!(
+                            "{name}: {level:?} decode t{threads} warned {:?}, want {want:?}",
+                            image.warnings()
+                        )
+                    }),
+                    Err(e) => f.check(false, || format!("{name}: {level:?} t{threads}: {e}")),
+                }
+            }
+        }
+    }
+    f.finish("interleaved MCU block limit");
 }
 
 // ===========================================================================

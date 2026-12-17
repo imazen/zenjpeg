@@ -519,12 +519,38 @@ impl<'a> JpegParser<'a> {
                 DecodeWarning::RestartMarkerResync { .. } => "restart marker resync required",
                 DecodeWarning::ExtraneousBytesSkipped { .. } => "extraneous bytes between markers",
                 DecodeWarning::ArithmeticBadCode => "arithmetic coding overflow (bad code)",
+                DecodeWarning::InterleavedMcuTooLarge { .. } => {
+                    "interleaved MCU has more than 10 blocks (T.81 B.2.3)"
+                }
             }));
         }
         // Deduplicate: don't add the same warning twice
         // (MissingHuffmanTables may fire for each component, but one warning suffices)
         if !self.warnings.contains(&warning) {
             self.warnings.push(warning);
+        }
+        Ok(())
+    }
+
+    /// T.81 B.2.3 limits an interleaved scan's MCU to 10 blocks. Strict
+    /// rejects a larger one, as libjpeg-turbo and jpegli always do; the other
+    /// levels decode it with [`DecodeWarning::InterleavedMcuTooLarge`]. Both
+    /// scan-header parsers call this, so every decode path applies the rule.
+    pub(super) fn check_interleaved_mcu_size(
+        &mut self,
+        scan_components: impl ExactSizeIterator<Item = usize>,
+    ) -> Result<()> {
+        if scan_components.len() < 2 {
+            return Ok(());
+        }
+        let blocks_per_mcu: u32 = scan_components
+            .map(|c| {
+                let comp = &self.components[c];
+                u32::from(comp.h_samp_factor) * u32::from(comp.v_samp_factor)
+            })
+            .sum();
+        if blocks_per_mcu > 10 {
+            self.warn(DecodeWarning::InterleavedMcuTooLarge { blocks_per_mcu })?;
         }
         Ok(())
     }
@@ -1169,6 +1195,9 @@ impl<'a> JpegParser<'a> {
                     let _ss = self.read_u8()?;
                     let _se = self.read_u8()?;
                     let _ah_al = self.read_u8()?;
+                    self.check_interleaved_mcu_size(
+                        order[..num_components as usize].iter().copied(),
+                    )?;
 
                     return Ok(ScanInfo {
                         table_mapping,

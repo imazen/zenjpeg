@@ -605,6 +605,7 @@ Four levels controlling error tolerance during decode:
 | Malformed segment | Error | Error | Error | Skip |
 | Bad Huffman idx | Error | Error | Error | Clamp to 0 |
 | Malformed DNL | Error | Error | Error | Skip |
+| Interleaved MCU > 10 blocks | Error | Warn | Warn | Warn |
 
 Test results (commit 8d26d2c, 177-file conformance corpus):
 
@@ -858,18 +859,9 @@ entries accumulate here.
      encoder builder API, not attempted here — out of scope for the day's actual task
      (removing the `image` dev-dependency to unblock a moxcms upgrade).
 
-2. **Fractional sampling ratios are accepted and decoded to an arbitrary geometry
-   (found 2026-10-10, pre-existing).** `parse_frame_header` accepts any factors 1..=4
-   with no integrality check, e.g. a 3x1 luma over 2x1 chroma. jpegli rejects this at SOF
-   ("Non-integral subsampling ratios", `decode_marker.cc`) and libjpeg-turbo at
-   `jinit_upsampler` ("Fractional sampling not implemented yet"). Since 2026-10-10 no
-   fast path can take such a frame (`FrameShape` classifies it `Other`), so every
-   entry point agrees and nothing panics (`tests/colorspace_paths.rs`
-   `crafted_sampling_shapes_never_panic_and_agree`), but the per-component path
-   floor-divides the ratio (`upsample_planes_f32`: `max_h_samp / h_samp`), so the
-   chroma is not resampled to the frame geometry. Proposal: reject non-integral ratios
-   at SOF in Strict and Balanced, as both references do. Repro: `jpeg_writer` frame
-   with sampling `[(3,1),(2,1),(2,1)]`.
+2. **Fixed fractional component placement.** The buffered decoder used to floor-divide
+   3:2 and 4:3 ratios. It now samples centered components on the frame grid.
+   See the two `fractional_sampling_` regressions in `tests/colorspace_paths.rs`.
 
 3. **Wave-parallel scanline readers cannot serve plane reads of YCbCr frames (found
    2026-10-10, pre-existing, narrowed).** A wave-only reader (`parallel`,
@@ -886,23 +878,8 @@ entries accumulate here.
    the wave as planes (`decode_wave_planar` exists) and convert rows with the frame's
    `RowKernel`, keeping the parallel conversion.
 
-4. **The encoder's fused 4:2:0 path leaves stale chroma in the padding rows of a
-   partial bottom strip (found 2026-10-10 in the C1 review, pre-existing; C2's first
-   fix).** `convert_strip_to_ycbcr_420` (`encode/strip/convert.rs`) writes
-   `c_strip_height_for(actual)` chroma rows into `cb_down`/`cr_down` and pads them
-   only horizontally (`pad_chroma_down_strip`). `pad_chroma_down_vertically` is
-   called only by `process_strip_ycbcr_f32_subsampled` (`encode/strip/mod.rs`), and
-   `pad_strips_vertically` pads the full-resolution strips the fused path does not
-   use, so the chroma rows below the image in the last MCU row hold the previous
-   strip's rows. It costs AC bits in those blocks, and decoders that interpolate the
-   last real chroma row against the row below (jpegli's upsampler) render the last
-   row of even-height frames from it: the C1 reviewers traced most of the max
-   difference of 22 between zenjpeg's and djpegli's decode of the 1602x1300
-   colour-model oracle fixture to it. The gamma-aware fused path
-   (`convert_strip_gamma_aware`) has the same shape by code reading (not measured).
-   Fix direction: replicate the last real chroma row down after both fused
-   converters, as the f32 YCbCr path does; regression test: an even-height
-   (height % 16 in 2..=14) RGB encode decoded by djpegli, compared on the last row.
+4. **Fixed partial bottom chroma padding** in c4ca511e. The fused and gamma
+   paths have independent witnesses in `encode/strip/padding_tests.rs`.
 
 ### Fixed / Resolved Bugs (historical reference)
 
