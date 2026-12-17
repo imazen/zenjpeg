@@ -457,6 +457,20 @@ let oriented = apply_exif_orientation(&jpeg_data, Unstoppable)?;
 
 All 8 D4 dihedral group elements: `None`, `FlipHorizontal`, `FlipVertical`, `Transpose`, `Rotate90`, `Rotate180`, `Rotate270`, `Transverse`.
 
+`zjpeg process` and `zjpeg transform` reject lossless transforms that would
+discard partial MCU edges. Rejection returns a nonzero exit status and leaves
+existing output files untouched. Add `--trim` to allow the lossless path to
+discard those edge pixels.
+
+```sh
+zjpeg process --orient auto --trim input.jpg --output oriented.jpg
+zjpeg transform --rotate 90 --trim input.jpg --output rotated.jpg
+```
+
+For MPF images such as Ultra HDR JPEGs, the primary and all secondary images
+must retain the same proportional region. If their MCU grids require different
+crops, the transform fails even with `--trim`.
+
 ### UltraHDR (requires `ultrahdr` feature)
 
 UltraHDR embeds a gain map inside a standard JPEG so HDR-capable displays get HDR while everything else sees the SDR base image. zenjpeg handles the full stack: encode HDR → UltraHDR JPEG, decode UltraHDR JPEG → HDR pixels.
