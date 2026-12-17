@@ -257,12 +257,63 @@ fn gray_profiles_correct_the_gray_channel() {
             assert!(pixel[..3].iter().all(|&c| c == pixel[0]), "{format:?}");
         }
     }
-    // The profile is linear: linear output keeps the (unclamped) float samples.
+    // The profile is linear: linear output is the float samples, clamped to
+    // the profile's [0, 1] domain. Ringing leaves some outside it.
     let encoded = f32_pixels(&Decoder::new(), &jpeg, OutputTarget::SrgbF32);
     let linear = f32_pixels(&srgb, &jpeg, OutputTarget::LinearF32);
+    let outside = encoded
+        .iter()
+        .filter(|&&v| !(0.0..=1.0).contains(&f32::from_bits(v)))
+        .count();
+    assert!(outside > 0, "no ringing outside [0, 1] to clamp");
     for (want, got) in encoded.iter().zip(&linear) {
-        let (want, got) = (f32::from_bits(*want), f32::from_bits(*got));
+        let (want, got) = (f32::from_bits(*want).clamp(0.0, 1.0), f32::from_bits(*got));
         assert!((got - want).abs() < 1e-3, "{got} vs {want}");
     }
     assert!(scanline_rgb8(&srgb, &jpeg).is_err(), "scanline served it");
+}
+
+/// Float output keeps colours a target cannot hold: saturated Display P3
+/// greens and reds fall below 0 in sRGB.
+#[test]
+fn corrected_float_output_keeps_out_of_gamut_colours() {
+    let p3 = tagged(&untagged(), DISPLAY_P3_V4);
+    let decoder = Decoder::new().correct_color(Some(TargetColorSpace::Srgb));
+    for output in [OutputTarget::SrgbF32, OutputTarget::LinearF32] {
+        let min = f32_pixels(&decoder, &p3, output)
+            .iter()
+            .map(|&v| f32::from_bits(v))
+            .fold(f32::INFINITY, f32::min);
+        assert!(min < -0.01, "{output:?}: min {min}");
+    }
+}
+
+/// ICC transforms are defined on [0, 1]. Decoded float samples ring outside
+/// it; both backends clamp RGB curve input, and sRGB fits inside Display P3
+/// and Rec. 2020, so the corrected output stays in [0, 1].
+#[test]
+fn ringing_does_not_leave_an_in_gamut_correction_out_of_range() {
+    let srgb = tagged(&untagged(), &srgb_profile());
+    let encoded = f32_pixels(&Decoder::new(), &srgb, OutputTarget::SrgbF32);
+    assert!(
+        encoded
+            .iter()
+            .any(|&v| !(0.0..=1.0).contains(&f32::from_bits(v))),
+        "fixture has no ringing outside [0, 1]"
+    );
+    for target in [TargetColorSpace::DisplayP3, TargetColorSpace::Rec2020] {
+        let decoder = Decoder::new().correct_color(Some(target));
+        for output in [OutputTarget::SrgbF32, OutputTarget::LinearF32] {
+            let (lo, hi) = f32_pixels(&decoder, &srgb, output)
+                .iter()
+                .map(|&v| f32::from_bits(v))
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| {
+                    (lo.min(v), hi.max(v))
+                });
+            assert!(
+                lo >= -1e-4 && hi <= 1.0 + 1e-4,
+                "{target:?} {output:?}: [{lo}, {hi}]"
+            );
+        }
+    }
 }
