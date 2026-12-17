@@ -536,7 +536,7 @@ impl<'a> JpegParser<'a> {
                     info.comp_height,
                     &mut upsampled,
                     width,
-                    height,
+                    0..height,
                     max_h / info.h_samp,
                     max_v / info.v_samp,
                     stop,

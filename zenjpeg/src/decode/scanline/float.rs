@@ -105,12 +105,26 @@ impl ScanlineReader<'_> {
                 + cx)
                 * 3;
             let row = &state.band[offset..offset + w * 3];
-            let dest = &mut buf[i * stride..];
-            for (dst, rgb) in dest[..w * channels]
-                .chunks_exact_mut(channels)
-                .zip(row.as_chunks::<3>().0)
-            {
-                dst.copy_from_slice(&[rgb[0], rgb[1], rgb[2], 1.0][..channels]);
+            let dest = &mut buf[i * stride..][..w * channels];
+            // One loop per layout: a per-pixel slice of variable length
+            // compiles to a memcpy call per pixel.
+            match channels {
+                1 => {
+                    for (dst, rgb) in dest.iter_mut().zip(row.as_chunks::<3>().0) {
+                        *dst = rgb[0];
+                    }
+                }
+                3 => dest.copy_from_slice(row),
+                _ => {
+                    for (dst, rgb) in dest
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(row.as_chunks::<3>().0)
+                    {
+                        *dst = [rgb[0], rgb[1], rgb[2], 1.0];
+                    }
+                }
             }
             self.current_row += 1;
             if let Some(progress) = self.progress {
@@ -392,23 +406,32 @@ impl Rows {
             self.native
                 .copy_within((visible_h - 1) * stride..visible_h * stride, j * stride);
         }
+        if (sx, sy) == (1, 1) {
+            // Full resolution: both kernels would copy these samples as is.
+            for j in 0..h {
+                let off = (j + top) * stride + left;
+                self.planes[c][j * w..(j + 1) * w].copy_from_slice(&self.native[off..off + w]);
+            }
+            return Ok(());
+        }
         let expand = match s.chroma_upsampling {
             ChromaUpsampling::Triangle => upsample_libjpeg_f32_into_stopped,
             ChromaUpsampling::NearestNeighbor => upsample_nearest_f32_stopped,
         };
+        // Only the tile's rows: rows above it are context, not output.
         expand(
             &self.native[..stride * rows],
             stride,
             rows,
-            &mut self.expanded[..(left + w) * (top + h)],
+            &mut self.expanded[..(left + w) * h],
             left + w,
-            top + h,
+            top..top + h,
             sx,
             sy,
             r.stop,
         )?;
         for j in 0..h {
-            let off = (j + top) * (left + w) + left;
+            let off = j * (left + w) + left;
             self.planes[c][j * w..(j + 1) * w].copy_from_slice(&self.expanded[off..off + w]);
         }
         Ok(())
