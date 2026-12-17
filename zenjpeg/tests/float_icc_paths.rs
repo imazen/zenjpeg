@@ -245,17 +245,16 @@ fn native_float_routes_return_known_answers() {
         }
 
         // Scanline reads in odd batches. Linear gray linearizes the gray or Y
-        // sample; an RGB frame has no Y, so it is the luma of linear R, G, B.
-        let lin_gray = if kind == Kind::Rgb {
-            luma(&linear(&srgb))
-        } else {
-            linear(&gray_srgb)
-        };
+        // sample. An RGB frame's linear gray is being redefined (see
+        // colorspace_paths, which pins it bit for bit), so it is skipped here.
         for (read, channels, want) in [
             ("rgba_f32", 4, with_alpha(&linear(&rgb))),
             ("gray_f32", 1, gray_srgb.clone()),
-            ("gray_linear_f32", 1, lin_gray),
+            ("gray_linear_f32", 1, linear(&gray_srgb)),
         ] {
+            if kind == Kind::Rgb && read == "gray_linear_f32" {
+                continue;
+            }
             let got = scanline_f32(&jpeg, read, channels);
             assert_close(&format!("{kind:?} scanline {read}"), &got, &want, TOL);
         }
