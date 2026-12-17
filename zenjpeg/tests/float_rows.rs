@@ -558,6 +558,42 @@ fn float_bias_excludes_xyb_and_knusperli_still_reconstructs_bytes() {
     }
 }
 
+/// ICC correction runs in `decode()`, so a rotated float reader of a tagged
+/// frame serves the transform route's corrected pixels, not its own rows.
+#[cfg(feature = "moxcms")]
+#[test]
+fn oriented_float_rows_keep_a_requested_icc_correction() {
+    use zenjpeg::decoder::TargetColorSpace;
+    let plain = fixture(97, 65, Sub::Quarter, false, false, false);
+    let mut segment = b"ICC_PROFILE\0\x01\x01".to_vec();
+    segment.extend_from_slice(zenpixels_convert::icc_profiles::DISPLAY_P3_V4);
+    let mut data = plain[..2].to_vec();
+    data.extend_from_slice(&[0xFF, 0xE2]);
+    data.extend_from_slice(&u16::try_from(segment.len() + 2).unwrap().to_be_bytes());
+    data.extend_from_slice(&segment);
+    data.extend_from_slice(&plain[2..]);
+    let cfg = Decoder::new()
+        .correct_color(Some(TargetColorSpace::Srgb))
+        .transform(Transform::Rotate90);
+    let bytes = cfg.decode(&data, Unstoppable).unwrap();
+    let (w, h) = (bytes.width() as usize, bytes.height() as usize);
+    let mut rows = vec![f32::NAN; w * 4 * h];
+    let mut reader = cfg
+        .output_target(OutputTarget::LinearF32)
+        .scanline_reader(&data)
+        .unwrap();
+    let mut y = 0;
+    while y < h {
+        let view = ImgRefMut::new(&mut rows[y * w * 4..], w * 4, h - y);
+        y += reader.read_rows_rgba_f32(view).unwrap();
+    }
+    let pixels = bytes.pixels_u8().unwrap().as_chunks::<3>().0;
+    for (i, (p, b)) in rows.as_chunks::<4>().0.iter().zip(pixels).enumerate() {
+        let want = b.map(|v| linear_srgb::default::srgb_u8_to_linear(v).to_bits());
+        assert_eq!([p[0], p[1], p[2]].map(f32::to_bits), want, "pixel {i}");
+    }
+}
+
 #[test]
 fn gray_float_callbacks_respect_transfer_and_native_precision() {
     // Gray, YCbCr (Y) and RGB (BT.601 luma) frames read as gray.
