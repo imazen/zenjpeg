@@ -1,6 +1,7 @@
 //! H.264-style 4-tap boundary deblocking filter.
 //!
-//! Operates in the pixel domain on f32 planes. At every 8-pixel block boundary,
+//! Operates in the pixel domain, on f32 planes or interleaved u8 rows. At
+//! every 8-pixel block boundary,
 //! applies a [1, 3, 3, 1]/8 weighted average to the two pixels straddling the
 //! boundary, subject to a discontinuity threshold and maximum delta clamp.
 //!
@@ -186,109 +187,148 @@ pub fn filter_interleaved_u8_boundary_4tap(
 ) {
     debug_assert!(pixels.len() >= width * height * channels);
 
-    if strength.max_delta < 0.5 || width < 16 || height < 16 || channels == 0 {
+    if strength.skips(width, height) || channels == 0 {
         return;
     }
 
-    filter_vertical_boundaries_u8(pixels, width, height, channels, &strength);
-    filter_horizontal_boundaries_u8(pixels, width, height, channels, &strength);
+    let taps = Taps::new(&strength);
+    let stride = width * channels;
+    for row in pixels[..stride * height].chunks_exact_mut(stride) {
+        filter_row_vertical_u8(row, width, channels, &taps);
+    }
+    for edge in (8..height / 8 * 8).step_by(8) {
+        let rows = &mut pixels[(edge - 2) * stride..(edge + 2) * stride];
+        let (p, q) = rows.split_at_mut(2 * stride);
+        let (p1, p0) = p.split_at_mut(stride);
+        let (q0, q1) = q.split_at_mut(stride);
+        filter_rows_horizontal_u8(p1, p0, q0, q1, &taps);
+    }
 }
 
-/// Filter vertical boundaries (columns at multiples of 8) on interleaved u8 data.
-#[inline(never)]
-fn filter_vertical_boundaries_u8(
-    pixels: &mut [u8],
-    width: usize,
-    height: usize,
-    channels: usize,
-    strength: &BoundaryStrength,
-) {
-    let thresh = strength.threshold;
-    let max_d = strength.max_delta;
-    let stride = width * channels;
-    let num_boundaries = width / 8;
+impl BoundaryStrength {
+    /// Whether the interleaved filter leaves a `width` x `height` image as is:
+    /// a step under half a level, or no block boundary inside one of the axes.
+    pub(crate) fn skips(&self, width: usize, height: usize) -> bool {
+        !(self.max_delta >= 0.5) || width < 16 || height < 16
+    }
+}
 
-    for bx in 1..num_boundaries {
-        let col = bx * 8;
-        if col + 1 >= width || col < 2 {
-            continue;
+/// [`BoundaryStrength`] for u8 samples, in eighths of a level.
+///
+/// Every value of the `[1, 3, 3, 1] / 8` average is a whole number of eighths,
+/// so the integer filter equals the float one exactly (for any strength
+/// [`BoundaryStrength::from_dc_quant`] returns) and vectorizes as 16-bit lanes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Taps {
+    /// Pairs at least this far apart are filtered: `ceil(threshold)`.
+    min_step: i16,
+    /// Largest move up, `floor(8 * max_delta)` eighths.
+    up: i16,
+    /// Largest move down, `8 * ceil(max_delta)` eighths: truncation rounds a
+    /// fractional move down by a whole level.
+    down: i16,
+}
+
+impl Taps {
+    pub(crate) fn new(strength: &BoundaryStrength) -> Self {
+        let eighths = |v: f32| (v.max(0.0) * 8.0).min(2040.0) as i16;
+        let m = strength.max_delta;
+        Self {
+            min_step: strength.threshold.ceil().clamp(0.0, 256.0) as i16,
+            up: eighths(m),
+            down: eighths(m.ceil()),
         }
+    }
+}
 
-        let base_p1 = (col - 2) * channels;
-        let base_p0 = (col - 1) * channels;
-        let base_q0 = col * channels;
-        let base_q1 = (col + 1) * channels;
+/// The filter of one sample pair across an edge: both samples move toward the
+/// `[1, 3, 3, 1] / 8` average, by at most the strength, and truncate; pairs
+/// closer than the threshold stay. Branch-free so the row loops vectorize.
+#[inline(always)]
+fn tap(p1: u8, p0: u8, q0: u8, q1: u8, taps: &Taps) -> (u8, u8) {
+    let (p1, p0, q0, q1) = (p1 as i16, p0 as i16, q0 as i16, q1 as i16);
+    let sum = p1 + 3 * p0 + 3 * q0 + q1;
+    let moved = |x: i16| {
+        let target = 8 * x + (sum - 8 * x).clamp(-taps.down, taps.up);
+        (target.clamp(0, 2040) >> 3) as u8
+    };
+    let filter = (p0 - q0).abs() >= taps.min_step;
+    (
+        if filter { moved(p0) } else { p0 as u8 },
+        if filter { moved(q0) } else { q0 as u8 },
+    )
+}
 
-        for y in 0..height {
-            let row_off = y * stride;
-            for c in 0..channels {
-                let p1 = pixels[row_off + base_p1 + c] as f32;
-                let p0 = pixels[row_off + base_p0 + c] as f32;
-                let q0 = pixels[row_off + base_q0 + c] as f32;
-                let q1 = pixels[row_off + base_q1 + c] as f32;
-
-                let disc = (p0 - q0).abs();
-                if disc < thresh {
-                    continue;
+/// The vertical edges (columns 8, 16, ... below the last whole block) of one
+/// interleaved u8 row. Rows are independent, so a strip reader can filter
+/// each row as it converts it.
+///
+/// The samples around each edge are gathered into four contiguous columns, so
+/// the vertical edges use the vectorized horizontal kernel.
+pub(crate) fn filter_row_vertical_u8(row: &mut [u8], width: usize, channels: usize, taps: &Taps) {
+    fn edges<const C: usize>(row: &mut [u8], width: usize, taps: &Taps) {
+        const BATCH: usize = 64;
+        let px = row.as_chunks_mut::<C>().0;
+        let end = width / 8 * 8;
+        let mut col = 8;
+        while col < end {
+            let n = ((end - col) / 8).min(BATCH);
+            let mut side = [[[0u8; C]; BATCH]; 4];
+            for (k, x) in (col..col + 8 * n).step_by(8).enumerate() {
+                for (s, column) in side.iter_mut().enumerate() {
+                    column[k] = px[x + s - 2];
                 }
-
-                let avg = (p1 + 3.0 * p0 + 3.0 * q0 + q1) * 0.125;
-                let delta_p = (avg - p0).clamp(-max_d, max_d);
-                let delta_q = (avg - q0).clamp(-max_d, max_d);
-
-                pixels[row_off + base_p0 + c] = (p0 + delta_p).clamp(0.0, 255.0) as u8;
-                pixels[row_off + base_q0 + c] = (q0 + delta_q).clamp(0.0, 255.0) as u8;
+            }
+            let [p1, p0, q0, q1] = &mut side;
+            let len = n * C;
+            filter_rows_horizontal_u8(
+                &p1.as_flattened()[..len],
+                &mut p0.as_flattened_mut()[..len],
+                &mut q0.as_flattened_mut()[..len],
+                &q1.as_flattened()[..len],
+                taps,
+            );
+            for (k, x) in (col..col + 8 * n).step_by(8).enumerate() {
+                px[x - 1] = p0[k];
+                px[x] = q0[k];
+            }
+            col += 8 * n;
+        }
+    }
+    match channels {
+        1 => edges::<1>(row, width, taps),
+        3 => edges::<3>(row, width, taps),
+        4 => edges::<4>(row, width, taps),
+        _ => {
+            for col in (8..width / 8 * 8).step_by(8) {
+                for c in 0..channels {
+                    let at = |x: usize| x * channels + c;
+                    (row[at(col - 1)], row[at(col)]) = tap(
+                        row[at(col - 2)],
+                        row[at(col - 1)],
+                        row[at(col)],
+                        row[at(col + 1)],
+                        taps,
+                    );
+                }
             }
         }
     }
 }
 
-/// Filter horizontal boundaries (rows at multiples of 8) on interleaved u8 data.
-#[inline(never)]
-fn filter_horizontal_boundaries_u8(
-    pixels: &mut [u8],
-    width: usize,
-    height: usize,
-    channels: usize,
-    strength: &BoundaryStrength,
+/// One horizontal edge: `p1`, `p0` are the two rows above it, `q0`, `q1`
+/// the two below, all the same length.
+pub(crate) fn filter_rows_horizontal_u8(
+    p1: &[u8],
+    p0: &mut [u8],
+    q0: &mut [u8],
+    q1: &[u8],
+    taps: &Taps,
 ) {
-    let thresh = strength.threshold;
-    let max_d = strength.max_delta;
-    let stride = width * channels;
-    let num_boundaries = height / 8;
-
-    for by in 1..num_boundaries {
-        let row = by * 8;
-        if row + 1 >= height || row < 2 {
-            continue;
-        }
-
-        let off_p1 = (row - 2) * stride;
-        let off_p0 = (row - 1) * stride;
-        let off_q0 = row * stride;
-        let off_q1 = (row + 1) * stride;
-
-        for x in 0..width {
-            let px = x * channels;
-            for c in 0..channels {
-                let p1 = pixels[off_p1 + px + c] as f32;
-                let p0 = pixels[off_p0 + px + c] as f32;
-                let q0 = pixels[off_q0 + px + c] as f32;
-                let q1 = pixels[off_q1 + px + c] as f32;
-
-                let disc = (p0 - q0).abs();
-                if disc < thresh {
-                    continue;
-                }
-
-                let avg = (p1 + 3.0 * p0 + 3.0 * q0 + q1) * 0.125;
-                let delta_p = (avg - p0).clamp(-max_d, max_d);
-                let delta_q = (avg - q0).clamp(-max_d, max_d);
-
-                pixels[off_p0 + px + c] = (p0 + delta_p).clamp(0.0, 255.0) as u8;
-                pixels[off_q0 + px + c] = (q0 + delta_q).clamp(0.0, 255.0) as u8;
-            }
-        }
+    let n = p0.len();
+    let (p1, q0, q1) = (&p1[..n], &mut q0[..n], &q1[..n]);
+    for i in 0..n {
+        (p0[i], q0[i]) = tap(p1[i], p0[i], q0[i], q1[i], taps);
     }
 }
 
@@ -354,6 +394,110 @@ mod tests {
         // Capped at 12
         let s = BoundaryStrength::from_dc_quant(100);
         assert!((s.max_delta - 12.0).abs() < 0.001);
+    }
+
+    /// The interleaved filter before it was split into row kernels, verbatim:
+    /// branchy, vertical boundaries outer and rows inner.
+    fn reference_u8(px: &mut [u8], w: usize, h: usize, ch: usize, s: BoundaryStrength) {
+        if s.max_delta < 0.5 || w < 16 || h < 16 || ch == 0 {
+            return;
+        }
+        let (t, m, stride) = (s.threshold, s.max_delta, w * ch);
+        let mut tap = |i0: usize, i1: usize, i2: usize, i3: usize| {
+            let [p1, p0, q0, q1] = [i0, i1, i2, i3].map(|i| px[i] as f32);
+            if (p0 - q0).abs() < t {
+                return;
+            }
+            let avg = (p1 + 3.0 * p0 + 3.0 * q0 + q1) * 0.125;
+            px[i1] = (p0 + (avg - p0).clamp(-m, m)).clamp(0.0, 255.0) as u8;
+            px[i2] = (q0 + (avg - q0).clamp(-m, m)).clamp(0.0, 255.0) as u8;
+        };
+        for bx in 1..w / 8 {
+            let col = bx * 8;
+            for y in 0..h {
+                for c in 0..ch {
+                    let at = |x: usize| y * stride + x * ch + c;
+                    tap(at(col - 2), at(col - 1), at(col), at(col + 1));
+                }
+            }
+        }
+        for by in 1..h / 8 {
+            let row = by * 8;
+            for x in 0..w * ch {
+                tap(
+                    (row - 2) * stride + x,
+                    (row - 1) * stride + x,
+                    row * stride + x,
+                    (row + 1) * stride + x,
+                );
+            }
+        }
+    }
+
+    /// The row kernels (vectorizable, rows outer) change no output: random
+    /// blocky images of every size class, 1 to 5 channels, every DC strength
+    /// from below the cut-off to the cap, and the 0/255 clamps.
+    #[test]
+    fn interleaved_filter_matches_the_reference_bit_for_bit() {
+        let mut state = 0x2545_f491_u32;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let mut cases = 0;
+        for (w, h) in [
+            (16usize, 16usize),
+            (17, 23),
+            (64, 48),
+            (77, 61),
+            (15, 40),
+            (40, 15),
+            (130, 9),
+        ] {
+            for ch in 1..=5 {
+                let custom = |max_delta, threshold| BoundaryStrength {
+                    max_delta,
+                    threshold,
+                };
+                let strengths = [1u16, 2, 3, 8, 20, 47, 100]
+                    .map(BoundaryStrength::from_dc_quant)
+                    .into_iter()
+                    .chain([
+                        custom(3.3, 1.7),
+                        custom(3.05, 1.0),
+                        custom(0.6, 0.0),
+                        custom(2.875, -1.0),
+                        custom(7.0, f32::NAN),
+                        custom(12.5, 300.0),
+                        custom(255.0, 0.2),
+                    ]);
+                for s in strengths {
+                    let levels: Vec<u8> = (0..w * h * ch).map(|_| next() as u8).collect();
+                    let px: Vec<u8> = (0..w * h * ch)
+                        .map(|i| {
+                            let (x, y, c) = ((i / ch) % w, i / ch / w, i % ch);
+                            let level = levels[((y / 8) * w.div_ceil(8) + x / 8) * ch + c];
+                            match next() % 16 {
+                                0 => 0,
+                                1 => 255,
+                                n => level.saturating_add(n as u8 * 3),
+                            }
+                        })
+                        .collect();
+                    let (mut a, mut b) = (px.clone(), px.clone());
+                    reference_u8(&mut a, w, h, ch, s);
+                    filter_interleaved_u8_boundary_4tap(&mut b, w, h, ch, s);
+                    assert_eq!(a, b, "{w}x{h} x{ch} {s:?}");
+                    cases += usize::from(a != px);
+                    let mut c = px.clone();
+                    filter_interleaved_u8_boundary_4tap(&mut c, w, h, ch, custom(f32::NAN, 1.0));
+                    assert_eq!(c, px, "a NaN strength changes nothing");
+                }
+            }
+        }
+        assert!(cases > 100, "the filter changed only {cases} images");
     }
 
     #[test]

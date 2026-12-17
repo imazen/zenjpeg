@@ -7,6 +7,10 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 ## [Unreleased]
 
+- Fixed `scanline_reader()` with `DeblockMode::Boundary4Tap` (or `Auto` / `AutoStreamable`) returning different pixels from `decode()`. Streaming readers filtered each component before upsampling and moved only one side of each MCU-row boundary; buffered readers (CMYK, XYB, 4:1:1 and other shapes) and `Auto` gray reads at low quality were not filtered as `decode()` filters them. Every reader now filters RGB or gray rows after conversion, as `decode()` does, so 8-bit rows are identical from both paths, cropped or not.
+  - `Auto` no longer makes `scanline_reader()` buffer the whole image at low quality; 8-bit `Auto` is `Boundary4Tap` on both paths.
+  - Under an active filter, raw component reads (`read_rows_components16`, `read_rows_cmyk16`) return `UnsupportedFeature`, and `read_rows_ycbcr_native_i16` returns the unfiltered planes.
+- `Boundary4Tap` on 8-bit output is 4-6x faster (about 1.3 ms at 2048x1360, down from 5-8 ms), with identical output. A NaN `BoundaryStrength` no longer panics `deblock::filter_interleaved_u8_boundary_4tap`.
 - Fixed Ultra HDR luma gain maps (`encode_ultrahdr_luma`, `encode_ultrahdr_with_curve`) restoring tones below SDR white too bright, by up to 0.76 stops: `GainMapConfig::new()` now starts the boost range at 0.5 instead of 1.0, so the map can darken the levels the luma curve brightens.
 - Sped up wasm32 (SIMD128) encodes that use adaptive quantization: the AQ fuzzy erosion no longer compiles `f32::min/max` to slow NaN fix-up sequences. In Chromium (V8) at 1 MP, ~1.3x faster encodes without trellis and ~1.1x faster default encodes, byte-identical output.
 - `Strictness::Strict` now rejects interleaved scans with more than the 10 blocks per MCU that T.81 allows, as libjpeg-turbo and jpegli do. Other levels still decode them and report the new `DecodeWarning::InterleavedMcuTooLarge`.

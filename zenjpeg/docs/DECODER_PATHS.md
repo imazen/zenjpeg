@@ -45,8 +45,8 @@ let img = Decoder::new()
     .deblock(DeblockMode::Auto)
     .decode(&jpeg, stop)?;
 
-// Also works with scanline_reader (streaming when possible,
-// falls back to buffered when Knusperli needed at low Q):
+// Also works with scanline_reader (streaming; only explicit
+// Knusperli falls back to a buffered decode):
 let mut reader = Decoder::new()
     .deblock(DeblockMode::Auto)
     .scanline_reader(&jpeg)?;
@@ -55,10 +55,14 @@ let mut reader = Decoder::new()
 | DeblockMode | Quality sweet spot | Speed overhead | Streaming? |
 |-------------|-------------------|---------------|------------|
 | `Off` | — | 0% | yes |
-| `Boundary4Tap` | All Q levels | 5-15% | yes |
+| `Boundary4Tap` | All Q levels | 13-30% (8-bit) | yes |
 | `Knusperli` | Q5-Q30 | 20-40% | fallback to buffered |
-| `Auto` | Picks best | varies | falls back when needed |
-| `AutoStreamable` | All Q levels | 5-15% | always streaming |
+| `Auto` | Picks best | varies | 8-bit: yes (`Boundary4Tap`) |
+| `AutoStreamable` | All Q levels | 13-30% (8-bit) | always streaming |
+
+8-bit `Boundary4Tap` filters RGB or gray rows after colour conversion, so
+`decode()` and `scanline_reader()` return identical rows (`tests/deblock_paths.rs`).
+Cost measured at 2048x1360 4:2:0, Q20-Q75, one thread: about 1.3 ms.
 
 ### Maximum reconstruction quality
 

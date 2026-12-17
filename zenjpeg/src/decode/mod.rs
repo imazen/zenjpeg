@@ -346,19 +346,20 @@ impl DecodeConfig {
     /// | Mode | `decode()` | `scanline_reader()` |
     /// |------|-----------|-------------------|
     /// | `Off` | no-op | no-op (zero overhead) |
-    /// | `Boundary4Tap` | f32 planes | i16 planes (streaming) |
+    /// | `Boundary4Tap` | 8-bit: RGB/gray rows; f32: component planes | RGB/gray rows (streaming) |
     /// | `Knusperli` | DCT-domain | fallback to `decode()` internally |
-    /// | `Auto` | knusperli at low Q, boundary otherwise | same (falls back when needed) |
+    /// | `Auto` | f32: Knusperli at low Q; 8-bit: `Boundary4Tap` | `Boundary4Tap` (streaming) |
     ///
-    /// `Knusperli` and `Auto` (when it picks Knusperli) work in `scanline_reader()`
-    /// by transparently falling back to coefficient-based decoding. Output is
-    /// consistent regardless of which decode path you use; only memory behavior
-    /// differs (fallback buffers the full image).
+    /// 8-bit `Boundary4Tap` (and `Auto`) rows are identical from both paths,
+    /// cropped or not. `Knusperli` works in `scanline_reader()` by
+    /// transparently falling back to coefficient-based decoding, which buffers
+    /// the full image.
     ///
     /// # Performance
     ///
-    /// Boundary 4-tap adds ~5-15% decode time. Knusperli adds ~20-40% due to extra
-    /// IDCT work. When `Off` (default), zero overhead in both paths.
+    /// Boundary 4-tap adds about 1.3 ms at 2048x1360 4:2:0, 13-30% of a
+    /// sequential 8-bit decode. Knusperli adds ~20-40% due to extra IDCT work.
+    /// When `Off` (default), zero overhead in both paths.
     ///
     /// # Example
     ///
@@ -1061,11 +1062,11 @@ impl DecodeConfig {
             return Ok(reader);
         }
 
-        // Knusperli needs full coefficient access. When requested (explicitly or
-        // via Auto at low Q), fall back to decode() + buffered scanline reader
-        // transparently — the caller gets correct deblocked output without
-        // streaming memory savings.
-        if self.needs_coefficient_deblock(&parser) {
+        // Knusperli needs full coefficient access: fall back to decode() +
+        // buffered scanline reader transparently — the caller gets correct
+        // deblocked output without streaming memory savings. `Auto` filters
+        // 8-bit output with `Boundary4Tap`, which streams.
+        if self.deblock_mode == DeblockMode::Knusperli {
             return self.scanline_reader_deblock_fallback(data, stop);
         }
 
@@ -1110,6 +1111,7 @@ impl DecodeConfig {
                     pixels,
                     route.color_model,
                 );
+                reader.set_deblock(self.scanline_deblock(&parser));
                 self.apply_crop(&mut reader, width, height, mcu_height)?;
                 return Ok(reader);
             }
@@ -1298,21 +1300,18 @@ impl DecodeConfig {
         })
     }
 
-    /// Knusperli (and Auto-at-low-Q) deblocking needs full coefficient
-    /// access, so those requests fall back to the buffered decode path.
-    fn needs_coefficient_deblock(&self, parser: &parser::JpegParser<'_>) -> bool {
-        match self.deblock_mode {
-            DeblockMode::Knusperli => true,
-            DeblockMode::Auto => {
-                let dc_quant = parser
-                    .quant_tables
-                    .iter()
-                    .find_map(|qt| qt.as_ref().map(|t| t[0]))
-                    .unwrap_or(0);
-                dc_quant >= 27
-            }
-            _ => false,
-        }
+    /// The `Boundary4Tap` strength a buffered scanline reader of `parser`'s
+    /// frame filters its rows with: the one-shot 8-bit filter, applied as rows
+    /// are read so gray reads are filtered as gray.
+    fn scanline_deblock(
+        &self,
+        parser: &parser::JpegParser<'_>,
+    ) -> Option<crate::deblock::boundary::Taps> {
+        let luma = parser
+            .components
+            .first()
+            .and_then(|c| parser.quant_tables[c.quant_table_idx as usize].as_ref());
+        scanline::boundary_strength(self.deblock_mode, luma, parser.width, parser.height)
     }
 
     /// Fully decode to pixels for the buffered scanline modes.
@@ -1442,6 +1441,7 @@ impl DecodeConfig {
                 pixels: alloc::vec::Vec<u8>,
                 color_model: color_model::ColorModel,
                 mcu_height: usize,
+                deblock: Option<crate::deblock::boundary::Taps>,
             },
             Coefficients {
                 precision: u8,
@@ -1461,27 +1461,9 @@ impl DecodeConfig {
             },
         }
 
-        // Check if deblock mode needs coefficient path (Knusperli or Auto at low Q)
-        {
-            let needs_deblock = match self.deblock_mode {
-                DeblockMode::Knusperli => true,
-                DeblockMode::Auto => {
-                    let mut peek = JpegParser::with_strictness(
-                        &vec,
-                        self.max_pixels,
-                        self.max_memory,
-                        None,
-                        self.strictness,
-                        self.alloc_pref,
-                    )?;
-                    peek.read_header()?;
-                    self.needs_coefficient_deblock(&peek)
-                }
-                _ => false,
-            };
-            if needs_deblock {
-                return self.scanline_reader_deblock_fallback_owned(vec);
-            }
+        // Knusperli needs the coefficient path (see the borrowed reader).
+        if self.deblock_mode == DeblockMode::Knusperli {
+            return self.scanline_reader_deblock_fallback_owned(vec);
         }
 
         let parse_result = {
@@ -1524,6 +1506,7 @@ impl DecodeConfig {
                     pixels,
                     color_model: route.color_model,
                     mcu_height,
+                    deblock: self.scanline_deblock(&parser),
                 }
             } else {
                 let is_grayscale = route.is_grayscale;
@@ -1568,6 +1551,7 @@ impl DecodeConfig {
                 pixels,
                 color_model,
                 mcu_height,
+                deblock,
             } => {
                 let mut reader = ScanlineReader::new_buffered_cow(
                     Cow::Owned(vec),
@@ -1578,6 +1562,7 @@ impl DecodeConfig {
                     pixels,
                     color_model,
                 );
+                reader.set_deblock(deblock);
                 self.apply_crop(&mut reader, width, height, mcu_height)?;
                 Ok(reader)
             }
