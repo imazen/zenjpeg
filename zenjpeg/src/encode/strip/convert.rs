@@ -69,6 +69,13 @@ impl<'a> PlaneStripMut<'a> {
     }
 }
 
+/// Clamp a pre-converted YCbCr sample (0-255 scale, not centred) to the range
+/// full-range BT.601 conversion of 8-bit RGB produces: Cb and Cr reach 255.5.
+/// Within it every coefficient fits baseline JPEG; NaN becomes 0.
+fn ycbcr_sample(v: f32) -> f32 {
+    if v > 0.0 { v.min(255.5) } else { 0.0 }
+}
+
 impl StripProcessor {
     /// Copies YCbCr f32 data to strip buffers with level shift.
     ///
@@ -93,9 +100,9 @@ impl StripProcessor {
                         f32::from(pixel[2]),
                     ]
                 };
-                self.y_strip[row * padded_width + x] = y;
-                self.cb_strip[row * width + x] = cb;
-                self.cr_strip[row * width + x] = cr;
+                self.y_strip[row * padded_width + x] = ycbcr_sample(y);
+                self.cb_strip[row * width + x] = ycbcr_sample(cb);
+                self.cr_strip[row * width + x] = ycbcr_sample(cr);
             }
             PlaneStripMut::new(&mut self.y_strip, padded_width).pad_row_right(row, width);
         }
@@ -132,7 +139,7 @@ impl StripProcessor {
 
             // Copy and level-shift Y values
             for x in 0..width {
-                self.y_strip[dst_start + x] = y_row[src_start + x] + 128.0;
+                self.y_strip[dst_start + x] = ycbcr_sample(y_row[src_start + x] + 128.0);
             }
 
             // Edge-pad Y row
@@ -143,8 +150,8 @@ impl StripProcessor {
         if !self.pixel_format.is_grayscale() {
             let num_pixels = strip_height * width;
             for i in 0..num_pixels {
-                self.cb_strip[i] = cb_row[i] + 128.0;
-                self.cr_strip[i] = cr_row[i] + 128.0;
+                self.cb_strip[i] = ycbcr_sample(cb_row[i] + 128.0);
+                self.cr_strip[i] = ycbcr_sample(cr_row[i] + 128.0);
             }
         }
 
@@ -189,7 +196,7 @@ impl StripProcessor {
             let dst_start = row * padded_width;
 
             for x in 0..width {
-                self.y_strip[dst_start + x] = planes.y[src_start + x] + 128.0;
+                self.y_strip[dst_start + x] = ycbcr_sample(planes.y[src_start + x] + 128.0);
             }
 
             PlaneStripMut::new(&mut self.y_strip, padded_width).pad_row_right(row, width);
@@ -201,8 +208,8 @@ impl StripProcessor {
                 let dst = row * chroma_width;
                 let (cb_src, cr_src) = (row * planes.cb_stride, row * planes.cr_stride);
                 for x in 0..chroma_width {
-                    self.cb_down[dst + x] = planes.cb[cb_src + x] + 128.0;
-                    self.cr_down[dst + x] = planes.cr[cr_src + x] + 128.0;
+                    self.cb_down[dst + x] = ycbcr_sample(planes.cb[cb_src + x] + 128.0);
+                    self.cr_down[dst + x] = ycbcr_sample(planes.cr[cr_src + x] + 128.0);
                 }
             }
             // DCT and vertical edge replication consume padded chroma rows.

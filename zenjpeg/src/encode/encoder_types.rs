@@ -433,7 +433,8 @@ pub enum PixelLayout {
     /// conversion. Requires YCbCr color mode.
     YCbCr8,
     /// YCbCr interleaved, 12 bytes/pixel, f32, in the same 0-255 range as
-    /// `YCbCr8`.
+    /// `YCbCr8`. Samples are clamped to 0..=255.5 (Cb and Cr of 8-bit RGB
+    /// reach 255.5), and NaN reads as 0.
     YCbCrF32,
 }
 
@@ -526,7 +527,9 @@ impl PixelLayout {
 /// Planar YCbCr data for a strip of rows.
 ///
 /// Each stride counts f32 samples. Supply full-range BT.601 JPEG code values
-/// with 128 subtracted from Y, Cb and Cr (nominally −128 to 127).
+/// with 128 subtracted from Y, Cb and Cr (nominally −128 to 127). Samples
+/// are clamped to −128..=127.5, the range conversion of 8-bit RGB produces,
+/// and NaN reads as −128.
 #[derive(Clone, Copy, Debug)]
 pub struct YCbCrPlanes<'a> {
     pub y: &'a [f32],
