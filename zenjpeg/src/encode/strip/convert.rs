@@ -69,6 +69,25 @@ impl<'a> PlaneStripMut<'a> {
     }
 }
 
+/// Largest linear sample XYB encodes; larger samples encode as the cap.
+///
+/// XYB keeps linear light above white, but its scaled samples grow without
+/// limit: level-shifted, 2,842 for gray at linear 1,000, and -702 to 1,741
+/// with every channel within the cap. Within +/-2,047 the DC coefficient
+/// stays inside the 16383 limit of XYB's SOF1 frames (the DC trellis bound)
+/// at quantizer 1, and no quantizer reaches i16::MIN, whose category 16 no
+/// JPEG can hold.
+const XYB_LINEAR_CAP: f32 = 256.0;
+
+/// NaN stays NaN: the opsin stage reads it as zero absorbance, as before.
+fn cap_xyb_linear(v: f32) -> f32 {
+    if v > XYB_LINEAR_CAP {
+        XYB_LINEAR_CAP
+    } else {
+        v
+    }
+}
+
 impl StripProcessor {
     /// Copies YCbCr f32 data to strip buffers with level shift.
     ///
@@ -710,7 +729,7 @@ impl StripProcessor {
                                 rgb_strip[src_idx + 10],
                                 rgb_strip[src_idx + 11],
                             ]);
-                            (r, g, b)
+                            (cap_xyb_linear(r), cap_xyb_linear(g), cap_xyb_linear(b))
                         }
                         _ => unreachable!(),
                     };
