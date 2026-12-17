@@ -383,6 +383,12 @@ impl DecodeConfig {
     /// RGB conversion errors propagate to the caller. Float output can include
     /// out-of-gamut samples. XYB uses its built-in inverse transform.
     ///
+    /// Untagged frames are sRGB. A frame whose profile is identified as the
+    /// target space is returned unchanged. A gray frame's profile maps its
+    /// one channel to the target curve. Gray and CMYK output are not corrected.
+    /// Only `decode()` and `decode_into()` correct: scanline readers and
+    /// `decode_rows*` refuse a correction that would change the samples.
+    ///
     /// # Example
     ///
     /// ```rust,ignore
@@ -896,6 +902,8 @@ impl DecodeConfig {
         info.exif = extras.exif().map(|bytes| bytes.to_vec());
         info.xmp = extras.xmp().map(|text| text.to_string());
         info.jfif = extras.jfif();
+        // The header still describes the samples; only preservation drops it.
+        extras.drop_standard_icc(preserve.icc);
         Ok((info, extras))
     }
 
@@ -1077,6 +1085,7 @@ impl DecodeConfig {
         if self.needs_coefficient_deblock(&parser) {
             return self.scanline_reader_deblock_fallback(data, stop);
         }
+        self.refuse_uncorrected_rows(&parser)?;
 
         let route = Self::classify_scanline_route(&parser)?;
         let mcu_height = route.mcu_height;
@@ -1195,6 +1204,26 @@ impl DecodeConfig {
                 || self.output_target == OutputTarget::Native16)
                 && !parser.plan().strip()
                 && parser.num_components != 1)
+    }
+
+    /// Whether `decode()` changes this frame's RGB samples for the requested
+    /// correction (XYB frames are already corrected by their inverse).
+    pub(crate) fn corrects(&self, is_xyb: bool, num_components: u8, icc: Option<&[u8]>) -> bool {
+        self.correct_color.is_some_and(|target| {
+            !is_xyb && crate::color::icc::Source::of(num_components, icc).changes(target)
+        })
+    }
+
+    /// Streaming routes return source samples, so they refuse a correction
+    /// that would change them. `decode()` applies it.
+    fn refuse_uncorrected_rows(&self, parser: &JpegParser<'_>) -> Result<()> {
+        let xyb = parser.color_model == color_model::ColorModel::Xyb;
+        if self.corrects(xyb, parser.num_components, parser.icc_profile.as_deref()) {
+            return Err(Error::unsupported_feature(
+                "streaming decoding cannot apply this ICC correction; use decode()",
+            ));
+        }
+        Ok(())
     }
 
     fn validate_native_options(&self, parser: &JpegParser<'_>) -> Result<()> {
@@ -1503,6 +1532,7 @@ impl DecodeConfig {
                 self.alloc_pref,
             )?;
             parser.read_header()?;
+            self.refuse_uncorrected_rows(&parser)?;
 
             let route = Self::classify_scanline_route(&parser)?;
             let mcu_height = route.mcu_height;
@@ -2441,10 +2471,18 @@ impl DecodeConfig {
 
         // The inverse XYB stage already produces sRGB. The XYB ICC describes
         // the original scaled samples, so applying it now would transform twice.
+        // A correction that would not change the samples is skipped: a CMS
+        // would only add rounding.
+        // Pixel output no longer reads the profile (the colour model is set at SOF).
         #[cfg(any(feature = "lcms", feature = "moxcms"))]
-        let correction = self.correct_color.filter(|_| {
+        let icc = parser.icc_profile.take();
+        #[cfg(any(feature = "lcms", feature = "moxcms"))]
+        let source = crate::color::icc::Source::of(parser.num_components, icc.as_deref());
+        #[cfg(any(feature = "lcms", feature = "moxcms"))]
+        let correction = self.correct_color.filter(|&target| {
             parser.color_model != color_model::ColorModel::Xyb
                 && !matches!(output_format, PixelFormat::Gray | PixelFormat::Cmyk)
+                && source.changes(target)
         });
         let mut result = if self.output_target.is_f32() {
             // f32 output path
@@ -2462,10 +2500,10 @@ impl DecodeConfig {
 
             let linear = self.output_target.is_linear();
             #[cfg(any(feature = "lcms", feature = "moxcms"))]
-            if let Some((target, profile)) = correction.zip(parser.icc_profile.as_deref()) {
+            if let Some(target) = correction {
                 let request = crate::color::icc::Correction {
                     target,
-                    profile: (parser.num_components != 4).then_some(profile),
+                    source,
                     fallback: self.icc_fallback,
                 };
                 correct_rows(
@@ -2564,10 +2602,10 @@ impl DecodeConfig {
             }
 
             #[cfg(any(feature = "lcms", feature = "moxcms"))]
-            if let Some((target, profile)) = correction.zip(parser.icc_profile.as_deref()) {
+            if let Some(target) = correction {
                 let request = crate::color::icc::Correction {
                     target,
-                    profile: (parser.num_components != 4).then_some(profile),
+                    source,
                     fallback: self.icc_fallback,
                 };
                 let layout = crate::color::icc::rgb8_layout(output_format)?;

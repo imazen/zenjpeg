@@ -124,8 +124,8 @@ pub(super) fn decoded_pixel_spec(
     if xyb {
         return Ok(base);
     }
-    if source.icc_profile.is_some()
-        && base.layout().order().is_rgb_family()
+    // Correction converts every RGB source, untagged ones as sRGB.
+    if base.layout().order().is_rgb_family()
         && let Some(target) = corrected
     {
         let (primaries, transfer) = target.encoding(base.layout().sample() == SampleType::F32);

@@ -139,9 +139,55 @@ pub fn is_xyb_profile(icc_data: &[u8]) -> bool {
 #[cfg(any(feature = "lcms", feature = "moxcms"))]
 pub(crate) struct Correction<'a> {
     pub target: TargetColorSpace,
-    // A CMYK profile cannot describe the RGB approximation already produced.
-    pub profile: Option<&'a [u8]>,
+    pub source: Source<'a>,
     pub fallback: crate::decoder::IccFallback,
+}
+
+/// What a frame's decoded RGB samples are encoded in.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Source<'a> {
+    /// The embedded profile.
+    Icc(&'a [u8]),
+    /// No profile: sRGB, as JPEG decoders assume.
+    Untagged,
+    /// The decoder's approximate CMYK/YCCK conversion, which a CMYK profile
+    /// cannot describe.
+    ApproximateCmyk,
+    /// A one-component frame expanded to RGB, with its gray profile if any.
+    /// Neutral samples are the same in every D65 target; only the curve differs.
+    Gray(Option<&'a [u8]>),
+}
+
+impl<'a> Source<'a> {
+    pub(crate) fn of(num_components: u8, icc: Option<&'a [u8]>) -> Self {
+        match icc {
+            _ if num_components == 4 => Self::ApproximateCmyk,
+            _ if num_components == 1 => Self::Gray(icc),
+            Some(profile) => Self::Icc(profile),
+            None => Self::Untagged,
+        }
+    }
+
+    /// Whether correcting to `target` changes what an uncorrected decode
+    /// returns. Only a source identified as the target, with the sRGB curve
+    /// (whose inverse uncorrected linear output applies), does not: a CMS
+    /// would only add rounding there (up to 4 codes from Display P3 to itself).
+    pub(crate) fn changes(self, target: TargetColorSpace) -> bool {
+        use zenpixels::{Primaries, Transfer, icc::IccIdentification};
+        let (primaries, curve) = target.encoding(false);
+        let identify = |profile| {
+            IccIdentification::from_icc_substitutable(profile)
+                .map(|id| (id.primaries(), id.transfer()))
+        };
+        let known = match self {
+            Self::Icc(profile) => identify(profile),
+            Self::Untagged => Some((Primaries::Bt709, Transfer::Srgb)),
+            Self::ApproximateCmyk => None,
+            Self::Gray(None) => Some((primaries, Transfer::Srgb)),
+            Self::Gray(Some(profile)) => identify(profile).map(|(_, curve)| (primaries, curve)),
+        };
+        curve != Transfer::Srgb || known != Some((primaries, curve))
+    }
 }
 
 impl TargetColorSpace {
@@ -205,6 +251,10 @@ pub(crate) fn correct_rows(
 
     stop.check()?;
     let (primaries, transfer) = request.target.encoding(linear);
+    if let Source::Gray(profile) = request.source {
+        let encoding = (primaries, transfer);
+        return correct_gray_rows(pixels, width, layout, profile, encoding, request, stop);
+    }
     // Both providers accept RGB and RGBA. Normalize byte order within each row.
     let (layout, swap_rb) = match layout {
         zenpixels::SampleLayout::BGR8 => (zenpixels::SampleLayout::RGB8, true),
@@ -232,7 +282,7 @@ pub(crate) fn correct_rows(
     let backend = zenpixels_convert::Lcms;
     #[cfg(not(feature = "lcms"))]
     let backend = zenpixels_convert::MoxCms;
-    let transform = if let Some(profile) = request.profile {
+    let transform = if let Source::Icc(profile) = request.source {
         let source = ColorSpace::icc(
             profile.into(),
             3,
@@ -248,9 +298,11 @@ pub(crate) fn correct_rows(
             Err(e) => return Err(cms_error(e)),
         }
     } else {
-        if request.fallback != IccFallback::AssumeSrgbOrApproximateCmyk {
+        if matches!(request.source, Source::ApproximateCmyk)
+            && request.fallback != IccFallback::AssumeSrgbOrApproximateCmyk
+        {
             return Err(Error::icc_error(
-                "cannot apply CMYK profile to approximate RGB".into(),
+                "cannot correct the approximate RGB of a CMYK frame".into(),
             ));
         }
         None
@@ -305,6 +357,96 @@ pub(crate) fn correct_rows(
     Ok(())
 }
 
+/// Map a gray frame's samples, expanded to RGB, from its profile (or sRGB)
+/// to the target curve on one channel, then write the result to R, G and B.
+#[cfg(any(feature = "lcms", feature = "moxcms"))]
+fn correct_gray_rows(
+    pixels: &mut [u8],
+    width: usize,
+    layout: zenpixels::SampleLayout,
+    profile: Option<&[u8]>,
+    (primaries, transfer): (zenpixels::Primaries, zenpixels::Transfer),
+    request: Correction<'_>,
+    stop: &dyn enough::Stop,
+) -> Result<()> {
+    use zenpixels::{
+        AlphaMode, ColorSpace, PixelFormat, RenderingIntent, SampleLayout, SignalRange, Transfer,
+    };
+    use zenpixels_convert::{CmsBackend as _, ConvertError};
+
+    #[cfg(feature = "lcms")]
+    let backend = zenpixels_convert::Lcms;
+    #[cfg(not(feature = "lcms"))]
+    let backend = zenpixels_convert::MoxCms;
+    // Float throughout: LCMS's 8-bit gray pipeline loses up to 10 codes in
+    // the shadows (linear gray 2 became 12, where sRGB gives 22).
+    let sample = layout.sample().byte_size();
+    let format = |color| {
+        PixelFormat::new(SampleLayout::GRAYF32, color)
+            .map_err(|e| whereat::at!(ConvertError::from(*e.error())))
+    };
+    let target = ColorSpace::rgb(
+        primaries,
+        transfer,
+        SignalRange::Full,
+        AlphaMode::None,
+        None,
+    );
+    let dst = PixelFormat::new(SampleLayout::RGBF32, target)
+        .map_err(|e| Error::icc_error(e.to_string()))?;
+    let assume_srgb = || {
+        format(ColorSpace::gray_full(Transfer::Srgb))
+            .and_then(|src| backend.build_transform(&src, &dst, None))
+            .map_err(cms_error)
+    };
+    let transform = match profile {
+        Some(profile) => {
+            let intent = RenderingIntent::RelativeColorimetric;
+            let source = ColorSpace::icc(profile.into(), 1, AlphaMode::None, intent);
+            match format(source).and_then(|src| backend.build_transform(&src, &dst, None)) {
+                Ok(transform) => transform,
+                Err(e) if request.fallback.permits_rgb(e.error()) => assume_srgb()?,
+                Err(e) => return Err(cms_error(e)),
+            }
+        }
+        None => assume_srgb()?,
+    };
+    let bpp = layout.bytes_per_pixel();
+    let row_bytes = width
+        .checked_mul(bpp)
+        .ok_or_else(|| Error::size_overflow("ICC row"))?;
+    let mut source = crate::foundation::alloc::try_alloc_zeroed(4 * width, "ICC row")?;
+    let mut target = crate::foundation::alloc::try_alloc_zeroed(12 * width, "ICC row")?;
+    let width = u32::try_from(width).map_err(|_| Error::size_overflow("ICC width"))?;
+    if width == 0 || !pixels.len().is_multiple_of(row_bytes) {
+        return Err(Error::invalid_buffer_size(row_bytes, pixels.len()));
+    }
+    for row in pixels.chunks_exact_mut(row_bytes) {
+        stop.check()?;
+        let gray: &mut [f32] = bytemuck::cast_slice_mut(&mut source);
+        for (value, pixel) in gray.iter_mut().zip(row.chunks_exact(bpp)) {
+            *value = match sample {
+                4 => bytemuck::pod_read_unaligned(&pixel[..4]),
+                _ => f32::from(pixel[0]) / 255.0,
+            };
+        }
+        transform
+            .transform_row(&source, &mut target, width)
+            .map_err(cms_error)?;
+        // R, G and B of a neutral are equal; the B/R order needs no swap.
+        let rgb: &[f32] = bytemuck::cast_slice(&target);
+        for (value, pixel) in rgb.as_chunks::<3>().0.iter().zip(row.chunks_exact_mut(bpp)) {
+            for (&v, out) in value.iter().zip(pixel.chunks_exact_mut(sample)) {
+                match sample {
+                    4 => out.copy_from_slice(&v.to_ne_bytes()),
+                    _ => out[0] = (v * 255.0 + 0.5).clamp(0.0, 255.0) as u8,
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Apply the configured CMS to packed RGB u8 samples in their source transfer.
 pub fn apply_icc_transform(
     rgb_data: &[u8],
@@ -321,7 +463,7 @@ pub fn apply_icc_transform(
         _width,
         zenpixels::SampleLayout::RGB8,
         Correction {
-            profile: Some(_icc_profile),
+            source: Source::Icc(_icc_profile),
             target: _target,
             fallback: crate::decoder::IccFallback::Reject,
         },
@@ -347,7 +489,7 @@ pub fn apply_icc_transform_f32(
         _width,
         zenpixels::SampleLayout::RGBF32,
         Correction {
-            profile: Some(_icc_profile),
+            source: Source::Icc(_icc_profile),
             target: _target,
             fallback: crate::decoder::IccFallback::Reject,
         },

@@ -112,8 +112,9 @@ pub enum IccPreserve {
     /// Keep all ICC profiles
     #[default]
     All,
-    /// Drop well-known standard profiles (sRGB IEC61966-2.1, Display P3)
-    /// Saves space when profile is implicit
+    /// Drop a profile identified as sRGB, which decoders assume for an
+    /// untagged JPEG. Every other profile, Display P3 included, is kept:
+    /// dropping it would change how decoders read the samples.
     DropStandard,
     /// Keep no ICC profiles
     None,
@@ -837,6 +838,16 @@ impl DecodedExtras {
     }
 
     /// Add a segment (internal use during parsing).
+    /// Apply [`IccPreserve::DropStandard`] once the profile's chunks are all read.
+    pub(crate) fn drop_standard_icc(&mut self, mode: IccPreserve) {
+        if mode == IccPreserve::DropStandard
+            && self.icc_is_standard() == Some(StandardProfile::SrgbIec61966)
+        {
+            self.segments.retain(|s| s.segment_type != SegmentType::Icc);
+            self.icc_cache = OnceLock::new();
+        }
+    }
+
     pub(crate) fn add_segment(&mut self, marker: u8, data: Vec<u8>, segment_type: SegmentType) {
         self.segments.push(PreservedSegment {
             marker,
@@ -1090,20 +1101,16 @@ pub(crate) fn parse_mpf_directory(data: &[u8]) -> Option<MpfDirectory> {
 }
 
 /// Detect if ICC profile is a well-known standard profile.
+/// Identify the profile's colour, not its text: description tags may name
+/// another space, and v4 profiles store them as UTF-16.
 fn detect_standard_profile(icc: &[u8]) -> Option<StandardProfile> {
-    // Check profile description tag for known profiles
-    // sRGB profiles typically have "sRGB" in description
-    // Display P3 profiles have "Display P3" in description
-
-    // Simple heuristic: check for signature strings
-    if icc.windows(4).any(|w| w == b"sRGB") {
-        return Some(StandardProfile::SrgbIec61966);
+    use zenpixels::{Primaries, Transfer, icc::IccIdentification};
+    let id = IccIdentification::from_icc_substitutable(icc)?;
+    match (id.primaries(), id.transfer()) {
+        (Primaries::Bt709, Transfer::Srgb) => Some(StandardProfile::SrgbIec61966),
+        (Primaries::DisplayP3, Transfer::Srgb) => Some(StandardProfile::DisplayP3),
+        _ => None,
     }
-    if icc.windows(10).any(|w| w == b"Display P3") {
-        return Some(StandardProfile::DisplayP3);
-    }
-
-    None
 }
 
 /// Detect segment type from marker and data.

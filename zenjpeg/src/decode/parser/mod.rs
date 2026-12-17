@@ -590,7 +590,11 @@ impl<'a> JpegParser<'a> {
     ///
     /// Take the extras out of the parser (for use after decode).
     pub(super) fn take_extras(&mut self) -> Option<DecodedExtras> {
-        self.extras.take().filter(|e| !e.is_empty())
+        let mut extras = self.extras.take()?;
+        if let Some(config) = &self.preserve_config {
+            extras.drop_standard_icc(config.icc);
+        }
+        Some(extras).filter(|e| !e.is_empty())
     }
 
     /// Extract gain map byte range and metadata early (before full decode).
