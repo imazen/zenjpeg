@@ -133,7 +133,9 @@ impl Default for GainMapConfig {
         Self {
             scale_factor: 4,
             multi_channel: false,
-            min_boost: 1.0,
+            // Luma curves render midtones brighter in SDR than in HDR
+            // (BT.2446 Method C down to 0.6x), so the map must darken too.
+            min_boost: 0.5,
             max_boost: 6.0,
             gamma: 1.0,
             base_offset: 1.0 / 64.0,
