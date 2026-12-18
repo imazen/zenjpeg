@@ -292,23 +292,26 @@ fn test_image_rs_progressive() {
 
     println!("Testing {} progressive images from image-rs", files.len());
 
+    let mut failures = Vec::new();
     for file in &files {
         let data = fs::read(file).expect("read file");
         let result = decoder.decode(&data, Unstoppable);
 
         let filename = file.file_name().unwrap().to_string_lossy();
-        match result {
-            Ok(img) => {
+        // image-rs's oss-fuzz repro names component 93 in its SOS; djpeg
+        // rejects it too ("Invalid component ID 93 in SOS").
+        let invalid = filename == "oss-fuzz-36829.jpeg";
+        match (result, invalid) {
+            (Ok(img), false) => {
                 println!("{}: OK", filename);
                 assert!(img.width() > 0 && img.height() > 0);
             }
-            Err(e) => {
-                // Known issue: Some progressive JPEGs fail with Huffman decode errors
-                // See: InvalidHuffmanTable { table_idx: 0, reason: "invalid code" }
-                eprintln!("{}: FAIL (known issue) - {:?}", filename, e);
-            }
+            (Err(_), true) => println!("{filename}: rejected, as djpeg does"),
+            (Ok(_), true) => failures.push(format!("{filename}: accepted")),
+            (Err(e), false) => failures.push(format!("{filename}: {e:?}")),
         }
     }
+    assert!(failures.is_empty(), "decode failures: {failures:#?}");
 }
 
 #[test]
@@ -320,6 +323,7 @@ fn test_image_rs_general() {
         .expect("corpus.get(image-rs/tests/images/jpg)");
 
     let decoder = Decoder::new();
+    let mut failures = Vec::new();
 
     // Test general JPEG images (not in subdirectories)
     for entry in fs::read_dir(&test_dir).unwrap() {
@@ -339,17 +343,16 @@ fn test_image_rs_general() {
         let result = decoder.decode(&data, Unstoppable);
 
         let filename = path.file_name().unwrap().to_string_lossy();
-        println!(
-            "{}: {}",
-            filename,
-            if result.is_ok() { "OK" } else { "FAIL" }
-        );
-
         // Standard test images should decode
-        if let Ok(img) = result {
-            assert!(img.width() > 0 && img.height() > 0);
+        match result {
+            Ok(img) => {
+                println!("{filename}: OK");
+                assert!(img.width() > 0 && img.height() > 0);
+            }
+            Err(e) => failures.push(format!("{filename}: {e:?}")),
         }
     }
+    assert!(failures.is_empty(), "decode failures: {failures:#?}");
 }
 
 // ============================================================================
@@ -369,15 +372,14 @@ fn test_mozjpeg_images() {
     // testimgint.jpg = baseline interleaved
     // testorig12.jpg = 12-bit (needs `extended-jpeg`; see zencodec_native_depth.rs)
     // testorig.jpg = standard baseline
-    let jpeg_files = ["testimgint.jpg", "testorig.jpg"];
-
-    for filename in jpeg_files {
-        let path = test_dir.join(filename);
-        if !path.exists() {
-            continue;
-        }
-
-        let data = fs::read(&path).expect("read file");
+    let extended = cfg!(feature = "extended-jpeg");
+    for (filename, decodes) in [
+        ("testimgint.jpg", true),
+        ("testorig.jpg", true),
+        ("testimgari.jpg", extended),
+        ("testorig12.jpg", extended),
+    ] {
+        let data = fs::read(test_dir.join(filename)).expect("read file");
         let result = decoder.decode(&data, Unstoppable);
 
         println!(
@@ -389,31 +391,14 @@ fn test_mozjpeg_images() {
             }
         );
 
-        assert!(result.is_ok(), "mozjpeg {} should decode", filename);
-        let img = result.unwrap();
-        assert!(img.width() > 0 && img.height() > 0);
-    }
-
-    // Report how the formats behind `extended-jpeg` behave in this build
-    let unsupported_files = ["testimgari.jpg", "testorig12.jpg"];
-    for filename in unsupported_files {
-        let path = test_dir.join(filename);
-        if !path.exists() {
-            continue;
-        }
-
-        let data = fs::read(&path).expect("read file");
-        let result = decoder.decode(&data, Unstoppable);
-
-        println!(
-            "mozjpeg/{}: {}",
-            filename,
-            if result.is_err() {
-                "rejected"
-            } else {
-                "decoded"
-            }
+        assert_eq!(
+            result.is_ok(),
+            decodes,
+            "mozjpeg {filename}: extended-jpeg {extended}"
         );
+        if let Ok(img) = result {
+            assert!(img.width() > 0 && img.height() > 0);
+        }
     }
 }
 
@@ -473,63 +458,16 @@ fn test_fuzz_corpus_vs_reference() {
 // JPEG Conformance Test Suite
 // ============================================================================
 
-/// Checks if an error is for an unsupported feature (not a bug).
+/// Whether an error is a build without `extended-jpeg` refusing the formats
+/// behind that feature (arithmetic coding, 12-bit). Nothing else is excused.
 fn is_unsupported_feature(err: &zenjpeg::decoder::Error) -> bool {
     let err_str = format!("{:?}", err);
-    // Arithmetic coding
-    err_str.contains("Arithmetic")
-        || err_str.contains("unexpected EOI before frame header") // arithmetic files
-        // 12-bit JPEG
-        || err_str.contains("12-bit")
-        || err_str.contains("12Bit")
-        // CMYK/YCCK color spaces
-        || err_str.contains("CMYK")
-        || err_str.contains("Cmyk")
-        || err_str.contains("YCCK")
-        || err_str.contains("Ycck")
-        || err_str.contains("unsupported color")
+    !cfg!(feature = "extended-jpeg")
+        && (err_str.contains("Arithmetic")
+            || err_str.contains("unexpected EOI before frame header") // arithmetic files
+            || err_str.contains("12-bit")
+            || err_str.contains("12Bit"))
 }
-
-/// Known decoder bugs — files that SHOULD work but don't yet.
-/// These are tracked here so tests pass while bugs are being fixed.
-///
-/// **Scope**: this list is only consulted in the `Err(..)` arm below, so it
-/// excuses a file that fails to *decode*. It says nothing about a file that
-/// decodes to the wrong pixels — such a file is counted as a success here.
-/// `decode_accuracy_corpus` is the gate for pixel correctness.
-///
-/// Measured 2026-08-29 against libjpeg-turbo `djpeg` (see the non-interleaved
-/// scan fix): every remaining entry decodes without error, and
-/// `mjpeg.jpg`, `non-interleaved-mcu.jpg`, `Reconyx_HC500_Hyperfire.jpg` and
-/// `blank_800x280.jpg` are byte-identical to `djpeg`'s output. They are kept
-/// listed because removing an entry is a claim about a file nobody has fixed;
-/// `partial_progressive.jpg` (4x4) still differs from `djpeg` by up to 7 on
-/// 31 of 48 bytes, so at least one entry is still live.
-const KNOWN_DECODER_BUGS: &[&str] = &[
-    // MJPEG format not fully supported
-    "mjpeg.jpg",
-    // Non-interleaved MCU handling
-    "non-interleaved-mcu.jpg",
-    // Partial progressive scans
-    "partial_progressive.jpg",
-    // Restart marker edge cases
-    "Reconyx_HC500_Hyperfire.jpg",
-    "blank_800x280.jpg",
-    // Grayscale with 2x2 sampling factors.
-    //
-    // `grayscale_24x16_sampling2x2.jpg` was removed 2026-08-29: a
-    // single-component scan is non-interleaved (T.81 A.2.2), so it holds
-    // `ceil(24/8) * ceil(16/8) = 3x2` data units in raster order, not the
-    // `2x1` MCU grid's `4x2`. Walking the MCU grid put half the blocks in the
-    // wrong place — 576 of 1152 output bytes wrong vs `djpeg`, max delta 246.
-    // Now byte-identical to `djpeg`; gated by `tests/non_interleaved_scans.rs`.
-    //
-    // `grayscale_16x24_sampling2x2.jpg` stays listed: it was NOT broken (its
-    // 1-column MCU grid makes both traversals coincide) and was verified
-    // byte-identical to `djpeg` both before and after that fix, so there is
-    // nothing here that this session fixed.
-    "grayscale_16x24_sampling2x2.jpg",
-];
 
 /// Test valid JPEGs that MUST decode correctly.
 /// These are reference images, camera samples, and feature variants.
@@ -547,7 +485,6 @@ fn test_jpeg_conformance_valid() {
     let decoder = Decoder::new();
     let mut success = 0;
     let mut unsupported = 0;
-    let mut known_bugs = 0;
     let mut unexpected_failures = Vec::new();
 
     for file in &files {
@@ -576,9 +513,6 @@ fn test_jpeg_conformance_valid() {
                 if is_unsupported_feature(&e) {
                     unsupported += 1;
                     println!("{}: SKIP (unsupported feature) - {:?}", filename, e);
-                } else if KNOWN_DECODER_BUGS.contains(&filename.as_ref()) {
-                    known_bugs += 1;
-                    println!("{}: KNOWN BUG - {:?}", filename, e);
                 } else {
                     unexpected_failures.push((file.clone(), format!("{:?}", e)));
                     eprintln!("{}: UNEXPECTED FAIL - {:?}", filename, e);
@@ -588,10 +522,9 @@ fn test_jpeg_conformance_valid() {
     }
 
     println!(
-        "\nValid conformance: {} decoded, {} unsupported, {} known bugs, {} unexpected failures",
+        "\nValid conformance: {} decoded, {} unsupported, {} unexpected failures",
         success,
         unsupported,
-        known_bugs,
         unexpected_failures.len()
     );
 
@@ -603,7 +536,7 @@ fn test_jpeg_conformance_valid() {
         }
     }
 
-    // Only fail on unexpected failures (not unsupported features or known bugs)
+    // Fail on every error except an unsupported feature
     assert!(
         unexpected_failures.is_empty(),
         "Found {} unexpected failures - these may be new bugs",
