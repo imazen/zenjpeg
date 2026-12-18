@@ -439,7 +439,7 @@ fn deblocked_reader_contract() {
         assert_eq!(px, [p[2], p[1], p[0], 255], "bgra8 after rgb16, pixel {i}");
     }
     let err = r
-        .read_rows_gray8(ImgRefMut::new(&mut vec![0u8; 77], 77, 1))
+        .read_rows_gray8(ImgRefMut::new(&mut [0u8; 77], 77, 1))
         .unwrap_err();
     assert!(
         matches!(err.kind(), ErrorKind::InvalidState { .. }),
