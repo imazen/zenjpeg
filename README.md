@@ -339,8 +339,8 @@ where `Limits` is `zenjpeg::encoder::Limits` built via
 | `.chroma_upsampling(method)` | `Triangle` | `NearestNeighbor` for speed. Default matches libjpeg-turbo within max_diff ≤ 3 |
 | `.idct_method(method)` | `Jpegli` | `Libjpeg` for pixel-exact mozjpeg match (adds ~37% overhead) |
 | `.deblock(mode)` | `Off` | Reduce block artifacts (see [Deblocking](#deblocking)) |
-| `.dequant_bias(true)` | `false` | f32 IDCT + Laplacian bias for max reconstruction quality |
-| `.output_target(target)` | `Srgb8` | f32 output: `SrgbF32`, `LinearF32`, `SrgbF32Precise` |
+| `.dequant_bias(true)` | `false` | Select encoded f32 with Laplacian bias (image-dependent) |
+| `.output_target(target)` | `Srgb8` | Choose sample type and transfer (see Output Targets) |
 | `.output_format(fmt)` | `Rgb` | Pixel format: `Rgb`, `Rgba`, `Bgr`, `Bgra`, `Bgrx`, `Gray` |
 | `.correct_color(target)` | `None` | ICC color management (requires `moxcms` feature) |
 | `.auto_orient(bool)` | `true` | Apply EXIF orientation in DCT domain |
@@ -377,11 +377,25 @@ See [docs/DECODER_PATHS.md](https://github.com/imazen/zenjpeg/blob/main/zenjpeg/
 
 | `OutputTarget` | Pixel type | Notes |
 |---------------|------------|-------|
-| `Srgb8` (default) | `u8` | Fastest |
-| `SrgbF32` | `f32` | sRGB gamma, 0.0-1.0 |
-| `LinearF32` | `f32` | Linear light (for compositing) |
-| `SrgbF32Precise` | `f32` | Laplacian dequant bias, 1.5-2x slower |
-| `LinearF32Precise` | `f32` | Precise + linearize |
+| `Srgb8` (default) | `u8` | Rounded, display-ready samples for sRGB sources |
+| `Native16` | `u16` | Integer codes in the source range, e.g. 0–4095 at 12 bits |
+| `SrgbF32` | `f32` | Encoded samples, including JPEG undershoot and overshoot |
+| `LinearF32` | `f32` | Apply the sRGB transfer with input clamped to 0–1 |
+| `SrgbF32Precise` | `f32` | Encoded float with Laplacian dequantization bias |
+| `LinearF32Precise` | `f32` | Linear float with the same bias |
+
+**Choose where to convert.** For ordinary sRGB JPEGs, request `LinearF32`
+directly for resizing or compositing. On 8-bit DCT images this retains fractional
+samples through reconstruction. Converting `Srgb8` afterward cannot recover them.
+
+To keep values outside 0–1, collect `SrgbF32` and use `zenpixels-convert`
+with `ConvertPolicy::lossless()` and the actual source color description.
+Its extended sRGB transfer can also differ slightly inside 0–1. Pick one
+path throughout a pipeline that needs identical float bits.
+
+These transfer choices assume sRGB. For a profiled source, apply the profile
+once, either through supported decoder color correction or in the downstream
+conversion. Keep the source profile separate from the description of converted pixels.
 
 ### Scanline Reader Methods
 

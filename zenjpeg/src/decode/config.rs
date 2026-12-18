@@ -736,6 +736,9 @@ pub enum OutputTarget {
     SrgbF32,
 
     /// Linear-light RGB from the f32 IDCT, without Laplacian bias.
+    /// For uncorrected sRGB input, the transfer clamps samples to \[0, 1\].
+    /// To preserve overshoots, collect [`OutputTarget::SrgbF32`] and apply
+    /// an extended transfer in the downstream converter.
     LinearF32,
 
     /// f32 sRGB output with Laplacian dequantization biases (Price & Rabbani 2000).
@@ -746,7 +749,7 @@ pub enum OutputTarget {
 
     /// f32 linear light output with Laplacian dequantization biases.
     ///
-    /// Combines the quality benefits of `SrgbF32Precise` with linear-light output.
+    /// Uses the same transfer as [`OutputTarget::LinearF32`].
     LinearF32Precise,
 }
 
