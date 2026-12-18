@@ -1,45 +1,26 @@
-name: Encoder diagnostics
+name: Diagnostics viewer
 
+# The capture tests run in ci.yml's all-features step. This workflow builds
+# and checks the demo viewer: on main, and on pull requests that touch it.
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
+    paths:
+      - "zenjpeg-diagnostics-viewer/**"
+      - ".github/workflows/diagnostics-ci.yml"
   workflow_dispatch:
+
+# Superseded runs waste runner queue; only the newest commit per ref matters.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  capture:
-    name: Capture (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-11-arm]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked -p zenjpeg --features __diagnostics,boundary-rd,parallel --test diagnostics_capture
-
-  capture-i686:
-    runs-on: ubuntu-latest
-    env:
-      CODEC_CORPUS_CACHE: ${{ github.workspace }}/.corpus-cache
-      CROSS_CONTAINER_OPTS: --security-opt seccomp=unconfined
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: taiki-e/install-action@cross
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: diagnostics-i686
-      - run: mkdir -p "$CODEC_CORPUS_CACHE"
-      - run: cargo fetch --locked --target i686-unknown-linux-gnu
-      - run: cross test --locked -p zenjpeg --target i686-unknown-linux-gnu --features __diagnostics,boundary-rd,parallel --test diagnostics_capture
-
   viewer:
     runs-on: ubuntu-latest
     steps:

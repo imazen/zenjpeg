@@ -125,6 +125,17 @@ opt-level = 2
 [profile.release]
 debug = true
 
+# CI test builds: optimised like release, but debug assertions and overflow
+# checks stay on and there is no debuginfo. Measured 2026-12-18 (3,426 tests,
+# 20 jobs): rebuilding zenjpeg + test binaries took 84 s under release with
+# `debug = true` (143 MB per test binary) and 40 s here (7 MB); the tests ran
+# in 36 s either way, and all passed with overflow checks on.
+[profile.ci]
+inherits = "dev"
+opt-level = 3
+debug = false
+incremental = false
+
 # Consumers build zenjpeg unoptimized in their own debug and test profiles;
 # `just stack-demand-check` runs tests/stack_demand.rs at that level.
 [profile.unoptimized]

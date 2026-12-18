@@ -10,6 +10,9 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # Abort stalled git transfers (under 1 kB/s for a minute) so retries run.
+  GIT_HTTP_LOW_SPEED_LIMIT: 1000
+  GIT_HTTP_LOW_SPEED_TIME: 60
 
 # Superseded runs only waste runner queue — particularly the macOS
 # jobs, which wait on GitHub's scarcest pool. Only the newest
@@ -52,9 +55,9 @@ jobs:
         shell: bash
         run: |
           cd ..
-          git clone --depth 1 https://github.com/imazen/zencodec.git
-          git clone --depth 1 https://github.com/imazen/zenpng.git
-          git clone --depth 1 https://github.com/imazen/zenflate.git
+          git clone --depth 1 https://github.com/imazen/zencodec.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zencodec.git; }
+          git clone --depth 1 https://github.com/imazen/zenpng.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenpng.git; }
+          git clone --depth 1 https://github.com/imazen/zenflate.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenflate.git; }
 
       - name: Strip non-CI workspace members and deps
         shell: bash
@@ -170,9 +173,9 @@ jobs:
         shell: bash
         run: |
           cd ..
-          git clone --depth 1 https://github.com/imazen/zencodec.git
-          git clone --depth 1 https://github.com/imazen/zenpng.git
-          git clone --depth 1 https://github.com/imazen/zenflate.git
+          git clone --depth 1 https://github.com/imazen/zencodec.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zencodec.git; }
+          git clone --depth 1 https://github.com/imazen/zenpng.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenpng.git; }
+          git clone --depth 1 https://github.com/imazen/zenflate.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenflate.git; }
 
       - name: Strip non-CI workspace members and deps
         shell: bash

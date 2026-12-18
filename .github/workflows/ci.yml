@@ -22,6 +22,14 @@ env:
   CARGO_TERM_COLOR: always
   CI: true
   CODEC_CORPUS_CACHE: ${{ github.workspace }}/.corpus-cache
+  # A stalled GitHub clone once held a job for 90 minutes: abort git
+  # transfers slower than 1 kB/s for a minute so a retry can run.
+  GIT_HTTP_LOW_SPEED_LIMIT: 1000
+  GIT_HTTP_LOW_SPEED_TIME: 60
+  # Jobs that still build `--release` (C++ parity, the wasm bench) skip the
+  # workspace's `debug = true`: CI never reads debuginfo, and it doubles link
+  # time and test-binary size. Test jobs use `--profile ci` (Cargo.toml).
+  CARGO_PROFILE_RELEASE_DEBUG: false
 
 jobs:
   test:
@@ -39,14 +47,15 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@nextest
 
       - name: Clone sibling repos
         shell: bash
         run: |
           cd ..
-          git clone --depth 1 https://github.com/imazen/zencodec.git
-          git clone --depth 1 https://github.com/imazen/zenpng.git
-          git clone --depth 1 https://github.com/imazen/zenflate.git
+          git clone --depth 1 https://github.com/imazen/zencodec.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zencodec.git; }
+          git clone --depth 1 https://github.com/imazen/zenpng.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenpng.git; }
+          git clone --depth 1 https://github.com/imazen/zenflate.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenflate.git; }
 
       - name: Strip non-CI workspace members and deps
         shell: bash
@@ -69,11 +78,31 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Restore test corpora
+        id: corpus
+        uses: actions/cache/restore@v5
+        with:
+          path: .corpus-cache
+          key: corpus-${{ runner.os }}-${{ hashFiles('zenjpeg/examples/metadata_corpus_prefetch.rs') }}
+          restore-keys: corpus-${{ runner.os }}-
+
       - name: Prefetch metadata corpora before parallel tests
-        run: cargo run -p zenjpeg --example metadata_corpus_prefetch
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          cargo run -p zenjpeg --profile ci --example metadata_corpus_prefetch ||
+            { sleep 30; cargo run -p zenjpeg --profile ci --example metadata_corpus_prefetch; }
+
+      # Saved before the tests so a failing test run still keeps the corpora.
+      - name: Save test corpora
+        if: steps.corpus.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: .corpus-cache
+          key: corpus-${{ runner.os }}-${{ hashFiles('zenjpeg/examples/metadata_corpus_prefetch.rs') }}
 
       - name: Test (defaults)
-        run: cargo test -p zenjpeg --release --lib --tests
+        run: cargo nextest run -p zenjpeg --cargo-profile ci --no-fail-fast --lib --tests
 
       - name: Build pinned native-precision JPEG oracle
         if: matrix.os == 'ubuntu-latest'
@@ -84,23 +113,23 @@ jobs:
 
       - name: Encoder strip padding against libjpeg-turbo
         if: matrix.os == 'ubuntu-latest'
-        run: cargo test -p zenjpeg --release --features parallel --test strip_padding -- --ignored --nocapture
+        run: cargo test -p zenjpeg --profile ci --features parallel --test strip_padding -- --ignored --nocapture
 
       - name: Versioned strip padding decode hashes against libjpeg-turbo
         if: matrix.os == 'ubuntu-latest'
-        run: cargo test -p zenjpeg --release --features parallel --test strip_padding_hashes independent_padding_decode_hashes -- --ignored --nocapture
+        run: cargo test -p zenjpeg --profile ci --features parallel --test strip_padding_hashes independent_padding_decode_hashes -- --ignored --nocapture
 
       - name: Progressive decode hashes against libjpeg-turbo
         if: matrix.os == 'ubuntu-latest'
-        run: cargo test -p zenjpeg --release --features parallel --test strip_padding_hashes independent_progressive_decode_hashes -- --ignored --exact --nocapture
+        run: cargo test -p zenjpeg --profile ci --features parallel --test strip_padding_hashes independent_progressive_decode_hashes -- --ignored --exact --nocapture
 
       - name: Native-precision sample equality with libjpeg-turbo
         if: matrix.os == 'ubuntu-latest'
-        run: cargo test -p zenjpeg --release --test native_precision -- --ignored --test-threads=1
+        run: cargo test -p zenjpeg --profile ci --test native_precision -- --ignored --test-threads=1
 
       - name: zencodec native-depth exits against libjpeg-turbo
         if: matrix.os == 'ubuntu-latest'
-        run: cargo test -p zenjpeg --release --features zencodec --test zencodec_native_depth -- --ignored
+        run: cargo test -p zenjpeg --profile ci --features zencodec --test zencodec_native_depth -- --ignored
 
       - name: Ten-component reference parity
         if: matrix.os == 'ubuntu-latest'
@@ -109,16 +138,20 @@ jobs:
           export ZENJPEG_TURBO_SOURCE="$HOME/tmp/zenjpeg-oracle/libjpeg-turbo-3.2.1"
           export ZENJPEG_COMPONENT_ORACLE_DIR="$HOME/tmp/zenjpeg-component-reference"
           python3 scripts/build-component-oracle.py
-          ZENJPEG_TURBO_BIN="$ZENJPEG_COMPONENT_ORACLE_DIR/build" cargo test -p zenjpeg --release --test multicomponent -- --ignored ten_component_oracle_matrix
+          ZENJPEG_TURBO_BIN="$ZENJPEG_COMPONENT_ORACLE_DIR/build" cargo test -p zenjpeg --profile ci --test multicomponent -- --ignored ten_component_oracle_matrix
 
       - name: Deferred analysis dependencies stay out of release builds
         if: matrix.os == 'ubuntu-latest'
         run: python3 scripts/check-analysis-dependencies.py
 
       - name: Test (all user features)
-        run: cargo test -p zenjpeg --release --features "parallel,moxcms,ultrahdr,zencodec,controlled-decode,inventory,extended-metadata,metadata-rewrite,layout" --lib --tests
+        run: cargo nextest run -p zenjpeg --cargo-profile ci --no-fail-fast --features "parallel,moxcms,ultrahdr,zencodec,controlled-decode,inventory,extended-metadata,metadata-rewrite,layout" --lib --tests
+      # Narrow feature permutations check which cfg combinations compile and
+      # pass, not platform behaviour: every OS already runs the defaults and
+      # all user features, so these run on one OS only.
       - name: Shared contracts without inventory
-        run: cargo test -p zenjpeg --features zencodec,metadata-rewrite --test shared_contracts
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo test -p zenjpeg --profile ci --features zencodec,metadata-rewrite --test shared_contracts
       # Consumers build zenjpeg unoptimized in their debug/test profiles and
       # decode on 2 MiB threads; reader construction must fit 1 MiB there.
       - name: Decoder stack demand (unoptimized)
@@ -134,27 +167,29 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         env:
           ZENJPEG_ORACLE_TOOLS: "1"
-        run: cargo test -p zenjpeg --release --features ultrahdr --test lossless_oracle -- --test-threads=1
+        run: cargo test -p zenjpeg --profile ci --features ultrahdr --test lossless_oracle -- --test-threads=1
 
       - name: Inventory disabled through configured jobs
-        run: cargo test -p zenjpeg --release --features zencodec --test inventory_feature
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo test -p zenjpeg --profile ci --features zencodec --test inventory_feature
 
       - name: Test (explicit extended JPEG, no other defaults)
-        run: cargo test -p zenjpeg --release --no-default-features --features extended-jpeg --lib --tests
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo test -p zenjpeg --profile ci --no-default-features --features extended-jpeg --lib --tests
 
       - name: Test (core JPEG without extended capability)
-        run: cargo test -p zenjpeg --release --no-default-features --test extended_jpeg_feature
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo test -p zenjpeg --profile ci --no-default-features --test extended_jpeg_feature
 
-      - name: Test (__expert + all user features)
-        run: cargo test -p zenjpeg --release --features "parallel,moxcms,ultrahdr,zencodec,controlled-decode,boundary-rd,__expert" --lib --tests
-      # `recompress` is opt-in, so no other step runs its tests; a stale
-      # fixture went unnoticed until a workspace-wide run (the 16-bit DQT
-      # source stopped needing 16-bit tables after 544a1c48).
-      - name: Test (recompress)
-        run: |
-          cargo test -p zenjpeg --release --features recompress-expert,metadata-rewrite --test encode_record
-          cargo test -p zenjpeg --release --features recompress-expert --test recompress_api
-          cargo test -p zenjpeg --release --features recompress-expert --lib recompress::
+      # One run with every feature that needs no external toolchain, internal
+      # `__` features included. Internal features are not permuted: this run
+      # covers their tests (recompress, boundary refinement, expert overrides,
+      # diagnostics capture) once, on one OS. `__ffi-tests` needs the C++
+      # build (cpp-parity job); the oracle, corpus and wasm gates need tools
+      # other steps install.
+      - name: Test (all features, internal included)
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo nextest run -p zenjpeg --cargo-profile ci --no-fail-fast --lib --tests --features "parallel,moxcms,ultrahdr,zencodec,controlled-decode,inventory,extended-metadata,metadata-rewrite,layout,recompress-expert,boundary-rd,__bdrd-trace,__expert,__diagnostics,__test-utils,_dev,__profile,__debug-tokens,__alloc-instrument"
 
 
   i686:
@@ -171,9 +206,9 @@ jobs:
         shell: bash
         run: |
           cd ..
-          git clone --depth 1 https://github.com/imazen/zencodec.git
-          git clone --depth 1 https://github.com/imazen/zenpng.git
-          git clone --depth 1 https://github.com/imazen/zenflate.git
+          git clone --depth 1 https://github.com/imazen/zencodec.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zencodec.git; }
+          git clone --depth 1 https://github.com/imazen/zenpng.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenpng.git; }
+          git clone --depth 1 https://github.com/imazen/zenflate.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenflate.git; }
 
       - name: Strip non-CI workspace members and deps
         shell: bash
@@ -197,19 +232,44 @@ jobs:
         with:
           key: cross-i686
 
+      # Host-built build scripts link the runner's glibc and fail inside the
+      # cross container (older glibc). cargo would reuse them from a shared
+      # target dir, so the host build gets its own.
+      - name: Restore test corpora
+        id: corpus
+        uses: actions/cache/restore@v5
+        with:
+          path: .corpus-cache
+          key: corpus-${{ runner.os }}-${{ hashFiles('zenjpeg/examples/metadata_corpus_prefetch.rs') }}
+          restore-keys: corpus-${{ runner.os }}-
+
       - name: Prefetch metadata corpora before parallel tests
-        run: cargo run -p zenjpeg --example metadata_corpus_prefetch
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/host-target
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          cargo run -p zenjpeg --profile ci --example metadata_corpus_prefetch ||
+            { sleep 30; cargo run -p zenjpeg --profile ci --example metadata_corpus_prefetch; }
+
+      # Saved before the tests so a failing test run still keeps the corpora.
+      - name: Save test corpora
+        if: steps.corpus.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: .corpus-cache
+          key: corpus-${{ runner.os }}-${{ hashFiles('zenjpeg/examples/metadata_corpus_prefetch.rs') }}
 
       - name: Encoder strip padding with parallel kernels (i686)
         run: |
-          cross test -p zenjpeg --target i686-unknown-linux-gnu --features parallel --lib padding_tests
-          cross test -p zenjpeg --target i686-unknown-linux-gnu --features parallel --test strip_padding --test strip_padding_hashes --test planar_streaming
+          cross test -p zenjpeg --profile ci --target i686-unknown-linux-gnu --features parallel --lib padding_tests
+          cross test -p zenjpeg --profile ci --target i686-unknown-linux-gnu --features parallel --test strip_padding --test strip_padding_hashes --test planar_streaming
 
       - name: Test (i686)
-        run: cross test -p zenjpeg --target i686-unknown-linux-gnu --lib --tests
+        run: cross test -p zenjpeg --profile ci --target i686-unknown-linux-gnu --lib --tests
 
       - name: Metadata and inventory (i686)
-        run: cross test -p zenjpeg --target i686-unknown-linux-gnu --features inventory,extended-metadata,metadata-rewrite,controlled-decode --test controlled_decode --test grayscale_geometry --test inventory_feature --test extended_metadata --test fuzz_regression --test metadata_rewrite
+        run: cross test -p zenjpeg --profile ci --target i686-unknown-linux-gnu --features inventory,extended-metadata,metadata-rewrite,controlled-decode --test controlled_decode --test grayscale_geometry --test inventory_feature --test extended_metadata --test fuzz_regression --test metadata_rewrite
 
   wasm32:
     name: Build (wasm32-wasip1)
@@ -224,9 +284,9 @@ jobs:
         shell: bash
         run: |
           cd ..
-          git clone --depth 1 https://github.com/imazen/zencodec.git
-          git clone --depth 1 https://github.com/imazen/zenpng.git
-          git clone --depth 1 https://github.com/imazen/zenflate.git
+          git clone --depth 1 https://github.com/imazen/zencodec.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zencodec.git; }
+          git clone --depth 1 https://github.com/imazen/zenpng.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenpng.git; }
+          git clone --depth 1 https://github.com/imazen/zenflate.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenflate.git; }
 
       - name: Strip non-CI workspace members and deps
         shell: bash
@@ -265,6 +325,9 @@ jobs:
 
   cpp-parity:
     name: C++ Parity (${{ matrix.os }})
+    # C++ parity runs on main, release tags and manual runs, not on pull
+    # requests: it builds the jpegli C++ tree on three OSes.
+    if: github.event_name != 'pull_request'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -313,9 +376,9 @@ jobs:
         shell: bash
         run: |
           cd ..
-          git clone --depth 1 https://github.com/imazen/zencodec.git
-          git clone --depth 1 https://github.com/imazen/zenpng.git
-          git clone --depth 1 https://github.com/imazen/zenflate.git
+          git clone --depth 1 https://github.com/imazen/zencodec.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zencodec.git; }
+          git clone --depth 1 https://github.com/imazen/zenpng.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenpng.git; }
+          git clone --depth 1 https://github.com/imazen/zenflate.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenflate.git; }
 
       - name: Strip non-CI workspace members and deps (keep jpegli-internals-sys)
         shell: bash
@@ -397,9 +460,9 @@ jobs:
         shell: bash
         run: |
           cd ..
-          git clone --depth 1 https://github.com/imazen/zencodec.git
-          git clone --depth 1 https://github.com/imazen/zenpng.git
-          git clone --depth 1 https://github.com/imazen/zenflate.git
+          git clone --depth 1 https://github.com/imazen/zencodec.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zencodec.git; }
+          git clone --depth 1 https://github.com/imazen/zenpng.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenpng.git; }
+          git clone --depth 1 https://github.com/imazen/zenflate.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenflate.git; }
 
       - name: Strip non-CI workspace members and deps
         shell: bash
@@ -470,9 +533,9 @@ jobs:
         shell: bash
         run: |
           cd ..
-          git clone --depth 1 https://github.com/imazen/zencodec.git
-          git clone --depth 1 https://github.com/imazen/zenpng.git
-          git clone --depth 1 https://github.com/imazen/zenflate.git
+          git clone --depth 1 https://github.com/imazen/zencodec.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zencodec.git; }
+          git clone --depth 1 https://github.com/imazen/zenpng.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenpng.git; }
+          git clone --depth 1 https://github.com/imazen/zenflate.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenflate.git; }
 
       - name: Strip non-CI workspace members and deps
         shell: bash
@@ -504,9 +567,9 @@ jobs:
         shell: bash
         run: |
           cd ..
-          git clone --depth 1 https://github.com/imazen/zencodec.git
-          git clone --depth 1 https://github.com/imazen/zenpng.git
-          git clone --depth 1 https://github.com/imazen/zenflate.git
+          git clone --depth 1 https://github.com/imazen/zencodec.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zencodec.git; }
+          git clone --depth 1 https://github.com/imazen/zenpng.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenpng.git; }
+          git clone --depth 1 https://github.com/imazen/zenflate.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenflate.git; }
 
       # No manifest stripping here: apidoc/ is its own standalone workspace
       # that builds zenjpeg as a path dependency with its REAL manifest —
@@ -539,9 +602,9 @@ jobs:
         shell: bash
         run: |
           cd ..
-          git clone --depth 1 https://github.com/imazen/zencodec.git
-          git clone --depth 1 https://github.com/imazen/zenpng.git
-          git clone --depth 1 https://github.com/imazen/zenflate.git
+          git clone --depth 1 https://github.com/imazen/zencodec.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zencodec.git; }
+          git clone --depth 1 https://github.com/imazen/zenpng.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenpng.git; }
+          git clone --depth 1 https://github.com/imazen/zenflate.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenflate.git; }
 
       - name: Strip non-CI workspace members and deps
         shell: bash
@@ -565,51 +628,3 @@ jobs:
 
       - name: Check MSRV
         run: cargo hack check -p zenjpeg --rust-version
-
-  coverage:
-    name: Coverage
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: taiki-e/install-action@cargo-llvm-cov
-
-      - name: Clone sibling repos
-        shell: bash
-        run: |
-          cd ..
-          git clone --depth 1 https://github.com/imazen/zencodec.git
-          git clone --depth 1 https://github.com/imazen/zenpng.git
-          git clone --depth 1 https://github.com/imazen/zenflate.git
-
-      - name: Strip non-CI workspace members and deps
-        shell: bash
-        run: |
-          sed \
-            -e '/"internal\/jpegli-internals-sys"/d' \
-            -e '/"zjpeg"/d' \
-            Cargo.toml > Cargo.toml.ci && mv Cargo.toml.ci Cargo.toml
-          sed -e '/^zenresize/d' Cargo.toml > Cargo.toml.ci && mv Cargo.toml.ci Cargo.toml
-          sed \
-            -e '/jpegli-internals-sys/d' \
-            -e '/zenresize.*workspace/d' \
-            -e '/zennode.*path/d' \
-            -e 's/^layout = .*/layout = []/' \
-            -e 's/^zennode = .*/zennode = []/' \
-            -e 's/, features = \["cjpegli-ffi"\]//' \
-            zenjpeg/Cargo.toml > zenjpeg/Cargo.toml.ci && mv zenjpeg/Cargo.toml.ci zenjpeg/Cargo.toml
-          rm -f Cargo.lock
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Generate coverage
-        run: cargo llvm-cov -p zenjpeg --lcov --output-path lcov.info
-
-      - name: Upload coverage
-        uses: codecov/codecov-action@v5
-        with:
-          files: lcov.info
-          fail_ci_if_error: false
-        continue-on-error: true
-        env:
-          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
