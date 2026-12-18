@@ -876,7 +876,9 @@ impl<'a> ScanlineReader<'a> {
     }
 
     /// Read gray/luma samples in the frame's native integer range.
-    /// Gray and YCbCr retain their gray/Y channel; RGB uses BT.601 luma.
+    /// Gray and YCbCr retain their gray/Y channel; RGB and XYB use BT.601 luma.
+    /// CMYK and YCCK return
+    /// [`UnsupportedFeature`](crate::decoder::ErrorKind::UnsupportedFeature).
     /// Stride is in single-channel u16 samples.
     pub fn read_rows_gray16(&mut self, mut output: ImgRefMut<'_, u16>) -> Result<usize> {
         let width = self.width() as usize;
@@ -2277,6 +2279,13 @@ impl<'a> ScanlineReader<'a> {
                 "native planar mode requires native strip reads",
             ));
         }
+        // As decode(Gray), jpegli and libjpeg-turbo: CMYK has no luma short of
+        // an unmanaged CMYK->RGB conversion.
+        if gray && matches!(self.color_model, ColorModel::Cmyk | ColorModel::Ycck) {
+            return Err(Error::unsupported_feature(
+                "unsupported color conversion: CMYK/YCCK to gray",
+            ));
+        }
         let kind = if gray { RowKind::Gray } else { RowKind::Rgb };
         self.read_component_rows_with(max_rows, kind, emit)
     }
@@ -2587,14 +2596,17 @@ impl<'a> ScanlineReader<'a> {
     /// Read rows into a grayscale u8 buffer.
     ///
     /// Grayscale frames return their samples, YCbCr frames their Y plane, and
-    /// RGB, XYB, CMYK and YCCK frames the BT.601 luma of the decoded R, G, B
+    /// RGB and XYB frames the BT.601 luma of the decoded R, G, B
     /// (libjpeg-turbo's `rgb_gray_convert`): the rows
     /// [`decode()`](crate::decoder::Decoder::decode) returns for
     /// [`PixelFormat::Gray`](crate::types::PixelFormat::Gray). A reader that
     /// holds decoded RGB (sampling shapes the strip does not serve,
     /// orientation and deblock fallbacks) decodes those rows on its first
     /// luma read when they are not the luma of its RGB: the Y plane of a
-    /// YCbCr frame, or a deblocked frame filtered as gray.
+    /// YCbCr frame, or a deblocked frame filtered as gray. CMYK and YCCK
+    /// frames return
+    /// [`UnsupportedFeature`](crate::decoder::ErrorKind::UnsupportedFeature),
+    /// as `decode()` does: their luma would need an unmanaged CMYK to RGB step.
     ///
     /// On a wave-parallel reader of a YCbCr frame (`parallel`, nearest-neighbour
     /// 4:2:2 / 4:2:0, MCU-row restart markers, >= 1024 MCUs; see
@@ -2874,8 +2886,9 @@ impl<'a> ScanlineReader<'a> {
     ///
     /// Grayscale frames return their samples, YCbCr frames their Y plane (also
     /// on readers that hold decoded RGB; see
-    /// [`read_rows_gray8`](Self::read_rows_gray8)), and RGB, XYB, CMYK and
-    /// YCCK frames the BT.601 luma of R, G, B.
+    /// [`read_rows_gray8`](Self::read_rows_gray8)), and RGB and XYB frames
+    /// the BT.601 luma of R, G, B. CMYK and YCCK frames return
+    /// [`UnsupportedFeature`](crate::decoder::ErrorKind::UnsupportedFeature).
     /// With an f32 [`OutputTarget`](crate::decoder::OutputTarget) the gray and
     /// Y samples come from the unclamped IDCT, so ringing can leave [0, 1].
     ///
@@ -2942,8 +2955,10 @@ impl<'a> ScanlineReader<'a> {
     ///
     /// Grayscale and YCbCr frames linearize their gray / Y samples (also on
     /// readers that hold decoded RGB; see
-    /// [`read_rows_gray8`](Self::read_rows_gray8)); RGB, XYB, CMYK and YCCK
-    /// frames linearize R, G, B and then take the BT.601 weighted sum. Samples go through the exact 8-bit sRGB
+    /// [`read_rows_gray8`](Self::read_rows_gray8)); RGB and XYB frames
+    /// linearize R, G, B and then take the BT.601 weighted sum. CMYK and YCCK
+    /// frames return
+    /// [`UnsupportedFeature`](crate::decoder::ErrorKind::UnsupportedFeature). Samples go through the exact 8-bit sRGB
     /// table, so every reader mode returns the same bits.
     ///
     /// On a wave-parallel reader of a YCbCr frame (`parallel`, nearest-neighbour

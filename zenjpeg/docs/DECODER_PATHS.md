@@ -333,7 +333,8 @@ Two rules make that hold:
 
 For RGB, XYB, CMYK and YCCK frames the scanline reads that need luma or
 YCbCr compute it from the decoded R, G, B with one shared formula set, so every
-reader mode returns the same bits. (Progressive grayscale readers hold a
+reader mode returns the same bits. Gray reads of CMYK and YCCK frames refuse
+instead, as `decode(Gray)`, jpegli and libjpeg-turbo do. (Progressive grayscale readers hold a
 one-byte gray buffer and return it directly.) Readers that hold decoded RGB
 (sampling shapes the strip does not serve, transform and deblock fallbacks)
 serve luma reads of a YCbCr frame from its Y plane, and of a deblocked frame
