@@ -246,6 +246,13 @@ impl JpegEncoderConfig {
 
     /// Apply the selected preset, followed by the caller's explicit pins and
     /// the admitted decode-complexity constraint.
+    /// The native configuration an encode without image analysis uses:
+    /// the effort preset with the caller's explicit settings applied.
+    #[cfg(all(feature = "easy", feature = "ultrahdr"))]
+    pub(crate) fn native_config(&self) -> EncoderConfig {
+        self.effective_config(None)
+    }
+
     fn effective_config(&self, image: Option<&ImageCharacteristics>) -> EncoderConfig {
         let mut config =
             self.apply_decode_constraint(self.config_before_decode(self.native_effort(image)));

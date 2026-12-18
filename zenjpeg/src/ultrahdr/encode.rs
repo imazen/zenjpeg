@@ -337,6 +337,34 @@ fn extract_hdr_row_rgba_linear(hdr: &PixelBuf, y: u32, out: &mut [f32]) {
     }
 }
 
+/// The SDR base (RGBA8, sRGB transfer), gain map and gain-map metadata for
+/// `hdr` (linear, PQ or HLG). A single-channel gain map tone-maps with
+/// BT.2446 Method C and keeps `hdr`'s primaries, as [`encode_ultrahdr_luma`]
+/// does; a multi-channel one tone-maps to BT.709 with BT.2446 Method A, as
+/// [`encode_ultrahdr`] does.
+#[cfg(feature = "easy")]
+pub(crate) fn split_hdr(
+    hdr: &PixelBuf,
+    gainmap_config: &GainMapConfig,
+    stop: &impl Stop,
+) -> Result<(PixelBuf, GainMap, GainMapMetadata)> {
+    if gainmap_config.multi_channel() {
+        // The base keeps the gamut the caller converted to.
+        let sdr = tonemap_to_pixel_buffer(hdr, primaries(hdr.format()))?;
+        stop.check()?;
+        let (gainmap, metadata) = compute_gainmap(hdr, &sdr, gainmap_config, stop)?;
+        return Ok((sdr, gainmap, metadata));
+    }
+    let curve = Bt2446C::new(
+        Nits::new_positive_or_panic(curve_input_scale_nits(hdr)),
+        Nits::new_positive_or_panic(100.0),
+    );
+    let (sdr_linear, gainmap, metadata) =
+        split_and_compute_gainmap(hdr, &curve, gainmap_config, stop)?;
+    stop.check()?;
+    Ok((linear_f32_to_srgb_rgba8(&sdr_linear)?, gainmap, metadata))
+}
+
 /// Idiot-proof one-call Ultra HDR encode for the most basic case:
 /// **luma-only gain map, default-correct, no config to assemble**.
 ///

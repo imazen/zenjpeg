@@ -17,6 +17,7 @@
 //! - `moxcms` - ICC color management via moxcms (pure Rust)
 //! - `ultrahdr` - UltraHDR gain map support
 //! - `zencodec` - Unified `zencodec` trait adapters
+//! - `easy` - One-call decode into any pixel format and colour space, and encode from any ([`easy`])
 //!
 //! See [Feature Flags](#feature-flags) section below for details.
 //!
@@ -149,6 +150,7 @@
 //! | `moxcms` | ❌ No | ICC color management via moxcms (pure Rust) | Color-managed decode pipelines |
 //! | `parallel` | ❌ No | Multi-threaded encoding via rayon | Large images (4K+), server workloads |
 //! | `ultrahdr` | ❌ No | UltraHDR HDR gain map support | Encoding/decoding HDR JPEGs |
+//! | `easy` | ❌ No | Decode to any pixel format and colour space; encode from any | Applications that want pixels, not codec details |
 //! | `trellis` | ✅ Yes | Trellis quantization (mozjpeg-style) | Keep enabled for best compression |
 //! | `yuv` | ✅ Yes | SharpYUV chroma downsampling | Keep enabled for quality |
 //!
@@ -340,6 +342,10 @@ pub use codec::{
 };
 #[cfg(feature = "zencodec")]
 pub use streaming::StreamThreadConfig;
+
+/// One-call decode into any pixel format and colour space, and encode from any.
+#[cfg(feature = "easy")]
+pub mod easy;
 
 // zennode pipeline node definitions (EncodeJpeg, DecodeJpeg)
 // #[cfg(feature = "zennode")]

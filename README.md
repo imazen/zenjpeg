@@ -127,6 +127,7 @@ set all limits in one value (and reuse them via the request builder), use
 | `moxcms` | no | Color management (pure Rust). Required for `.correct_color()` and XYB decode |
 | `ultrahdr` | no | Ultra HDR gain map encoding and decoding. Uses pure-Rust LCMS for base image ICC conversion. |
 | `zencodec` | no | Cross-codec pipelines. Uses pure-Rust LCMS for linear ICC encoding. |
+| `easy` | no | `zenjpeg::easy`: one-call decode and encode in any layout and colour space (sRGB, Display P3, BT.2020 or an ICC profile, via LCMS), with orientation, encoder options, metadata and, with `ultrahdr`, HDR via gain maps. Implies `zencodec`. |
 | `layout` | no | Lossless transforms + lossy decode→resize→encode pipeline |
 | `recompress` | no | JPEG→JPEG recompression to a target perceptual quality (see [Recompress](#recompress)). Core path; no heavy deps |
 | `recompress-expert` | no | Exposes `recompress::expert` internals (unstable, not semver-covered) |
