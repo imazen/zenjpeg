@@ -213,6 +213,21 @@ mod same_name {
                 path.write_text(body)
             self.assertEqual(Source(path).test_line(1) is not None, test_only, name)
 
+    def test_wiring_lines_with_trailing_comments_have_no_obligations(self):
+        # A re-export's attributes may carry a trailing comment; the line is
+        # still wiring, and a file of nothing else has no instrumentation.
+        self.put_source(
+            "#[cfg(feature = \"x\")]\n"
+            "#[allow(unused_imports)] // re-export\n"
+            "pub use y::{A, B}; // also wiring\n"
+            "mod z; /* declared */\n")
+        source = Source(self.path)
+        self.assertEqual(list(source.production_lines([1, 2, 3, 4])), [])
+        source.require_body_mappings([], ())
+        # A trailing comment does not hide an executable line.
+        source = self.put_source("fn f() {\n    g(); // call\n}\n")
+        self.assertEqual(list(source.production_lines([2])), [2])
+
     def test_unmapped_function_fails_even_with_other_coverage_in_the_same_file(self):
         original = "fn existing() {\n    if a() {}\n}\n"
         self.put_source(original)

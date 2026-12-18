@@ -302,6 +302,11 @@ class Source:
             ):
                 continue
             start, end = self.line_extent(line)
+            # A trailing comment does not change what the line holds.
+            tail = self.syntax.named_descendant_for_byte_range(end - 1, end)
+            if tail is not None and tail.type in TRIVIA and start < tail.start_byte:
+                base = self.offsets[line - 1]
+                end = base + len(self.lines[line - 1][:tail.start_byte - base].rstrip())
             node = self.syntax.named_descendant_for_byte_range(start, end)
             # A source with only comments or import/module wiring may have no
             # coverage mapping at all. This does not remove any LLVM counters.
