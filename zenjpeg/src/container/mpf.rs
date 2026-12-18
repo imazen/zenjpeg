@@ -961,8 +961,10 @@ mod tests {
     // Property tests: parse(serialize(x)) == canonicalize(x)
     // -----------------------------------------------------------------------
 
+    #[cfg(not(target_arch = "wasm32"))] // proptest is a native-only dev-dependency.
     use proptest::prelude::*;
 
+    #[cfg(not(target_arch = "wasm32"))] // proptest is a native-only dev-dependency.
     fn arb_mpf_image_type() -> impl Strategy<Value = MpImageType> {
         prop_oneof![
             Just(MpImageType::Undefined),
@@ -977,6 +979,7 @@ mod tests {
         ]
     }
 
+    #[cfg(not(target_arch = "wasm32"))] // proptest is a native-only dev-dependency.
     proptest! {
         /// Any list of typed secondary images, with any primary size and
         /// secondary sizes in the u32 range, must survive a parse →

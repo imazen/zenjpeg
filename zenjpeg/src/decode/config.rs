@@ -2000,6 +2000,7 @@ mod tests {
 mod native_result_guards {
     use super::*;
     #[test]
+    #[cfg(panic = "unwind")]
     fn absent_pixels_are_an_internal_error() {
         let mut result = DecodeResult::new_u8(
             0,
