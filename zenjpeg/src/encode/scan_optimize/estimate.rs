@@ -506,6 +506,9 @@ fn estimate_ac_refinement_scan(
     for block in blocks {
         let mut run = 0u8;
         let mut block_has_newly_sig = false;
+        let mut block_has_nonzero = false;
+        // A position (zero or established) follows the last newly significant one.
+        let mut tail = false;
 
         for k in ss..=se {
             let coeff = block[k];
@@ -516,16 +519,22 @@ fn estimate_ac_refinement_scan(
             // Check if this coefficient becomes non-zero in the current pass
             let cur_bit = (abs_coeff >> al) & 1;
 
-            if prev_nonzero {
-                // Already established: 1 refbit (not Huffman-coded)
-                total_refbits += 1;
-            } else if cur_bit != 0 {
-                // Newly significant: flush pending EOB run
-                if !block_has_newly_sig && eob_run > 0 {
+            // The tokenizer ends a pending EOB run at a block's first
+            // nonzero coefficient, established or newly significant.
+            if (prev_nonzero || cur_bit != 0) && !block_has_nonzero {
+                block_has_nonzero = true;
+                if eob_run > 0 {
                     eob_extra_bits += count_eob_run(&mut counter, eob_run);
                     eob_run = 0;
                 }
+            }
+            if prev_nonzero {
+                // Already established: 1 refbit (not Huffman-coded)
+                total_refbits += 1;
+                tail = true;
+            } else if cur_bit != 0 {
                 block_has_newly_sig = true;
+                tail = false;
 
                 while run >= 16 {
                     counter.count(0xF0); // ZRL
@@ -539,11 +548,13 @@ fn estimate_ac_refinement_scan(
             } else {
                 // Still zero
                 run += 1;
+                tail = true;
             }
         }
 
-        // EOB if no newly-significant coefficients, or trailing zeros after last one
-        if !block_has_newly_sig || run > 0 {
+        // EOB if no newly-significant coefficient, or anything after the last
+        // one: trailing zeros or correction bits.
+        if !block_has_newly_sig || tail {
             eob_run += 1;
             if eob_run >= 32767 {
                 eob_extra_bits += count_eob_run(&mut counter, eob_run);
@@ -794,6 +805,9 @@ fn estimate_ac_refinement_scan_detailed(
     for block in blocks {
         let mut run = 0u8;
         let mut block_has_newly_sig = false;
+        let mut block_has_nonzero = false;
+        // A position (zero or established) follows the last newly significant one.
+        let mut tail = false;
 
         for k in ss..=se {
             let coeff = block[k];
@@ -801,14 +815,19 @@ fn estimate_ac_refinement_scan_detailed(
             let prev_nonzero = (abs_coeff >> ah) > 0;
             let cur_bit = (abs_coeff >> al) & 1;
 
-            if prev_nonzero {
-                total_refbits += 1;
-            } else if cur_bit != 0 {
-                if !block_has_newly_sig && eob_run > 0 {
+            if (prev_nonzero || cur_bit != 0) && !block_has_nonzero {
+                block_has_nonzero = true;
+                if eob_run > 0 {
                     eob_extra_bits += count_eob_run(&mut counter, eob_run);
                     eob_run = 0;
                 }
+            }
+            if prev_nonzero {
+                total_refbits += 1;
+                tail = true;
+            } else if cur_bit != 0 {
                 block_has_newly_sig = true;
+                tail = false;
 
                 while run >= 16 {
                     counter.count(0xF0);
@@ -820,10 +839,11 @@ fn estimate_ac_refinement_scan_detailed(
                 run = 0;
             } else {
                 run += 1;
+                tail = true;
             }
         }
 
-        if !block_has_newly_sig || run > 0 {
+        if !block_has_newly_sig || tail {
             eob_run += 1;
             if eob_run >= 32767 {
                 eob_extra_bits += count_eob_run(&mut counter, eob_run);
@@ -869,7 +889,12 @@ fn ac_scan_masked(
         // Zero at `al`: these make up the runs.
         let mut zeros = band & !nonzero;
         let any_coded = coded != 0;
-        if any_coded && eob_run > 0 {
+        // Band positions after the last coded coefficient: trailing zeros, or
+        // a refinement scan's correction bits.
+        let tail = band & (u64::MAX << (63 - coded.leading_zeros().min(63)) << 1);
+        // The tokenizer ends a pending EOB run at a block's first nonzero
+        // coefficient (coded, or established in a refinement scan).
+        if nonzero != 0 && eob_run > 0 {
             extra_bits += count_eob_run(&mut counter, eob_run);
             eob_run = 0;
         }
@@ -892,8 +917,8 @@ fn ac_scan_masked(
             extra_bits += size as usize;
             coded &= coded - 1;
         }
-        // EOB if nothing was coded or zeros trail the last coded coefficient.
-        if !any_coded || zeros != 0 {
+        // EOB if nothing was coded or anything follows the last coded one.
+        if !any_coded || tail != 0 {
             eob_run += 1;
             if eob_run >= 32767 {
                 extra_bits += count_eob_run(&mut counter, eob_run);
