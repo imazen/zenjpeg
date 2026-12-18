@@ -501,6 +501,16 @@ fn deblocked_reader_contract() {
         r.enable_native_planar().is_err(),
         "native lending after filtered rows"
     );
+    // A read of no rows starts filtering too.
+    let mut r = reader(DeblockMode::Boundary4Tap);
+    assert_eq!(
+        r.read_rows_rgb8(ImgRefMut::new(&mut [], row, 0)).unwrap(),
+        0
+    );
+    assert!(
+        r.enable_native_planar().is_err(),
+        "native lending after an empty filtered read"
+    );
 
     // Progress counts delivered rows, and a stop interrupts a filtering read.
     let pulse = RowPulse::new(u64::MAX);

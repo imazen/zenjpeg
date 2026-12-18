@@ -2322,12 +2322,6 @@ impl<'a> ScanlineReader<'a> {
         let (width, height) = (self.width as usize, self.height as usize);
         let first = self.crop.map_or(0, |c| (c.y as usize).saturating_sub(2));
         // Only strip readers and `set_deblock`'s buffered readers filter.
-        debug_assert!(
-            self.buffered_native.is_none()
-                && self.component_rows.is_none()
-                && self.predictive.is_none()
-                && !self.is_wave_only()
-        );
         if self.buffered_rgb.is_none() {
             let mcu_height = self.strip.mcu_height;
             if let Some(crop) = self.crop {

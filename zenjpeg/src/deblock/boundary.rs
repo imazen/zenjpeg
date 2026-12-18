@@ -209,7 +209,12 @@ impl BoundaryStrength {
     /// Whether the interleaved filter leaves a `width` x `height` image as is:
     /// a step under half a level, or no block boundary inside one of the axes.
     pub(crate) fn skips(&self, width: usize, height: usize) -> bool {
-        !(self.max_delta >= 0.5) || width < 16 || height < 16
+        // Incomparable (NaN) strengths skip too.
+        self.max_delta
+            .partial_cmp(&0.5)
+            .is_none_or(core::cmp::Ordering::is_lt)
+            || width < 16
+            || height < 16
     }
 }
 
@@ -335,6 +340,15 @@ pub(crate) fn filter_rows_horizontal_u8(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interleaved_filter_without_channels_is_a_no_op() {
+        let image: Vec<u8> = (0..32 * 32).map(|i| (i / 8 % 7 * 30) as u8).collect();
+        let mut pixels = image.clone();
+        let strength = BoundaryStrength::from_dc_quant(64);
+        filter_interleaved_u8_boundary_4tap(&mut pixels, 32, 32, 0, strength);
+        assert_eq!(pixels, image);
+    }
 
     #[test]
     fn test_no_filter_below_threshold() {
