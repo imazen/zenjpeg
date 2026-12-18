@@ -242,12 +242,11 @@ impl DecodeConfig {
     }
 
     /// This configuration for a scanline reader whose caller will read luma
-    /// (gray8, gray f32) or f32 RGB: the wave-only route keeps decoded RGB
-    /// rows only and refuses those reads on YCbCr frames, so it is skipped.
-    /// The planar wave state (native i16 reads) is unaffected.
+    /// (gray8, gray f32) or f32 RGB: a wave-parallel reader starts on its
+    /// planar wave instead of decoding RGB rows it would not serve.
     pub(crate) fn for_plane_reads(&self) -> Self {
         let mut config = self.clone();
-        config.wave_only_reader = false;
+        config.wave_planes = true;
         config
     }
 
@@ -1615,8 +1614,11 @@ impl DecodeConfig {
                 if let Some((wave_state, is_wave_only)) = wave_info {
                     if is_wave_only {
                         // Wave-only: create reader from wave state with owned data
-                        let mut reader =
-                            ScanlineReader::new_wave_parallel_cow(Cow::Owned(vec), wave_state);
+                        let mut reader = ScanlineReader::new_wave_parallel_cow(
+                            Cow::Owned(vec),
+                            wave_state,
+                            self.wave_planes,
+                        );
                         self.apply_crop(&mut reader, width, height, mcu_height)?;
                         return Ok(reader);
                     } else {
@@ -1794,8 +1796,7 @@ impl DecodeConfig {
         let Some(layout) = plan.mcu_kernel() else {
             return Ok(None);
         };
-        let is_wave_only = self.wave_only_reader
-            && matches!(self.chroma_upsampling, ChromaUpsampling::NearestNeighbor)
+        let is_wave_only = matches!(self.chroma_upsampling, ChromaUpsampling::NearestNeighbor)
             && matches!(
                 layout,
                 color_model::ChromaLayout::H2V1 | color_model::ChromaLayout::H2V2
@@ -1846,7 +1847,10 @@ impl DecodeConfig {
         let (seg_starts, seg_ends) = compute_segments(&rst_result.markers, rst_result.entropy_end);
         let num_segments = seg_starts.len();
 
-        if num_segments < 4 {
+        // A scan cut short before its last restart marker has fewer segments
+        // than the frame has intervals. The wave has no rows past them; the
+        // strip reader pads or refuses them as the strictness says.
+        if num_segments < 4 || num_segments < total_mcus.div_ceil(ri) {
             return Ok(None);
         }
 
@@ -1922,7 +1926,8 @@ impl DecodeConfig {
 
         if is_wave_only {
             // Wave-only reader: both RGB and planar served from wave decode
-            let mut reader = ScanlineReader::new_wave_parallel(scan_data.data, wave_state);
+            let mut reader =
+                ScanlineReader::new_wave_parallel(scan_data.data, wave_state, self.wave_planes);
             self.apply_crop(&mut reader, width, height, mcu_height)?;
             Ok(Some(WaveResult::WaveOnly(reader)))
         } else {
@@ -2939,8 +2944,7 @@ impl DecodeConfig {
             }
         }
 
-        // Gray reads need the luma plane, which the wave-only reader does not
-        // keep for YCbCr frames.
+        // Gray reads of YCbCr frames read the luma plane.
         let mut reader = if format == PixelFormat::Gray {
             self.for_plane_reads().scanline_reader_stopped(data, stop)?
         } else {
@@ -3035,7 +3039,7 @@ impl DecodeConfig {
             }
         };
 
-        // f32 reads of YCbCr frames need the strip's planes.
+        // f32 reads of YCbCr frames read the planes.
         let mut reader = self.for_plane_reads().scanline_reader_stopped(data, stop)?;
         let info = reader.info();
         let width = reader.width() as usize;

@@ -863,20 +863,10 @@ entries accumulate here.
    3:2 and 4:3 ratios. It now samples centered components on the frame grid.
    See the two `fractional_sampling_` regressions in `tests/colorspace_paths.rs`.
 
-3. **Wave-parallel scanline readers cannot serve plane reads of YCbCr frames (found
-   2026-10-10, pre-existing, narrowed).** A wave-only reader (`parallel`,
-   nearest-neighbour 4:2:2/4:2:0, MCU-row DRI, >= 1024 MCUs, `num_threads != 1`,
-   `OutputTarget::Srgb8`, `DeblockMode::Off`) holds decoded RGB rows. Since 2026-10-10
-   it serves every RGB-family read and crop, RGB frames' derived reads (defined from
-   R, G, B) and `read_rows_ycbcr_native_i16` (from the planar wave); `read_rows_gray8`,
-   `read_rows_gray_f32`, `read_rows_gray_linear_f32`, `read_rows_ycbcr_f32` and
-   `read_rows_rgba_f32` on a YCbCr frame return `UnsupportedFeature` ("... use
-   num_threads(1)") instead of reading the upsampled Y/Cb/Cr planes. zenjpeg's own callers that need those reads (`decode_rows(Gray)`,
-   `decode_rows_f32`, the zencodec gray/f32 streaming decode) build their reader with
-   `DecodeConfig::for_plane_reads()`, which skips the wave-only route. Pinned by
-   `tests/colorspace_paths.rs` `wave_reader_f32_and_plane_reads`. Fix direction: decode
-   the wave as planes (`decode_wave_planar` exists) and convert rows with the frame's
-   `RowKernel`, keeping the parallel conversion.
+3. **Fixed wave-parallel plane reads.** Wave-only readers refused gray, f32 and YCbCr
+   reads of YCbCr frames. The first such read now moves the reader to its planar wave,
+   upsampled and converted as the strip does; plane-read callers start there. Bit-exact
+   with `num_threads(1)`: `wave_reader_f32_and_plane_reads` in `tests/colorspace_paths.rs`.
 
 4. **Fixed partial bottom chroma padding** in c4ca511e. The fused and gamma
    paths have independent witnesses in `encode/strip/padding_tests.rs`.

@@ -15,6 +15,8 @@ All notable changes to zenjpeg are documented here. Earlier history
 - Sped up the progressive scan search (`MozjpegMaxCompression`, `HybridMaxCompression`, `ProgressiveScanMode::ProgressiveSearch`): its histogram estimates now work from per-block bitmasks, up to ~2x faster encodes with byte-identical output.
 - Sped up the single-pass AC trellis (Mozjpeg presets, explicit `.trellis(...)`, streaming encodes with trellis, and Hybrid presets above the 128 MiB RDO raw-DCT cap, e.g. 24 MP 4:4:4) with exact SIMD: up to ~2x faster encodes, byte-identical output.
 - Fixed misplaced samples in JPEGs with fractional component ratios such as 3:2 and 4:3. Nearest and triangle upsampling now follow the frame geometry.
+- With `parallel`, multithreaded scanline readers of baseline 4:2:0 / 4:2:2 JPEGs with restart markers (nearest-neighbour chroma) now serve `read_rows_gray8`, `read_rows_gray16`, `read_rows_gray_f32`, `read_rows_gray_linear_f32`, `read_rows_ycbcr_f32`, `read_rows_rgba_f32` and `read_rows_components16` instead of returning `UnsupportedFeature`. Output is bit-identical to `num_threads(1)`. Entropy decoding and the IDCT run on the thread pool: on a 4096x4096 4:2:0 photo, `read_rows_gray8` takes 13.6 ms against 29.4 ms with one thread and `decode_rows(Gray)` 25 ms against 40 ms; float reads gain about 8%, since their conversion runs on the reading thread.
+- Parallel scanline readers no longer fail with "internal error: wave decode ended before the last row" on baseline files cut off before their last restart marker. Those files now decode as with `num_threads(1)`: the missing rows are padded or refused, as the strictness says.
 
 ## [0.9.1] - 2026-12-15
 

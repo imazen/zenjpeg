@@ -289,7 +289,7 @@ from the same `relayout_u8` the single-pass results use.
 |---|---|---|
 | streaming baseline (`decode`) | Gray, YCbCr, Rgb | one interleaved scan; Gray 1x1; 4:4:4, 4:2:2, 4:2:0 with 1x1 chroma |
 | fused parallel (`parallel`, MCU-row DRI, >= 1024 MCUs) | Gray, YCbCr, Rgb | same; 4:4:4/gray kernel, box for nearest 4:2:2/4:2:0, h2v1 / fancy for triangle |
-| wave-parallel scanline (`parallel`, MCU-row DRI, >= 1024 MCUs, `Srgb8` target, deblock off) | YCbCr, Rgb (RGB rows); YCbCr, Gray (native planes) | same as fused; RGB rows (the wave-only reader) only for nearest 4:2:2/4:2:0 |
+| wave-parallel scanline (`parallel`, MCU-row DRI, >= 1024 MCUs, `Srgb8` target, deblock off) | YCbCr, Rgb (RGB or plane rows); YCbCr, Gray (native planes) | same as fused; RGB and plane rows (the wave-only reader) only for nearest 4:2:2/4:2:0 |
 | fast integer coefficient path (threaded at >= 2,000,000 px) | YCbCr, Rgb | exact chroma ratios 1x1, 2x1, 2x2, 1x2 (4:4:4, 4:2:2, 4:2:0, 4:4:0) with any chroma factors, e.g. (2,2)x3 or (4,2)/(2,1)/(2,1) |
 | scanline strip (streaming and coefficient readers) | Gray, YCbCr, Rgb | Gray 1x1; the same ratios with every factor <= 2; the streaming reader needs one interleaved scan, the coefficient reader does not |
 | per-component path (f32 planes) | every model | every shape |
@@ -351,14 +351,18 @@ grayscale readers hold a one-byte gray buffer and return it directly.)
 Integer samples (gray, Y, RGB) linearize through the 8-bit table on every
 path; YCbCr frames' `read_rows_rgba_f32` converts the planes to RGB in f32
 first. Wave-only readers (`parallel`, nearest 4:2:2/4:2:0, MCU-row DRI,
->= 1024 MCUs, `Srgb8` target, deblock off) keep decoded RGB rows, so on YCbCr
-frames the reads that need the upsampled planes (`gray8`, `gray_f32`,
-`gray_linear_f32`, `ycbcr_f32`, `rgba_f32`) are refused with an
-`UnsupportedFeature` error naming `num_threads(1)` (CLAUDE.md Known Bugs 3).
-`read_rows_ycbcr_native_i16` is served from the planar wave; its chroma
-padding columns repeat the last real column, as the strip's do.
-`decode_rows(Gray)`, `decode_rows_f32` and the zencodec gray/f32 streaming
-decode build their reader without the wave-only route.
+>= 1024 MCUs, `Srgb8` target, deblock off) start on decoded RGB rows. On YCbCr
+frames the first read that needs the upsampled planes (`gray8`, `gray16`,
+`gray_f32`, `gray_linear_f32`, `ycbcr_f32`, `rgba_f32`, and
+`read_rows_components16` on any frame) moves the reader to its planar wave
+for the rest of the image and releases the RGB rows. Plane rows upsample
+chroma nearest-neighbour from the same IDCT samples as the strip and convert
+with the strip's matrix, so every read equals `num_threads(1)`
+(`colorspace_paths::wave_reader_f32_and_plane_reads`, which also alternates
+RGB and plane reads and crops). `read_rows_ycbcr_native_i16` is served from
+the planar wave; its chroma padding columns repeat the last real column, as
+the strip's do. `decode_rows(Gray)`, `decode_rows_f32` and the zencodec
+gray/f32 streaming decode start the reader on its planar wave.
 
 ### Proving a test reaches a path
 

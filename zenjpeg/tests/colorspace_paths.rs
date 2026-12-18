@@ -3670,17 +3670,22 @@ fn plane_read(
     plane_read_with(&decoder(ups, threads), jpeg, which)
 }
 
-/// [`plane_read`] with a configured decoder. Also `rgb8` (bytes) and
-/// `native_i16` (Y rows, then every Cb and Cr column `chroma_width` names,
-/// MCU row by MCU row, as i16 bit patterns).
+/// [`plane_read`] with a configured decoder. Also `rgb8` (bytes),
+/// `gray16`, `components16` and `native_i16` (Y rows, then every Cb and Cr
+/// column `chroma_width` names, MCU row by MCU row, as i16 bit patterns).
+/// `a+b` alternates the reads batch by batch on one reader.
 fn plane_read_with(dec: &Decoder, jpeg: &[u8], which: &str) -> Result<Vec<u32>, String> {
     let mut r = dec.scanline_reader(jpeg).map_err(|e| e.to_string())?;
     let (w, h) = (r.width() as usize, r.height() as usize);
+    let reads: Vec<&str> = which.split('+').collect();
     let mut row = 0;
     let mut out = Vec::new();
-    while row < h {
+    for batch in 0.. {
+        if row >= h {
+            break;
+        }
         let n = 7.min(h - row);
-        let got = match which {
+        let got = match reads[batch % reads.len()] {
             "rgb8" => {
                 let mut b = vec![0u8; w * 3 * n];
                 let k = r
@@ -3708,6 +3713,22 @@ fn plane_read_with(dec: &Decoder, jpeg: &[u8], which: &str) -> Result<Vec<u32>, 
                     .read_rows_gray8(ImgRefMut::new(&mut b, w, n))
                     .map_err(|e| e.to_string())?;
                 out.extend(b[..w * k].iter().map(|&v| v as u32));
+                k
+            }
+            "gray16" => {
+                let mut b = vec![0u16; w * n];
+                let k = r
+                    .read_rows_gray16(ImgRefMut::new(&mut b, w, n))
+                    .map_err(|e| e.to_string())?;
+                out.extend(b[..w * k].iter().map(|&v| v as u32));
+                k
+            }
+            "components16" => {
+                let mut b = vec![[0u16; 3]; w * n];
+                let k = r
+                    .read_rows_components16(ImgRefMut::new(&mut b, w, n))
+                    .map_err(|e| e.to_string())?;
+                out.extend(b[..w * k].iter().flatten().map(|&v| v as u32));
                 k
             }
             "gray_f32" | "gray_linear_f32" => {
@@ -3758,9 +3779,8 @@ fn plane_read_with(dec: &Decoder, jpeg: &[u8], which: &str) -> Result<Vec<u32>, 
 /// deblock mode. Baseline 4:2:0 and 4:2:2 with MCU-row DRI and >= 1024 MCUs,
 /// 0/255 noise at q40 (the unclamped Y plane is asserted to leave [0, 255]),
 /// both upsamplers (nearest: wave-only reader; triangle: planar attach).
-/// Route proof under `parallel`: with the 8-bit target and no deblocking the
-/// nearest reader of a YCbCr frame is wave-only (`gray8` refused); with an f32
-/// target or a deblock mode it serves `gray8`.
+/// `gray8` matches too. Route proof (which of these readers are wave-parallel)
+/// is `scanline::tests::wave_route_and_plane_mode`, which sees the reader.
 #[test]
 fn wave_route_follows_output_target_and_deblock() {
     use zenjpeg::decode::DeblockMode;
@@ -3820,14 +3840,16 @@ fn wave_route_follows_output_target_and_deblock() {
                         )
                     });
                 }
-                let wave_expected = cfg!(feature = "parallel")
-                    && ups == ChromaUpsampling::NearestNeighbor
-                    && target == OutputTarget::Srgb8
-                    && deblock == DeblockMode::Off;
-                let gray = plane_read_with(&dec(0), &jpeg, "gray8");
-                f.check(gray.is_err() == wave_expected, || {
-                    format!("{label}: threads 0 gray8 {:?} (wave-only reader expected: {wave_expected})",
-                        gray.as_ref().map(|v| v.len()))
+                let (a, b) = (
+                    plane_read_with(&dec(1), &jpeg, "gray8"),
+                    plane_read_with(&dec(0), &jpeg, "gray8"),
+                );
+                f.check(a.is_ok() && a == b, || {
+                    format!(
+                        "{label}: gray8 threads 0 {:?} vs threads 1 {:?}",
+                        b.as_ref().map(|v| v.len()),
+                        a.as_ref().map(|v| v.len())
+                    )
                 });
             }
         }
@@ -3835,16 +3857,19 @@ fn wave_route_follows_output_target_and_deblock() {
     f.finish("wave route vs output target and deblock");
 }
 
-/// C1-4 and Known Bugs 3: f32 and luma reads on wave-parallel readers
-/// (nearest 4:2:0 / 4:2:2, MCU-row DRI, threads 0 under `parallel`).
+/// C1-4 and Known Bugs 3: luma, f32, YCbCr and component reads on
+/// wave-parallel readers (nearest 4:2:0 / 4:2:2, MCU-row DRI, threads 0 under
+/// `parallel`) equal `num_threads(1)` bit for bit, with AC and with DC-only
+/// (flat within each block) chroma, whole, cropped and truncated.
 /// - RGB frames: the wave holds the same 8-bit R, G, B the strip derives
-///   these reads from, so every read equals `num_threads(1)` bit for bit.
-/// - YCbCr frames: f32 and luma reads need the planes, which a wave-only
-///   reader does not keep, so they are an explicit error naming
-///   `num_threads(1)` (`read_rows_rgba_f32` used to convert rounded RGB and
-///   disagree with the strip). The internal callers that need such reads
-///   (`decode_rows(Gray)`, `decode_rows_f32`) build their reader without the
-///   wave-only route and match `num_threads(1)`.
+///   these reads from.
+/// - YCbCr frames: these reads need the planes; the first one moves the
+///   reader from RGB rows to its planar wave, upsampled as the strip does
+///   (`read_rows_rgba_f32` once converted rounded RGB, then refused).
+///   Alternating RGB and plane reads switches mid-image; later RGB reads
+///   come from the planes and still match. The internal callers that need
+///   such reads (`decode_rows(Gray)`, `decode_rows_f32`) start the reader on
+///   its planar wave and match `num_threads(1)`.
 /// - Native i16 (`read_rows_ycbcr_native_i16`) is served from the planar wave
 ///   (wave-only nearest readers, and triangle readers through the attached
 ///   wave state) and must equal `num_threads(1)` in every column
@@ -3858,39 +3883,59 @@ fn wave_route_follows_output_target_and_deblock() {
 fn wave_reader_f32_and_plane_reads() {
     let mut f = Failures::default();
     let ups = ChromaUpsampling::NearestNeighbor;
+    let crop = CropRegion::pixels(37, 51, 300, 150);
     for layout in [LAYOUTS[1], LAYOUTS[2]] {
         for signal in [Signal::Rgb, Signal::YCbCr] {
-            let jpeg = frame(layout, signal, true, &with_ac);
-            let label = format!("{} {signal:?}", layout.name);
-            let refused = cfg!(feature = "parallel") && signal == Signal::YCbCr;
-            for which in [
-                "gray8",
-                "gray_f32",
-                "gray_linear_f32",
-                "rgba_f32",
-                "ycbcr_f32",
-            ] {
-                let seq = plane_read(&jpeg, ups, 1, which);
-                let wave = plane_read(&jpeg, ups, 0, which);
-                match (&seq, &wave) {
-                    (Ok(a), Ok(b)) if !refused => f.check(a == b, || {
-                        format!("{label}: {which} threads 0 differs from threads 1")
-                    }),
-                    (Ok(_), Err(e)) if refused => f.check(e.contains("num_threads(1)"), || {
-                        format!("{label}: {which} on the wave-only reader: unexpected error {e}")
-                    }),
-                    _ => f.check(false, || {
-                        format!("{label}: {which}: threads 1 {:?}, threads 0 {:?} (refusal expected: {refused})",
-                            seq.as_ref().map(|v| v.len()), wave.as_ref().map(|v| v.len()))
-                    }),
+            for (cname, content) in CONTENTS {
+                let jpeg = frame(layout, signal, true, content);
+                let label = format!("{} {signal:?} {cname}", layout.name);
+                for (which, cropped) in [
+                    ("gray8", false),
+                    ("gray16", false),
+                    ("gray_f32", false),
+                    ("gray_linear_f32", false),
+                    ("rgba_f32", false),
+                    ("ycbcr_f32", false),
+                    ("components16", false),
+                    ("rgb8+gray8", false),
+                    ("rgb8+rgb8+rgba_f32+rgb8", false),
+                    ("gray8", true),
+                    ("ycbcr_f32", true),
+                    ("rgb8+rgba_f32", true),
+                ] {
+                    let dec = |t: usize| {
+                        let d = decoder(ups, t);
+                        if cropped { d.crop(crop) } else { d }
+                    };
+                    let seq = plane_read_with(&dec(1), &jpeg, which);
+                    let wave = plane_read_with(&dec(0), &jpeg, which);
+                    f.check(seq.is_ok() && seq == wave, || {
+                    let first = seq.as_ref().ok().zip(wave.as_ref().ok())
+                        .and_then(|(a, b)| a.iter().zip(b).position(|(x, y)| x != y));
+                    format!("{label} {which} cropped {cropped}: threads 1 {:?}, threads 0 {:?}, first difference {first:?}",
+                        seq.as_ref().map(|v| v.len()), wave.as_ref().map(|v| v.len()))
+                });
                 }
-            }
-            for ups in UPS {
-                let (t1, t0) = (
-                    plane_read(&jpeg, ups, 1, "native_i16"),
-                    plane_read(&jpeg, ups, 0, "native_i16"),
-                );
-                match (signal, &t1, &t0) {
+                // Cut before the last restart markers: threads 1 pads the
+                // missing rows; threads 0 once stopped with an internal error.
+                let cut = &jpeg[..jpeg.len() * 3 / 5];
+                for which in ["rgb8", "gray8", "rgba_f32"] {
+                    let seq = plane_read_with(&decoder(ups, 1), cut, which);
+                    let wave = plane_read_with(&decoder(ups, 0), cut, which);
+                    f.check(seq.is_ok() && seq == wave, || {
+                        format!(
+                            "{label} {which} truncated: threads 1 {:?}, threads 0 {:?}",
+                            seq.as_ref().map(|v| v.len()),
+                            wave.as_ref().map(|v| v.len())
+                        )
+                    });
+                }
+                for ups in UPS {
+                    let (t1, t0) = (
+                        plane_read(&jpeg, ups, 1, "native_i16"),
+                        plane_read(&jpeg, ups, 0, "native_i16"),
+                    );
+                    match (signal, &t1, &t0) {
                     (Signal::YCbCr, Ok(a), Ok(b)) => f.check(a == b, || {
                         let first = a.iter().zip(b).position(|(x, y)| x != y);
                         format!("{label} {ups:?}: native i16 threads 0 differs from threads 1 at {first:?}")
@@ -3901,50 +3946,51 @@ fn wave_reader_f32_and_plane_reads() {
                             t1.as_ref().map(|v| v.len()), t0.as_ref().map(|v| v.len()))
                     }),
                 }
+                }
+                // The internal callers start wave readers on the planar wave.
+                let rows_f32 = |threads: usize| {
+                    let mut v = Vec::new();
+                    decoder(ups, threads)
+                        .decode_rows_f32(
+                            &jpeg,
+                            PixelFormat::RgbaF32,
+                            |row| {
+                                v.extend(row.as_slice().iter().map(|x| x.to_bits()));
+                                Ok(())
+                            },
+                            Unstoppable,
+                        )
+                        .map(|_| v)
+                        .map_err(|e| e.to_string())
+                };
+                let rows_gray = |threads: usize| {
+                    let mut v = Vec::new();
+                    decoder(ups, threads)
+                        .decode_rows(
+                            &jpeg,
+                            PixelFormat::Gray,
+                            |row| {
+                                v.extend_from_slice(row.as_gray());
+                                Ok(())
+                            },
+                            Unstoppable,
+                        )
+                        .map(|_| v)
+                        .map_err(|e| e.to_string())
+                };
+                f.check(rows_f32(0).is_ok() && rows_f32(0) == rows_f32(1), || {
+                    format!(
+                        "{label}: decode_rows_f32 threads 0 {:?} vs threads 1",
+                        rows_f32(0).map(|v| v.len())
+                    )
+                });
+                f.check(rows_gray(0).is_ok() && rows_gray(0) == rows_gray(1), || {
+                    format!(
+                        "{label}: decode_rows(Gray) threads 0 {:?} vs threads 1",
+                        rows_gray(0).map(|v| v.len())
+                    )
+                });
             }
-            // The internal callers avoid the wave-only route for these reads.
-            let rows_f32 = |threads: usize| {
-                let mut v = Vec::new();
-                decoder(ups, threads)
-                    .decode_rows_f32(
-                        &jpeg,
-                        PixelFormat::RgbaF32,
-                        |row| {
-                            v.extend(row.as_slice().iter().map(|x| x.to_bits()));
-                            Ok(())
-                        },
-                        Unstoppable,
-                    )
-                    .map(|_| v)
-                    .map_err(|e| e.to_string())
-            };
-            let rows_gray = |threads: usize| {
-                let mut v = Vec::new();
-                decoder(ups, threads)
-                    .decode_rows(
-                        &jpeg,
-                        PixelFormat::Gray,
-                        |row| {
-                            v.extend_from_slice(row.as_gray());
-                            Ok(())
-                        },
-                        Unstoppable,
-                    )
-                    .map(|_| v)
-                    .map_err(|e| e.to_string())
-            };
-            f.check(rows_f32(0).is_ok() && rows_f32(0) == rows_f32(1), || {
-                format!(
-                    "{label}: decode_rows_f32 threads 0 {:?} vs threads 1",
-                    rows_f32(0).map(|v| v.len())
-                )
-            });
-            f.check(rows_gray(0).is_ok() && rows_gray(0) == rows_gray(1), || {
-                format!(
-                    "{label}: decode_rows(Gray) threads 0 {:?} vs threads 1",
-                    rows_gray(0).map(|v| v.len())
-                )
-            });
         }
     }
     f.finish("wave f32 and plane reads");
