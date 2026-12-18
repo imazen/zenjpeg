@@ -427,8 +427,13 @@ const FUZZY_MUL3: f32 = 0.05;
 #[inline(always)]
 fn cas_idx(v: &mut [[f32; 8]; 9], a: usize, b: usize) {
     for i in 0..8 {
-        let min = v[a][i].min(v[b][i]);
-        let max = v[a][i].max(v[b][i]);
+        let (x, y) = (v[a][i], v[b][i]);
+        // f32::min/max lower to long NaN fix-ups on wasm SIMD. A compare-select
+        // is equivalent here: inputs are never NaN or -0.0 (see pre_erosion_pixel).
+        #[cfg(target_arch = "wasm32")]
+        let (min, max) = if y < x { (y, x) } else { (x, y) };
+        #[cfg(not(target_arch = "wasm32"))]
+        let (min, max) = (x.min(y), x.max(y));
         v[a][i] = min;
         v[b][i] = max;
     }
