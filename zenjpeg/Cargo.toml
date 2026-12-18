@@ -107,6 +107,7 @@ how-far-really = "0.1.0"
 almost-enough = { workspace = true }
 how-far = { version = "0.1.0", default-features = false }
 test-case = { workspace = true }
+png = { workspace = true }
 fast-ssim2 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -149,7 +150,6 @@ chrono = "0.4"
 proptest = { workspace = true }
 criterion = { workspace = true }
 zenbench = { workspace = true }
-png = { workspace = true }
 # PNG-encodes visual-diff montages (tests/bundled/visual_diff_regression.rs).
 zenpng = { workspace = true }
 dssim-core = { workspace = true }

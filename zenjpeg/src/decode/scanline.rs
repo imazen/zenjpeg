@@ -5519,6 +5519,7 @@ mod native_reader_guards {
         );
     }
     #[test]
+    #[cfg(panic = "unwind")]
     fn cmyk_row_invariant_is_checked() {
         let result = super::super::DecodeResult::new_u16(
             1,
