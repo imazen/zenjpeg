@@ -449,6 +449,8 @@ fn format_padding_aliases_and_fallbacks() {
 
 #[test]
 fn fused_420_partial_bottom_witness() {
+    // Expected and actual are computed separately; other tests toggle dispatch.
+    let _dispatch = archmage::testing::lock_token_testing();
     rgb_case(
         32,
         8,
@@ -461,6 +463,8 @@ fn fused_420_partial_bottom_witness() {
 }
 #[test]
 fn gamma_partial_bottom_witness() {
+    // Expected and actual are computed separately; other tests toggle dispatch.
+    let _dispatch = archmage::testing::lock_token_testing();
     for sub in [Subsampling::S420, Subsampling::S422, Subsampling::S440] {
         rgb_case(
             32,
@@ -530,6 +534,8 @@ fn pre_subsampled_vertical_stride_witness() {
 
 #[test]
 fn standard_downsample_even_partial_bottom_witness() {
+    // Expected and actual are computed separately; other tests toggle dispatch.
+    let _dispatch = archmage::testing::lock_token_testing();
     rgb_case(
         1,
         2,
