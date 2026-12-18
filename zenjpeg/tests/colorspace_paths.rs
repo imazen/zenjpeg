@@ -3308,32 +3308,76 @@ fn gray_output_from_colour_frames_agrees_across_paths() {
         });
     }
 
-    // 4-component frames still refuse PixelFormat::Gray on both decode and decode_into.
-    let cmyk_spec = Spec {
-        width: 32,
-        height: 16,
-        comps: (1..=4).map(|id| Comp { id, h: 1, v: 1 }).collect(),
-        block: &dc_only,
-        restart_interval: 0,
-        quant: 8,
-        segments: vec![],
-    };
-    let cmyk_jpeg = jpeg_writer::write(&cmyk_spec);
-    let a = Decoder::new()
-        .output_format(PixelFormat::Gray)
-        .decode(&cmyk_jpeg, Unstoppable)
-        .map(|_| ());
-    let mut dst = vec![0u8; 32 * 16];
-    let b = Decoder::new()
-        .decode_into(&cmyk_jpeg, PixelFormat::Gray, &mut dst, Unstoppable)
-        .map(|_| ());
-    for (name, r) in [("decode", a), ("decode_into", b)] {
-        match r {
-            Ok(()) => f.check(false, || format!("4-comp {name}(Gray) succeeded")),
-            Err(e) => f.check(
-                e.to_string().contains("unsupported color conversion"),
-                || format!("4-comp {name}(Gray): unexpected error {e}"),
+    // CMYK and YCCK frames refuse gray output on every entry point, as jpegli
+    // and libjpeg-turbo do: there is no luma short of an unmanaged CMYK->RGB.
+    for (label, transform) in [("cmyk", None), ("ycck", Some(2u8))] {
+        let spec = Spec {
+            width: 32,
+            height: 16,
+            comps: (1..=4).map(|id| Comp { id, h: 1, v: 1 }).collect(),
+            block: &dc_only,
+            restart_interval: 0,
+            quant: 8,
+            segments: transform.map_or(vec![], |t| vec![Segment::PreFrame(app14(t))]),
+        };
+        let jpeg = jpeg_writer::write(&spec);
+        let mut dst = vec![0u8; 32 * 16];
+        let mut dst16 = vec![0u16; 32 * 16];
+        let mut dstf = vec![0f32; 32 * 16];
+        let reader = || Decoder::new().scanline_reader(&jpeg).expect("reader");
+        let results: [(&str, Result<(), zenjpeg::decoder::Error>); 7] = [
+            (
+                "decode",
+                Decoder::new()
+                    .output_format(PixelFormat::Gray)
+                    .decode(&jpeg, Unstoppable)
+                    .map(|_| ()),
             ),
+            (
+                "decode_into",
+                Decoder::new()
+                    .decode_into(&jpeg, PixelFormat::Gray, &mut dst, Unstoppable)
+                    .map(|_| ()),
+            ),
+            (
+                "decode_rows",
+                Decoder::new()
+                    .decode_rows(&jpeg, PixelFormat::Gray, |_| Ok(()), Unstoppable)
+                    .map(|_| ()),
+            ),
+            (
+                "read_rows_gray8",
+                reader()
+                    .read_rows_gray8(ImgRefMut::new(&mut dst, 32, 16))
+                    .map(|_| ()),
+            ),
+            (
+                "read_rows_gray16",
+                reader()
+                    .read_rows_gray16(ImgRefMut::new(&mut dst16, 32, 16))
+                    .map(|_| ()),
+            ),
+            (
+                "read_rows_gray_f32",
+                reader()
+                    .read_rows_gray_f32(ImgRefMut::new(&mut dstf, 32, 16))
+                    .map(|_| ()),
+            ),
+            (
+                "read_rows_gray_linear_f32",
+                reader()
+                    .read_rows_gray_linear_f32(ImgRefMut::new(&mut dstf, 32, 16))
+                    .map(|_| ()),
+            ),
+        ];
+        for (name, r) in results {
+            match r {
+                Ok(()) => f.check(false, || format!("{label} {name}(Gray) succeeded")),
+                Err(e) => f.check(
+                    e.to_string().contains("unsupported color conversion"),
+                    || format!("{label} {name}(Gray): unexpected error {e}"),
+                ),
+            }
         }
     }
     f.finish("gray output from colour frames");
