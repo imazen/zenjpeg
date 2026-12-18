@@ -79,6 +79,11 @@ pub struct ScanlineReader<'a> {
     // Buffered mode for progressive JPEGs
     // When Some, we serve from this buffer instead of decoding on-the-fly
     buffered_rgb: Option<Vec<u8>>,
+    /// Buffered readers of YCbCr frames: the decode that gives the frame's
+    /// gray output, its Y plane (the luma of `buffered_rgb` is not). It runs
+    /// on the first luma read, into `buffered_luma`.
+    luma_decode: Option<Box<super::DecodeConfig>>,
+    buffered_luma: Option<Vec<u8>>,
     precision: u8,
     component_rows: Option<super::parser::component_rows::ComponentRows>,
     component_ids: [u8; MAX_COMPONENTS],
@@ -335,6 +340,8 @@ impl<'a> ScanlineReader<'a> {
             height,
             num_components,
             buffered_rgb: None,
+            luma_decode: None,
+            buffered_luma: None,
             precision,
             stop: &enough::Unstoppable,
             progress: None,
@@ -506,6 +513,8 @@ impl<'a> ScanlineReader<'a> {
             height,
             num_components,
             buffered_rgb: None,
+            luma_decode: None,
+            buffered_luma: None,
             precision,
             stop: &enough::Unstoppable,
             progress: None,
@@ -617,6 +626,8 @@ impl<'a> ScanlineReader<'a> {
             height,
             num_components,
             buffered_rgb: Some(pixels),
+            luma_decode: None,
+            buffered_luma: None,
             precision: 8,
             stop: &enough::Unstoppable,
             progress: None,
@@ -802,7 +813,7 @@ impl<'a> ScanlineReader<'a> {
         let (rows, stride) = (output.height(), output.stride());
         let max = ((1u32 << self.precision) - 1) as i32;
         let buf = output.buf_mut();
-        self.read_component_rows_with(rows, true, |i, row| {
+        self.read_component_rows_with(rows, RowKind::Components, |i, row| {
             for x in 0..width {
                 buf[i * stride + x] = row.components16(x, max);
             }
@@ -830,7 +841,7 @@ impl<'a> ScanlineReader<'a> {
         let precision = self.precision;
         let max = ((1u32 << precision) - 1) as u16;
         let buf = output.buf_mut();
-        self.read_component_rows_with(rows, true, |i, row| {
+        self.read_component_rows_with(rows, RowKind::Components, |i, row| {
             let RowSrc::Native(p, 4, model) = row else {
                 unreachable!()
             };
@@ -856,7 +867,7 @@ impl<'a> ScanlineReader<'a> {
         let (rows, stride) = (output.height(), output.stride());
         let (precision, matrix) = (self.precision, self.planes);
         let buf = output.buf_mut();
-        self.read_rows_with(rows, |i, row| {
+        self.read_rows_with(rows, false, |i, row| {
             for x in 0..width {
                 let [r, g, b] = row.rgb16(x, precision, matrix);
                 buf[i * stride + x] = rgb::RGB::new(r, g, b);
@@ -876,7 +887,7 @@ impl<'a> ScanlineReader<'a> {
         let (rows, stride) = (output.height(), output.stride());
         let (precision, matrix) = (self.precision, self.planes);
         let buf = output.buf_mut();
-        self.read_rows_with(rows, |i, row| {
+        self.read_rows_with(rows, true, |i, row| {
             for x in 0..width {
                 buf[i * stride + x] = row.gray16(x, precision, matrix);
             }
@@ -928,6 +939,8 @@ impl<'a> ScanlineReader<'a> {
             height,
             num_components: 3,
             buffered_rgb: None,
+            luma_decode: None,
+            buffered_luma: None,
             precision: 8,
             stop: &enough::Unstoppable,
             progress: None,
@@ -2247,9 +2260,16 @@ impl<'a> ScanlineReader<'a> {
     /// output columns. Every read method is this loop plus one conversion,
     /// so the reader modes (streaming, coefficient, buffered, wave) serve
     /// every method the same way.
+    /// Serve luma reads of a buffered YCbCr frame from `config`, which must
+    /// decode the image `buffered_rgb` holds, with gray output.
+    pub(super) fn set_luma_decode(&mut self, config: super::DecodeConfig) {
+        self.luma_decode = Some(Box::new(config));
+    }
+
     fn read_rows_with(
         &mut self,
         max_rows: usize,
+        gray: bool,
         emit: impl FnMut(usize, RowSrc<'_>),
     ) -> Result<usize> {
         if self.native_output {
@@ -2257,16 +2277,18 @@ impl<'a> ScanlineReader<'a> {
                 "native planar mode requires native strip reads",
             ));
         }
-        self.read_component_rows_with(max_rows, false, emit)
+        let kind = if gray { RowKind::Gray } else { RowKind::Rgb };
+        self.read_component_rows_with(max_rows, kind, emit)
     }
 
     fn read_component_rows_with(
         &mut self,
         max_rows: usize,
-        raw: bool,
+        kind: RowKind,
         mut emit: impl FnMut(usize, RowSrc<'_>),
     ) -> Result<usize> {
         self.stop.check()?;
+        let raw = kind == RowKind::Components;
         if !raw && self.color_model == ColorModel::Unknown {
             return Err(Error::unsupported_feature(
                 "unknown component color space: use read_rows_components16",
@@ -2376,6 +2398,34 @@ impl<'a> ScanlineReader<'a> {
             return Ok(n);
         }
 
+        // A YCbCr frame's gray output is its Y plane, not the luma of the RGB
+        // held below: decode it the first time a luma read asks for it.
+        if kind == RowKind::Gray
+            && let Some(config) = &self.luma_decode
+        {
+            if self.buffered_luma.is_none() {
+                let held = self.buffered_rgb.as_ref().map_or(0, Vec::len);
+                self.buffered_luma = Some(decode_luma(config, &self.data, self.stop, held)?);
+            }
+            let luma = self.buffered_luma.as_deref().unwrap_or_default();
+            let width = self.width as usize;
+            for _ in 0..max_rows.min(out_height - self.current_row) {
+                self.stop.check()?;
+                let off = (crop_y + self.current_row) * width + crop_x;
+                let row = luma.get(off..off + out_width);
+                emit(
+                    n,
+                    RowSrc::Gray8(row.ok_or_else(|| Error::internal("luma rows short"))?),
+                );
+                n += 1;
+                self.current_row += 1;
+                if let Some(progress) = self.progress {
+                    progress.advance(1);
+                }
+            }
+            return Ok(n);
+        }
+
         // Buffered reader: the whole image, decoded up front.
         if let Some(buffer) = &self.buffered_rgb {
             let (bpp, row_bytes, _) = self.buffered_geometry(buffer.len(), out_height)?;
@@ -2473,7 +2523,7 @@ impl<'a> ScanlineReader<'a> {
         // needs `row_bytes`, not a full stride.
         let buf = output.buf_mut();
         let precision = self.precision;
-        self.read_rows_with(max_rows, |i, row| {
+        self.read_rows_with(max_rows, layout == Layout8::Gray, |i, row| {
             let out = &mut buf[i * stride..i * stride + row_bytes];
             match row {
                 RowSrc::Native(..) => row.write_native_u8(precision, planes, layout, out),
@@ -2537,10 +2587,14 @@ impl<'a> ScanlineReader<'a> {
     /// Read rows into a grayscale u8 buffer.
     ///
     /// Grayscale frames return their samples, YCbCr frames their Y plane, and
-    /// RGB frames the BT.601 luma of the decoded R, G, B (libjpeg-turbo's
-    /// `rgb_gray_convert`). Readers that hold decoded RGB (sampling shapes the strip does not serve, CMYK, XYB,
-    /// orientation and deblock fallbacks) also take
-    /// the luma of the RGB.
+    /// RGB, XYB, CMYK and YCCK frames the BT.601 luma of the decoded R, G, B
+    /// (libjpeg-turbo's `rgb_gray_convert`): the rows
+    /// [`decode()`](crate::decoder::Decoder::decode) returns for
+    /// [`PixelFormat::Gray`](crate::types::PixelFormat::Gray). A reader that
+    /// holds decoded RGB (sampling shapes the strip does not serve,
+    /// orientation and deblock fallbacks) decodes those rows on its first
+    /// luma read when they are not the luma of its RGB: the Y plane of a
+    /// YCbCr frame, or a deblocked frame filtered as gray.
     ///
     /// On a wave-parallel reader of a YCbCr frame (`parallel`, nearest-neighbour
     /// 4:2:2 / 4:2:0, MCU-row restart markers, >= 1024 MCUs; see
@@ -2582,7 +2636,7 @@ impl<'a> ScanlineReader<'a> {
         let (max_rows, stride) = (output.height(), output.stride());
         let buf = output.buf_mut();
         let precision = self.precision;
-        self.read_rows_with(max_rows, |i, row| {
+        self.read_rows_with(max_rows, false, |i, row| {
             let out = &mut buf[i * stride..i * stride + row_len];
             let mut put = |px: usize, r: f32, g: f32, b: f32| {
                 out[px * 4..px * 4 + 4].copy_from_slice(&[r, g, b, 1.0]);
@@ -2707,7 +2761,7 @@ impl<'a> ScanlineReader<'a> {
         )?;
         let planes = self.planes;
         let precision = self.precision;
-        self.read_rows_with(max_rows, |i, row| {
+        self.read_rows_with(max_rows, false, |i, row| {
             let o = i * stride;
             let (y, cb, cr) = (
                 &mut y_plane[o..o + out_width],
@@ -2818,8 +2872,10 @@ impl<'a> ScanlineReader<'a> {
 
     /// Read rows into a grayscale f32 buffer, normalized to [0, 1].
     ///
-    /// Grayscale frames return their samples, YCbCr frames their Y plane, RGB
-    /// frames (and readers holding decoded RGB) the BT.601 luma of R, G, B.
+    /// Grayscale frames return their samples, YCbCr frames their Y plane (also
+    /// on readers that hold decoded RGB; see
+    /// [`read_rows_gray8`](Self::read_rows_gray8)), and RGB, XYB, CMYK and
+    /// YCCK frames the BT.601 luma of R, G, B.
     /// With an f32 [`OutputTarget`](crate::decoder::OutputTarget) the gray and
     /// Y samples come from the unclamped IDCT, so ringing can leave [0, 1].
     ///
@@ -2843,7 +2899,7 @@ impl<'a> ScanlineReader<'a> {
         let (max_rows, stride) = (output.height(), output.stride());
         let buf = output.buf_mut();
         let precision = self.precision;
-        self.read_rows_with(max_rows, |i, row| {
+        self.read_rows_with(max_rows, true, |i, row| {
             let out = &mut buf[i * stride..i * stride + out_width];
             match row {
                 RowSrc::Native(..) => {
@@ -2884,9 +2940,10 @@ impl<'a> ScanlineReader<'a> {
 
     /// Read rows into a linear f32 grayscale buffer, range [0, 1].
     ///
-    /// Grayscale and YCbCr frames linearize their gray / Y samples; RGB
-    /// frames (and readers holding decoded RGB) linearize R, G, B and then
-    /// take the BT.601 weighted sum. Samples go through the exact 8-bit sRGB
+    /// Grayscale and YCbCr frames linearize their gray / Y samples (also on
+    /// readers that hold decoded RGB; see
+    /// [`read_rows_gray8`](Self::read_rows_gray8)); RGB, XYB, CMYK and YCCK
+    /// frames linearize R, G, B and then take the BT.601 weighted sum. Samples go through the exact 8-bit sRGB
     /// table, so every reader mode returns the same bits.
     ///
     /// On a wave-parallel reader of a YCbCr frame (`parallel`, nearest-neighbour
@@ -2910,7 +2967,7 @@ impl<'a> ScanlineReader<'a> {
         let buf = output.buf_mut();
         let weighted = |r: f32, g: f32, b: f32| 0.299 * r + 0.587 * g + 0.114 * b;
         let precision = self.precision;
-        self.read_rows_with(max_rows, |i, row| {
+        self.read_rows_with(max_rows, true, |i, row| {
             let out = &mut buf[i * stride..i * stride + out_width];
             match row {
                 RowSrc::Native(..) => {
@@ -3489,6 +3546,33 @@ fn u8c(v: i16) -> u8 {
 #[inline(always)]
 fn lin_i16(v: i16) -> f32 {
     srgb_to_linear(u8c(v))
+}
+
+/// A buffered frame's gray output, from its `luma_decode`. The reader
+/// already holds `held` bytes of decoded RGB, so the gray decode gets what
+/// is left of the memory budget.
+fn decode_luma(
+    config: &super::DecodeConfig,
+    data: &[u8],
+    stop: &dyn enough::Stop,
+    held: usize,
+) -> Result<Vec<u8>> {
+    let mut config = config.clone();
+    if config.max_memory != 0 {
+        // 0 means unlimited, so the remainder is never 0.
+        config.max_memory = config.max_memory.saturating_sub(held as u64).max(1);
+    }
+    let gray = config.decode_dyn(data, stop)?.into_pixels_u8();
+    gray.ok_or_else(|| Error::internal("gray decode returned no 8-bit pixels"))
+}
+
+/// What a read derives its rows from: RGB, gray (luma) or the source
+/// components.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowKind {
+    Rgb,
+    Gray,
+    Components,
 }
 
 /// One output row's source data, cropped to the output columns.
