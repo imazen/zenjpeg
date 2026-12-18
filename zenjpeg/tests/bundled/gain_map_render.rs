@@ -511,3 +511,47 @@ fn display_p3_content_light_reports_measured_native_maxrgb() {
     assert_eq!(cie_y, ContentLightLevel::new(197, 168));
     assert_ne!(native, cie_y);
 }
+
+/// The luma curve renders midtones brighter in SDR than in HDR, so restoring
+/// them needs gains below 1.0. The default boost range once started at 1.0,
+/// which clamped those gains to zero and returned 0.6 as 0.79 and 0.05 as
+/// 0.084. Gray patches from shadow to 4x SDR white must come back within
+/// 0.05 stops.
+#[test]
+fn luma_gain_map_restores_levels_below_and_above_sdr_white() {
+    const LEVELS: [f32; 5] = [0.05, 0.25, 0.6, 2.0, 4.0];
+    let (w, h) = (80u32, 16u32);
+    let px: Vec<f32> = (0..h)
+        .flat_map(|_| (0..w).map(|x| LEVELS[(x / 16) as usize]))
+        .flat_map(|v| [v, v, v, 1.0])
+        .collect();
+    let hdr = PixelBuf::from_samples(px, w, h, PixelFormat::RGBAF32_LINEAR).unwrap();
+    let jpeg = encode_ultrahdr_luma(&hdr).unwrap();
+    let out = JpegDecoderConfig::new()
+        .job()
+        .with_gain_map_render(zencodec::gainmap::GainMapRender::ReconstructHdr {
+            target_headroom: None,
+        })
+        .decoder(
+            jpeg.as_slice().into(),
+            &[zencodec::helpers::codec_spec(
+                zenpixels::SampleLayout::RGBAF32,
+            )],
+        )
+        .unwrap()
+        .decode()
+        .unwrap()
+        .into_buffer();
+    let row: Vec<f32> = bytemuck::pod_collect_to_vec(out.row(h / 2));
+    for (i, level) in LEVELS.iter().enumerate() {
+        let x = i * 16 + 8;
+        for c in 0..3 {
+            let stops = (row[x * 4 + c] / level).log2().abs();
+            assert!(
+                stops < 0.05,
+                "level {level}: got {} ({stops} stops)",
+                row[x * 4 + c]
+            );
+        }
+    }
+}
