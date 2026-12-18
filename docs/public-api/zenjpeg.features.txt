@@ -1,5 +1,5 @@
 # zenjpeg public API — additions from non-default features
-# features: boundary-rd,controlled-decode,extended-jpeg,extended-metadata,inventory,layout,metadata,metadata-rewrite,moxcms,parallel,recompress,recompress-expert,ultrahdr,web-sys,zencodec
+# features: boundary-rd,controlled-decode,easy,extended-jpeg,extended-metadata,inventory,layout,metadata,metadata-rewrite,moxcms,parallel,recompress,recompress-expert,ultrahdr,web-sys,zencodec
 # (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
 # Encodings: crate-name prefix stripped; auto traits collapse to a
 # count + exceptions; trait impls collapse to one roster line per
@@ -9,29 +9,30 @@
 
 ## summary
 #
-#   pub modules                                 5
-#   pub types (struct/enum/trait/alias)        90
+#   pub modules                                 6
+#   pub types (struct/enum/trait/alias)        93
 #   pub consts/statics                         26
 #   free functions                             33
-#   inherent methods                          167
+#   inherent methods                          187
 #   struct fields                             162
-#   enum variants                             152
+#   enum variants                             157
 #   re-exports                                 15
-#   trait roster entries (type × trait)       345
-#   auto-trait-complete types                  74
-#   auto-trait exceptions                      11
+#   trait roster entries (type × trait)       353
+#   auto-trait-complete types                  75
+#   auto-trait exceptions                      13
 #
 # per-module pub lines:
-#   (root)                           79
+#   (root)                           80
 #   container                       211
 #   decoder                           4
+#   easy                             28
 #   encoder                          49
 #   layout                           67
 #   metadata                          1
 #   recompress                      156
 #   ultrahdr                         83
 
-## items (650 lines)
+## items (679 lines)
 
 #[non_exhaustive] pub enum container::metadata::ItemKind<'a>
 pub container::metadata::ItemKind::Adobe(container::metadata::Adobe)
@@ -248,6 +249,35 @@ pub fn decoder::DecodeConfig::correct_color(self, core::option::Option<decoder::
 pub fn decoder::DecodeConfig::get_correct_color(&self) -> core::option::Option<decoder::TargetColorSpace>
 pub fn decoder::DecodeConfig::ultrahdr_reader<'a>(&self, &'a [u8], ultrahdr::UltraHdrReaderConfig) -> encoder::Result<ultrahdr::UltraHdrReader<'a>>
 pub fn decoder::ScanlineReader<'a>::gain_map_jpeg(&self) -> core::option::Option<&[u8]>
+pub mod easy
+#[non_exhaustive] pub enum easy::ColorTarget
+pub easy::ColorTarget::Bt2020
+pub easy::ColorTarget::DisplayP3
+pub easy::ColorTarget::Icc(alloc::sync::Arc<[u8]>)
+pub easy::ColorTarget::Keep
+pub easy::ColorTarget::Srgb
+pub struct easy::Decode<'a>
+pub fn easy::Decode<'a>::decode(self) -> core::result::Result<zenpixels::pixel::buf::PixelBuf, whereat::at::At<zencodec::error::CodecError>>
+pub fn easy::Decode<'a>::decode_into(self, &mut zenpixels::pixel::view::PixelViewMut<'_>) -> core::result::Result<(), whereat::at::At<zencodec::error::CodecError>>
+pub fn easy::Decode<'a>::new(&'a [u8]) -> Self
+pub fn easy::Decode<'a>::with_color(self, easy::ColorTarget) -> Self
+pub fn easy::Decode<'a>::with_gain_map(self, zencodec::gainmap::GainMapRender) -> Self
+pub fn easy::Decode<'a>::with_layout(self, zenpixels::layout::SampleLayout) -> Self
+pub fn easy::Decode<'a>::with_limits(self, zencodec::limits::ResourceLimits) -> Self
+pub fn easy::Decode<'a>::with_orientation(self, zencodec::orientation::OrientationHint) -> Self
+pub fn easy::Decode<'a>::with_pulse(self, how_far::pulse::SharedPulse) -> Self
+pub struct easy::Encode
+pub fn easy::Encode::encode(&self, zenpixels::pixel::view::PixelView<'_>) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<zencodec::error::CodecError>>
+pub fn easy::Encode::new(f32) -> Self
+pub fn easy::Encode::with_color(self, easy::ColorTarget) -> Self
+pub fn easy::Encode::with_config(self, encoder::EncoderConfig) -> Self
+pub fn easy::Encode::with_limits(self, zencodec::limits::ResourceLimits) -> Self
+pub fn easy::Encode::with_metadata(self, zencodec::metadata::Metadata, zencodec::metadata::MetadataPolicy) -> Self
+pub fn easy::Encode::with_progressive(self, bool) -> Self
+pub fn easy::Encode::with_pulse(self, how_far::pulse::SharedPulse) -> Self
+pub fn easy::Encode::with_sharp_yuv(self, bool) -> Self
+pub fn easy::Encode::with_subsampling(self, encoder::ChromaSubsampling) -> Self
+pub fn easy::Encode::with_ultrahdr(self, ultrahdr::GainMapConfig) -> Self
 #[non_exhaustive] pub enum encoder::BoundaryRd
 pub encoder::BoundaryRd::Off
 pub encoder::BoundaryRd::On(encoder::BoundaryRdConfig)
@@ -684,7 +714,7 @@ pub struct JpegStreamingDecoder<'a>
 pub fn JpegStreamingDecoder<'_>::with_native_planar(self) -> core::result::Result<Self, whereat::at::At<zencodec::error::CodecError>>
 #[non_exhaustive] pub struct StreamThreadConfig
 
-## trait impls (87 types)
+## trait impls (91 types)
 
 CmykHandling: Clone, Copy, Debug, Default, Eq, PartialEq
 JpegDecodeJob: Debug, zencodec::traits::decoding::DecodeJob<'a>
@@ -731,6 +761,10 @@ container::metadata::Utf16Be<'a>: Clone, Copy, Debug, Eq, PartialEq
 container::metadata::Utf16BeChars<'_>: Iterator
 container::metadata::Utf16BeChars<'a>: Clone, Debug
 decoder::DecodedExtras: ultrahdr::UltraHdrExtras
+easy::ColorTarget: Clone, Debug, Eq, PartialEq
+easy::Decode<'_>: Debug
+easy::Decode<'a>: Clone
+easy::Encode: Clone, Debug
 encoder::BoundaryRd: Clone, Copy, Debug, Default, PartialEq
 encoder::BoundaryRdConfig: Clone, Copy, Debug, Default, PartialEq
 encoder::JpegCustomParams: Clone, Debug, Default, Eq, PartialEq, zencodec::operating_point::CustomCodecParams
@@ -776,7 +810,7 @@ zenpixels::orientation::Orientation: From<layout::FlipAxis>, From<layout::Rotati
 
 ## auto traits
 
-74 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+75 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 JpegDecodeJob: !RefUnwindSafe !UnwindSafe
 JpegDecoder<'a>: !RefUnwindSafe !UnwindSafe
 JpegDecoderConfig: !RefUnwindSafe !UnwindSafe
@@ -786,5 +820,7 @@ JpegHeaderBoundNativeEncoder: !RefUnwindSafe !Sync !UnwindSafe
 JpegIncrementalDecoder: !RefUnwindSafe !UnwindSafe
 JpegRowEncoder: !RefUnwindSafe !Sync !UnwindSafe
 JpegStreamingDecoder<'a>: !RefUnwindSafe !UnwindSafe
+easy::Decode<'a>: !RefUnwindSafe !UnwindSafe
+easy::Encode: !RefUnwindSafe !UnwindSafe
 ultrahdr::HdrReconstructor: !RefUnwindSafe !UnwindSafe
 ultrahdr::UltraHdrReader<'a>: !Freeze !RefUnwindSafe !UnwindSafe

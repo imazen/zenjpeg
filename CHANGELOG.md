@@ -7,6 +7,10 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 ## [Unreleased]
 
+- Added the opt-in `easy` feature and `zenjpeg::easy` module for applications that want pixels rather than codec details. Colour conversion uses pure-Rust LCMS via zenpixels-convert.
+  - `Decode` returns a chosen `SampleLayout` in a chosen `ColorTarget` (keep the file's colour, sRGB, Display P3, BT.2020 or an ICC profile), handles the file's orientation as a `zencodec::OrientationHint` asks, and `decode_into` fills a caller's buffer in its own format.
+  - `Encode` takes any layout and colour space, optionally converts to a `ColorTarget` and embeds the matching profile. It sets subsampling, progressive mode, sharp YUV or a whole native `EncoderConfig`, and writes EXIF, XMP and orientation under a `MetadataPolicy`.
+  - With `ultrahdr`, `Encode::with_ultrahdr` writes PQ, HLG or linear float input as Ultra HDR, keeping the chosen primaries, and `Decode::with_gain_map` returns the HDR image as PQ 16-bit or linear float.
 - Fixed Ultra HDR luma gain maps (`encode_ultrahdr_luma`, `encode_ultrahdr_with_curve`) restoring tones below SDR white too bright, by up to 0.76 stops: `GainMapConfig::new()` now starts the boost range at 0.5 instead of 1.0, so the map can darken the levels the luma curve brightens.
 - Sped up wasm32 (SIMD128) encodes that use adaptive quantization: the AQ fuzzy erosion no longer compiles `f32::min/max` to slow NaN fix-up sequences. In Chromium (V8) at 1 MP, ~1.3x faster encodes without trellis and ~1.1x faster default encodes, byte-identical output.
 - `Strictness::Strict` now rejects interleaved scans with more than the 10 blocks per MCU that T.81 allows, as libjpeg-turbo and jpegli do. Other levels still decode them and report the new `DecodeWarning::InterleavedMcuTooLarge`.

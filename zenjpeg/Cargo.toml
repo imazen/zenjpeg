@@ -278,6 +278,9 @@ zencodec = [
     "zenpixels-convert/fast-transpose",
     "zenpixels-convert/cms-lcms",
 ]
+# `zenjpeg::easy`: one-call decode into any pixel format and colour space
+# (lcms colour management, orientation) and encode from any layout.
+easy = ["zencodec"]
 
 # One-shot JPEG→JPEG recompression with calibrated routing and no metric runtime.
 recompress = ["metadata"]
@@ -586,3 +589,7 @@ required-features = ["inventory"]
 [[bench]]
 name = "leaf_dispatch"
 harness = false
+
+[[test]]
+name = "easy"
+required-features = ["easy"]

@@ -50,6 +50,8 @@ pub(crate) use decode::{
 #[cfg(feature = "inventory")]
 pub(crate) use decode::{primary_xmp_gain_map, xmp_segment_range};
 mod encode;
+#[cfg(feature = "easy")]
+pub(crate) use encode::split_hdr;
 
 use crate::error::{Error, Result};
 use zenpixels::{

@@ -116,7 +116,7 @@ jobs:
         run: python3 scripts/check-analysis-dependencies.py
 
       - name: Test (all user features)
-        run: cargo test -p zenjpeg --release --features "parallel,moxcms,ultrahdr,zencodec,controlled-decode,inventory,extended-metadata,metadata-rewrite,layout" --lib --tests
+        run: cargo test -p zenjpeg --release --features "parallel,moxcms,ultrahdr,zencodec,easy,controlled-decode,inventory,extended-metadata,metadata-rewrite,layout" --lib --tests
       - name: Shared contracts without inventory
         run: cargo test -p zenjpeg --features zencodec,metadata-rewrite --test shared_contracts
       # Consumers build zenjpeg unoptimized in their debug/test profiles and
@@ -146,7 +146,7 @@ jobs:
         run: cargo test -p zenjpeg --release --no-default-features --test extended_jpeg_feature
 
       - name: Test (__expert + all user features)
-        run: cargo test -p zenjpeg --release --features "parallel,moxcms,ultrahdr,zencodec,controlled-decode,boundary-rd,__expert" --lib --tests
+        run: cargo test -p zenjpeg --release --features "parallel,moxcms,ultrahdr,zencodec,easy,controlled-decode,boundary-rd,__expert" --lib --tests
       # `recompress` is opt-in, so no other step runs its tests; a stale
       # fixture went unnoticed until a workspace-wide run (the 16-bit DQT
       # source stopped needing 16-bit tables after 544a1c48).
@@ -422,7 +422,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Clippy (all features)
-        run: cargo clippy -p zenjpeg --lib --tests --benches --features "parallel,moxcms,ultrahdr,zencodec,controlled-decode,__test-utils,__oracle-tests" -- -D warnings
+        run: cargo clippy -p zenjpeg --lib --tests --benches --features "parallel,moxcms,ultrahdr,zencodec,easy,controlled-decode,__test-utils,__oracle-tests" -- -D warnings
 
       - name: Clippy (default features)
         run: cargo clippy -p zenjpeg --lib --tests --benches -- -D warnings
@@ -447,7 +447,7 @@ jobs:
         run: cargo check -p zenjpeg --examples
 
       - name: Clippy (__expert + boundary-rd)
-        run: cargo clippy -p zenjpeg --lib --tests --features "parallel,moxcms,ultrahdr,zencodec,controlled-decode,__test-utils,boundary-rd,__expert" -- -D warnings
+        run: cargo clippy -p zenjpeg --lib --tests --features "parallel,moxcms,ultrahdr,zencodec,easy,controlled-decode,__test-utils,boundary-rd,__expert" -- -D warnings
 
       # `recompress` is opt-in (`default = []`), so no other job compiles the
       # module; lint it on its own (#143). Deliberately WITHOUT
