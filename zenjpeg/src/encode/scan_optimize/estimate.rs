@@ -1151,6 +1151,88 @@ mod tests {
         }
     }
 
+    /// Refinement-scan estimates count exactly the symbols and extra bits the
+    /// encoder's tokenizer emits: blocks holding only established
+    /// coefficients end a pending EOB run, and a block whose last newly
+    /// significant coefficient is followed only by correction bits still ends
+    /// with EOB.
+    #[test]
+    fn refinement_estimate_matches_the_tokenizer() {
+        use crate::huffman::optimize::ProgressiveTokenBuffer;
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut rng = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        let mut blocks: Vec<[i16; 64]> = (0..2000)
+            .map(|_| {
+                let (density, scale) = (rng(65), [2, 4, 9, 40, 300][rng(5) as usize]);
+                core::array::from_fn(|_| {
+                    if rng(64) < density {
+                        (rng(scale) as i16) * if rng(2) == 0 { 1 } else { -1 }
+                    } else {
+                        0
+                    }
+                })
+            })
+            .collect();
+        // Only established coefficients; a newly significant one followed only
+        // by established ones; a lone newly significant one at the band end.
+        blocks.extend([
+            [6i16; 64],
+            core::array::from_fn(|i| if i == 1 { 1 } else { 7 }),
+        ]);
+        blocks.extend([core::array::from_fn(|i| (i == 63) as i16)]);
+        blocks.extend(core::iter::repeat_n([0i16; 64], 33_000));
+        blocks.push([3; 64]);
+        let masks = build_masks(&blocks).unwrap();
+        let flat = |r: (FrequencyCounter, usize)| {
+            (r.1, (0..=255).map(|s| r.0.get_count(s)).collect::<Vec<_>>())
+        };
+        for (ss, se) in [(1u8, 63u8), (1, 1), (1, 5), (9, 63), (63, 63), (13, 40)] {
+            for ah in 1..=MASK_LEVELS as u8 {
+                let al = ah - 1;
+                let mut tokens = ProgressiveTokenBuffer::new(1, 2);
+                tokens
+                    .tokenize_ac_refinement_scan(&blocks, 1, ss, se, ah, al, 0)
+                    .unwrap();
+                let info = tokens.scan_info.last().unwrap();
+                let signs = info
+                    .ref_tokens
+                    .iter()
+                    .filter(|t| t.symbol & 0x0F != 0)
+                    .count();
+                let eob_bits: usize = info
+                    .ref_tokens
+                    .iter()
+                    .filter(|t| t.symbol & 0x0F == 0 && t.symbol != 0xF0)
+                    .map(|t| (t.symbol >> 4) as usize)
+                    .sum();
+                let counter = tokens.counter(1).unwrap();
+                let tokenized = (
+                    info.refbits.len() + signs + eob_bits,
+                    (0..=255).map(|s| counter.get_count(s)).collect::<Vec<_>>(),
+                );
+                let key = format!("({ss}, {se}, ah {ah})");
+                let detailed = estimate_ac_refinement_scan_detailed(&blocks, ss, se, ah, al);
+                assert_eq!(flat(detailed), tokenized, "per-coefficient {key}");
+                let (counter, extra) =
+                    estimate_ac_refinement_scan_detailed(&blocks, ss, se, ah, al);
+                assert_eq!(
+                    estimate_ac_refinement_scan(&blocks, ss, se, ah, al),
+                    counter.estimate_encoding_cost() as usize + extra,
+                    "plain {key}"
+                );
+                if (ah as usize) < MASK_LEVELS {
+                    let masked = ac_scan_masked(&blocks, &masks, ss, se, ah, al);
+                    assert_eq!(flat(masked), tokenized, "masked {key}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn test_refinement_has_refbits() {
         // Blocks with non-zero coefficients at ah level should produce refbits
