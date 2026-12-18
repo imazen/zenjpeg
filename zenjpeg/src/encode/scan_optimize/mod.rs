@@ -100,7 +100,7 @@ pub(crate) fn generate_candidate_scripts(
         num_components,
         #[cfg(feature = "parallel")]
         use_parallel,
-    );
+    )?;
 
     // === Phase 1: Pick best mixed-SA variant by cached estimate ===
     let mut best_mixed_sa: Option<(Vec<ProgressiveScan>, usize)> = None;

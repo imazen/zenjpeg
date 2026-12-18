@@ -10,6 +10,7 @@ All notable changes to zenjpeg are documented here. Earlier history
 - `Strictness::Strict` now rejects interleaved scans with more than the 10 blocks per MCU that T.81 allows, as libjpeg-turbo and jpegli do. Other levels still decode them and report the new `DecodeWarning::InterleavedMcuTooLarge`.
 - Fixed incorrect pixels after restart markers in arithmetic-coded JPEGs (#299).
 - Added `YCbCrPlanarEncoder::push_subsampled_view` for strided f32 `zenpixels::PlanarView` input. It borrows the planes directly and preserves chroma alignment across row batches. All planar methods expect centered Y, Cb and Cr samples.
+- Sped up the progressive scan search (`MozjpegMaxCompression`, `HybridMaxCompression`, `ProgressiveScanMode::ProgressiveSearch`): its histogram estimates now work from per-block bitmasks, up to ~2x faster encodes with byte-identical output.
 - Sped up the single-pass AC trellis (Mozjpeg presets, explicit `.trellis(...)`, streaming encodes with trellis, and Hybrid presets above the 128 MiB RDO raw-DCT cap, e.g. 24 MP 4:4:4) with exact SIMD: up to ~2x faster encodes, byte-identical output.
 - Fixed misplaced samples in JPEGs with fractional component ratios such as 3:2 and 4:3. Nearest and triangle upsampling now follow the frame geometry.
 
