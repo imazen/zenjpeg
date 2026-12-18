@@ -124,7 +124,7 @@ fn recompress_high_source_to_low_target_decodes_cleanly() {
 /// Regression guard: `emit_preserved` with IDENTITY quant scale
 /// must produce a JPEG whose decoded pixels match a fresh decode
 /// of the source. (Catches the zigzag-DQT bug fixed 2026-05-28.)
-#[cfg(feature = "recompress-expert")]
+#[cfg(feature = "__recompress-expert")]
 #[test]
 fn preserve_identity_emit_is_pixel_identical() {
     use enough::Unstoppable as Unstop;
@@ -205,7 +205,7 @@ fn preserve_identity_emit_is_pixel_identical() {
 /// ("16-bit quant tables not supported"); it must now re-emit them at
 /// Pq=1 precision under an SOF1 frame and round-trip pixel-identical.
 /// Web-quality JPEGs (the recompress target) routinely land here.
-#[cfg(feature = "recompress-expert")]
+#[cfg(feature = "__recompress-expert")]
 #[test]
 fn preserve_identity_emit_handles_16bit_dqt() {
     use enough::Unstoppable as Unstop;
@@ -304,7 +304,7 @@ fn preserve_identity_emit_handles_16bit_dqt() {
 /// fewer non-zero coefficients than the source when called with a
 /// non-trivial quant scale. Catches a regression where Preserve
 /// silently emits identity output.
-#[cfg(feature = "recompress-expert")]
+#[cfg(feature = "__recompress-expert")]
 #[test]
 fn preserve_actually_modifies_coefficients() {
     use enough::Unstoppable as Unstop;
@@ -415,7 +415,7 @@ fn higher_confidence_is_at_least_as_conservative() {
 /// chroma component. We force a 2-table source via
 /// `separate_chroma_tables(false)`, requantize at uniform 2×, and
 /// assert the chroma table is exactly 2× the source (not 4×).
-#[cfg(feature = "recompress-expert")]
+#[cfg(feature = "__recompress-expert")]
 #[test]
 fn preserve_shared_chroma_not_double_scaled() {
     use enough::Unstoppable as Unstop;

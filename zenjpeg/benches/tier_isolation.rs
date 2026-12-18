@@ -12,7 +12,7 @@
 //! SIMD token disabled. (The same gap in linear-srgb was hiding a real
 //! regression.)
 //!
-//! Run: `cargo bench -p zenjpeg --bench tier_isolation --features _dev`
+//! Run: `cargo bench -p zenjpeg --bench tier_isolation --features __dev`
 //! Do NOT build with `-C target-cpu=native`: that pins the tier at compile
 //! time, after which it cannot be disabled and this bench skips rather than
 //! silently reporting the SIMD path under both labels.
@@ -65,7 +65,7 @@ fn bench_tiers(suite: &mut Suite) {
     if !set_simd(true) || !set_simd(false) {
         eprintln!(
             "[tier_isolation] no toggleable SIMD tier on this target, or the tier is \
-             compile-time guaranteed (drop -C target-cpu=native, build with --features _dev). \
+             compile-time guaranteed (drop -C target-cpu=native, build with --features __dev). \
              Skipping."
         );
         return;

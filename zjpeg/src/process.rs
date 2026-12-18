@@ -14,7 +14,6 @@ use clap::ValueEnum;
 use zenjpeg::deblock::{BoundaryStrength, filter_plane_boundary_4tap};
 use zenjpeg::decoder::{
     DecodeConfig, OutputTarget, PreserveConfig, SegmentType, Strictness, Subsampling,
-    TargetColorSpace,
 };
 use zenjpeg::detect::content::{DeblockAction, classify_from_probe, recommend_deblock};
 use zenjpeg::detect::{self, QualityScale};
@@ -207,11 +206,13 @@ fn process_inner(
 }
 
 /// What `--strip` (and `--apply-icc`, which replaces the profile) removes.
+/// An XYB file keeps its profile: the encoder writes the XYB profile as its
+/// only one, and decoders need it to read the colours.
 fn strip_mask(args: &ProcessArgs) -> crate::strip::StripMask {
     let (exif, icc, xmp, gain_maps) = args.strip_mask();
     crate::strip::StripMask {
         exif,
-        icc: icc || args.apply_icc.is_some(),
+        icc: (icc || args.apply_icc.is_some()) && !args.xyb,
         xmp,
         gain_maps,
     }
@@ -442,10 +443,19 @@ fn run_lossy(
     let decode_to_f32 = need_deblock || args.xyb;
 
     let mut decoder = DecodeConfig::new().preserve(PreserveConfig::all());
+    let source_icc = match args.apply_icc {
+        Some(IccTargetArg::Srgb) => crate::icc::source_profile(&decoder, data)?,
+        None => None,
+    };
     if decode_to_f32 {
-        decoder = decoder.output_target(OutputTarget::LinearF32);
+        // With a profile to convert, decode encoded samples and let the
+        // conversion linearize.
+        decoder = decoder.output_target(if source_icc.is_some() {
+            OutputTarget::SrgbF32
+        } else {
+            OutputTarget::LinearF32
+        });
     }
-    decoder = decoder.correct_color(args.apply_icc.map(|t| convert_icc_target(t)));
     // `DecodeConfig` auto-orients by default: `--orient keep` must say so.
     // The decoder applies the EXIF orientation first, then the user's
     // `--rotate` / `--flip`.
@@ -499,6 +509,9 @@ fn run_lossy(
         let mut pixels_f32 = result
             .into_pixels_f32()
             .context("expected f32 decode output")?;
+        if let Some(icc) = &source_icc {
+            pixels_f32 = crate::icc::rgbf32_to_linear_srgb(&pixels_f32, width, height, icc)?;
+        }
 
         // Apply source crop from layout
         if let Some(ref lr) = layout_result
@@ -567,7 +580,6 @@ fn run_lossy(
                 metric,
                 (q_lo, q_hi),
                 seed,
-                false,
                 args.attempts,
                 |q| {
                     let q_typed = Quality::ApproxJpegli(q);
@@ -611,6 +623,9 @@ fn run_lossy(
             .pixels_u8()
             .context("expected u8 decode output")?
             .to_vec();
+        if let Some(icc) = &source_icc {
+            pixels_u8 = crate::icc::rgb8_to_srgb(&pixels_u8, width, height, icc)?;
+        }
 
         // Apply source crop from layout
         if let Some(ref lr) = layout_result
@@ -664,7 +679,6 @@ fn run_lossy(
                 metric,
                 (q_lo, q_hi),
                 seed,
-                false, // u8 path candidates are sRGB JPEGs — no CMS needed
                 args.attempts,
                 |q| {
                     let q_typed = Quality::ApproxJpegli(q);
@@ -1148,14 +1162,6 @@ fn convert_subsampling(sub: SubsamplingArg) -> ChromaSubsampling {
         SubsamplingArg::S444 => ChromaSubsampling::None,
         SubsamplingArg::S422 => ChromaSubsampling::HalfHorizontal,
         SubsamplingArg::S420 => ChromaSubsampling::Quarter,
-    }
-}
-
-fn convert_icc_target(target: IccTargetArg) -> TargetColorSpace {
-    match target {
-        IccTargetArg::Srgb => TargetColorSpace::Srgb,
-        IccTargetArg::P3 => TargetColorSpace::DisplayP3,
-        IccTargetArg::Rec2020 => TargetColorSpace::Rec2020,
     }
 }
 

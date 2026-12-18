@@ -87,9 +87,8 @@ let pixels: &[f32] = img.pixels_f32().unwrap(); // [0.0, 1.0] range
 
 ```rust
 // Path D5: XYB always uses f32 IDCT.
-let img = Decoder::new()
-    .correct_color(Some(TargetColorSpace::Srgb)) // convert XYB → sRGB
-    .decode(&xyb_jpeg, stop)?;
+// XYB decodes to sRGB natively; zenjpeg does no other colour management.
+let img = Decoder::new().decode(&xyb_jpeg, stop)?;
 ```
 
 XYB images (from cjpegli) are auto-detected via ICC profile. Always coefficient path + f32 IDCT.
@@ -148,7 +147,6 @@ Entropy decode runs for full image (DC predictor chain), but IDCT only runs for 
 | `.idct_method(IdctMethod)` | auto | Overrides IDCT selection |
 | `.deblock(DeblockMode)` | `Off` | Non-Off forces coefficient or streaming deblock |
 | `.dequant_bias(bool)` | `false` | `true` forces f32 precise output |
-| `.correct_color(Option<TargetColorSpace>)` | `None` | Post-decode ICC color management |
 | `.auto_orient(bool)` | `true` | EXIF rotation in DCT domain |
 | `.crop(CropRegion)` | none | Pixel-level crop of output |
 | `.num_threads(usize)` | `0` (auto) | `1` disables parallel |

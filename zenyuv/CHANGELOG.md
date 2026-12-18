@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Breaking
+
+- The internal `_dev` feature is renamed `__dev`, so crates.io and docs.rs no longer list it. It only turns on archmage tier forcing for the `kernel_tiers` bench and the wasm SIMD128 dispatch tests, and is not covered by semver.
+
 ### Changed
 
 - Faster wasm SIMD128 RGB to YCbCr encode (4:4:4 and 4:2:0): vector deinterleave, chroma averaging and narrowing instead of per-pixel scalar loads, lane extracts and stores. Output is unchanged.

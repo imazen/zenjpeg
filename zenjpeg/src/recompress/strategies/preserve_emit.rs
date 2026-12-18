@@ -175,9 +175,9 @@ pub struct EmitConfig {
     pub preserved_segments: Vec<PreservedSegment>,
 }
 
-// The constructors/builders are the `recompress-expert` surface for
+// The constructors/builders are the `__recompress-expert` surface for
 // `emit_preserved`; in-crate callers build `EmitConfig` literally (#143).
-#[cfg_attr(not(feature = "recompress-expert"), allow(dead_code))]
+#[cfg_attr(not(feature = "__recompress-expert"), allow(dead_code))]
 impl EmitConfig {
     /// Uniform per-component scaling of the source's quant tables.
     pub fn uniform_scale(scale: QuantScale) -> Self {
@@ -240,9 +240,9 @@ impl Default for EmitConfig {
 /// JPEG. The output is exactly the source's structure with new quant
 /// tables, requantized coefficients, optimized Huffman, and no other
 /// changes. Every preserved segment is written before SOF.
-// The `recompress-expert` surface; in-crate callers use
+// The `__recompress-expert` surface; in-crate callers use
 // `emit_preserved_placed` with the source's segment positions.
-#[cfg_attr(not(feature = "recompress-expert"), allow(dead_code))]
+#[cfg_attr(not(feature = "__recompress-expert"), allow(dead_code))]
 pub fn emit_preserved(
     coeffs: &DecodedCoefficients,
     subsampling: Subsampling,

@@ -1,18 +1,14 @@
 //! Compare XYB vs YCbCr using butteraugli quality metric.
 //!
-//! Note: This comparison requires proper ICC profile handling for XYB images.
-//! Without proper ICC transform, XYB decoded images are in wrong color space.
-//!
-//! For accurate XYB comparison, decode with an ICC-aware tool like:
-//!   - Pillow (Python) with ImageCms
-//!   - ImageMagick with -profile option
+//! zenjpeg decodes XYB images to sRGB natively. Decoders that do not know
+//! XYB need its embedded ICC profile applied (Pillow ImageCms, ImageMagick
+//! `-profile`).
 //!
 //! Run with: cargo run --release --example xyb_vs_ycbcr_butteraugli
 
 use butteraugli::ButteraugliParams;
 use enough::Unstoppable;
 use std::path::Path;
-use zenjpeg::color::icc::TargetColorSpace;
 use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout, XybSubsampling};
 
 fn main() {
@@ -92,8 +88,8 @@ fn main() {
 }
 
 fn decode_jpeg(data: &[u8]) -> Vec<u8> {
-    // Use jpegli decoder which applies ICC profiles for XYB images
-    let decoder = zenjpeg::decode::Decoder::new().correct_color(Some(TargetColorSpace::Srgb));
+    // zenjpeg decodes XYB images to sRGB natively
+    let decoder = zenjpeg::decode::Decoder::new();
     match decoder.decode(data, Unstoppable) {
         Ok(img) => {
             // eprintln!("  jpegli decode OK, {} bytes", img.data.len());

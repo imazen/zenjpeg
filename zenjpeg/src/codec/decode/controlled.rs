@@ -60,11 +60,10 @@ pub(super) fn start(
     preferred: &[zenpixels::PixelFormat],
     storage: StorageBudget,
 ) -> Result<Box<DynControlledDecoder>, BoxedError> {
-    // Existing implicit CMS, crop and gain-map routes require their own
+    // Existing crop and gain-map routes require their own
     // qualification. Do not silently select a different implementation.
     if job.crop_hint.is_some()
         || job.gain_map_render != zencodec::gainmap::GainMapRender::BaseOnly
-        || job.config.inner.correct_color.is_some()
         || job.config.inner.crop_region.is_some()
         || job.config.inner.decode_transform.is_some()
         || job.config.inner.force_f32_idct
@@ -140,7 +139,7 @@ pub(super) fn start(
             let mut full = to_image_info(&full_header);
             super::super::info::populate_complete_container_scope(data, &mut full);
             let mut output = job.output_info(data)?;
-            output.native_format = decode_descriptor(&formats, &header, None)?;
+            output.native_format = decode_descriptor(&formats, &header)?;
             let output_bytes = u64::from(output.width)
                 .checked_mul(u64::from(output.height))
                 .and_then(|n| n.checked_mul(output.native_format.layout().bytes_per_pixel() as u64))

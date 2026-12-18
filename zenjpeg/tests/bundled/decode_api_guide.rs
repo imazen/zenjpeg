@@ -14,7 +14,6 @@
 //!     │   ├── .fancy_upsampling()    convenience bool
 //!     │   ├── .block_smoothing()     smooth progressive display
 //!     │   ├── .dequant_bias()        Laplacian dequantization
-//!     │   ├── .correct_color()       apply embedded ICC profile
 //!     │   ├── .strictness()          error handling (Strict, Balanced, Lenient)
 //!     │   ├── .strict() / .lenient() convenience shortcuts
 //!     │   ├── .preserve()            metadata preservation
@@ -51,7 +50,6 @@
 use crate::test_utils::generate_checkerboard;
 use enough::Unstoppable;
 use zenjpeg::{
-    color::icc::TargetColorSpace,
     decoder::{
         ChromaUpsampling, DecodeResult, DecodeWarning, Decoder, GainMapHandling, OutputTarget,
         PixelFormat, PreserveConfig, ScanlineReader, Strictness,
@@ -1345,24 +1343,6 @@ fn block_smoothing() {
     let jpeg = test_jpeg_420();
     // Just verify it doesn't crash
     let result = Decoder::new().decode(&jpeg, Unstoppable);
-    assert!(result.is_ok());
-
-    let result = Decoder::new().decode(&jpeg, Unstoppable);
-    assert!(result.is_ok());
-}
-
-// ============================================================================
-// 25. Apply ICC
-// ============================================================================
-
-/// `.correct_color()` enables ICC profile application.
-/// (Actual transform requires cms feature; without it, this is a no-op.)
-#[test]
-fn correct_color_toggle() {
-    let jpeg = test_jpeg_with_icc();
-    let result = Decoder::new()
-        .correct_color(Some(TargetColorSpace::Srgb))
-        .decode(&jpeg, Unstoppable);
     assert!(result.is_ok());
 
     let result = Decoder::new().decode(&jpeg, Unstoppable);

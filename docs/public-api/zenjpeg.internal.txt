@@ -1,5 +1,5 @@
 # zenjpeg public API — doc(hidden) items and excluded-feature surface
-# excluded features: __alloc-instrument,__bdrd-trace,__corpus-tests,__debug-tokens,__diagnostics,__expert,__ffi-tests,__oracle-exiftool,__oracle-tests,__profile,__test-utils,__wasm-simd,_dev
+# excluded features: __alloc-instrument,__bdrd-trace,__boundary-rd,__corpus-tests,__debug-tokens,__dev,__diagnostics,__expert,__ffi-tests,__oracle-exiftool,__oracle-tests,__profile,__recompress-expert,__test-utils,__wasm-simd
 # (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
 # Encodings: crate-name prefix stripped; auto traits collapse to a
 # count + exceptions; trait impls collapse to one roster line per
@@ -9,28 +9,28 @@
 
 ## summary
 #
-#   pub modules                                85
-#   pub types (struct/enum/trait/alias)       305
-#   pub consts/statics                        319
-#   free functions                            363
-#   inherent methods                         1197
-#   struct fields                             762
-#   enum variants                             511
+#   pub modules                                86
+#   pub types (struct/enum/trait/alias)       324
+#   pub consts/statics                        322
+#   free functions                            374
+#   inherent methods                         1233
+#   struct fields                             797
+#   enum variants                             535
 #   re-exports                                 14
-#   trait roster entries (type × trait)       639
-#   auto-trait-complete types                 122
+#   trait roster entries (type × trait)       681
+#   auto-trait-complete types                 135
 #   auto-trait exceptions                       8
 #
 # per-module pub lines:
 #   (root)                           76
 #   alloc                             1
-#   color                           110
+#   color                            99
 #   container                        31
 #   decode                          394
-#   decoder                          50
+#   decoder                          48
 #   detect                           46
 #   encode                         1476
-#   encoder                         178
+#   encoder                         186
 #   entropy                         100
 #   foundation                      352
 #   heuristics                        3
@@ -38,16 +38,15 @@
 #   layout                            3
 #   lossless                          4
 #   quant                           159
-#   recompress                       12
+#   recompress                      146
 #   rgb                              11
 #   test_utils                       95
 #   types                           138
 #   ultrahdr                         11
 
-## items (3372 lines)
+## items (3495 lines)
 
 #[non_exhaustive] #[repr(u8)] pub enum types::ColorSpace [also: decode]
-#[non_exhaustive] pub enum color::icc::TargetColorSpace
 #[non_exhaustive] pub enum decode::ChromaUpsampling
 #[non_exhaustive] pub enum decode::CropRegion
 #[non_exhaustive] pub enum decode::DeblockMode
@@ -65,14 +64,14 @@
 #[non_exhaustive] pub enum decode::QualityScale
 #[non_exhaustive] pub enum decode::Strictness
 #[non_exhaustive] pub enum decode::UltraHdrMode
-#[non_exhaustive] pub enum encode::BoundaryRd [also: encode::encoder_config, encode::v2]
+#[non_exhaustive] pub enum encode::BoundaryRd [also: encode::encoder_config, encode::v2, encoder]
 #[non_exhaustive] pub enum encode::ChromaSubsampling [also: encode::encoder_types, encode::v2]
 #[non_exhaustive] pub enum encode::ColorMode [also: encode::encoder_types, encode::v2]
 #[non_exhaustive] pub enum encode::ColorPath [also: encode::internal_params, encoder]
 #[non_exhaustive] pub enum encode::DownsamplingMethod [also: encode::encoder_types, encode::v2]
 #[non_exhaustive] pub enum encode::Effort [also: encode::encoder_types]
 #[non_exhaustive] pub enum encode::HuffmanStrategy [also: encode::encoder_types]
-#[non_exhaustive] pub enum encode::NeighborScope [also: encode::encoder_config]
+#[non_exhaustive] pub enum encode::NeighborScope [also: encode::encoder_config, encoder]
 #[non_exhaustive] pub enum encode::OptimizationPreset [also: encode::encoder_types]
 #[non_exhaustive] pub enum encode::ParallelEncoding [also: encode::encoder_types, encode::v2]
 #[non_exhaustive] pub enum encode::PixelLayout [also: encode::encoder_types, encode::v2]
@@ -86,7 +85,7 @@
 #[non_exhaustive] pub enum encode::encoder_types::AqMode
 #[non_exhaustive] pub enum encode::encoder_types::TinyFileMode
 #[non_exhaustive] pub enum quant::Quality [also: encode, encode::encoder_types, encode::v2]
-#[non_exhaustive] pub enum quant::identify::TableId
+#[non_exhaustive] pub enum quant::identify::TableId [also: recompress::expert]
 #[non_exhaustive] pub enum quant::quality_conversion::QualityComparisonMetric
 #[non_exhaustive] pub enum types::EdgePadding
 #[non_exhaustive] pub enum types::HuffmanMethod
@@ -102,11 +101,12 @@
 #[non_exhaustive] pub struct decode::JbrdScanInfo
 #[non_exhaustive] pub struct decode::JpegInfo
 #[non_exhaustive] pub struct decode::UltraHdrReaderConfig
-#[non_exhaustive] pub struct encode::BoundaryRdConfig [also: encode::encoder_config, encode::v2]
+#[non_exhaustive] pub struct encode::BoundaryRdConfig [also: encode::encoder_config, encode::v2, encoder]
 #[non_exhaustive] pub struct encode::EncodePlan [also: encode::plan]
 #[non_exhaustive] pub struct encode::InternalParams [also: encode::internal_params, encoder]
-#[non_exhaustive] pub struct encode::RetryPolicy [also: encode::encoder_config]
-#[non_exhaustive] pub struct encode::SeamPenalty [also: encode::encoder_config]
+#[non_exhaustive] pub struct encode::RetryPolicy [also: encode::encoder_config, encoder]
+#[non_exhaustive] pub struct encode::SeamPenalty [also: encode::encoder_config, encoder]
+#[non_exhaustive] pub struct recompress::expert::EmitConfig
 #[repr(C, align(16))] pub struct foundation::simd_types::Block8x8i16
 #[repr(C, align(32))] pub struct foundation::simd_types::Block8x8f
 #[repr(C, align(32))] pub struct foundation::simd_types::Block8x8i32
@@ -353,6 +353,9 @@ pub const quant::aq::simd::TEST_INPUTS_RATIO: [f32; 16]
 pub const quant::identify::CJPEGLI_SHARES_OUR_QUANT_LAW: bool
 pub const quant::identify::IJG_PRESET_NAMES: [&str; 9]
 pub const quant::identify::NUM_IJG_PRESETS: usize
+pub const recompress::expert::CalibrationLookup::SEED: Self
+pub const recompress::expert::QuantScale::IDENTITY: Self
+pub const recompress::expert::QuantStrategy::IDENTITY: Self
 pub const test_utils::ESSENTIAL_TEST_FILES: &[&str]
 pub const test_utils::thresholds::DECODE_COEFFICIENTS_MAX_RMS: f64
 pub const test_utils::thresholds::DECODE_LIBJPEG_COMPAT_MAX_RMS: f64
@@ -407,6 +410,11 @@ pub enum encode::tuning::ScalingParams [also: encode::diagnostics, encoder::diag
 pub enum encoder::QualityGrid [also: encode::sweep]
 pub enum foundation::aligned_alloc::AllocError
 pub enum huffman::types::HuffmanAlgorithm
+pub enum recompress::expert::ActivityTier
+pub enum recompress::expert::CellCi
+pub enum recompress::expert::EncoderClass
+pub enum recompress::expert::QuantStrategy
+pub enum recompress::expert::RouterOutput
 pub enum test_utils::TestPattern
 pub fn alloc::vec::Vec<T>::from(foundation::instrumented_vec::InstrumentedVec<T>) -> alloc::vec::Vec<T>
 pub fn CmykHandling::assert_fields_are_eq(&self)
@@ -428,13 +436,6 @@ pub fn color::gray_f32_to_gray_f32(&[f32], &mut [f32]) [also: color::ycbcr]
 pub fn color::gray_f32_to_gray_u8(&[f32], &mut [u8]) [also: color::ycbcr]
 pub fn color::gray_f32_to_rgb_f32(&[f32], &mut [f32]) [also: color::ycbcr]
 pub fn color::gray_f32_to_rgb_u8(&[f32], &mut [u8]) [also: color::ycbcr]
-pub fn color::icc::TargetColorSpace::assert_fields_are_eq(&self)
-pub fn color::icc::TargetColorSpace::clone(&self) -> color::icc::TargetColorSpace
-pub fn color::icc::TargetColorSpace::default() -> color::icc::TargetColorSpace
-pub fn color::icc::TargetColorSpace::eq(&self, &color::icc::TargetColorSpace) -> bool
-pub fn color::icc::TargetColorSpace::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn color::icc::apply_icc_transform(&[u8], usize, usize, &[u8], color::icc::TargetColorSpace) -> encoder::Result<alloc::vec::Vec<u8>>
-pub fn color::icc::apply_icc_transform_f32(&[f32], usize, usize, &[u8], color::icc::TargetColorSpace) -> encoder::Result<alloc::vec::Vec<f32>>
 pub fn color::icc::extract_icc_profile(&[u8]) -> core::option::Option<alloc::vec::Vec<u8>>
 pub fn color::icc::is_xyb_profile(&[u8]) -> bool
 pub fn color::icc::srgb_to_linear(f32) -> f32 [also: color::xyb]
@@ -576,11 +577,9 @@ pub fn decode::upsample::upsample_h2v2_libjpeg_row_scalar(&[i16], &[i16], &mut [
 pub fn decoder::ChromaUpsampling::assert_fields_are_eq(&self)
 pub fn decoder::Cmyk16::assert_fields_are_eq(&self)
 pub fn decoder::DeblockMode::assert_fields_are_eq(&self)
-pub fn decoder::DecodeConfig::correct_color(self, core::option::Option<color::icc::TargetColorSpace>) -> Self
 pub fn decoder::DecodeConfig::decode_into(&self, &[u8], types::PixelFormat, &mut [u8], impl enough::Stop) -> encoder::Result<usize>
 pub fn decoder::DecodeConfig::decode_rows<F>(&self, &[u8], types::PixelFormat, F, impl enough::Stop) -> encoder::Result<decoder::ScanlineInfo> where F: core::ops::function::FnMut(decoder::RowSlice<'_>) -> encoder::Result<()>
 pub fn decoder::DecodeConfig::decode_rows_f32<F>(&self, &[u8], types::PixelFormat, F, impl enough::Stop) -> encoder::Result<decoder::ScanlineInfo> where F: core::ops::function::FnMut(decoder::RowSliceF32<'_>) -> encoder::Result<()>
-pub fn decoder::DecodeConfig::get_correct_color(&self) -> core::option::Option<color::icc::TargetColorSpace>
 pub fn decoder::DecodeConfig::get_output_format(&self) -> core::option::Option<types::PixelFormat>
 pub fn decoder::DecodeConfig::limits(self, types::Limits) -> Self
 pub fn decoder::DecodeConfig::output_format(self, impl core::convert::Into<core::option::Option<types::PixelFormat>>) -> Self
@@ -1802,11 +1801,67 @@ pub fn recompress::LosslessReason::assert_fields_are_eq(&self)
 pub fn recompress::NoOpReason::assert_fields_are_eq(&self)
 pub fn recompress::StrategyKind::assert_fields_are_eq(&self)
 pub fn recompress::expert::ActivityTier::assert_fields_are_eq(&self)
+pub fn recompress::expert::ActivityTier::clone(&self) -> recompress::expert::ActivityTier
+pub fn recompress::expert::ActivityTier::eq(&self, &recompress::expert::ActivityTier) -> bool
+pub fn recompress::expert::ActivityTier::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn recompress::expert::ActivityTier::zero_from(self) -> usize
+pub fn recompress::expert::CalibrationLookup::clone(&self) -> recompress::expert::CalibrationLookup
 pub fn recompress::expert::CalibrationLookup::estimate_all(&self, recompress::expert::EncoderClass, types::Subsampling, f32, f32) -> [recompress::expert::StrategyChoice; 4]
+pub fn recompress::expert::CalibrationLookup::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn recompress::expert::CellCi::assert_fields_are_eq(&self)
+pub fn recompress::expert::CellCi::clone(&self) -> recompress::expert::CellCi
+pub fn recompress::expert::CellCi::eq(&self, &recompress::expert::CellCi) -> bool
+pub fn recompress::expert::CellCi::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn recompress::expert::CellCi::hash<__H: core::hash::Hasher>(&self, &mut __H)
+pub fn recompress::expert::CellEstimate::clone(&self) -> recompress::expert::CellEstimate
+pub fn recompress::expert::CellEstimate::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn recompress::expert::EmitConfig::clone(&self) -> recompress::expert::EmitConfig
+pub fn recompress::expert::EmitConfig::default() -> Self
+pub fn recompress::expert::EmitConfig::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn recompress::expert::EmitConfig::robidoux_target_quality(u8) -> Self
+pub fn recompress::expert::EmitConfig::target_quality(u8) -> Self
+pub fn recompress::expert::EmitConfig::uniform_scale(recompress::expert::QuantScale) -> Self
+pub fn recompress::expert::EmitConfig::with_aq_mask(self, core::option::Option<recompress::expert::AqMask>) -> Self
+pub fn recompress::expert::EmitConfig::with_preserved_segments(self, alloc::vec::Vec<decoder::PreservedSegment>) -> Self
 pub fn recompress::expert::EncoderClass::assert_fields_are_eq(&self)
+pub fn recompress::expert::EncoderClass::clone(&self) -> recompress::expert::EncoderClass
+pub fn recompress::expert::EncoderClass::eq(&self, &recompress::expert::EncoderClass) -> bool
+pub fn recompress::expert::EncoderClass::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn recompress::expert::EncoderClass::from_family(detect::EncoderFamily) -> Self
+pub fn recompress::expert::EncoderClass::hash<__H: core::hash::Hasher>(&self, &mut __H)
+pub fn recompress::expert::QuantScale::clone(&self) -> recompress::expert::QuantScale
+pub fn recompress::expert::QuantScale::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn recompress::expert::QuantStrategy::clone(&self) -> recompress::expert::QuantStrategy
+pub fn recompress::expert::QuantStrategy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn recompress::expert::RouterInput<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn recompress::expert::RouterOutput::clone(&self) -> recompress::expert::RouterOutput
+pub fn recompress::expert::RouterOutput::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn recompress::expert::SourceAnalysis::clone(&self) -> recompress::expert::SourceAnalysis
+pub fn recompress::expert::SourceAnalysis::estimated_zensim_a_vs_reference(&self) -> f32
+pub fn recompress::expert::SourceAnalysis::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn recompress::expert::StrategyChoice::clone(&self) -> recompress::expert::StrategyChoice
+pub fn recompress::expert::StrategyChoice::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn recompress::expert::StrategyParams::clone(&self) -> recompress::expert::StrategyParams
+pub fn recompress::expert::StrategyParams::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn recompress::expert::TableId::assert_fields_are_eq(&self)
+pub fn recompress::expert::TableId::clone(&self) -> recompress::expert::TableId
+pub fn recompress::expert::TableId::eq(&self, &recompress::expert::TableId) -> bool
+pub fn recompress::expert::TableId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn recompress::expert::TableId::hash<__H: core::hash::Hasher>(&self, &mut __H)
+pub fn recompress::expert::analyze_source(&[u8]) -> core::result::Result<recompress::expert::SourceAnalysis, recompress::Error>
+pub fn recompress::expert::build_aq_mask(&decoder::DecodedCoefficients) -> core::option::Option<recompress::expert::AqMask>
+pub fn recompress::expert::build_aq_mask_busy(&decoder::DecodedCoefficients, usize) -> core::option::Option<recompress::expert::AqMask>
+pub fn recompress::expert::classify_block(&[i16; 64]) -> recompress::expert::ActivityTier
+pub fn recompress::expert::decide_strategy(&recompress::expert::RouterInput<'_>) -> core::result::Result<recompress::expert::RouterOutput, recompress::Error>
 pub fn recompress::expert::emit_preserved(&decoder::DecodedCoefficients, types::Subsampling, &recompress::expert::EmitConfig) -> core::result::Result<alloc::vec::Vec<u8>, recompress::Error>
+pub fn recompress::expert::mask_low_activity_fraction(&recompress::expert::AqMask) -> f32
+pub fn recompress::expert::run_deblock(&[u8], &recompress::expert::SourceAnalysis, &recompress::expert::StrategyParams, &recompress::RecompressOptions) -> core::result::Result<recompress::strategies::StrategyOutcome, recompress::Error>
+pub fn recompress::expert::run_lossless(&[u8], &recompress::expert::SourceAnalysis) -> core::result::Result<alloc::vec::Vec<u8>, recompress::Error>
+pub fn recompress::expert::run_preserve(&[u8], &recompress::expert::SourceAnalysis, &recompress::expert::StrategyParams, &recompress::RecompressOptions) -> core::result::Result<recompress::strategies::StrategyOutcome, recompress::Error>
+pub fn recompress::expert::run_tuned(&[u8], &recompress::expert::SourceAnalysis, &recompress::expert::StrategyParams, &recompress::RecompressOptions) -> core::result::Result<recompress::strategies::StrategyOutcome, recompress::Error>
+pub fn recompress::expert::target_zensim_a_to_ba_distance(f32) -> f32
+pub fn recompress::expert::target_zensim_a_to_ijg_q(f32) -> u8
+pub fn recompress::expert::tier_histogram(&decoder::DecodedCoefficients) -> [u32; 4]
 pub fn test_utils::TestImage::clone(&self) -> test_utils::TestImage
 pub fn test_utils::TestImage::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn test_utils::TestImage::from_pixels(u32, u32, u32, alloc::vec::Vec<u8>) -> Self
@@ -2016,6 +2071,7 @@ pub mod quant::aq::simd
 pub mod quant::aq::streaming
 pub mod quant::identify
 pub mod quant::quality_conversion
+pub mod recompress::expert
 pub mod test_utils
 pub mod test_utils::thresholds
 pub mod types
@@ -2115,6 +2171,13 @@ pub struct quant::ZeroBiasParams
 pub struct quant::aq::AQStrengthMap
 pub struct quant::aq::streaming::StreamingAQ
 pub struct quant::quality_conversion::QualityConversion
+pub struct recompress::expert::CalibrationLookup
+pub struct recompress::expert::CellEstimate
+pub struct recompress::expert::QuantScale
+pub struct recompress::expert::RouterInput<'a>
+pub struct recompress::expert::SourceAnalysis
+pub struct recompress::expert::StrategyChoice
+pub struct recompress::expert::StrategyParams
 pub struct test_utils::TestImage
 pub struct types::Component
 pub struct types::Dimensions [also: decode]
@@ -2131,6 +2194,7 @@ pub type foundation::aligned_alloc::Align32 = aligned_vec::ConstAlign<32>
 pub type foundation::aligned_alloc::AlignedVec<T> = aligned_vec::AVec<T, foundation::aligned_alloc::Align32>
 pub type foundation::alloc::ProfiledVec<T> = foundation::instrumented_vec::InstrumentedVec<T> [also: foundation::instrumented_vec]
 pub type foundation::instrumented_vec::InstrumentedVec<T>::Target = alloc::vec::Vec<T>
+pub type recompress::expert::AqMask = alloc::vec::Vec<u64>
 pub use decode::Stop
 pub use decode::Unstoppable
 pub use encode::Stop
@@ -2145,9 +2209,6 @@ pub use encode::tables::ZERO_BIAS_OFFSET_XYB_AC
 pub use encode::tables::ZERO_BIAS_OFFSET_YCBCR_AC
 pub use encode::tables::ZERO_BIAS_OFFSET_YCBCR_DC
 pub use encode::v2::Stop
-pub color::icc::TargetColorSpace::DisplayP3
-pub color::icc::TargetColorSpace::Rec2020
-pub color::icc::TargetColorSpace::Srgb
 pub decode::AdobeColorTransform::Unknown = 0
 pub decode::AdobeColorTransform::YCbCr = 1
 pub decode::AdobeColorTransform::Ycck = 2
@@ -3076,6 +3137,7 @@ pub encode::v2::YCbCrPlanes::cr: &'a [f32]
 pub encode::v2::YCbCrPlanes::cr_stride: usize
 pub encode::v2::YCbCrPlanes::y: &'a [f32]
 pub encode::v2::YCbCrPlanes::y_stride: usize
+pub encoder::BoundaryRd::Off
 pub encoder::BoundaryRd::On(encode::encoder_config::BoundaryRdConfig)
 pub encoder::ColorMode::Xyb::subsampling: encode::encoder_types::XybSubsampling
 pub encoder::ColorMode::YCbCr::subsampling: encode::encoder_types::ChromaSubsampling
@@ -3131,6 +3193,8 @@ pub encoder::InternalParams::restart_mcu_rows: core::option::Option<u16>
 pub encoder::InternalParams::scan_strategy: core::option::Option<encode::encoder_types::ScanStrategy>
 pub encoder::InternalParams::tiny_file_mode: core::option::Option<encode::encoder_types::TinyFileMode>
 pub encoder::InternalParams::trellis: core::option::Option<encode::trellis::compat::TrellisConfig>
+pub encoder::NeighborScope::LeftAndAbove
+pub encoder::NeighborScope::LeftOnly
 pub encoder::QualityGrid::Explicit(alloc::vec::Vec<f32>)
 pub encoder::QualityGrid::Step5
 pub encoder::QualityGrid::TrainingDense
@@ -3351,8 +3415,67 @@ pub quant::quality_conversion::QualityConversion::is_interpolated: bool
 pub quant::quality_conversion::QualityConversion::metric: quant::quality_conversion::QualityComparisonMetric
 pub quant::quality_conversion::QualityConversion::source_quality: u8
 pub quant::quality_conversion::QualityConversion::subsampling: types::Subsampling
+pub recompress::expert::ActivityTier::Detailed
+pub recompress::expert::ActivityTier::Flat
+pub recompress::expert::ActivityTier::MidDetail
+pub recompress::expert::ActivityTier::VeryFlat
+pub recompress::expert::CellCi::Empty
+pub recompress::expert::CellCi::Loose
+pub recompress::expert::CellCi::Moderate
+pub recompress::expert::CellCi::Tight
+pub recompress::expert::CellEstimate::ci: recompress::expert::CellCi
+pub recompress::expert::CellEstimate::dial_zensim_a: core::option::Option<f32>
+pub recompress::expert::CellEstimate::preferred: bool
+pub recompress::expert::CellEstimate::projected_size_ratio: f32
+pub recompress::expert::CellEstimate::projected_zensim_a: f32
+pub recompress::expert::EmitConfig::aq_mask: core::option::Option<recompress::expert::AqMask>
+pub recompress::expert::EmitConfig::preserved_segments: alloc::vec::Vec<decoder::PreservedSegment>
+pub recompress::expert::EmitConfig::quant_strategy: recompress::expert::QuantStrategy
+pub recompress::expert::EncoderClass::IjgFamily
+pub recompress::expert::EncoderClass::ImageMagick
+pub recompress::expert::EncoderClass::JpegliXyb
+pub recompress::expert::EncoderClass::JpegliYcbcr
+pub recompress::expert::EncoderClass::Mozjpeg
+pub recompress::expert::EncoderClass::Photoshop
+pub recompress::expert::EncoderClass::Unknown
+pub recompress::expert::EncoderClass::ZenjpegXyb
+pub recompress::expert::EncoderClass::ZenjpegYcbcr
+pub recompress::expert::QuantScale::chroma: f32
+pub recompress::expert::QuantScale::luma: f32
+pub recompress::expert::QuantStrategy::RobidouxTargetQuality
+pub recompress::expert::QuantStrategy::RobidouxTargetQuality::target_quality: u8
+pub recompress::expert::QuantStrategy::TargetQuality
+pub recompress::expert::QuantStrategy::TargetQuality::target_ijg_q: u8
+pub recompress::expert::QuantStrategy::UniformScale(recompress::expert::QuantScale)
+pub recompress::expert::RouterInput::analysis: &'a recompress::expert::SourceAnalysis
+pub recompress::expert::RouterInput::budget: recompress::Budget
+pub recompress::expert::RouterInput::effective_target: f32
+pub recompress::expert::RouterInput::target_zensim_a: f32
+pub recompress::expert::RouterOutput::Lossless
+pub recompress::expert::RouterOutput::Lossless::reason: recompress::LosslessReason
+pub recompress::expert::RouterOutput::NoOp
+pub recompress::expert::RouterOutput::NoOp::reason: recompress::NoOpReason
+pub recompress::expert::RouterOutput::Strategy
+pub recompress::expert::RouterOutput::Strategy::kind: recompress::StrategyKind
+pub recompress::expert::RouterOutput::Strategy::params: recompress::expert::StrategyParams
+pub recompress::expert::RouterOutput::Strategy::projected_zensim_a: f32
+pub recompress::expert::SourceAnalysis::encoder: detect::EncoderFamily
+pub recompress::expert::SourceAnalysis::height: u32
 pub recompress::expert::SourceAnalysis::mode: types::JpegMode
+pub recompress::expert::SourceAnalysis::num_components: u8
+pub recompress::expert::SourceAnalysis::quality: detect::QualityEstimate
+pub recompress::expert::SourceAnalysis::source_len: usize
 pub recompress::expert::SourceAnalysis::subsampling: types::Subsampling
+pub recompress::expert::SourceAnalysis::width: u32
+pub recompress::expert::StrategyChoice::estimate: recompress::expert::CellEstimate
+pub recompress::expert::StrategyChoice::kind: recompress::StrategyKind
+pub recompress::expert::StrategyParams::ci: recompress::expert::CellCi
+pub recompress::expert::StrategyParams::dial_zensim_a: f32
+pub recompress::expert::StrategyParams::projected_zensim_a: f32
+pub recompress::expert::StrategyParams::target_ba_distance: f32
+pub recompress::expert::StrategyParams::target_ijg_q: u8
+pub recompress::expert::StrategyParams::target_zensim_a: f32
+pub recompress::expert::TableId::Seed
 pub test_utils::TestImage::components: u32
 pub test_utils::TestImage::height: u32
 pub test_utils::TestImage::pixels: alloc::vec::Vec<u8>
@@ -3419,11 +3542,10 @@ pub types::Subsampling::S422
 pub types::Subsampling::S440
 pub types::Subsampling::S444
 
-## trait impls (223 types)
+## trait impls (226 types)
 
 CmykHandling: TrivialClone
 alloc::vec::Vec<T>: From<foundation::instrumented_vec::InstrumentedVec<T>>
-color::icc::TargetColorSpace: Clone, Copy, Debug, Default, Eq, PartialEq, TrivialClone
 container::marker::MarkerKind: TrivialClone
 container::marker::MarkerSpan<'a>: TrivialClone
 container::metadata::Adobe: TrivialClone
@@ -3603,16 +3725,20 @@ recompress::Confidence: TrivialClone
 recompress::LosslessReason: TrivialClone
 recompress::NoOpReason: TrivialClone
 recompress::StrategyKind: TrivialClone
-recompress::expert::ActivityTier: TrivialClone
-recompress::expert::CalibrationLookup: TrivialClone
-recompress::expert::CellCi: TrivialClone
-recompress::expert::CellEstimate: TrivialClone
-recompress::expert::EncoderClass: TrivialClone
-recompress::expert::QuantScale: TrivialClone
-recompress::expert::QuantStrategy: TrivialClone
-recompress::expert::StrategyChoice: TrivialClone
-recompress::expert::StrategyParams: TrivialClone
-recompress::expert::TableId: TrivialClone
+recompress::expert::ActivityTier: Clone, Copy, Debug, Eq, PartialEq, TrivialClone
+recompress::expert::CalibrationLookup: Clone, Copy, Debug, TrivialClone
+recompress::expert::CellCi: Clone, Copy, Debug, Eq, Hash, PartialEq, TrivialClone
+recompress::expert::CellEstimate: Clone, Copy, Debug, TrivialClone
+recompress::expert::EmitConfig: Clone, Debug, Default
+recompress::expert::EncoderClass: Clone, Copy, Debug, Eq, Hash, PartialEq, TrivialClone
+recompress::expert::QuantScale: Clone, Copy, Debug, TrivialClone
+recompress::expert::QuantStrategy: Clone, Copy, Debug, TrivialClone
+recompress::expert::RouterInput<'a>: Debug
+recompress::expert::RouterOutput: Clone, Debug
+recompress::expert::SourceAnalysis: Clone, Debug
+recompress::expert::StrategyChoice: Clone, Copy, Debug, TrivialClone
+recompress::expert::StrategyParams: Clone, Copy, Debug, TrivialClone
+recompress::expert::TableId: Clone, Copy, Debug, Eq, Hash, PartialEq, TrivialClone
 rgb::formats::bgr::Bgr<u8>: encode::byte_encoders::Pixel
 rgb::formats::bgra::Bgra<u8>: encode::byte_encoders::Pixel
 rgb::formats::gray::Gray_v08<f32>: encode::byte_encoders::Pixel
@@ -3647,7 +3773,7 @@ ultrahdr::UltraHdrMode: TrivialClone
 
 ## auto traits
 
-122 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+135 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 encode::byte_encoders::BytesEncoder: !RefUnwindSafe !Sync !UnwindSafe
 encode::byte_encoders::RgbEncoder<P>: !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
 encode::byte_encoders::YCbCrPlanarEncoder: !RefUnwindSafe !Sync !UnwindSafe

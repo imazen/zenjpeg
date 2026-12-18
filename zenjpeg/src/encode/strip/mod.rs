@@ -93,7 +93,7 @@ pub struct QuantContext {
 /// Kept `pub(crate)` — it is a hot-path resolved shape, not a public API.
 /// A value with `shrink == 1.0` produces no refinement (the retry picks the
 /// same result), which is equivalent to `BoundaryRd::Off`.
-#[cfg(feature = "boundary-rd")]
+#[cfg(feature = "__boundary-rd")]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BoundaryRdFlat {
     /// Seam-jump weight (α) in the D_b term.
@@ -129,7 +129,7 @@ pub(crate) struct BoundaryRdFlat {
 /// and `above_row_written` (one bit total, flips true once any full
 /// block row has been committed). Eliminates per-block Option-tag
 /// branches in the hot path.
-#[cfg(feature = "boundary-rd")]
+#[cfg(feature = "__boundary-rd")]
 #[derive(Debug)]
 pub(crate) struct BoundaryRdState {
     /// Resolved per-block knobs.
@@ -165,7 +165,7 @@ pub(crate) struct BoundaryRdState {
     pub above_row_written: bool,
 }
 
-#[cfg(feature = "boundary-rd")]
+#[cfg(feature = "__boundary-rd")]
 impl BoundaryRdState {
     pub fn new(config: BoundaryRdFlat) -> Self {
         Self {
@@ -662,9 +662,9 @@ pub struct StripProcessor {
     /// `quantize_prev_pending_imcu` loop runs unmodified.
     ///
     /// Feature-gated: only present when the crate is built with
-    /// `--features boundary-rd`. Without the feature, the default fast
+    /// `--features __boundary-rd`. Without the feature, the default fast
     /// path is the only path.
-    #[cfg(feature = "boundary-rd")]
+    #[cfg(feature = "__boundary-rd")]
     boundary_rd: Option<BoundaryRdState>,
 
     // === Trellis quantization ===
@@ -986,7 +986,7 @@ impl StripProcessor {
 
             // Boundary-RD refinement (disabled by default; see issue #91).
             // `None` is the hot-path identity — zero overhead vs feature-off.
-            #[cfg(feature = "boundary-rd")]
+            #[cfg(feature = "__boundary-rd")]
             boundary_rd: None,
 
             // Trellis quantization (disabled by default)
@@ -1314,8 +1314,8 @@ impl StripProcessor {
     /// encode path is unchanged. `Some(flat)` installs the supplied resolved
     /// knobs and grows the per-row edge caches lazily on first use.
     ///
-    /// Only compiled when `--features boundary-rd` is enabled.
-    #[cfg(feature = "boundary-rd")]
+    /// Only compiled when `--features __boundary-rd` is enabled.
+    #[cfg(feature = "__boundary-rd")]
     pub(crate) fn set_boundary_rd(&mut self, flat: Option<BoundaryRdFlat>) {
         self.boundary_rd = flat.map(BoundaryRdState::new);
     }
@@ -2183,10 +2183,10 @@ impl StripProcessor {
         // the trellis path will get its own D_b augmentation in a later phase.
         // `boundary_rd.is_some()` is the fast-path check: `None` means the
         // whole refinement module stays out of the loop. Entire branch is
-        // compiled out when the `boundary-rd` feature is off.
-        #[cfg(feature = "boundary-rd")]
+        // compiled out when the `__boundary-rd` feature is off.
+        #[cfg(feature = "__boundary-rd")]
         let use_boundary_rd = self.boundary_rd.is_some() && !use_trellis;
-        #[cfg(not(feature = "boundary-rd"))]
+        #[cfg(not(feature = "__boundary-rd"))]
         let use_boundary_rd = false;
 
         // XYB stores (X, Y, B) in (y_blocks, cb_blocks, cr_blocks) and uses SOF1
@@ -2200,10 +2200,10 @@ impl StripProcessor {
             // Slower path: refinement after each luma block. The default path
             // (boundary_rd == None) still hits the fast loop below with zero
             // overhead.
-            #[cfg(feature = "boundary-rd")]
+            #[cfg(feature = "__boundary-rd")]
             self.quantize_y_with_boundary_rd(buffer_idx, aq_strengths, store_dc_raw);
-            #[cfg(not(feature = "boundary-rd"))]
-            unreachable!("use_boundary_rd is always false without the boundary-rd feature");
+            #[cfg(not(feature = "__boundary-rd"))]
+            unreachable!("use_boundary_rd is always false without the __boundary-rd feature");
         } else {
             let pending_y = &self.pending.y[buffer_idx];
             #[cfg(feature = "parallel")]
@@ -2392,7 +2392,7 @@ impl StripProcessor {
     /// Behavior contract: when `config.threshold <= 0.0`, the refinement
     /// never fires and output matches the default path — useful for
     /// debugging and A/B comparison.
-    #[cfg(feature = "boundary-rd")]
+    #[cfg(feature = "__boundary-rd")]
     fn quantize_y_with_boundary_rd(
         &mut self,
         buffer_idx: usize,
@@ -2424,7 +2424,7 @@ impl StripProcessor {
     /// Actual refinement body, taking disjoint borrows to keep the borrow
     /// checker happy. All reads of the per-block knobs go through
     /// `state.config`; all buffer accesses go through `state.*_edges`.
-    #[cfg(feature = "boundary-rd")]
+    #[cfg(feature = "__boundary-rd")]
     #[allow(clippy::too_many_arguments)]
     fn quantize_y_with_boundary_rd_impl(
         state: &mut BoundaryRdState,

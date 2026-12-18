@@ -57,7 +57,7 @@ pub(crate) fn resolved_fingerprint(config: &EncoderConfig, layout: PixelLayout) 
         record_history,
         tiny_file_mode,
         explicit_huffman: _,
-        #[cfg(feature = "boundary-rd")]
+        #[cfg(feature = "__boundary-rd")]
             boundary_rd_mode: _,
     } = config;
 
@@ -138,7 +138,7 @@ pub(crate) fn resolved_fingerprint(config: &EncoderConfig, layout: PixelLayout) 
         write!(hash, "parallel {parallel:?}").expect("hashing JPEG parallel mode");
     }
 
-    #[cfg(feature = "boundary-rd")]
+    #[cfg(feature = "__boundary-rd")]
     if !(trellis.is_some() && trellis_rdo == TrellisRdoMode::Legacy)
         && let Some(boundary) = config.resolve_boundary_rd()
     {
@@ -285,7 +285,7 @@ mod fingerprint_tests {
         );
     }
 
-    #[cfg(feature = "boundary-rd")]
+    #[cfg(feature = "__boundary-rd")]
     #[test]
     fn boundary_refinement_can_affect_an_empirical_pilot() {
         use crate::encode::encoder_config::{BoundaryRd, BoundaryRdConfig};

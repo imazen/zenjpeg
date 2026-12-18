@@ -202,7 +202,7 @@ feature-check:
     cargo check -p zenjpeg --no-default-features --features "std,zencodec"
     cargo check -p zenjpeg --no-default-features --features "std,ultrahdr"
     cargo check -p zenjpeg --no-default-features --features "std,layout"
-    cargo check -p zenjpeg --no-default-features --features "std,boundary-rd"
+    cargo check -p zenjpeg --no-default-features --features "std,__boundary-rd"
     cargo check -p zenjpeg --no-default-features --features "std,recompress"
 
 # Cross-compile and test via QEMU user-mode emulation.
@@ -292,7 +292,7 @@ arm-tiers-macos group="":
     if [[ -n '{{group}}' ]]; then group_args+=("--group={{group}}"); fi
     # macOS cannot enforce a P-core process boundary; this is exploratory.
     # Local path patches can require a lock refresh before this bench builds.
-    CARGO_BUILD_JOBS=4 RAYON_NUM_THREADS=4 OMP_NUM_THREADS=4 TMPDIR="$HOME/tmp" nice -n 19 cargo bench -p zenjpeg --features _dev --bench tier_isolation -- "${group_args[@]}" --cpu-policy=unrestricted --format=llm > "$HOME/tmp/zenjpeg-arm-tiers.log" 2>&1
+    CARGO_BUILD_JOBS=4 RAYON_NUM_THREADS=4 OMP_NUM_THREADS=4 TMPDIR="$HOME/tmp" nice -n 19 cargo bench -p zenjpeg --features __dev --bench tier_isolation -- "${group_args[@]}" --cpu-policy=unrestricted --format=llm > "$HOME/tmp/zenjpeg-arm-tiers.log" 2>&1
 
 # JPEG framing and validated reassembly; existing fixtures and decoder paths.
 metadata-check:
@@ -347,11 +347,11 @@ metadata-hdr-check:
     just api-doc
 
 metadata-hdr-feature-matrix:
-    cargo clippy -p zenjpeg --lib --tests --benches --features "parallel,moxcms,ultrahdr,zencodec,__test-utils" -- -D warnings
+    cargo clippy -p zenjpeg --lib --tests --benches --features "parallel,ultrahdr,zencodec,__test-utils" -- -D warnings
     cargo clippy -p zenjpeg --lib --tests --features "inventory,extended-metadata,ultrahdr,zencodec,__test-utils" -- -D warnings
 
 metadata-ci-lib:
-    cargo test -p zenjpeg --lib --features "parallel,moxcms,ultrahdr,zencodec,__test-utils"
+    cargo test -p zenjpeg --lib --features "parallel,ultrahdr,zencodec,__test-utils"
     cargo test -p zenjpeg --lib --features "inventory,extended-metadata,ultrahdr,zencodec,__test-utils"
 
 # Populate corpus dependencies once before parallel metadata tests.
@@ -468,7 +468,7 @@ metadata-mpf-compat-check:
 
 metadata-final-regression-check:
     just metadata-mpf-compat-check
-    cargo test -p zenjpeg --features parallel,moxcms,ultrahdr,zencodec,inventory,extended-metadata,metadata-rewrite --lib --test bundled
+    cargo test -p zenjpeg --features parallel,ultrahdr,zencodec,inventory,extended-metadata,metadata-rewrite --lib --test bundled
     just metadata-lossless-oracle
     just metadata-lossless-portability-check
     just metadata-lossless-feature-check
@@ -532,7 +532,7 @@ shared-contract-check:
 # Include native EXIF helper tests and the independent fuzz dependency graph.
 shared-contract-ci-check:
     cargo test -p zenjpeg --lib encode::exif::tests
-    cargo clippy -p zenjpeg --lib --tests --benches --features parallel,moxcms,ultrahdr,zencodec,__test-utils -- -D warnings
+    cargo clippy -p zenjpeg --lib --tests --benches --features parallel,ultrahdr,zencodec,__test-utils -- -D warnings
     cargo check --manifest-path zenjpeg/fuzz/Cargo.toml --bins
 
 # Refresh the shared codec/metadata interface in both standalone lockfiles.
@@ -542,14 +542,14 @@ sync-interface-locks:
 
 # Check the consumer-facing feature set after an interface revision change.
 check-interface-pin:
-    cargo clippy --locked -p zenjpeg --lib --features parallel,moxcms,ultrahdr,zencodec,inventory,metadata-rewrite -- -D warnings
+    cargo clippy --locked -p zenjpeg --lib --features parallel,ultrahdr,zencodec,inventory,metadata-rewrite -- -D warnings
 
 # Native settings must also survive the adapter with generic parallel defaults.
 test-native-configuration:
-    cargo test --locked -p zenjpeg --features parallel,moxcms,ultrahdr,zencodec,__test-utils --test streaming_encode
+    cargo test --locked -p zenjpeg --features parallel,ultrahdr,zencodec,__test-utils --test streaming_encode
 
 check-native-configuration:
-    cargo clippy --locked -p zenjpeg --features parallel,moxcms,ultrahdr,zencodec --lib -- -D warnings
+    cargo clippy --locked -p zenjpeg --features parallel,ultrahdr,zencodec --lib -- -D warnings
     cargo fmt -p zenjpeg --check
 
 # Development-only causal profile and checked external-process worker.
@@ -622,7 +622,7 @@ analysis-cut-tests:
     cargo test -p zenjpeg --lib --tests --examples
     cargo check -p zenjpeg --benches
     cargo test -p zenjpeg --doc
-    cargo test -p zenjpeg --features recompress-expert,parallel,moxcms,ultrahdr,zencodec,inventory,extended-metadata,metadata-rewrite --lib --tests
+    cargo test -p zenjpeg --features __recompress-expert,parallel,ultrahdr,zencodec,inventory,extended-metadata,metadata-rewrite --lib --tests
     just fuzz-check
 
 # Shared 8/12-bit integer reconstruction and existing dispatch regressions.
@@ -650,7 +650,7 @@ native-decoder-regressions:
     cargo test --locked -p zenjpeg --lib --tests -- --test-threads=1
 
 native-feature-regressions:
-    cargo test --locked -p zenjpeg --features "parallel,moxcms,ultrahdr,zencodec,inventory,extended-metadata,metadata-rewrite,layout" --lib --tests
+    cargo test --locked -p zenjpeg --features "parallel,ultrahdr,zencodec,inventory,extended-metadata,metadata-rewrite,layout" --lib --tests
     cargo test --locked -p zenjpeg --doc
     cargo clippy --locked -p zenjpeg --lib --tests -- -D warnings
 
@@ -792,7 +792,7 @@ controlled-branch-coverage:
 # Whole production feature matrix; raw reports retain every measured outcome.
 # Set CARGO_TARGET_DIR and ZENJPEG_BRANCH_REPORT to durable absolute paths.
 library-branch-coverage:
-    timeout --kill-after=15s 30m cargo +nightly llvm-cov --branch --no-report -p zenjpeg --features parallel,moxcms,ultrahdr,controlled-decode,inventory,recompress-expert,layout --lib --tests
+    timeout --kill-after=15s 30m cargo +nightly llvm-cov --branch --no-report -p zenjpeg --features parallel,ultrahdr,controlled-decode,inventory,__recompress-expert,layout --lib --tests
     cargo +nightly llvm-cov report --json --output-path "$ZENJPEG_BRANCH_REPORT"
     python3 scripts/check-native-branches.py HEAD "$ZENJPEG_BRANCH_REPORT" --whole-library
 
@@ -853,7 +853,7 @@ completion-details-check:
 
 # Unstable encoder diagnostics and viewer.
 diagnostics-test:
-    cargo test --locked -p zenjpeg --features __diagnostics,boundary-rd,parallel --test diagnostics_capture
+    cargo test --locked -p zenjpeg --features __diagnostics,__boundary-rd,parallel --test diagnostics_capture
 
 diagnostics-wasm:
     cd zenjpeg-diagnostics-viewer/wasm && wasm-pack build --release --target web --out-dir ../web/wasm-pkg
@@ -870,7 +870,7 @@ diagnostics-check:
     just diagnostics-test
 
 diagnostics-i686:
-    cross test --locked -p zenjpeg --target i686-unknown-linux-gnu --features __diagnostics,boundary-rd,parallel --test diagnostics_capture
+    cross test --locked -p zenjpeg --target i686-unknown-linux-gnu --features __diagnostics,__boundary-rd,parallel --test diagnostics_capture
 
 # Native Pulse work accounting, interruption, and existing cancellation contracts.
 pulse-progress-check:
@@ -889,19 +889,19 @@ sibling-cohort-resolve:
 
 sibling-cohort-check: sibling-cohort-resolve
     RUST_TEST_THREADS=1 cargo test -p zenjpeg --locked --lib --tests
-    RUST_TEST_THREADS=1 cargo test -p zenjpeg --locked --lib --tests --features parallel,moxcms,ultrahdr,controlled-decode,inventory,layout,recompress-expert
-    cargo test -p zenjpeg --locked --doc --features parallel,moxcms,ultrahdr,controlled-decode,inventory,layout,recompress-expert
+    RUST_TEST_THREADS=1 cargo test -p zenjpeg --locked --lib --tests --features parallel,ultrahdr,controlled-decode,inventory,layout,__recompress-expert
+    cargo test -p zenjpeg --locked --doc --features parallel,ultrahdr,controlled-decode,inventory,layout,__recompress-expert
     just sibling-cohort-lint
 
 # Ambiguous package identities fail these inverse queries; retain source receipts.
 sibling-cohort-tree:
-    cargo tree --locked -p zenjpeg --features parallel,moxcms,ultrahdr,controlled-decode,inventory,layout,recompress-expert -i zenpixels --depth 1
-    cargo tree --locked -p zenjpeg --features parallel,moxcms,ultrahdr,controlled-decode,inventory,layout,recompress-expert -i zencodec --depth 1
+    cargo tree --locked -p zenjpeg --features parallel,ultrahdr,controlled-decode,inventory,layout,__recompress-expert -i zenpixels --depth 1
+    cargo tree --locked -p zenjpeg --features parallel,ultrahdr,controlled-decode,inventory,layout,__recompress-expert -i zencodec --depth 1
 
 # Explicit f32 literals preserve the compiler's previous inferred values.
 sibling-layout-check:
-    RUST_TEST_THREADS=1 cargo test --locked -p zenjpeg --lib --features parallel,moxcms,ultrahdr,controlled-decode,inventory,layout,recompress-expert layout::
-    RUST_TEST_THREADS=1 cargo test --locked -p zenjpeg --test bundled --features parallel,moxcms,ultrahdr,controlled-decode,inventory,layout,recompress-expert layout_pipeline::
+    RUST_TEST_THREADS=1 cargo test --locked -p zenjpeg --lib --features parallel,ultrahdr,controlled-decode,inventory,layout,__recompress-expert layout::
+    RUST_TEST_THREADS=1 cargo test --locked -p zenjpeg --test bundled --features parallel,ultrahdr,controlled-decode,inventory,layout,__recompress-expert layout_pipeline::
 
 # Match the existing CI public-surface toolchain without changing its baseline.
 sibling-api-check:
@@ -916,7 +916,7 @@ sibling-cohort-finish:
 
 # Collect independent diagnostic failures without weakening the lint gate.
 sibling-cohort-lint:
-    cargo clippy --keep-going -p zenjpeg --locked --lib --tests --examples --benches --features parallel,moxcms,ultrahdr,controlled-decode,inventory,layout,recompress-expert -- -D warnings
+    cargo clippy --keep-going -p zenjpeg --locked --lib --tests --examples --benches --features parallel,ultrahdr,controlled-decode,inventory,layout,__recompress-expert -- -D warnings
     cargo check --manifest-path zenjpeg/fuzz/Cargo.toml --locked --all-targets
     just sibling-api-check
 
@@ -1042,9 +1042,9 @@ depth-cohort-check:
     just depth-metadata-check
     RUST_TEST_THREADS=1 cargo test -p zenjpeg --release --locked --lib --tests
     cargo test -p zenjpeg --release --locked --features parallel,zencodec --test planar_streaming --test strip_padding --test strip_padding_hashes
-    cargo test -p zenjpeg --release --locked --features parallel,moxcms,ultrahdr,zencodec,controlled-decode,layout,recompress-expert --lib --test bundled --test source_color_binding --test controlled_decode
-    cargo test -p zenjpeg --release --locked --doc --features parallel,moxcms,ultrahdr,zencodec,controlled-decode,layout,recompress-expert
-    cargo clippy -p zenjpeg --release --locked --lib --tests --benches --features parallel,moxcms,ultrahdr,zencodec,controlled-decode,__test-utils,__oracle-tests,metadata-rewrite,layout,recompress-expert,boundary-rd,__expert -- -D warnings
+    cargo test -p zenjpeg --release --locked --features parallel,ultrahdr,zencodec,controlled-decode,layout,__recompress-expert --lib --test bundled --test source_color_binding --test controlled_decode
+    cargo test -p zenjpeg --release --locked --doc --features parallel,ultrahdr,zencodec,controlled-decode,layout,__recompress-expert
+    cargo clippy -p zenjpeg --release --locked --lib --tests --benches --features parallel,ultrahdr,zencodec,controlled-decode,__test-utils,__oracle-tests,metadata-rewrite,layout,__recompress-expert,__boundary-rd,__expert -- -D warnings
     cargo check --manifest-path zenjpeg/fuzz/Cargo.toml --locked --all-targets
 
 # Standalone viewer dependencies must follow the root codec/pixel source pins.
@@ -1053,36 +1053,36 @@ depth-viewer-check:
 
 # Optional boundary-RD arithmetic uses the same explicit relaxed SIMD operations.
 depth-boundary-check:
-    cargo test -p zenjpeg --release --locked --features boundary-rd --lib encode::boundary_rd::tests
-    cargo clippy -p zenjpeg --release --locked --lib --tests --benches --features parallel,moxcms,ultrahdr,zencodec,controlled-decode,__test-utils,__oracle-tests,metadata-rewrite,layout,recompress-expert,boundary-rd,__expert -- -D warnings
+    cargo test -p zenjpeg --release --locked --features __boundary-rd --lib encode::boundary_rd::tests
+    cargo clippy -p zenjpeg --release --locked --lib --tests --benches --features parallel,ultrahdr,zencodec,controlled-decode,__test-utils,__oracle-tests,metadata-rewrite,layout,__recompress-expert,__boundary-rd,__expert -- -D warnings
 
 # Independent documentation and standalone fuzz compilation on the pinned graph.
 depth-cohort-doc-fuzz-check:
-    cargo test -p zenjpeg --release --locked --doc --features parallel,moxcms,ultrahdr,zencodec,controlled-decode,layout,recompress-expert
+    cargo test -p zenjpeg --release --locked --doc --features parallel,ultrahdr,zencodec,controlled-decode,layout,__recompress-expert
     cargo check --manifest-path zenjpeg/fuzz/Cargo.toml --locked --all-targets
 
 # Current-main tone curve plus authoritative ICC transforms on all HDR readers.
 depth-hdr-check:
-    cargo test -p zenjpeg --release --locked --features parallel,moxcms,ultrahdr,zencodec,controlled-decode,layout,recompress-expert --lib ultrahdr::
-    cargo test -p zenjpeg --release --locked --features parallel,moxcms,ultrahdr,zencodec,controlled-decode,layout,recompress-expert --test bundled ultrahdr_roundtrip::
-    cargo clippy -p zenjpeg --release --locked --lib --tests --benches --features parallel,moxcms,ultrahdr,zencodec,controlled-decode,__test-utils,__oracle-tests,metadata-rewrite,layout,recompress-expert,boundary-rd,__expert -- -D warnings
+    cargo test -p zenjpeg --release --locked --features parallel,ultrahdr,zencodec,controlled-decode,layout,__recompress-expert --lib ultrahdr::
+    cargo test -p zenjpeg --release --locked --features parallel,ultrahdr,zencodec,controlled-decode,layout,__recompress-expert --test bundled ultrahdr_roundtrip::
+    cargo clippy -p zenjpeg --release --locked --lib --tests --benches --features parallel,ultrahdr,zencodec,controlled-decode,__test-utils,__oracle-tests,metadata-rewrite,layout,__recompress-expert,__boundary-rd,__expert -- -D warnings
 
 # Authoritative linear ICC conversion across all native row-feeding modes.
 depth-linear-icc-check:
-    cargo test -p zenjpeg --release --locked --features parallel,moxcms,ultrahdr,zencodec,controlled-decode,layout,recompress-expert --test source_color_binding --test encode_carrier_policy --test row_planning --test streaming_encode
-    cargo clippy -p zenjpeg --release --locked --lib --tests --benches --features parallel,moxcms,ultrahdr,zencodec,controlled-decode,__test-utils,__oracle-tests,metadata-rewrite,layout,recompress-expert,boundary-rd,__expert -- -D warnings
+    cargo test -p zenjpeg --release --locked --features parallel,ultrahdr,zencodec,controlled-decode,layout,__recompress-expert --test source_color_binding --test encode_carrier_policy --test row_planning --test streaming_encode
+    cargo clippy -p zenjpeg --release --locked --lib --tests --benches --features parallel,ultrahdr,zencodec,controlled-decode,__test-utils,__oracle-tests,metadata-rewrite,layout,__recompress-expert,__boundary-rd,__expert -- -D warnings
 
 # Focused changed-line/branch evidence for depth and current-main color adapters.
 depth-coverage-check:
     test -n "$ZENJPEG_DEPTH_COV_DIR"
-    cargo +nightly-2026-10-12 llvm-cov --branch --no-report -p zenjpeg --lib --features parallel,moxcms,ultrahdr,zencodec,controlled-decode,inventory,__test-utils
-    cargo +nightly-2026-10-12 llvm-cov --branch --no-report -p zenjpeg --features parallel,moxcms,ultrahdr,zencodec,controlled-decode,inventory,__test-utils --test source_color_binding --test encode_carrier_policy --test row_planning --test streaming_encode
+    cargo +nightly-2026-10-12 llvm-cov --branch --no-report -p zenjpeg --lib --features parallel,ultrahdr,zencodec,controlled-decode,inventory,__test-utils
+    cargo +nightly-2026-10-12 llvm-cov --branch --no-report -p zenjpeg --features parallel,ultrahdr,zencodec,controlled-decode,inventory,__test-utils --test source_color_binding --test encode_carrier_policy --test row_planning --test streaming_encode
     just depth-coverage-report
 
 # Resume the bounded HDR witnesses and report after the instrumented core run.
 depth-coverage-report:
-    cargo +nightly-2026-10-12 llvm-cov --branch --no-report -p zenjpeg --features parallel,moxcms,ultrahdr,zencodec,controlled-decode,inventory,__test-utils --test bundled -- ultrahdr_roundtrip::
-    cargo +nightly-2026-10-12 llvm-cov --branch --no-report -p zenjpeg --features parallel,moxcms,ultrahdr,zencodec,controlled-decode,inventory,__test-utils --test bundled -- gain_map_render::
+    cargo +nightly-2026-10-12 llvm-cov --branch --no-report -p zenjpeg --features parallel,ultrahdr,zencodec,controlled-decode,inventory,__test-utils --test bundled -- ultrahdr_roundtrip::
+    cargo +nightly-2026-10-12 llvm-cov --branch --no-report -p zenjpeg --features parallel,ultrahdr,zencodec,controlled-decode,inventory,__test-utils --test bundled -- gain_map_render::
     cargo +nightly-2026-10-12 llvm-cov report --lcov --output-path "$ZENJPEG_DEPTH_COV_DIR/lcov.info"
     cargo +nightly-2026-10-12 llvm-cov report --json --output-path "$ZENJPEG_DEPTH_COV_DIR/branches.json"
     python3 scripts/check-component-coverage.py origin/main "$ZENJPEG_DEPTH_COV_DIR/lcov.info"
@@ -1090,9 +1090,9 @@ depth-coverage-report:
 
 # Exact float-plane batch edges and profile/propagation coverage witnesses.
 depth-edge-coverage-check:
-    cargo test -p zenjpeg --release --locked --features parallel,moxcms,ultrahdr,zencodec,controlled-decode,layout,recompress-expert --lib
-    cargo test -p zenjpeg --release --locked --features parallel,moxcms,ultrahdr,zencodec,controlled-decode,layout,recompress-expert --test source_color_binding --test encode_carrier_policy --test row_planning --test streaming_encode
-    cargo clippy -p zenjpeg --release --locked --lib --tests --benches --features parallel,moxcms,ultrahdr,zencodec,controlled-decode,__test-utils,__oracle-tests,metadata-rewrite,layout,recompress-expert,boundary-rd,__expert -- -D warnings
+    cargo test -p zenjpeg --release --locked --features parallel,ultrahdr,zencodec,controlled-decode,layout,__recompress-expert --lib
+    cargo test -p zenjpeg --release --locked --features parallel,ultrahdr,zencodec,controlled-decode,layout,__recompress-expert --test source_color_binding --test encode_carrier_policy --test row_planning --test streaming_encode
+    cargo clippy -p zenjpeg --release --locked --lib --tests --benches --features parallel,ultrahdr,zencodec,controlled-decode,__test-utils,__oracle-tests,metadata-rewrite,layout,__recompress-expert,__boundary-rd,__expert -- -D warnings
 
 # Verify the corpus prefetch used before cross tests includes its shared helper.
 depth-corpus-prefetch-check:
@@ -1100,7 +1100,7 @@ depth-corpus-prefetch-check:
 
 # Exercise native dispatch and the scalar fallback without changing production inputs.
 depth-vector-coverage-check:
-    cargo +nightly-2026-10-12 llvm-cov --branch --no-report -p zenjpeg --lib --features parallel,moxcms,ultrahdr,zencodec,controlled-decode,inventory,__test-utils -- color::ycbcr::tests::float_plane_batch_remainders_match_complete_vectors
+    cargo +nightly-2026-10-12 llvm-cov --branch --no-report -p zenjpeg --lib --features parallel,ultrahdr,zencodec,controlled-decode,inventory,__test-utils -- color::ycbcr::tests::float_plane_batch_remainders_match_complete_vectors
     cargo +nightly-2026-10-12 llvm-cov report --lcov --output-path "$ZENJPEG_DEPTH_COV_DIR/lcov.info"
     cargo +nightly-2026-10-12 llvm-cov report --json --output-path "$ZENJPEG_DEPTH_COV_DIR/branches.json"
     python3 scripts/check-component-coverage.py origin/main "$ZENJPEG_DEPTH_COV_DIR/lcov.info"

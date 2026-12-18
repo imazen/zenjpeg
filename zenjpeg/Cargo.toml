@@ -67,8 +67,6 @@ memchr = "2.8.4"  # SIMD byte search — used in detect::scanner to find marker 
 linear-srgb = { workspace = true }
 whereat = { workspace = true }  # Error tracing with location tracking
 thiserror = { workspace = true }  # Error derive macros
-# Native XYB decoding and explicit color correction.
-moxcms = { workspace = true, optional = true }
 rayon = { workspace = true, optional = true }  # For parallel encoding
 # Fast SIMD RGB→YCbCr conversion via zenyuv (in-workspace crate, mandatory).
 zenyuv = { workspace = true }
@@ -99,7 +97,7 @@ archmage = { workspace = true, features = ["testable_dispatch"] }
 wide = { workspace = true }
 zenyuv = { workspace = true }
 # Oracle for the color-emit synthesized-ICC test (bundled DISPLAY_P3_V4 const).
-zenpixels-convert = { workspace = true }
+zenpixels-convert = { workspace = true, features = ["cms-lcms"] }
 # Bounded progress diagnostics in integration tests only.
 how-far-along = { version = "0.1.0", default-features = false, features = ["std"] }
 how-far-really = "0.1.0"
@@ -196,7 +194,7 @@ __oracle-exiftool = ["extended-metadata"]
 # Dev-only: enables archmage/testable_dispatch so benches/tier_isolation.rs can
 # disable the baseline SIMD token (NEON on aarch64) and measure a real scalar
 # arm. Never enable in a published build.
-_dev = ["archmage/testable_dispatch", "__test-utils"]
+__dev = ["archmage/testable_dispatch", "__test-utils"]
 # Enable parallel encoding/decoding (multi-threaded DCT/quantization via rayon)
 parallel = ["dep:rayon"]
 # Boundary-continuity refinement (issue #91 / PR #102). Opt-in; adds encode-time
@@ -205,9 +203,7 @@ parallel = ["dep:rayon"]
 # default `EncoderConfig` produces byte-identical output to a feature-off build.
 # The knob set and defaults are evolvable — coefficient (#94, #103) will use this
 # feature for broader parameter-space exploration with GPU-backed metrics.
-boundary-rd = []
-# Color management via moxcms (pure Rust with SIMD). Required for .correct_color() and XYB.
-moxcms = ["dep:moxcms"]
+__boundary-rd = []
 # ── Internal / dev-only features (prefixed with __ to signal "don't use") ──
 # FFI tests against C++ jpegli (requires git submodule + cmake + C++ toolchain)
 __ffi-tests = []
@@ -226,7 +222,7 @@ __profile = []
 # decisions (coefficient delta L1, D_b before/after, trigger/retries).
 # Used by `coefficient/examples/bdrd_anisotropy_trace.rs` to validate
 # the pattern-formation hypothesis. Off in every production build.
-__bdrd-trace = ["boundary-rd"]
+__bdrd-trace = ["__boundary-rd"]
 # Vec allocation instrumentation (logs utilization on drop)
 __alloc-instrument = []
 # Test utilities (image generation, quality verification)
@@ -283,7 +279,7 @@ zencodec = [
 recompress = ["metadata"]
 # Expose `recompress::expert` (per-strategy entry points, calibration-table
 # inspection, block classification). Unstable internals; not semver-covered.
-recompress-expert = ["recompress"]
+__recompress-expert = ["recompress"]
 # Layout pipeline: lossless transforms + lossy decode→resize→encode.
 # Geometry/constraint solving (FitMode) and EXIF-orientation bridge live in
 # zenresize itself; orientation group algebra comes from zenpixels (re-exported
@@ -295,7 +291,7 @@ layout = ["dep:zenresize", "metadata"]
 [[bench]]
 name = "tier_isolation"
 harness = false
-required-features = ["_dev"]
+required-features = ["__dev"]
 
 [[bench]]
 name = "encode"
@@ -432,7 +428,7 @@ required-features = ["__test-utils"]
 # scores on any JPEG) so it stays outside the feature gate. `rd_explore`
 # uses `auto_optimize`. The other three examples
 # instantiate `BoundaryRd::On(...)` or call the boundary-RD harness
-# directly — they require `--features boundary-rd`.
+# directly — they require `--features __boundary-rd`.
 [[example]]
 name = "bbs_measure"
 
@@ -453,23 +449,23 @@ name = "rd_explore"
 
 [[example]]
 name = "rd_compare"
-required-features = ["boundary-rd"]
+required-features = ["__boundary-rd"]
 
 [[example]]
 name = "boundary_rd_low_q_sweep"
-required-features = ["boundary-rd"]
+required-features = ["__boundary-rd"]
 
 [[example]]
 name = "boundary_rd_perf_bench"
-required-features = ["boundary-rd"]
+required-features = ["__boundary-rd"]
 
 [[example]]
 name = "boundary_rd_callgrind"
-required-features = ["boundary-rd"]
+required-features = ["__boundary-rd"]
 
 [[example]]
 name = "jpeg_probe"
-required-features = ["boundary-rd"]
+required-features = ["__boundary-rd"]
 
 [[example]]
 name = "per_class_signal_probe"
@@ -517,7 +513,7 @@ name = "xyb_cpp_comparison"
 # C++ comparison tools
 [[example]]
 name = "cpp_parity_matrix"
-required-features = ["__test-utils", "moxcms"]
+required-features = ["__test-utils"]
 
 # Note: cpp_quality_comparison and quality_matrix were previously standalone
 # [[test]] entries with required-features. They now live under tests/bundled/ and
@@ -554,7 +550,7 @@ required-features = ["recompress"]
 
 [[example]]
 name = "dump_estimates"
-required-features = ["recompress-expert"]
+required-features = ["__recompress-expert"]
 
 [[example]]
 name = "gm_extract_diff"

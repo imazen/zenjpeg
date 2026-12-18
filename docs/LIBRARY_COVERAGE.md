@@ -22,7 +22,7 @@ CI retains the JSON, LCOV, HTML and whole-library uncovered-branch report. A
 complete claim also needs feature-off configurations and architecture-specific
 branches, including scalar, x86, ARM and WASM; one Linux feature combination
 cannot demonstrate those. Research, expert and diagnostic features are also required in the full target,
-including boundary-rd, __expert, recompress-expert, __bdrd-trace,
+including __boundary-rd, __expert, __recompress-expert, __bdrd-trace,
 __debug-tokens, __profile and __alloc-instrument. External-oracle and WASM
 test gates need their respective tools and targets. These must be reported
 separately when one build cannot exercise both enabled and disabled behavior.
@@ -46,10 +46,10 @@ and fuzz tests are additional hardening, not substitutes for raster assertions.
 ## Expert and diagnostic gates
 
 The current manifest has no target-zq or picker-research feature. The research
-coverage target comprises boundary-rd (optional encoding refinement), __expert
-(parameter overrides and sweep plans), recompress-expert (strategy internals),
+coverage target comprises __boundary-rd (optional encoding refinement), __expert
+(parameter overrides and sweep plans), __recompress-expert (strategy internals),
 and the diagnostic features __bdrd-trace, __debug-tokens, __profile and
-__alloc-instrument. _dev enables SIMD test dispatch controls. The remaining
+__alloc-instrument. __dev enables SIMD test dispatch controls. The remaining
 __ffi-tests, __corpus-tests, __oracle-tests, __oracle-exiftool and __wasm-simd
 gates select test infrastructure rather than alternative production algorithms.
 __test-utils exposes generators and verification helpers.

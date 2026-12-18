@@ -1485,17 +1485,16 @@ default = []                                   # everything below is opt-in
 
 # ── User-facing ──
 parallel = ["dep:rayon"]                       # multi-threaded DCT/quant + parallel decode
-moxcms = ["dep:moxcms"]                        # color management. Required for XYB + .correct_color()
 zencodec = ["dep:zenpixels-convert", "zenpixels-convert/icc-db"]  # zencodec trait impls + ICC synth
 layout = ["dep:zenresize"]                     # lossless transforms + decode→resize→encode
 ultrahdr = ["ultrahdr-core/std", "ultrahdr-core/tonemap", "dep:half", "dep:zentone"]
-boundary-rd = []                               # boundary-continuity refinement (#91 / PR #102)
 target-zq = ["dep:zensim", "dep:zenpredict", ...] # all Quality::Zq* — see below
 recompress = []                                # JPEG→JPEG recompression (decoder only, cheap)
 recompress-iqa = ["recompress", "dep:zensim"]  # + closed-loop IQA refinement (Budget::MaxIterations>1)
-recompress-expert = ["recompress"]             # recompress::expert — unstable, not semver-covered
 
 # ── Internal / dev-only (`__` prefix = don't use) ──
+__boundary-rd = []                             # boundary-continuity refinement (#91 / PR #102)
+__recompress-expert = ["recompress"]           # recompress::expert — unstable, not semver-covered
 __ffi-tests = []                               # C++ parity (needs jpegli submodule + toolchain)
 __corpus-tests = []                            # corpus comparison tests
 __test-utils = []                              # image generation / quality verification
@@ -1503,13 +1502,16 @@ __expert = []                                  # InternalParams bundle (mirrors 
 __profile = []                                 # scope-timer instrumentation
 __debug-tokens = []                            # token serialization for C++ comparison
 __alloc-instrument = []                        # Vec utilization logging on drop
-__bdrd-trace = ["boundary-rd"]                 # per-block BD-RD refinement trace sink
+__bdrd-trace = ["__boundary-rd"]                 # per-block BD-RD refinement trace sink
 __wasm-simd = []                               # WASM SIMD128 tests
 __picker-research = [...]                      # needs sibling ../../zenanalyze/zenpredict checkout
 ```
 
 **Flags that no longer exist** (removed; do not use — they will fail the build,
-not no-op): `trellis`, `decoder`, `cms`, `archmage-simd`, `yuv`. Trellis, the
+not no-op): `trellis`, `decoder`, `cms`, `archmage-simd`, `yuv`, `moxcms`
+(2026-12: zenjpeg does no colour management; callers convert with a CMS such
+as zenpixels-convert), and the pre-`__` names `_dev`, `boundary-rd`,
+`recompress-expert`. Trellis, the
 decoder, icc-db synthesis, archmage/magetypes SIMD, and zenyuv are all
 unconditionally compiled. zenyuv's old `yuv = []` gate selected between
 zenyuv-via-`fast_yuv` and an in-crate magetypes scalar fallback; the scalar path
@@ -1538,7 +1540,7 @@ resolves to a normal version dep once the picker + new zensim publish.
 Disabled by default — `cargo build -p zenjpeg` (with or without trellis)
 produces bit-for-bit identical output to pre-boundary-RD `origin/main`
 (enforced by `tests/boundary_rd_disabled_byte_identity.rs`). Enable with
-`--features boundary-rd` to unlock `EncoderConfig::boundary_rd()` and the
+`--features __boundary-rd` to unlock `EncoderConfig::boundary_rd()` and the
 `BoundaryRd`/`BoundaryRdConfig` types. The knob set and defaults are
 evolvable — coefficient (#94, #103) drives parameter-space exploration
 with GPU-backed metrics behind this flag.
@@ -1961,7 +1963,7 @@ Current zenpixels distinguishes ICC metadata identification from safe matrix/TRC
 substitution. Native and codec HDR readers now convert metadata-only ICC bases
 through the shared CMS into the identified working space before gain-map math.
 Linear row-reconstructor callers supply color-managed working-space rows.
-The UltraHDR feature enables the shared moxcms backend for this conversion.
+The UltraHDR feature enables the shared lcms backend for this conversion.
 Current zentone uses physical-unit BT.2446C parameters; the owner approved replacing
 the historical reserved-parameter guard with white/transfer/inverse controls.
 

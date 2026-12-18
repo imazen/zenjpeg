@@ -52,8 +52,8 @@ pub(crate) struct StreamingEncoderBuilder {
     /// path byte-identical to feature-disabled output. Populated from
     /// [`crate::encode::encoder_config::EncoderConfig::resolve_boundary_rd`].
     ///
-    /// Only present when the crate is built with `--features boundary-rd`.
-    #[cfg(feature = "boundary-rd")]
+    /// Only present when the crate is built with `--features __boundary-rd`.
+    #[cfg(feature = "__boundary-rd")]
     pub(crate) boundary_rd_flat: Option<super::strip::BoundaryRdFlat>,
     /// Allow 16-bit quantization tables (default: false)
     pub(crate) allow_16bit_quant_tables: bool,
@@ -103,7 +103,7 @@ impl StreamingEncoderBuilder {
             // Boundary-RD defaults to `None` (feature off). When the public
             // config sets `BoundaryRd::On`, the byte_encoders bridge fills
             // this in via `.with_boundary_rd_flat(Some(...))`.
-            #[cfg(feature = "boundary-rd")]
+            #[cfg(feature = "__boundary-rd")]
             boundary_rd_flat: None,
             allow_16bit_quant_tables: false,
             force_sof1: false,
@@ -286,8 +286,8 @@ impl StreamingEncoderBuilder {
     /// the feature-disabled encode. `Some(flat)` installs the supplied
     /// resolved knobs into the strip processor.
     ///
-    /// Only available when the crate is built with `--features boundary-rd`.
-    #[cfg(feature = "boundary-rd")]
+    /// Only available when the crate is built with `--features __boundary-rd`.
+    #[cfg(feature = "__boundary-rd")]
     #[must_use]
     pub(crate) fn boundary_rd_flat(mut self, flat: Option<super::strip::BoundaryRdFlat>) -> Self {
         self.boundary_rd_flat = flat;

@@ -207,8 +207,8 @@ impl BytesEncoder {
 
         // Boundary-RD (#91 / PR #102, off by default). The public composable
         // config is resolved into the flat internal knob struct here. Only
-        // compiled when `--features boundary-rd` is enabled.
-        #[cfg(feature = "boundary-rd")]
+        // compiled when `--features __boundary-rd` is enabled.
+        #[cfg(feature = "__boundary-rd")]
         {
             builder = builder.boundary_rd_flat(config.resolve_boundary_rd());
         }

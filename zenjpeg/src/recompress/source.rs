@@ -8,9 +8,9 @@ use crate::recompress::error::Error;
 
 /// What we know about the source JPEG without decoding its coefficients.
 ///
-/// Several fields are informational for `recompress-expert` consumers
+/// Several fields are informational for `__recompress-expert` consumers
 /// (`analyze_source` is re-exported there) and not read in-crate (#143).
-#[cfg_attr(not(feature = "recompress-expert"), allow(dead_code))]
+#[cfg_attr(not(feature = "__recompress-expert"), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub struct SourceAnalysis {
     /// Original bytes length (for size-ratio computation).

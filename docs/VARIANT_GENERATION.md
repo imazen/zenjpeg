@@ -99,7 +99,7 @@ structural `Force` case only), never guessed.
 A sweep cell's identity is its resolved state, not its config spelling:
 hash the actual tables + zero-bias + entropy-relevant knobs; **exclude**
 only inputs fully mediated by hashed state (raw quality; the
-`allow_16bit` flag when every value fits 8-bit; boundary-rd when a
+`allow_16bit` flag when every value fits 8-bit; __boundary-rd when a
 trellis config makes it inert). Equal fingerprint ⇒ identical bytes for
 the same input ⇒ one encode serves all aliased spellings. In zenjpeg's
 `rd_core × Step5` this merges 46% of the naive cross product before any
@@ -733,6 +733,6 @@ existed to copy.
   re-base DC prediction, which on rare content nets out *cheaper* than
   the marker bytes (8 bytes / 0.04% observed once in 42 cells).
   `Smallest` deliberately does not sweep restart-interval space.
-- Per-anchor/exotic parameter grids (boundary-rd's 66-combo space)
+- Per-anchor/exotic parameter grids (__boundary-rd's 66-combo space)
   belong in the calibration harness (coefficient), not the curated axes.
 - Follow-ups tracked in imazen/zenjpeg#143.

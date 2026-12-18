@@ -462,8 +462,7 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
         if let Some(stop) = &self.stop {
             stop.check().map_err(Error::from)?;
         }
-        let native_format =
-            decode_descriptor(&[], &info, self.config.inner.correct_color.as_ref())?;
+        let native_format = decode_descriptor(&[], &info)?;
         let mut w = info.dimensions.width;
         let mut h = info.dimensions.height;
 
@@ -542,8 +541,7 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
                 info = info.with_orientation(zencodec::Orientation::Identity);
             }
 
-            let descriptor =
-                decode_descriptor(preferred, &header, self.config.inner.correct_color.as_ref())?;
+            let descriptor = decode_descriptor(preferred, &header)?;
 
             let cfg = if descriptor.layout().sample() == zenpixels::SampleType::F32 {
                 cfg.output_target(crate::decode::OutputTarget::LinearF32)
@@ -630,8 +628,7 @@ impl JpegDecodeJob {
         self,
         preferred: &[ZenPixelFormat],
     ) -> Result<super::incremental::JpegIncrementalDecoder, At<CodecError>> {
-        let can_try_stream = self.config.inner.correct_color.is_none()
-            && !self.config.inner.force_f32_idct
+        let can_try_stream = !self.config.inner.force_f32_idct
             && self.config.inner.crop_region.is_none()
             && self.config.inner.decode_transform.is_none()
             && self.crop_hint.is_none()
@@ -771,16 +768,6 @@ fn push_decoder_native<'a>(
         .stop
         .as_ref()
         .map_or(&enough::Unstoppable as &dyn enough::Stop, |s| s);
-    if cfg!(feature = "moxcms")
-        && cfg.correct_color.is_some()
-        && job
-            .policy
-            .as_ref()
-            .is_some_and(|p| p.allow_icc == Some(false))
-    {
-        stop.check().map_err(Error::from)?;
-        return Err(Error::policy_rejected("push color correction requires ICC extraction").into());
-    }
     let header = match cfg.read_full_info_preserving(
         data_ref,
         &metadata_preserve(job.policy.as_ref()),
@@ -812,21 +799,7 @@ fn push_decoder_native<'a>(
     //   - ScanlineReader's `buffered_rgb` Vec allocation (~width*height*3 B)
     //   - The bulk memcpy from buffered_rgb into the sink (~3-4 ms at 4K)
     //   - The duplicate header parse inside `cfg.scanline_reader()`
-    let descriptor =
-        decode_descriptor(preferred, &header, job.config.inner.correct_color.as_ref())?;
-    // The direct buffer and scanline routes do not promise that a requested
-    // ICC transform was applied. Refuse before lending any output storage.
-    if cfg!(feature = "moxcms")
-        && cfg.correct_color.is_some()
-        && !header.is_xyb
-        && header.icc_profile.is_some()
-        && descriptor.layout().order().is_rgb_family()
-    {
-        return Err(Error::unsupported_feature(
-            "ICC conversion is unavailable for push JPEG decoding",
-        )
-        .into());
-    }
+    let descriptor = decode_descriptor(preferred, &header)?;
     let mut begun = false;
     if let Some(direct_format) = direct_path_pixel_format(&descriptor, header.num_components)
         && job.crop_hint.is_none()
@@ -1642,11 +1615,7 @@ impl<'a> JpegDecoder<'a> {
             // Hint the internal decoder to produce BGRA/RGBA/etc. directly in
             // the streaming path, eliminating the post-decode full-buffer swizzle.
             if !wants_f32 && !is_raw_cmyk {
-                let descriptor = decode_descriptor(
-                    preferred,
-                    &header,
-                    self.config.inner.correct_color.as_ref(),
-                )?;
+                let descriptor = decode_descriptor(preferred, &header)?;
                 if let Some(pf) = direct_path_pixel_format(&descriptor, header.num_components) {
                     cfg = cfg.output_format(pf);
                 }
@@ -1681,12 +1650,7 @@ impl<'a> JpegDecoder<'a> {
                         zenpixels::Transfer::Srgb
                     })
                     .map_err(|error| Error::icc_error(alloc::format!("{error}")))?;
-                super::info::decoded_pixel_spec(
-                    base,
-                    &info.source_color,
-                    header.is_xyb,
-                    self.config.inner.correct_color.as_ref(),
-                )
+                super::info::decoded_pixel_spec(base, &info.source_color, header.is_xyb)
             };
             let what = "JPEG output pixel buffer";
             let buffer_error = crate::color::icc::pixel_buffer_error(0, what);
@@ -1880,10 +1844,8 @@ impl JpegDecoder<'_> {
         // of one canonical reconstruction (byte-identical to `Preserve` plus
         // an external bake, the same construction as #149).
         let base_transform = cfg.compute_effective_transform_from_data(&self.data);
-        // Gain-map parameters describe the stored base color. Perform requested
-        // output gamut conversion only after applying the gain map.
+        // Gain-map parameters describe the stored base color.
         cfg = cfg.auto_orient(false);
-        cfg.correct_color = None;
         cfg.decode_transform = None;
         // apply_gainmap consumes RGBA8 SDR input.
         cfg = cfg.output_format(crate::types::PixelFormat::Rgba);
@@ -1951,24 +1913,10 @@ impl JpegDecoder<'_> {
             .preferred
             .iter()
             .any(|d| d.layout().sample() == zenpixels::SampleType::F16);
-        let target_primaries = self.config.inner.correct_color.map(|target| {
-            use crate::color::icc::TargetColorSpace;
-            match target {
-                TargetColorSpace::Srgb => zenpixels::Primaries::Bt709,
-                TargetColorSpace::DisplayP3 => zenpixels::Primaries::DisplayP3,
-                TargetColorSpace::Rec2020 => zenpixels::Primaries::Bt2020,
-            }
-        });
-        let output_primaries = target_primaries.unwrap_or(primaries);
-        let destination_format = if wants_f16 || output_primaries != primaries {
-            let base_fmt = if wants_f16 {
-                zenpixels::PixelFormat::RGBAF16_LINEAR
-            } else {
-                zenpixels::PixelFormat::RGBAF32_LINEAR
-            };
+        let destination_format = if wants_f16 {
             Some(
-                base_fmt
-                    .with_primaries(output_primaries)
+                zenpixels::PixelFormat::RGBAF16_LINEAR
+                    .with_primaries(primaries)
                     .map_err(|error| Error::icc_error(alloc::format!("{error}")))?
                     .with_diffuse_white(zenpixels::DiffuseWhite::BT2408),
             )
