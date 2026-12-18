@@ -269,7 +269,10 @@ mod tests {
     /// equivalence here, but pin its values directly against libwebp's
     /// reference in `webp_encoder_matches_libwebp_kwebp_matrix` rather
     /// than against a derived f64 ground truth.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "wasm32", target_feature = "simd128", feature = "_dev")
+    ))]
     const ALL_DISPATCH_MATRIX_RANGE: &[(Matrix, Range, &str)] = &[
         (Matrix::Bt601, Range::Full, "BT.601 Full"),
         (Matrix::Bt601, Range::Limited, "BT.601 Limited"),
@@ -283,7 +286,10 @@ mod tests {
     /// Verify all SIMD dispatch tiers produce BYTE-IDENTICAL output for 4:4:4
     /// across every matrix and range combination. All tiers use the same
     /// 15-bit fixed-point integer math → any drift is a bug.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "wasm32", target_feature = "simd128", feature = "_dev")
+    ))]
     #[test]
     fn yuv444_dispatch_parity() {
         use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
@@ -322,7 +328,10 @@ mod tests {
     /// Verify all SIMD dispatch tiers produce BYTE-IDENTICAL output for 4:2:0
     /// across every matrix and range combination. Odd dimensions exercise
     /// the scalar tail + odd-row chroma path.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "wasm32", target_feature = "simd128", feature = "_dev")
+    ))]
     #[test]
     fn yuv420_dispatch_parity() {
         use archmage::testing::{CompileTimePolicy, for_each_token_permutation};

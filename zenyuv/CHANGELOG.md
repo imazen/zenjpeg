@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Faster wasm SIMD128 RGB to YCbCr encode (4:4:4 and 4:2:0): vector deinterleave, chroma averaging and narrowing instead of per-pixel scalar loads, lane extracts and stores. Output is unchanged.
+
 ## [0.2.0] - 2026-12-10
 
 ### Changed
