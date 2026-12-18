@@ -1603,6 +1603,34 @@ fn upsample_h2v2_f32_libjpeg(
 mod tests {
     use super::*;
 
+    /// An empty input plane, output width or row range writes nothing.
+    #[test]
+    fn h2v2_f32_empty_inputs_write_nothing() {
+        let input = [1.0f32; 4];
+        let stop = enough::Unstoppable;
+        for (in_w, in_h, out_w, rows) in [
+            (0, 2, 4, 0..4),
+            (2, 0, 4, 0..4),
+            (2, 2, 0, 0..4),
+            (2, 2, 4, 2..2),
+        ] {
+            let mut output = [-1.0f32; 16];
+            upsample_libjpeg_f32_into_stopped(
+                &input,
+                in_w,
+                in_h,
+                &mut output,
+                out_w,
+                rows,
+                2,
+                2,
+                &stop,
+            )
+            .unwrap();
+            assert_eq!(output, [-1.0; 16], "{in_w}x{in_h} -> {out_w}");
+        }
+    }
+
     #[test]
     fn h2v1_i16_nearest_basic() {
         let input: Vec<i16> = vec![300; 4];
