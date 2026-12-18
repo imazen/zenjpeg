@@ -636,6 +636,7 @@ migrated to `docs/TUNING_HISTORY.md` (2026-07-13):
 - **Pre-refill AC first scan (2026-02-15):** +11% callgrind regression; the function is only 2.43% of decode.
 - **Conditional read_bit_fast in AC refinement (2026-02-15):** the per-read mode branch costs exactly what the refill check costs — zero net.
 - **Branchy coefficient update in AC refinement (2026-02-15):** -18% instructions but 5-21% WORSE wall-clock — coefficient signs are unpredictable; branchless wins. (Callgrind counts mislead when prediction dominates.)
+- **Joining refinement EOB runs across established-only blocks (2026-12-17):** saves 0.001-0.017%; moves trellis RDO EOB pricing, so search-config hashes change.
 - **Decoder zero-copy architecture (2026-01-22): IMPLEMENTED** — `decode_block_into` with caller buffer + max-coeff-count-since-restart zeroing; 5-6.5% wall-clock win. Key insight: reusable buffers accumulate stale state from ALL prior blocks, so track the maximum coefficient count since the last restart, not just the previous block's.
 
 ## Investigation Notes
