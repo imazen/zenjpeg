@@ -557,6 +557,8 @@ impl EncoderConfig {
     ///
     /// # Notes
     /// - Requires linear RGB input (f32 or u16 pixel formats)
+    /// - Keeps linear f32 samples above 1.0 up to 256; larger values,
+    ///   infinity included, encode as 256 so coefficients stay in range
     /// - Embeds an ICC profile for proper color reproduction
     /// - Not all decoders support XYB JPEGs correctly
     ///
