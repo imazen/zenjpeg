@@ -1234,6 +1234,11 @@ cargo test --release                    # All workspace members: 2,449 run + 208
 cargo test --release --test <name>      # Specific test file
 ```
 
+CI tests with `--profile ci` (`[profile.ci]` in the root `Cargo.toml`): opt-level 3 with
+debug assertions and overflow checks on and no debuginfo. Locally it rebuilt zenjpeg and its
+test binaries in 40 s against 84 s for `--release` (which carries `debug = true`), with the same
+test time (2026-12-18). Use it, or `cargo nextest run --cargo-profile ci`, to reproduce CI.
+
 **Disk:** `[profile.release]` sets `debug = true`, and plain `cargo test` also links every example
 (132 of them). Built for both default and `--features parallel`, the examples were 31 GB of a 40 GB
 `target/` (measured 2026-10-08; single binaries up to 282 MB). When disk is tight, run the same tests
