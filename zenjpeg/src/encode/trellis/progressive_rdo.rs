@@ -1652,6 +1652,7 @@ fn tokenize_and_price_scans(
         &context_config,
         config.restart_interval,
         use_parallel,
+        true,
     )?;
 
     let (context_map, num_dc_tables, tables, _ac_slot_ids) =
@@ -1715,7 +1716,7 @@ fn build_empirical_progressive_models(
     cr_blocks: &[[i16; DCT_BLOCK_SIZE]],
     is_color: bool,
     unseen_bits: u8,
-    use_parallel: bool,
+    #[cfg_attr(not(feature = "parallel"), allow(unused_variables))] use_parallel: bool,
 ) -> Result<(
     [ComponentProgModel; 3],
     [RateTable; 3],
@@ -1725,7 +1726,7 @@ fn build_empirical_progressive_models(
     let is_search =
         config.scan_strategy == ScanStrategy::Search && !config.use_xyb && !config.use_rgb;
 
-    let candidate_scripts: Vec<Vec<ProgressiveScan>> = if is_search {
+    let mut candidate_scripts: Vec<Vec<ProgressiveScan>> = if is_search {
         let interleave_dc_444 = is_color && matches!(config.subsampling, Subsampling::S444);
         let mut cands = crate::encode::scan_optimize::generate_candidate_scripts(
             y_blocks,
@@ -1750,45 +1751,38 @@ fn build_empirical_progressive_models(
         alloc::vec![config.get_progressive_scan_script(is_color)]
     };
 
+    // Price every candidate but keep only the cheapest one's tokens: holding
+    // all of them multiplied the search's peak memory by the candidate count.
+    // Ties go to the earlier script.
+    let price = |script: &Vec<ProgressiveScan>| {
+        tokenize_and_price_scans(config, script, y_blocks, cb_blocks, cr_blocks, is_color)
+    };
+    let cheaper = |a: (usize, PricedScans), b: (usize, PricedScans)| {
+        if (b.1.5, b.0) < (a.1.5, a.0) { b } else { a }
+    };
+    let mut best = None;
     #[cfg(feature = "parallel")]
-    let priced_all: Vec<Result<PricedScans>> = if use_parallel && candidate_scripts.len() > 1 {
-        candidate_scripts
+    if use_parallel && candidate_scripts.len() > 1 {
+        let priced = candidate_scripts
             .par_iter()
-            .map(|script| {
-                tokenize_and_price_scans(config, script, y_blocks, cb_blocks, cr_blocks, is_color)
-            })
-            .collect()
-    } else {
-        candidate_scripts
-            .iter()
-            .map(|script| {
-                tokenize_and_price_scans(config, script, y_blocks, cb_blocks, cr_blocks, is_color)
-            })
-            .collect()
-    };
-
-    #[cfg(not(feature = "parallel"))]
-    let priced_all: Vec<Result<PricedScans>> = {
-        let _ = use_parallel;
-        candidate_scripts
-            .iter()
-            .map(|script| {
-                tokenize_and_price_scans(config, script, y_blocks, cb_blocks, cr_blocks, is_color)
-            })
-            .collect()
-    };
-
-    let mut best_choice: Option<(Vec<ProgressiveScan>, PricedScans)> = None;
-    let mut best_bits = u64::MAX;
-    for (script, priced_res) in candidate_scripts.into_iter().zip(priced_all) {
-        let priced = priced_res?;
-        if priced.5 < best_bits {
-            best_bits = priced.5;
-            best_choice = Some((script, priced));
+            .enumerate()
+            .map(|(i, script)| price(script).map(|priced| (i, priced)))
+            .try_reduce_with(|a, b| Ok(cheaper(a, b)));
+        best = priced.transpose()?;
+    }
+    if best.is_none() {
+        for (i, script) in candidate_scripts.iter().enumerate() {
+            let priced = (i, price(script)?);
+            best = Some(match best {
+                Some(current) => cheaper(current, priced),
+                None => priced,
+            });
         }
     }
-    let (scans, (context_config, token_buffer, context_map, num_dc_tables, tables, _)) =
-        best_choice.ok_or_else(|| Error::internal("no progressive scan script candidates"))?;
+    let (index, priced) =
+        best.ok_or_else(|| Error::internal("no progressive scan script candidates"))?;
+    let scans = candidate_scripts.swap_remove(index);
+    let (context_config, token_buffer, context_map, num_dc_tables, tables, _) = priced;
 
     // DC rate tables per component
     let std_dc = RateTable::standard_luma_dc();

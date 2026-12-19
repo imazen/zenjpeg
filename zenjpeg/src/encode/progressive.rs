@@ -101,8 +101,17 @@ pub(crate) fn tokenize_progressive_scans(
     context_config: &ContextConfig,
     restart_interval: u16,
     parallel: bool,
+    count_only: bool,
 ) -> Result<ProgressiveTokenBuffer> {
-    let mut token_buffer = ProgressiveTokenBuffer::new(num_components, context_config.num_contexts);
+    let buffer = || {
+        let contexts = context_config.num_contexts;
+        if count_only {
+            ProgressiveTokenBuffer::counting(num_components, contexts)
+        } else {
+            ProgressiveTokenBuffer::new(num_components, contexts)
+        }
+    };
+    let mut token_buffer = buffer();
 
     #[cfg(feature = "parallel")]
     if parallel && scans.len() > 1 {
@@ -111,8 +120,7 @@ pub(crate) fn tokenize_progressive_scans(
             .par_iter()
             .enumerate()
             .map(|(scan_idx, scan)| {
-                let mut local =
-                    ProgressiveTokenBuffer::new(num_components, context_config.num_contexts);
+                let mut local = buffer();
                 tokenize_single_scan(
                     &mut local,
                     scan_idx,
@@ -672,6 +680,7 @@ impl ComputedConfig {
             &context_config,
             self.restart_interval,
             use_parallel,
+            false,
         )?;
 
         // ========== GENERATE OPTIMIZED TABLES ==========
