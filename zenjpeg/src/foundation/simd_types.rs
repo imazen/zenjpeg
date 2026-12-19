@@ -17,6 +17,28 @@ use archmage::prelude::*;
 use magetypes::simd::generic::f32x8 as GenericF32x8;
 use magetypes::simd::generic::i32x8 as GenericI32x8;
 
+/// `a * b + c` for encoder kernels: one rounding on tiers with a fused
+/// multiply-add instruction (x86-64-v3 and up, NEON, WASM relaxed-simd), two
+/// on tiers without one (scalar, WASM simd128), which keeps those fast.
+///
+/// The test-only `__precise-fma` feature rounds once on every tier, in
+/// software where needed, so the tier tests can require identical bytes.
+/// Software FMA costs WASM simd128 encodes 10-35%; production builds leave
+/// the feature off.
+pub(crate) trait MulAddTier: Sized {
+    fn mul_add_tier(self, b: Self, c: Self) -> Self;
+}
+
+impl<T: magetypes::simd::backends::F32x8Backend> MulAddTier for GenericF32x8<T> {
+    #[inline(always)]
+    fn mul_add_tier(self, b: Self, c: Self) -> Self {
+        #[cfg(feature = "__precise-fma")]
+        return self.mul_add_fused(b, c);
+        #[cfg(not(feature = "__precise-fma"))]
+        return self.mul_add_relaxed(b, c);
+    }
+}
+
 /// An 8x8 block stored as 8 rows of `[f32; 8]` for SIMD-native access.
 ///
 /// This layout means:
@@ -378,7 +400,7 @@ fn mage_quantize_block_zigzag(
         let bias_mul_m = f32x8::from_array_t(token, zero_bias.mul_rows[row]);
 
         let qval = block_m * mul_m;
-        let threshold = bias_mul_m.mul_add_fused(aq_m, offset_m);
+        let threshold = bias_mul_m.mul_add_tier(aq_m, offset_m);
         let abs_qval = qval.abs();
         let mask = abs_qval.simd_ge(threshold);
         let rounded = qval.max(min_i16).min(max_i16).to_i32_round();
@@ -429,7 +451,7 @@ fn mage_quantize_block(
         let bias_mul_m = f32x8::from_array_t(token, zero_bias.mul_rows[row]);
 
         let qval = block_m * mul_m;
-        let threshold = bias_mul_m.mul_add_fused(aq_m, offset_m);
+        let threshold = bias_mul_m.mul_add_tier(aq_m, offset_m);
         let abs_qval = qval.abs();
         let mask = abs_qval.simd_ge(threshold);
         let rounded = qval.max(min_i16).min(max_i16).to_i32_round();

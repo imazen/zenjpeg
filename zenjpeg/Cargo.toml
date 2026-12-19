@@ -231,6 +231,10 @@ __bdrd-trace = ["boundary-rd"]
 __alloc-instrument = []
 # Test utilities (image generation, quality verification)
 __test-utils = []
+# Tests only: round encoder multiply-adds once on every SIMD tier (software FMA
+# on scalar and WASM simd128) so tier tests can require identical bytes.
+# Native test builds get it from zenjpeg-bench-utils. Costs WASM simd128 encodes 10-35%.
+__precise-fma = []
 # Cross-codec uniformity hook: exposes the `InternalParams` knob bundle
 # and `EncoderConfig::with_internal_params(params)` setter so external
 # pipelines (codec calibration sweeps, picker training, learned

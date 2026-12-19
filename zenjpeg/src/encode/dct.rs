@@ -23,6 +23,7 @@
 
 use crate::foundation::consts::DCT_BLOCK_SIZE;
 use crate::foundation::simd_types::Block8x8f;
+use crate::foundation::simd_types::MulAddTier;
 #[cfg(target_arch = "x86_64")]
 use archmage::SimdToken;
 use archmage::prelude::*;
@@ -318,7 +319,7 @@ pub(crate) mod simd {
 
         // B<2>: r2 = r2 * sqrt2 + r3, fused like the AVX2 DCT so every tier
         // computes the same coefficients.
-        let r2_final = r2.mul_add_fused(sqrt2, r3);
+        let r2_final = r2.mul_add_tier(sqrt2, r3);
 
         // InverseEvenOdd<4>: interleave even/odd
         [r0, r2_final, r1, r3]
@@ -365,7 +366,7 @@ pub(crate) mod simd {
 
         // B<4>: coeff[0] = coeff[0] * sqrt2 + coeff[1] (fused, as in B<2>);
         // then cumulative sum
-        second[0] = second[0].mul_add_fused(sqrt2, second[1]);
+        second[0] = second[0].mul_add_tier(sqrt2, second[1]);
         second[1] += second[2];
         second[2] += second[3];
         // second[3] stays the same
@@ -609,7 +610,7 @@ pub(crate) mod simd {
         let r3 = t2_scaled - t3_scaled;
 
         // B<2>: r2 = r2 * sqrt2 + r3 (FMA)
-        let r2_final = r2.mul_add_fused(sqrt2, r3);
+        let r2_final = r2.mul_add_tier(sqrt2, r3);
 
         // InverseEvenOdd<4>: interleave
         m[0] = r0;
@@ -657,7 +658,7 @@ pub(crate) mod simd {
         dct1d_4_mage(&mut second, wc4_0, wc4_1, sqrt2);
 
         // B<4>: cumulative sum with FMA
-        second[0] = second[0].mul_add_fused(sqrt2, second[1]);
+        second[0] = second[0].mul_add_tier(sqrt2, second[1]);
         second[1] += second[2];
         second[2] += second[3];
 

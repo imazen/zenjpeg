@@ -672,16 +672,26 @@ differently:
   rows below the image, which the x86 kernel and jpegli read, and differed
   from it by a few ULPs everywhere (fused `ComputeMask`, separate sums).
 
-The first two now use `mul_add_fused`: the same FMA instruction on v3 and
-NEON, one rounding in software elsewhere. The generic AQ kernel now repeats
-the x86 kernel's operations in its order. x86-64-v3 output is unchanged;
-encodes of 8-bit input are byte-identical on every tier and across x86, ARM
-and WASM. Gates: `encodes_are_identical_on_every_simd_tier`,
+The first two now go through `MulAddTier::mul_add_tier`
+(`foundation/simd_types.rs`). Production builds fuse where the target has an
+FMA instruction (x86-64-v3 and up, NEON, WASM relaxed-simd) and round twice on
+scalar and WASM simd128, which keeps those fast (owner decision for 0.10,
+2026-12-19). The test-only `__precise-fma` feature fuses on every tier, in
+software where needed; native test builds get it from zenjpeg-bench-utils,
+and CI's WASM simd128 and scalar jobs enable it while the relaxed-simd job
+runs as shipped. The generic AQ kernel now repeats the x86 kernel's operations
+in its order. Decoder kernels (`ycbcr_planes_f32_to_rgb_*`) and the sRGB
+polynomial `linear_to_srgb_v8` stay `mul_add_fused`, so decoded pixels match on
+every tier. x86-64-v3 output is unchanged; under `__precise-fma`, encodes
+of 8-bit input are byte-identical on every tier and across x86, ARM and WASM.
+Without it, scalar and WASM simd128 differ from the fused tiers by FMA
+rounding. Gates: `encodes_are_identical_on_every_simd_tier`,
 `edge_blocks_encode_identically_on_every_simd_tier`, the exact
 `test_dispatch_parity`, and the AQ unit test
-`generic_row_kernel_matches_the_x86_kernel_bit_for_bit`. Use
-`mul_add_fused`, not `mul_add_relaxed`, in encoder kernels, and change a
-hand-written x86 kernel only together with its generic twin.
+`generic_row_kernel_matches_the_x86_kernel_bit_for_bit`. Use `mul_add_tier`
+in encoder kernels (not `mul_add_fused`, which costs WASM simd128 encodes
+10-35%, nor bare `mul_add_relaxed`), `mul_add_fused` in decoder kernels, and
+change a hand-written x86 kernel only together with its generic twin.
 
 Still tier-dependent: linear f32/u16 input (`linear_lut` uses per-arch sRGB
 transfer kernels, tested against scalar to 1e-3). Still position-dependent:

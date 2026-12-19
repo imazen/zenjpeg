@@ -37,6 +37,7 @@ use crate::decode::idct::inverse_dct_8x8_into_with_token;
 use crate::foundation::consts::DCT_BLOCK_SIZE;
 use crate::foundation::simd_types::Block8x8f;
 
+use crate::foundation::simd_types::MulAddTier;
 use archmage::prelude::*;
 use magetypes::simd::generic::f32x8 as GenericF32x8;
 
@@ -312,7 +313,7 @@ fn mage_boundary_distortion(
     let alpha_v = f32x8::splat_t(token, alpha);
     let sq_cur = d_cur * d_cur;
     let sq_left = d_left * d_left;
-    let sq_seam_a = d_seam.mul_add_fused(alpha_v * d_seam, sq_cur + sq_left);
+    let sq_seam_a = d_seam.mul_add_tier(alpha_v * d_seam, sq_cur + sq_left);
     sq_seam_a.reduce_add()
 }
 
@@ -345,19 +346,19 @@ fn mage_ac_dct_energy(token: Token, dct_f32: &Block8x8f) -> f32 {
 
     // Rows 1..8: full f32x8 square-and-accumulate.
     let v1 = f32x8::from_array_t(token, dct_f32.rows[1]);
-    acc = v1.mul_add_fused(v1, acc);
+    acc = v1.mul_add_tier(v1, acc);
     let v2 = f32x8::from_array_t(token, dct_f32.rows[2]);
-    acc = v2.mul_add_fused(v2, acc);
+    acc = v2.mul_add_tier(v2, acc);
     let v3 = f32x8::from_array_t(token, dct_f32.rows[3]);
-    acc = v3.mul_add_fused(v3, acc);
+    acc = v3.mul_add_tier(v3, acc);
     let v4 = f32x8::from_array_t(token, dct_f32.rows[4]);
-    acc = v4.mul_add_fused(v4, acc);
+    acc = v4.mul_add_tier(v4, acc);
     let v5 = f32x8::from_array_t(token, dct_f32.rows[5]);
-    acc = v5.mul_add_fused(v5, acc);
+    acc = v5.mul_add_tier(v5, acc);
     let v6 = f32x8::from_array_t(token, dct_f32.rows[6]);
-    acc = v6.mul_add_fused(v6, acc);
+    acc = v6.mul_add_tier(v6, acc);
     let v7 = f32x8::from_array_t(token, dct_f32.rows[7]);
-    acc = v7.mul_add_fused(v7, acc);
+    acc = v7.mul_add_tier(v7, acc);
 
     acc.reduce_add()
 }
