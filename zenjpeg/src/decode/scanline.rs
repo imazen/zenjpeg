@@ -6053,7 +6053,7 @@ mod native_reader_contract_tests {
         let native =
             fresh.read_rows_ycbcr_native_i16(&mut y, width, &mut cb, &mut cr, width / 2, 0);
         assert_eq!(native.unwrap(), (0, 0));
-        assert!(fresh.wave_y.is_empty() && fresh.wave_cb.is_empty());
+        assert_eq!((fresh.wave_y.len(), fresh.wave_cb.len()), (0, 0));
 
         let mut done = wave_reader(&jpeg, 2);
         let mut all = vec![0; width * 3 * height];
@@ -6067,7 +6067,7 @@ mod native_reader_contract_tests {
         );
         let native = done.read_rows_ycbcr_native_i16(&mut y, width, &mut cb, &mut cr, width / 2, 1);
         assert_eq!(native.unwrap(), (0, 0));
-        assert!(done.wave_y.is_empty() && done.wave_cb.is_empty());
+        assert_eq!((done.wave_y.len(), done.wave_cb.len()), (0, 0));
     }
 
     /// A wave that would exceed `max_memory` keeps the strip reader, which
