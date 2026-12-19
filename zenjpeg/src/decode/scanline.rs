@@ -2412,13 +2412,14 @@ impl<'a> ScanlineReader<'a> {
         if kind == RowKind::Gray
             && let Some(config) = &self.luma_decode
         {
-            if self.buffered_luma.is_none() {
+            let rows = max_rows.min(out_height - self.current_row);
+            if rows > 0 && self.buffered_luma.is_none() {
                 let held = self.buffered_rgb.as_ref().map_or(0, Vec::len);
                 self.buffered_luma = Some(decode_luma(config, &self.data, self.stop, held)?);
             }
             let luma = self.buffered_luma.as_deref().unwrap_or_default();
             let width = self.width as usize;
-            for _ in 0..max_rows.min(out_height - self.current_row) {
+            for _ in 0..rows {
                 self.stop.check()?;
                 let off = (crop_y + self.current_row) * width + crop_x;
                 let row = luma.get(off..off + out_width);

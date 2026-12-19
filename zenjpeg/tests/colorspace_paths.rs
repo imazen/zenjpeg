@@ -4948,6 +4948,11 @@ fn buffered_gray_reads_share_the_budget_and_report_rows() {
         matches!(short.kind(), ErrorKind::ResourceLimitExceeded { .. }),
         "{short}"
     );
+    // An empty read asks for no rows: it must not run (and fail) the gray decode.
+    let mut reader = decoder(fits - 1).scanline_reader(&jpeg).expect("reader");
+    let mut none = vec![0u8; w];
+    let empty = reader.read_rows_gray8(ImgRefMut::new(&mut none, w, 0));
+    assert_eq!(empty.expect("empty read"), 0);
     for budget in [0, u64::MAX] {
         assert_eq!(
             read_gray(budget, None).expect("unlimited"),
