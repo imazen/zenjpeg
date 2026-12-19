@@ -1,5 +1,6 @@
 mod batch;
 mod coord;
+mod icc;
 mod info;
 mod optimize;
 mod orient;
@@ -424,12 +425,9 @@ pub enum SubsamplingArg {
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum IccTargetArg {
-    /// Convert to sRGB (standard web color space).
+    /// Convert to sRGB (standard web color space). The source profile is
+    /// dropped, and an untagged JPEG reads as sRGB.
     Srgb,
-    /// Convert to Display P3 (wide gamut).
-    P3,
-    /// Convert to BT.2020/Rec.2020 (wide gamut).
-    Rec2020,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]

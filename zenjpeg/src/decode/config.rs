@@ -3,7 +3,6 @@
 //! This module contains the configuration enums and structs used to control
 //! JPEG decoding behavior.
 
-use crate::color::icc::TargetColorSpace;
 use crate::foundation::alloc::{DEFAULT_MAX_MEMORY, DEFAULT_MAX_PIXELS};
 use crate::lossless::LosslessTransform;
 use crate::types::Dimensions;
@@ -1062,12 +1061,6 @@ pub struct DecodeConfig {
     pub(crate) gain_map: GainMapHandling,
     /// Chroma upsampling method for subsampled images
     pub(crate) chroma_upsampling: ChromaUpsampling,
-    /// Convert embedded ICC color profile to a target color space.
-    ///
-    /// When `Some(target)`, the decoder applies the embedded ICC profile
-    /// to convert pixel data to the specified color space. When `None`
-    /// (default), no color conversion is performed.
-    pub(crate) correct_color: Option<TargetColorSpace>,
     /// Maximum pixels allowed (for DoS protection).
     /// Default is 120 megapixels (admits common ~108 MP camera photos). Set to 0 for unlimited.
     /// Use `max_pixels()` method to set.
@@ -1098,9 +1091,6 @@ pub struct DecodeConfig {
     ///
     /// Default: `None`.
     pub(crate) decode_transform: Option<LosslessTransform>,
-    /// Force f32 IDCT for symmetric rounding (used internally by dimension-swapping
-    /// transforms, also available for testing).
-    pub(crate) force_f32_idct: bool,
     /// Crop region to decode (skip IDCT for MCU rows outside the crop).
     pub(crate) crop_region: Option<CropRegion>,
     /// Thread control for parallel decode paths.
@@ -1148,7 +1138,6 @@ impl core::fmt::Debug for DecodeConfig {
             .field("output_target", &self.output_target)
             .field("gain_map", &self.gain_map)
             .field("chroma_upsampling", &self.chroma_upsampling)
-            .field("correct_color", &self.correct_color)
             .field("max_pixels", &self.max_pixels)
             .field("max_memory", &self.max_memory)
             .field("preserve", &self.preserve)
@@ -1173,14 +1162,12 @@ impl Default for DecodeConfig {
             output_target: OutputTarget::default(),
             gain_map: GainMapHandling::default(),
             chroma_upsampling: ChromaUpsampling::default(),
-            correct_color: None,
             max_pixels: DEFAULT_MAX_PIXELS,
             max_memory: DEFAULT_MAX_MEMORY,
             preserve: PreserveConfig::default(),
             strictness: Strictness::default(),
             auto_orient: true,
             decode_transform: None,
-            force_f32_idct: false,
             crop_region: None,
             num_threads: 0,
             parallel_strategy: ParallelStrategy::default(),

@@ -223,11 +223,11 @@ mod api_tests {
         assert!(header.is_xyb);
         assert!(header.icc_profile.is_some());
         assert_eq!(
-            decode_descriptor(&[], &header, None).unwrap(),
+            decode_descriptor(&[], &header).unwrap(),
             ZenPixelFormat::RGB8_SRGB
         );
         assert_eq!(
-            decode_descriptor(&[ZenPixelFormat::RGBAF32_LINEAR], &header, None).unwrap(),
+            decode_descriptor(&[ZenPixelFormat::RGBAF32_LINEAR], &header).unwrap(),
             ZenPixelFormat::RGBAF32_LINEAR
         );
         let decoded = JpegDecoderConfig::new().decode(&encoded).unwrap();
@@ -240,7 +240,7 @@ mod api_tests {
         header.is_xyb = false;
         header.icc_profile = Some(b"invalid unconverted ICC".to_vec());
         assert!(matches!(
-            decode_descriptor(&[], &header, None).unwrap().color(),
+            decode_descriptor(&[], &header).unwrap().color(),
             zenpixels::ColorSpace::Rgb {
                 transfer: zenpixels::Transfer::Unknown,
                 ..

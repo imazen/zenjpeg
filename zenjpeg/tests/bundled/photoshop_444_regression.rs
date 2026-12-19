@@ -45,8 +45,7 @@ fn decode_reference(data: &[u8]) -> (Vec<u8>, u16, u16) {
 
 /// Decode with zenjpeg buffered mode (the default decode() path).
 fn decode_zenjpeg_buffered(data: &[u8]) -> (Vec<u8>, u32, u32) {
-    // correct_color defaults to None, so no ICC transform is applied.
-    // Previously bench-utils enabled cms-moxcms which auto-enabled ICC.
+    // zenjpeg applies no ICC transform.
     let decoder = zenjpeg::decoder::Decoder::new();
     let result = decoder
         .decode(data, Unstoppable)

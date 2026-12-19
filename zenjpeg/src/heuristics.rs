@@ -53,11 +53,11 @@ use crate::types::PixelFormat;
 
 // =============================================================================
 // Encode throughput constants — MEASURED 2026-06-14 (jpeg_probe wall/user,
-// single-thread, ycbcr 4:2:0, progressive default, NO trellis/boundary-rd;
+// single-thread, ycbcr 4:2:0, progressive default, NO trellis/__boundary-rd;
 // 4 classes × 512–2048 px × q{50,85}; benchmarks/jpeg_resource_2026-06-14.tsv).
 // The previous "estimated from jpegli" 8/15/40 were ~4–5× too pessimistic for
 // the common no-trellis case (measured baseline 16.6 / 67.6 / 84.4 MP/s for
-// complex/typical/simple). Trellis and boundary-rd are applied separately as
+// complex/typical/simple). Trellis and __boundary-rd are applied separately as
 // multipliers below — they are the dominant, previously-unmodelled costs.
 // Values are pre-`prog_factor`: the 0.7 progressive factor (kept) recovers
 // the measured progressive-default throughput (e.g. 96 × 0.7 ≈ 67.6 MP/s).
@@ -74,8 +74,8 @@ const ENCODE_THROUGHPUT_MIN_MPIXELS: f64 = 24.0;
 
 /// Time multipliers for the RD features (measured 2026-06-14, vs the
 /// no-feature baseline). Trellis quantization dominates encode cost (~6.2×
-/// time, ~2× working set); boundary-rd adds ~1.55×. They are NOT
-/// multiplicative — with trellis already running, boundary-rd's extra cost
+/// time, ~2× working set); __boundary-rd adds ~1.55×. They are NOT
+/// multiplicative — with trellis already running, __boundary-rd's extra cost
 /// is mostly absorbed (both-on measured 6.5×, not 9.7×), so the combined
 /// case has its own factor.
 const TRELLIS_TIME_FACTOR: f64 = 6.24;
@@ -219,14 +219,14 @@ pub fn estimate_encode(width: u32, height: u32, config: &EncoderConfig) -> Encod
     let pixels = (width as u64) * (height as u64);
 
     // The RD features dominate cost and are read from the config:
-    // trellis (always compiled, data-gated) and boundary-rd (feature-gated).
+    // trellis (always compiled, data-gated) and __boundary-rd (feature-gated).
     let trellis_active = config
         .trellis
         .as_ref()
         .is_some_and(|t| t.is_ac_enabled() || t.is_dc_enabled());
-    #[cfg(feature = "boundary-rd")]
+    #[cfg(feature = "__boundary-rd")]
     let brd_active = matches!(config.boundary_rd_mode, crate::encode::BoundaryRd::On(_));
-    #[cfg(not(feature = "boundary-rd"))]
+    #[cfg(not(feature = "__boundary-rd"))]
     let brd_active = false;
 
     // Heaptrack/VmHWM-calibrated (2026-06-23, benchmarks/zenjpeg_encode_mem_2026-06-23.tsv).
@@ -257,7 +257,7 @@ pub fn estimate_encode(width: u32, height: u32, config: &EncoderConfig) -> Encod
         ENCODE_FIXED_OVERHEAD_BYTES + (ceil_memory as f64 * ENCODE_MAX_MARGIN * mem_feature) as u64;
 
     // Time calculation from throughput, then the measured RD-feature
-    // multipliers (trellis ≈ 6.2×, boundary-rd ≈ 1.55×, both ≈ 6.5× — NOT
+    // multipliers (trellis ≈ 6.2×, __boundary-rd ≈ 1.55×, both ≈ 6.5× — NOT
     // multiplicative; trellis dominates and absorbs most of brd's overhead).
     let pixels_f = pixels as f64;
     let prog_factor = if config.is_progressive() { 0.7 } else { 1.0 };
@@ -554,7 +554,7 @@ mod tests {
     }
 
     /// Boundary-rd adds a measured ~1.55× when trellis is off.
-    #[cfg(feature = "boundary-rd")]
+    #[cfg(feature = "__boundary-rd")]
     #[test]
     fn boundary_rd_adds_time() {
         use crate::encode::encoder_types::OptimizationPreset;
@@ -569,7 +569,7 @@ mod tests {
         let ratio = r / b;
         assert!(
             (1.3..1.9).contains(&ratio),
-            "boundary-rd factor ~1.55×, got {ratio}"
+            "__boundary-rd factor ~1.55×, got {ratio}"
         );
     }
 }

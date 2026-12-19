@@ -18,6 +18,20 @@ TRIVIA = {"line_comment", "block_comment"}
 SCOPES = {"source_file", "declaration_list", "block"}
 STATEMENTS = {"expression_statement", "let_declaration", "macro_invocation"}
 DECLARATIONS = {"use_declaration", "extern_crate_declaration"}
+LINT_LEVELS = {b"allow", b"warn", b"deny", b"forbid", b"expect"}
+
+
+def wiring(node):
+    """True for items that hold no code: imports, and modules made only of them."""
+    if node.type in DECLARATIONS:
+        return True
+    if node.type != "mod_item":
+        return False
+    body = node.child_by_field_name("body")
+    return body is None or all(
+        child.type in TRIVIA or child.type in ("attribute_item", "inner_attribute_item") or wiring(child)
+        for child in body.named_children
+    )
 EITHER = {False, True}
 HOST_ARCH = {
     "x86_64": b'"x86_64"',
@@ -27,6 +41,25 @@ HOST_ARCH = {
     "i686": b'"x86"',
     "i386": b'"x86"',
 }.get(platform.machine().lower())
+
+
+def lint_only(item):
+    """True for an attribute that only sets lint levels, directly or through
+    `cfg_attr`: it generates no code, so it has nothing to instrument."""
+    attribute = next((node for node in item.named_children if node.type == "attribute"), None)
+    if attribute is None or not attribute.named_children:
+        return False
+    name = attribute.named_children[0].text
+    if name in LINT_LEVELS:
+        return True
+    tree = attribute.child_by_field_name("arguments")
+    if name != b"cfg_attr" or tree is None:
+        return False
+    applied = arguments(tree)[1:]
+    return bool(applied) and all(
+        len(group) == 2 and group[0].text in LINT_LEVELS and group[1].type == "token_tree"
+        for group in applied
+    )
 
 
 def arguments(tree):
@@ -302,21 +335,24 @@ class Source:
             ):
                 continue
             start, end = self.line_extent(line)
+            # A trailing comment does not change what the line holds.
+            tail = self.syntax.named_descendant_for_byte_range(end - 1, end)
+            if tail is not None and tail.type in TRIVIA and start < tail.start_byte:
+                base = self.offsets[line - 1]
+                end = base + len(self.lines[line - 1][:tail.start_byte - base].rstrip())
             node = self.syntax.named_descendant_for_byte_range(start, end)
             # A source with only comments or import/module wiring may have no
             # coverage mapping at all. This does not remove any LLVM counters.
             while node is not None:
-                declaration = node.type in DECLARATIONS or (
-                    node.type == "mod_item" and node.child_by_field_name("body") is None
+                declaration = wiring(node) or (
+                    node.type == "attribute_item" and not node.has_error and lint_only(node)
                 )
                 if not declaration and node.type == "attribute_item":
                     sib = node.next_named_sibling
                     while sib is not None and sib.type in (TRIVIA | {"attribute_item"}):
                         sib = sib.next_named_sibling
                     if sib is not None and not sib.has_error:
-                        declaration = sib.type in DECLARATIONS or (
-                            sib.type == "mod_item" and sib.child_by_field_name("body") is None
-                        )
+                        declaration = wiring(sib)
                 if not node.has_error and (declaration or node.type in TRIVIA):
                     break
                 node = node.parent

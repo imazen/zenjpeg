@@ -6,21 +6,21 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjpeg.txt 1997 lines (supported surface) | zenjpeg.features.txt 749 added (features: boundary-rd,controlled-decode,extended-jpeg,extended-metadata,inventory,layout,metadata,metadata-rewrite,moxcms,parallel,recompress,recompress-expert,ultrahdr,web-sys,zencodec) | zenjpeg.internal.txt 3591 lines (1036 hidden + 7207 excluded-feature)
+# files: zenjpeg.txt 1992 lines (supported surface) | zenjpeg.features.txt 588 added (features: controlled-decode,extended-jpeg,extended-metadata,inventory,layout,metadata,metadata-rewrite,parallel,recompress,ultrahdr,zencodec) | zenjpeg.internal.txt 3717 lines (1034 hidden + 7461 excluded-feature)
 
 ## summary
 #
 #   pub modules                                21
-#   pub types (struct/enum/trait/alias)       175
+#   pub types (struct/enum/trait/alias)       174
 #   pub consts/statics                        113
 #   pub macros                                  2
 #   free functions                             68
 #   inherent methods                          621
 #   struct fields                             425
-#   enum variants                             465
+#   enum variants                             462
 #   re-exports                                  2
-#   trait roster entries (type × trait)       616
-#   auto-trait-complete types                 133
+#   trait roster entries (type × trait)       610
+#   auto-trait-complete types                 132
 #   auto-trait exceptions                      13
 #
 # per-module pub lines:
@@ -28,7 +28,7 @@
 #   blur                              1
 #   container                       297
 #   deblock                          16
-#   decoder                         591
+#   decoder                         587
 #   detect                          145
 #   encoder                         666
 #   heuristics                       24
@@ -37,7 +37,7 @@
 #   streaming                         7
 #   target_quality                   18
 
-## items (1834 lines)
+## items (1830 lines)
 
 pub mod zenjpeg
 pub mod blur
@@ -602,10 +602,6 @@ pub decoder::Subsampling::S444
 pub const fn decoder::Subsampling::h_samp_factor_luma(self) -> u8
 pub const fn decoder::Subsampling::mcu_size(self) -> usize
 pub const fn decoder::Subsampling::v_samp_factor_luma(self) -> u8
-#[non_exhaustive] pub enum decoder::TargetColorSpace
-pub decoder::TargetColorSpace::DisplayP3
-pub decoder::TargetColorSpace::Rec2020
-pub decoder::TargetColorSpace::Srgb
 pub struct decoder::AdobeInfo
 pub decoder::AdobeInfo::color_transform: decoder::AdobeColorTransform
 pub decoder::AdobeInfo::version: u16
@@ -1874,7 +1870,7 @@ pub fn target_quality::search_target<E, Err>(f64, &target_quality::TargetOptions
 pub macro profile_block!
 pub macro profile_scope!
 
-## trait impls (149 types)
+## trait impls (148 types)
 
 container::marker::MarkerIter<'a>: Iterator
 container::marker::MarkerKind: Clone, Copy, Debug, Eq, PartialEq
@@ -1940,7 +1936,6 @@ decoder::SegmentType: Clone, Copy, Debug, Eq, Hash, PartialEq
 decoder::StandardProfile: Clone, Copy, Debug, Eq, PartialEq
 decoder::Strictness: Clone, Copy, Debug, Default, Eq, PartialEq
 decoder::Subsampling: Clone, Copy, Debug, Default, Eq, From<encoder::ChromaSubsampling>, Hash, PartialEq
-decoder::TargetColorSpace: Clone, Copy, Debug, Default, Eq, PartialEq
 detect::Confidence: Clone, Copy, Debug, Eq, Hash, PartialEq
 detect::DqtTable: Clone, Debug
 detect::EncoderFamily: Clone, Copy, Debug, Eq, Hash, PartialEq
@@ -2028,7 +2023,7 @@ whereat::at::At<zencodec::error::CodecError>: From<encoder::Error>, From<encoder
 
 ## auto traits
 
-133 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+132 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 decoder::DecodeConfig: !RefUnwindSafe !UnwindSafe
 decoder::DecodePool: !Freeze
 decoder::DecodeRequest<'a, S>: !Freeze !RefUnwindSafe !Unpin !UnwindSafe

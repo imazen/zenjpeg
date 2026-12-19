@@ -354,8 +354,8 @@ impl StreamingEncoder {
         // Set boundary-RD config (off by default; #91). `None` keeps the
         // refinement module out of the hot path entirely.
         // Feature-gated: only wire the flat knobs through when
-        // `--features boundary-rd` is enabled.
-        #[cfg(feature = "boundary-rd")]
+        // `--features __boundary-rd` is enabled.
+        #[cfg(feature = "__boundary-rd")]
         processor.set_boundary_rd(builder.boundary_rd_flat);
 
         // Determine whether post-strip empirical/perceptual trellis RDO can run.

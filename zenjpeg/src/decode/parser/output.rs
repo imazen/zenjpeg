@@ -165,9 +165,8 @@ fn rgb_family_layout(format: PixelFormat) -> Result<Layout8> {
 /// and copy the 8x8 block of f32 pixels into `comp_plane_f32` at
 /// `(base_px, base_py)`, clipped to `(cols_to_copy, rows_to_copy)`.
 ///
-/// Used for XYB (extended-gamut precision), `dequant_bias` (fractional bias
-/// application), and `force_f32_idct` (dimension-swapping transforms need
-/// symmetric IDCT). Hot path — inlined into the MCU-row loop.
+/// Used for XYB (extended-gamut precision) and `dequant_bias` (fractional
+/// bias application). Hot path — inlined into the MCU-row loop.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
 pub(in crate::decode) fn idct_block_f32_into_plane(
@@ -753,8 +752,8 @@ impl<'a> JpegParser<'a> {
     ///
     /// Per component per MCU row: gather bias stats, refresh per-component
     /// biases every 4 MCU rows (matching C++ incremental bias recomputation),
-    /// then IDCT each block via either the f32 path (XYB / dequant_bias /
-    /// `force_f32_idct`) or the standard integer path.
+    /// then IDCT each block via either the f32 path (XYB / dequant_bias) or
+    /// the standard integer path.
     #[allow(clippy::too_many_arguments)]
     fn decode_coeffs_to_planes_f32(
         &self,
@@ -813,7 +812,7 @@ impl<'a> JpegParser<'a> {
                         let base_px = bx * DCT_SIZE;
                         let cols_to_copy = DCT_SIZE.min(info.comp_width.saturating_sub(base_px));
 
-                        if is_xyb || dequant_bias || self.force_f32_idct {
+                        if is_xyb || dequant_bias {
                             idct_block_f32_into_plane(
                                 &natural_coeffs,
                                 quant,

@@ -81,6 +81,50 @@ fn ordinary_multiscan_incremental_decode_remains_supported() {
     }
 }
 
+#[test]
+fn native_crop_buffers_and_matches_the_one_shot_crop() {
+    let bytes = generate_test_jpeg(96, 80);
+    let config = || {
+        let mut config = JpegDecoderConfig::new();
+        *config.inner_mut() = config
+            .inner()
+            .clone()
+            .crop(zenjpeg::decoder::CropRegion::pixels(8, 16, 40, 24));
+        config
+    };
+    let output = config()
+        .job()
+        .decoder(std::borrow::Cow::Borrowed(&bytes[..]), &[])
+        .unwrap()
+        .decode()
+        .unwrap();
+    let pixels = output.pixels();
+    assert_eq!((pixels.width(), pixels.height()), (40, 24));
+    let reference: Vec<u8> = (0..pixels.height())
+        .flat_map(|y| pixels.row(y).to_vec())
+        .collect();
+    for chunk in [1, 97, bytes.len()] {
+        let mut decoder = config()
+            .job()
+            .with_orientation(zencodec::OrientationHint::Preserve)
+            .into_incremental_decoder(&[])
+            .unwrap();
+        let mut sink = zencodec_io::CollectSink::new();
+        let info = zencodec_io::pump_read_to_sink(
+            std::io::Cursor::new(&bytes),
+            &mut decoder,
+            &mut sink,
+            None,
+            chunk,
+            bytes.len().max(4096),
+        )
+        .unwrap();
+        assert_eq!((info.width, info.height), (40, 24), "chunk={chunk}");
+        assert!(sink.finished());
+        assert_eq!(sink.bytes(), reference, "chunk={chunk}");
+    }
+}
+
 // Ported from the public sansio branch ed93870e. Both collector modes
 // exercise the same current Tokio driver and exact one-shot pixel oracle.
 #[cfg(not(target_arch = "wasm32"))]

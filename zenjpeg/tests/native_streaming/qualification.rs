@@ -92,43 +92,6 @@ fn push_missing_eoi_obeys_strictness_without_publishing_in_strict_mode() -> Resu
     Ok(())
 }
 
-#[cfg(feature = "moxcms")]
-#[test]
-fn correction_request_keeps_existing_xyb_gray_and_untagged_push_behavior() -> Result<(), Error> {
-    let mut correction = JpegDecoderConfig::new();
-    *correction.inner_mut() = correction
-        .inner()
-        .clone()
-        .correct_color(Some(zenjpeg::decoder::TargetColorSpace::Srgb));
-    let gray = gray_image(WIDTH, HEIGHT)?;
-    let gray = insert(&gray, 2, &icc_part(&gray_profile(), 1, 1));
-    let rgb = base(false);
-    let mut xyb = JpegEncoderConfig::new();
-    *xyb.inner_mut() =
-        NativeConfig::xyb(90.0, zenjpeg::encoder::XybSubsampling::BQuarter).progressive(false);
-    let xyb = xyb.encode(pixels(&raw()))?.into_vec();
-
-    for (input, layout, icc) in [
-        (&gray, SampleLayout::GRAY8, true),
-        (&rgb, SampleLayout::RGB8, false),
-        (&xyb, SampleLayout::RGB8, true),
-    ] {
-        let baseline = stored_decoder()
-            .decoder(Cow::Borrowed(input), &[])?
-            .decode()?;
-        assert_eq!(baseline.info().source_color.icc_profile.is_some(), icc);
-        let mut sink = CollectSink::new();
-        let done = correction
-            .clone()
-            .job()
-            .with_orientation(OrientationHint::Preserve)
-            .push_decoder(Cow::Borrowed(input), &mut sink, &[])?;
-        assert_eq!(done.native_format.layout(), layout);
-        assert_pixels(&sink, &done, &baseline);
-    }
-    Ok(())
-}
-
 #[test]
 fn gray_source_icc_drop_refuses_without_reinterpreting_tone_curve() -> Result<(), Error> {
     let gray = gray_image(WIDTH, HEIGHT)?;
@@ -622,54 +585,6 @@ impl zencodec::decode::DecodeRowSink for AdmissionCount {
     ) -> Result<zenpixels::PixelViewMut<'_>, zencodec::decode::SinkError> {
         panic!("refused input cannot request a buffer")
     }
-}
-
-#[test]
-#[cfg(feature = "moxcms")]
-fn signoff_suppressed_icc_correction_cannot_admit_push_sink() -> Result<(), Error> {
-    let untagged = base(false);
-    let icc = icc_part(&profile(), 1, 1);
-    let mut corrected = JpegDecoderConfig::new();
-    *corrected.inner_mut() = corrected
-        .inner()
-        .clone()
-        .correct_color(Some(zenjpeg::decoder::TargetColorSpace::Srgb));
-    let mut admissions = Vec::new();
-    let mut errors = Vec::new();
-    for position in [2, untagged.len() - 2] {
-        let input = insert(&untagged, position, &icc);
-        assert!(
-            stored_decoder()
-                .probe_full(&input)?
-                .source_color
-                .icc_profile
-                .is_some()
-        );
-        let job = corrected
-            .clone()
-            .job()
-            .try_with_policy(DecodePolicy::none().with_allow_icc(false))?
-            .with_orientation(OrientationHint::Preserve);
-        assert!(job.probe_full(&input)?.source_color.icc_profile.is_none());
-        let mut sink = AdmissionCount::default();
-        let error = job
-            .push_decoder(Cow::Borrowed(&input), &mut sink, &[])
-            .expect_err("suppressed ICC makes the requested push correction unavailable");
-        admissions.push(sink.begins);
-        errors.push(error);
-    }
-    assert_eq!(
-        admissions,
-        [0, 0],
-        "header and late ICC suppression must refuse before begin"
-    );
-    for error in errors {
-        assert!(
-            error.to_string().contains("requires ICC extraction"),
-            "{error}"
-        );
-    }
-    Ok(())
 }
 
 /// Keep RGB entropy untouched, but change the header IDs to ordinary numeric

@@ -16,8 +16,7 @@
 //! primaries, shadow detail, etc.).
 //!
 //! Run:
-//!   cargo run --release -p zenjpeg --example xyb_color_loss \
-//!     --features "trellis decoder moxcms" -- [step]
+//!   cargo run --release -p zenjpeg --example xyb_color_loss -- [step]
 //!
 //! `step` controls the sRGB grid resolution. Default 16 produces a
 //! 16³=4096-pixel grid (one row per channel triple, image 4096×1).
@@ -26,7 +25,6 @@
 //! 8×8 DCT blocks.
 
 use enough::Unstoppable;
-use zenjpeg::color::icc::TargetColorSpace;
 use zenjpeg::decoder::Decoder;
 use zenjpeg::encode::EncoderConfig;
 use zenjpeg::encode::encoder_types::{ChromaSubsampling, PixelLayout, XybSubsampling};
@@ -169,19 +167,8 @@ impl Stats {
     }
 }
 
-fn run_one(
-    label: &str,
-    jpeg: &[u8],
-    samples: &[(u8, u8, u8)],
-    w: u32,
-    cols: u32,
-    with_correct_color: bool,
-) {
-    let mut decoder = Decoder::new();
-    if with_correct_color {
-        decoder = decoder.correct_color(Some(TargetColorSpace::Srgb));
-    }
-    let decoded = decoder.decode(jpeg, Unstoppable).expect("decode");
+fn run_one(label: &str, jpeg: &[u8], samples: &[(u8, u8, u8)], w: u32, cols: u32) {
+    let decoded = Decoder::new().decode(jpeg, Unstoppable).expect("decode");
     let pixels = decoded.pixels_u8().unwrap();
     let mut stats = Stats::default();
     for (i, &src) in samples.iter().enumerate() {
@@ -192,10 +179,7 @@ fn run_one(
 }
 
 fn worst_zones(jpeg: &[u8], samples: &[(u8, u8, u8)], w: u32, cols: u32, k: usize, label: &str) {
-    let decoded = Decoder::new()
-        .correct_color(Some(TargetColorSpace::Srgb))
-        .decode(jpeg, Unstoppable)
-        .expect("decode");
+    let decoded = Decoder::new().decode(jpeg, Unstoppable).expect("decode");
     let pixels = decoded.pixels_u8().unwrap();
     let mut deltas: Vec<((u8, u8, u8), (u8, u8, u8), u32)> = samples
         .iter()
@@ -247,39 +231,10 @@ fn main() {
     println!("  bytes={}\n", ycbcr.len());
 
     // Roundtrip via different decode paths.
-    run_one(
-        "XYB Full Q100, default decode (no correct_color)",
-        &xyb,
-        &samples,
-        w,
-        cols,
-        false,
-    );
-    run_one(
-        "XYB Full Q100, correct_color(Srgb)",
-        &xyb,
-        &samples,
-        w,
-        cols,
-        true,
-    );
-    run_one(
-        "YCbCr 4:4:4 Q100 (control)",
-        &ycbcr,
-        &samples,
-        w,
-        cols,
-        false,
-    );
+    run_one("XYB Full Q100", &xyb, &samples, w, cols);
+    run_one("YCbCr 4:4:4 Q100 (control)", &ycbcr, &samples, w, cols);
 
     // Identify worst sRGB zones for the recommended XYB path.
-    worst_zones(
-        &xyb,
-        &samples,
-        w,
-        cols,
-        12,
-        "XYB Full Q100 + correct_color(Srgb)",
-    );
+    worst_zones(&xyb, &samples, w, cols, 12, "XYB Full Q100");
     worst_zones(&ycbcr, &samples, w, cols, 12, "YCbCr 4:4:4 Q100");
 }

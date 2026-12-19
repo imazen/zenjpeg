@@ -111,10 +111,10 @@ pub struct SweepAxes {
     /// None }` strata; other families ignore the axis structurally
     /// (no cross, no invalid spam).
     pub moz_chroma_deltas: Vec<i8>,
-    /// Boundary-continuity refinement (only with `--features boundary-rd`).
+    /// Boundary-continuity refinement (only with `--features __boundary-rd`).
     /// Curated sweep trellis cells use legacy RDO, which skips this
     /// refinement and deduplicates with the trellis-only cells.
-    #[cfg(feature = "boundary-rd")]
+    #[cfg(feature = "__boundary-rd")]
     pub boundary_rd: Vec<super::encoder_config::BoundaryRd>,
 }
 
@@ -177,7 +177,7 @@ impl SweepAxes {
     /// The axes that move the rate-distortion front, with everything
     /// else at production defaults: 4 table families × {no trellis,
     /// default trellis, the auto_optimize shape} × {4:2:0, 4:4:4}
-    /// (× boundary-rd off/on when that feature is enabled).
+    /// (× __boundary-rd off/on when that feature is enabled).
     ///
     /// Scan axis: [`ProgressiveScanMode::Smallest`] — the exact
     /// entropy-stage minimizer covers the whole sequential/tiny/
@@ -214,7 +214,7 @@ impl SweepAxes {
             moz_chroma_deltas: vec![],
             // Off first: if the budget ladder collapses this axis, the
             // cheaper status-quo value is the one kept.
-            #[cfg(feature = "boundary-rd")]
+            #[cfg(feature = "__boundary-rd")]
             boundary_rd: vec![
                 super::encoder_config::BoundaryRd::Off,
                 super::encoder_config::BoundaryRd::On(
@@ -383,7 +383,7 @@ impl SweepAxes {
             allow_16bit: vec![false],
             pre_blur: vec![0.0, 0.2, 0.4, 0.6, 0.8, 1.0],
             moz_chroma_deltas: vec![],
-            #[cfg(feature = "boundary-rd")]
+            #[cfg(feature = "__boundary-rd")]
             boundary_rd: vec![super::encoder_config::BoundaryRd::Off],
         }
     }
@@ -753,12 +753,12 @@ fn collapse<T: core::fmt::Debug + Clone>(
     })
 }
 
-#[cfg(feature = "boundary-rd")]
+#[cfg(feature = "__boundary-rd")]
 fn collapse_boundary(axes: &mut SweepAxes) -> Option<DroppedAxis> {
     collapse("boundary_rd", &mut axes.boundary_rd, 1)
 }
 
-#[cfg(not(feature = "boundary-rd"))]
+#[cfg(not(feature = "__boundary-rd"))]
 fn collapse_boundary(_axes: &mut SweepAxes) -> Option<DroppedAxis> {
     None
 }
@@ -811,7 +811,7 @@ struct Stratum<'a> {
     down: DownsamplingMethod,
     allow16: bool,
     blur: f32,
-    #[cfg(feature = "boundary-rd")]
+    #[cfg(feature = "__boundary-rd")]
     boundary_rd: super::encoder_config::BoundaryRd,
 }
 
@@ -848,7 +848,7 @@ impl Stratum<'_> {
             cfg.trellis = None;
             cfg.trellis_rdo = super::trellis::TrellisRdoMode::Legacy;
         }
-        #[cfg(feature = "boundary-rd")]
+        #[cfg(feature = "__boundary-rd")]
         {
             cfg = cfg.boundary_rd(self.boundary_rd);
         }
@@ -979,7 +979,7 @@ impl Stratum<'_> {
         if self.blur != 0.0 {
             s.push_str(&format!("-blur{}", self.blur));
         }
-        #[cfg(feature = "boundary-rd")]
+        #[cfg(feature = "__boundary-rd")]
         if let super::encoder_config::BoundaryRd::On(cfg) = self.boundary_rd {
             if cfg == super::encoder_config::BoundaryRdConfig::default() {
                 s.push_str("-brd");
@@ -1098,14 +1098,16 @@ pub fn config_from_cell_id(base_id: &str, quality: f32) -> Result<EncoderConfig,
                     .map_err(|e| format!("bad blur value in {base_id:?}: {e}"))?;
             }
             "brd" => {
-                #[cfg(feature = "boundary-rd")]
+                #[cfg(feature = "__boundary-rd")]
                 {
                     cfg = cfg.boundary_rd(super::encoder_config::BoundaryRd::On(
                         super::encoder_config::BoundaryRdConfig::default(),
                     ));
                 }
-                #[cfg(not(feature = "boundary-rd"))]
-                return Err(format!("cell id {base_id:?} needs the boundary-rd feature"));
+                #[cfg(not(feature = "__boundary-rd"))]
+                return Err(format!(
+                    "cell id {base_id:?} needs the __boundary-rd feature"
+                ));
             }
             f if f.starts_with("brd#") => {
                 return Err(format!(
@@ -1279,9 +1281,9 @@ fn parse_coeff(s: &str) -> Result<Option<TrellisConfig>, String> {
 
 /// Cross axes × quality points into deduplicated, priority-ordered cells.
 fn cross(axes: &SweepAxes, q_points: &[f32]) -> (Vec<SweepCell>, Vec<String>, usize) {
-    #[cfg(feature = "boundary-rd")]
+    #[cfg(feature = "__boundary-rd")]
     let brd_values = axes.boundary_rd.clone();
-    #[cfg(not(feature = "boundary-rd"))]
+    #[cfg(not(feature = "__boundary-rd"))]
     let brd_values: Vec<()> = vec![()];
 
     // Pass 1: enumerate strata with per-axis value indices; validity is
@@ -1321,7 +1323,7 @@ fn cross(axes: &SweepAxes, q_points: &[f32]) -> (Vec<SweepCell>, Vec<String>, us
                                 for (xi, &allow16) in axes.allow_16bit.iter().enumerate() {
                                     for (bi, &blur) in axes.pre_blur.iter().enumerate() {
                                         for (ri, brd) in brd_values.iter().enumerate() {
-                                            #[cfg(not(feature = "boundary-rd"))]
+                                            #[cfg(not(feature = "__boundary-rd"))]
                                             let _ = brd;
                                             for (mi, &delta) in delta_options.iter().enumerate() {
                                                 // A delta is a sub-value of the FAMILY
@@ -1342,7 +1344,7 @@ fn cross(axes: &SweepAxes, q_points: &[f32]) -> (Vec<SweepCell>, Vec<String>, us
                                                     down,
                                                     allow16,
                                                     blur,
-                                                    #[cfg(feature = "boundary-rd")]
+                                                    #[cfg(feature = "__boundary-rd")]
                                                     boundary_rd: *brd,
                                                 };
                                                 if stratum.build_config(75.0).validate().is_err() {
@@ -1441,7 +1443,7 @@ mod tests {
             allow_16bit: vec![false],
             pre_blur: vec![0.0],
             moz_chroma_deltas: vec![],
-            #[cfg(feature = "boundary-rd")]
+            #[cfg(feature = "__boundary-rd")]
             boundary_rd: vec![super::super::encoder_config::BoundaryRd::Off],
         }
     }
@@ -1526,7 +1528,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "boundary-rd")]
+    #[cfg(feature = "__boundary-rd")]
     #[test]
     fn boundary_rd_inert_under_trellis_dedupes() {
         use super::super::encoder_config::{BoundaryRd, BoundaryRdConfig};
@@ -1537,12 +1539,12 @@ mod tests {
         assert_eq!(
             plan.cells.len(),
             1,
-            "engine skips boundary-rd under trellis"
+            "engine skips __boundary-rd under trellis"
         );
         assert_eq!(plan.duplicates_merged, 1);
     }
 
-    #[cfg(feature = "boundary-rd")]
+    #[cfg(feature = "__boundary-rd")]
     #[test]
     fn boundary_rd_distinct_without_trellis() {
         use super::super::encoder_config::{BoundaryRd, BoundaryRdConfig};
@@ -1553,7 +1555,7 @@ mod tests {
         assert_eq!(plan.cells.len(), 2);
     }
 
-    #[cfg(feature = "boundary-rd")]
+    #[cfg(feature = "__boundary-rd")]
     #[test]
     fn nondefault_boundary_setting_preserves_a_distinct_cell_id() {
         use super::super::encoder_config::{BoundaryRd, BoundaryRdConfig};
@@ -1753,7 +1755,7 @@ mod tests {
             a.moz_chroma_deltas = full.moz_chroma_deltas.clone();
             variants.push(a);
         }
-        #[cfg(feature = "boundary-rd")]
+        #[cfg(feature = "__boundary-rd")]
         {
             let mut a = tiny_axes();
             a.boundary_rd = SweepAxes::rd_core().boundary_rd.clone();

@@ -354,7 +354,7 @@ fn malformed_native_headers_are_bounded() {
 
 #[test]
 fn native_component_options_never_silently_drop_processing() {
-    use zenjpeg::decoder::{DeblockMode, TargetColorSpace};
+    use zenjpeg::decoder::DeblockMode;
     for name in [
         "05-p8-c2-sof30-mode0-s1",
         "15-p8-c4-sof30-mode0-s1",
@@ -370,18 +370,12 @@ fn native_component_options_never_silently_drop_processing() {
                 .output_target(OutputTarget::Native16)
                 .deblock(DeblockMode::Boundary4Tap),
             Decoder::new().output_target(OutputTarget::SrgbF32Precise),
-            Decoder::new()
-                .output_target(OutputTarget::Native16)
-                .correct_color(Some(TargetColorSpace::Srgb)),
-            Decoder::new()
-                .output_target(OutputTarget::SrgbF32)
-                .correct_color(Some(TargetColorSpace::Srgb)),
         ]
         .into_iter()
         .enumerate()
         {
             // Ordinary 8-bit CMYK float output keeps its existing buffered route.
-            if name.starts_with("15-") && matches!(index, 1 | 3) {
+            if name.starts_with("15-") && index == 1 {
                 continue;
             }
             assert!(config.scanline_reader(&data).is_err(), "{name}");

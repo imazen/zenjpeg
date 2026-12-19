@@ -23,7 +23,6 @@ enough = { version = "0.4", features = ["std"] }
 [features]
 default = ["zenjpeg/default"]
 parallel = ["zenjpeg/parallel"]
-cms = ["zenjpeg/moxcms"]
 '''+patch)
 (a.output/'tests/testdata').mkdir(parents=True)
 shutil.copy2(root/'zenjpeg/tests/jbrd_baseline_metadata.rs',a.output/'tests/jbrd_baseline_metadata.rs')
