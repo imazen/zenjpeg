@@ -7,6 +7,12 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 ## [Unreleased]
 
+- **Breaking:** zenjpeg no longer does colour management. The `moxcms` feature, `DecodeConfig::correct_color`, `decoder::TargetColorSpace` and `color::icc::apply_icc_transform{,_f32}` are removed. Decoders return pixels in the file's colour space with its ICC profile (`DecodeResult` extras, `read_info(..).icc_profile()`); convert with a CMS such as `zenpixels-convert` (`ConvertPolicy::with_cms`). XYB JPEGs still decode to sRGB without a CMS. Dropping the feature removes `moxcms` and `pxfm` (about 3.5 MB of code) from builds that enabled it.
+- **Breaking:** Internal features renamed with a `__` prefix: `boundary-rd` → `__boundary-rd`, `recompress-expert` → `__recompress-expert`, `_dev` → `__dev`. `__`-prefixed features are unstable and not covered by semver.
+- **Breaking:** Removed the `web-sys` feature. It enabled an optional dependency that no code used.
+- zjpeg (unpublished CLI): `--apply-icc` converts through zenpixels-convert and accepts only `srgb`; the `p3` and `rec2020` targets wrote pixels with the source profile stripped, which mislabelled them.
+- zjpeg: `--apply-icc` refuses files whose profile is not RGB (Gray, CMYK). It used to strip those profiles without converting the pixels, relabelling them as sRGB.
+- zjpeg: `--xyb` keeps the XYB ICC profile under `--strip icc` and `--apply-icc`; both used to strip it, leaving files whose colours ICC-aware decoders could not read.
 - Fixed Ultra HDR luma gain maps (`encode_ultrahdr_luma`, `encode_ultrahdr_with_curve`) restoring tones below SDR white too bright, by up to 0.76 stops: `GainMapConfig::new()` now starts the boost range at 0.5 instead of 1.0, so the map can darken the levels the luma curve brightens.
 - Sped up wasm32 (SIMD128) encodes that use adaptive quantization: the AQ fuzzy erosion no longer compiles `f32::min/max` to slow NaN fix-up sequences. In Chromium (V8) at 1 MP, ~1.3x faster encodes without trellis and ~1.1x faster default encodes, byte-identical output.
 - `Strictness::Strict` now rejects interleaved scans with more than the 10 blocks per MCU that T.81 allows, as libjpeg-turbo and jpegli do. Other levels still decode them and report the new `DecodeWarning::InterleavedMcuTooLarge`.
