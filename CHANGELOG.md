@@ -27,6 +27,8 @@ All notable changes to zenjpeg are documented here. Earlier history
 - Sped up the sequential RDO trellis pass (`HybridBaseline`, and the first pass of `HybridMaxCompression`) with exact SIMD: ~1.5-1.8x faster `HybridBaseline` encodes and ~1.15x faster `HybridMaxCompression` encodes, byte-identical output.
 - Sped up the single-pass AC trellis (Mozjpeg presets, explicit `.trellis(...)`, streaming encodes with trellis, and Hybrid presets above the 128 MiB RDO raw-DCT cap, e.g. 24 MP 4:4:4) with exact SIMD: up to ~2x faster encodes, byte-identical output.
 - Fixed misplaced samples in JPEGs with fractional component ratios such as 3:2 and 4:3. Nearest and triangle upsampling now follow the frame geometry.
+- Decode estimates account for output precision, MCU padding, progressive side tables and float planes. Streaming estimates distinguish a reusable row batch from collected output. Float reconstruction now charges its planes and output to `max_memory`.
+- Progressive row decoding now transfers coefficient storage in place, removing a temporary component-sized allocation. Full-sampling CMYK and YCCK conversion reuses four eight-row planes.
 
 ## [0.9.1] - 2026-12-15
 

@@ -10,9 +10,10 @@
 //!
 //! # Accuracy
 //!
-//! Estimates are based on the encoder's internal memory estimation logic.
-//! Memory estimates include all internal buffers (strip buffers, DCT blocks,
-//! token buffers, output buffers).
+//! Estimates model the main pixel, strip and coefficient allocations. They
+//! exclude compressed input, arbitrary metadata, allocator overhead and
+//! optional color management. A memory estimate is a planning aid, not an
+//! allocation limit or a prediction of process RSS.
 //!
 //! # Content Type Impact
 //!
@@ -117,10 +118,8 @@ const ENCODE_FIXED_OVERHEAD_BYTES: u64 = 1_500_000;
 /// would need a >1.25× bump to cover, exceeding the ceiling and breaking est ≤ max).
 const ENCODE_MAX_MARGIN: f64 = 1.3;
 
-/// Decode memory varies little with content type.
-const DECODE_MEMORY_MIN_MULT: f64 = 1.0;
-const DECODE_MEMORY_TYP_MULT: f64 = 1.0;
-const DECODE_MEMORY_MAX_MULT: f64 = 1.1;
+// One quantized block, its coefficient count and the progressive nonzero bitmap.
+pub(crate) const PROGRESSIVE_BLOCK_BYTES: usize = size_of::<[i16; 64]>() + 1 + size_of::<u64>();
 
 // =============================================================================
 // Public types
@@ -369,124 +368,78 @@ pub fn estimate_encode_ceiling(width: u32, height: u32, config: &EncoderConfig) 
 /// ```
 #[must_use]
 pub fn estimate_decode(width: u32, height: u32, format: PixelFormat) -> DecodeEstimate {
-    let output_bpp = format.bytes_per_pixel() as u8;
-    let w = width as usize;
-    let h = height as usize;
-    let pixels = (width as u64) * (height as u64);
-
-    // Output buffer size
-    let output_bytes = pixels * (output_bpp as u64);
-
-    // Replicate decoder's memory estimation logic
-    // MCU width for strip buffers (padded to 8)
-    let mcu_cols = (w + 7) / 8;
-    let strip_width = mcu_cols * 8;
-    let strip_height = 8;
-
-    // Strip buffers: Y, Cb, Cr each at i16 (2 bytes per pixel)
-    let strip_size = strip_width * strip_height;
-    let strip_total = strip_size * 2 * 3;
-
-    // RGB output buffer
-    let rgb_size = w * h * 3;
-
-    // Streaming total (baseline 4:4:4)
-    let streaming_total = strip_total + rgb_size;
-
-    // Non-streaming (progressive, subsampled) coefficient storage
-    let blocks_per_component = mcu_cols * ((h + 7) / 8);
-    let coeff_storage = blocks_per_component * 130 * 3;
-
-    // Worst case (non-streaming)
-    let base_memory = streaming_total.max(coeff_storage + rgb_size) as u64;
-
-    // Apply content-dependent multipliers
-    let peak_memory_bytes_min = (base_memory as f64 * DECODE_MEMORY_MIN_MULT) as u64;
-    let peak_memory_bytes = (base_memory as f64 * DECODE_MEMORY_TYP_MULT) as u64;
-    let peak_memory_bytes_max = (base_memory as f64 * DECODE_MEMORY_MAX_MULT) as u64;
-
-    // Time calculation from throughput
-    let pixels_f = pixels as f64;
-    let time_ms_min = (pixels_f / (DECODE_THROUGHPUT_MAX_MPIXELS * 1000.0)) as f32;
-    let time_ms = (pixels_f / (DECODE_THROUGHPUT_TYP_MPIXELS * 1000.0)) as f32;
-    let time_ms_max = (pixels_f / (DECODE_THROUGHPUT_MIN_MPIXELS * 1000.0)) as f32;
-
-    // Allocations: decoder has fewer allocations
-    let allocations = 15;
-
-    DecodeEstimate {
-        peak_memory_bytes_min,
-        peak_memory_bytes,
-        peak_memory_bytes_max,
-        allocations,
-        time_ms_min,
-        time_ms,
-        time_ms_max,
-        output_bytes,
-    }
+    decode_layout(
+        width,
+        height,
+        format.bytes_per_pixel(),
+        format.bytes_per_pixel() == 4 * format.num_channels(),
+        false,
+    )
 }
 
-/// Estimate resources for streaming decode (one scanline at a time).
+/// Estimate a serial RGB8 row reader with a reusable 16-row output batch.
 ///
-/// This is more memory-efficient than full decode as it doesn't buffer
-/// the entire coefficient array.
-///
-/// # Arguments
-///
-/// * `width` - Image width in pixels
-/// * `height` - Image height in pixels
-///
-/// # Example
-///
-/// ```rust,ignore
-/// use zenjpeg::heuristics::estimate_decode_streaming;
-///
-/// let est = estimate_decode_streaming(1920, 1080);
-/// println!("Streaming decode memory: {:.1} MB",
-///     est.peak_memory_bytes as f64 / 1_000_000.0);
-/// ```
+/// The typical estimate covers a single interleaved baseline scan. The upper
+/// estimate includes retained progressive coefficients. `output_bytes` is
+/// the total delivered over all batches. Add it to the peak if collecting
+/// the entire image. Parallel waves and pixel-domain transforms are separate.
 #[must_use]
 pub fn estimate_decode_streaming(width: u32, height: u32) -> DecodeEstimate {
-    let w = width as usize;
-    let h = height as usize;
-    let pixels = (width as u64) * (height as u64);
+    decode_layout(width, height, 3, false, true)
+}
 
-    // MCU width for strip buffers
-    let mcu_cols = (w + 7) / 8;
-    let strip_width = mcu_cols * 8;
-    let strip_height = 8;
-
-    // Strip buffers only (no full coefficient storage)
-    let strip_size = strip_width * strip_height;
-    let strip_total = strip_size * 2 * 3;
-
-    // Output buffer (full image)
-    let rgb_size = w * h * 3;
-
-    let base_memory = (strip_total + rgb_size) as u64;
-
-    // Streaming decode has minimal memory variation
-    let peak_memory_bytes_min = base_memory;
-    let peak_memory_bytes = base_memory;
-    let peak_memory_bytes_max = (base_memory as f64 * 1.05) as u64;
-
-    // Time is the same as regular decode
-    let pixels_f = pixels as f64;
-    let time_ms_min = (pixels_f / (DECODE_THROUGHPUT_MAX_MPIXELS * 1000.0)) as f32;
-    let time_ms = (pixels_f / (DECODE_THROUGHPUT_TYP_MPIXELS * 1000.0)) as f32;
-    let time_ms_max = (pixels_f / (DECODE_THROUGHPUT_MIN_MPIXELS * 1000.0)) as f32;
-
-    let allocations = 10;
-    let output_bytes = pixels * 3;
-
+pub(crate) fn decode_layout(
+    width: u32,
+    height: u32,
+    bytes_per_pixel: usize,
+    float: bool,
+    rows: bool,
+) -> DecodeEstimate {
+    let (w, h) = (u64::from(width), u64::from(height));
+    let pixels = w * h;
+    let output_bytes = pixels.saturating_mul(bytes_per_pixel as u64);
+    // Dimensions alone do not identify sampling. Round to the 4:2:0 MCU
+    // grid and allow three full-resolution planes on that padded grid.
+    let blocks = w.div_ceil(16) * h.div_ceil(16) * 4;
+    let coefficients = blocks.saturating_mul(3 * PROGRESSIVE_BLOCK_BYTES as u64);
+    // 32-sample alignment, Y + native and expanded chroma, four context
+    // and three deferred rows. Include a fixed allowance for decoder tables.
+    let strips = w.next_multiple_of(32) * (16 * 3 + 8 * 2 + 7) * 2 + 64 * 1024;
+    let batch = w * h.min(16) * bytes_per_pixel as u64;
+    let (peak_memory_bytes_min, peak_memory_bytes, peak_memory_bytes_max) = if rows {
+        let baseline = strips + batch;
+        (baseline, baseline, baseline.saturating_add(coefficients))
+    } else {
+        // Float reconstruction keeps padded source planes and expands
+        // subsampled chroma. 4:2:2 and 4:4:0 each need four plane equivalents.
+        let planes = if float {
+            blocks.saturating_mul(64 * 4 * 4)
+        } else {
+            0
+        };
+        let buffered = output_bytes
+            .saturating_add(strips)
+            .saturating_add(coefficients)
+            .saturating_add(planes);
+        let min = if float {
+            output_bytes
+                .saturating_add(strips)
+                .saturating_add(pixels.saturating_mul(4))
+        } else {
+            output_bytes.saturating_add(strips)
+        };
+        // A format conversion or orientation pass can overlap two outputs.
+        (min, buffered, buffered.saturating_add(output_bytes))
+    };
+    let ms = |rate| (pixels as f64 / (rate * 1000.0)) as f32;
     DecodeEstimate {
         peak_memory_bytes_min,
         peak_memory_bytes,
         peak_memory_bytes_max,
-        allocations,
-        time_ms_min,
-        time_ms,
-        time_ms_max,
+        allocations: if rows { 10 } else { 15 },
+        time_ms_min: ms(DECODE_THROUGHPUT_MAX_MPIXELS),
+        time_ms: ms(DECODE_THROUGHPUT_TYP_MPIXELS),
+        time_ms_max: ms(DECODE_THROUGHPUT_MIN_MPIXELS),
         output_bytes,
     }
 }

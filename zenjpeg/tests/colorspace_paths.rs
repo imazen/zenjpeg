@@ -4976,3 +4976,72 @@ fn buffered_gray_reads_share_the_budget_and_report_rows() {
     assert_eq!(read_gray(0, Some(&pulse)).expect("with a pulse"), want);
     assert_eq!(pulse.0.load(Ordering::Relaxed), h as u64);
 }
+
+#[test]
+fn full_sampling_four_component_scratch_is_one_strip() {
+    let (width, height) = (97, 129);
+    for block in [dc_only, with_ac] {
+        for transform in [0, 2] {
+            let jpeg = jpeg_writer::write(&Spec {
+                width,
+                height,
+                comps: (1..=4).map(|id| Comp { id, h: 1, v: 1 }).collect(),
+                block: &block,
+                restart_interval: 0,
+                quant: 8,
+                segments: vec![Segment::PreFrame(app14(transform))],
+            });
+            for format in [PixelFormat::Rgb, PixelFormat::Cmyk] {
+                let expected = decode_fmt(&jpeg, UPS[0], 1, format);
+                let actual = Decoder::new()
+                    .num_threads(1)
+                    .output_format(format)
+                    .max_memory(200_000)
+                    .decode(&jpeg, Unstoppable)
+                    .unwrap();
+                assert_eq!(actual.pixels_u8().unwrap(), expected);
+            }
+        }
+    }
+}
+
+/// Full-sampling CMYK and YCCK against an independent reader. jpeg-decoder
+/// removes the Adobe inversion that `PixelFormat::Cmyk` keeps. DC-only blocks
+/// agree exactly; AC blocks differ by the readers' IDCT rounding. The partial
+/// last MCU column and row expose a misplaced strip row.
+#[test]
+fn full_sampling_four_component_matches_jpeg_decoder() {
+    let (width, height) = (97, 129);
+    let blocks: [(fn(usize, usize, usize) -> [i16; 64], u8); 2] = [(dc_only, 0), (with_ac, 3)];
+    for (block, limit) in blocks {
+        for transform in [0, 2] {
+            let jpeg = jpeg_writer::write(&Spec {
+                width,
+                height,
+                comps: (1..=4).map(|id| Comp { id, h: 1, v: 1 }).collect(),
+                block: &block,
+                restart_interval: 0,
+                quant: 8,
+                segments: vec![Segment::PreFrame(app14(transform))],
+            });
+            let ours = decode_fmt(&jpeg, UPS[0], 1, PixelFormat::Cmyk);
+            let mut reader = jpeg_decoder::Decoder::new(&jpeg[..]);
+            let theirs = reader.decode().unwrap();
+            assert_eq!(
+                reader.info().unwrap().pixel_format,
+                jpeg_decoder::PixelFormat::CMYK32
+            );
+            assert_eq!(ours.len(), theirs.len());
+            let diff = ours
+                .iter()
+                .zip(&theirs)
+                .map(|(&a, &b)| a.abs_diff(255 - b))
+                .max()
+                .unwrap();
+            assert!(
+                diff <= limit,
+                "transform {transform}: max difference {diff} > {limit}"
+            );
+        }
+    }
+}

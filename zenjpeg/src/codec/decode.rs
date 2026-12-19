@@ -211,36 +211,18 @@ impl zencodec::decode::DecoderConfig for JpegDecoderConfig {
         compute: &zencodec::estimate::ComputeEnvironment,
     ) -> zencodec::estimate::ResourceEstimate {
         use zencodec::estimate::{ResourceEstimate, ThreadingInformation};
-        // Mirror the codec's `estimate_encode_resources` shape, sourcing the
-        // peak (output buffer + MCU strips, plus full-frame coeff storage for
-        // progressive/subsampled) and wall time from `heuristics::estimate_decode`.
-        // Decode is serial by default (the `parallel` fast paths are opt-in via
-        // restart segments); report SERIAL and let `at_cores` scale time.
-        //
-        // `estimate_decode` keys the output-buffer size off a `PixelFormat`, so
-        // map the negotiated descriptor's bytes-per-pixel to the closest format.
-        let format = match image.pixel_format().layout().bytes_per_pixel() {
-            1 | 2 => PixelFormat::Gray,
-            4 | 8 => PixelFormat::Rgba,
-            _ => PixelFormat::Rgb,
-        };
-        let e = crate::heuristics::estimate_decode(image.width(), image.height(), format);
-        // The model counts one byte per sample. U16 exits hold one more byte per
-        // sample in their output buffer.
-        let wide_output = if image.pixel_format().layout().sample() == SampleType::U16 {
-            u64::from(image.width())
-                .saturating_mul(u64::from(image.height()))
-                .saturating_mul(image.pixel_format().layout().bytes_per_pixel() as u64 / 2)
-        } else {
-            0
-        };
-        ResourceEstimate::new(
-            e.peak_memory_bytes.saturating_add(wide_output),
-            e.time_ms as u64,
-        )
-        .with_peak_memory_bytes_max(e.peak_memory_bytes_max.saturating_add(wide_output))
-        .with_threading(ThreadingInformation::SERIAL)
-        .at_cores(compute.cores())
+        let layout = image.pixel_format().layout();
+        let e = crate::heuristics::decode_layout(
+            image.width(),
+            image.height(),
+            layout.bytes_per_pixel(),
+            layout.sample() == SampleType::F32,
+            false,
+        );
+        ResourceEstimate::new(e.peak_memory_bytes, e.time_ms as u64)
+            .with_peak_memory_bytes_max(e.peak_memory_bytes_max)
+            .with_threading(ThreadingInformation::SERIAL)
+            .at_cores(compute.cores())
     }
 
     fn job<'a>(self) -> Self::Job<'a> {
