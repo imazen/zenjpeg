@@ -259,7 +259,8 @@ impl IncrementalNativeWave {
             .enumerate()
         {
             self.state.seg_starts[first + i] = start;
-            self.state.seg_ends[first + i] = m.offset;
+            // Through the marker, as `rst_scan::compute_segments` ends them.
+            self.state.seg_ends[first + i] = m.offset + 2;
             start = m.offset + 2;
             last_offset = m.offset;
         }

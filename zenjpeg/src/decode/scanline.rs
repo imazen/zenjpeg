@@ -24,6 +24,7 @@
 //! }
 //! ```
 
+mod float;
 use alloc::borrow::Cow;
 
 use super::DeblockMode;
@@ -36,8 +37,11 @@ use crate::color::planes::{
 };
 use crate::color::ycbcr_to_rgb_f32;
 use crate::deblock::BoundaryStrength;
+use crate::deblock::boundary::Taps;
 use crate::entropy::{EntropyDecoder, EntropyDecoderState};
 use crate::error::{Error, Result, ScanRead};
+#[cfg(feature = "parallel")]
+use crate::foundation::alloc::try_alloc_vec;
 use crate::foundation::consts::{DCT_BLOCK_SIZE, MAX_COMPONENTS};
 use crate::types::{ColorSpace, Dimensions, Subsampling};
 use imgref::ImgRefMut;
@@ -69,7 +73,7 @@ pub struct ScanlineReader<'a> {
     // Raw JPEG data (unused in buffered mode).
     // `Cow::Borrowed` when created from a slice; `Cow::Owned` when the caller
     // donates a `Vec<u8>` so the reader can be `'static`.
-    data: Cow<'a, [u8]>,
+    pub(super) data: Cow<'a, [u8]>,
 
     // Image dimensions
     width: u32,
@@ -79,6 +83,11 @@ pub struct ScanlineReader<'a> {
     // Buffered mode for progressive JPEGs
     // When Some, we serve from this buffer instead of decoding on-the-fly
     buffered_rgb: Option<Vec<u8>>,
+    /// Buffered readers of YCbCr frames: the decode that gives the frame's
+    /// gray output, its Y plane (the luma of `buffered_rgb` is not). It runs
+    /// on the first luma read, into `buffered_luma`.
+    luma_decode: Option<Box<super::DecodeConfig>>,
+    buffered_luma: Option<Vec<u8>>,
     precision: u8,
     component_rows: Option<super::parser::component_rows::ComponentRows>,
     component_ids: [u8; MAX_COMPONENTS],
@@ -116,8 +125,10 @@ pub struct ScanlineReader<'a> {
     restart_interval: u16,
     mcu_count: u32,
     next_restart_num: u8,
-    #[cfg(feature = "zencodec")]
-    incremental_permissive_rst: bool,
+    /// Recover from data errors as the one-shot decoder does at every level
+    /// but Strict: accept a misnumbered restart marker, zero-fill the blocks
+    /// a cut scan lacks.
+    recover: bool,
 
     // Reusable buffers for zero-copy decode
     coeffs_buf: [i16; DCT_BLOCK_SIZE],
@@ -133,6 +144,9 @@ pub struct ScanlineReader<'a> {
     // Coefficient-based mode for decode-time transforms.
     // When Some, we read from pre-decoded/transformed coefficients instead of entropy decoding.
     stored_coeffs: Option<super::DecodedCoefficients>,
+    float: Option<alloc::boxed::Box<float::Rows>>,
+    pub(super) float_orientation: zenpixels::Orientation,
+    pub(super) integer_fallback: Option<alloc::boxed::Box<super::DecodeConfig>>,
 
     // Streaming bottom-boundary fixup state.
     // When the streaming decoder pre-decodes the next MCU row to provide
@@ -176,26 +190,32 @@ pub struct ScanlineReader<'a> {
     wave_planar_chroma_rows: usize,
     #[cfg(feature = "parallel")]
     wave_planar_next_seg: usize,
+    /// Wave-only reader serving rows from the planar wave (`wave_y` /
+    /// `wave_cb` / `wave_cr`, chroma upsampled per row into
+    /// `wave_chroma_row`) instead of the RGB wave: what luma, f32 and
+    /// component reads of a YCbCr frame need. Set on the first such read, or
+    /// at construction for callers that will make them.
+    #[cfg(feature = "parallel")]
+    wave_planes: bool,
+    #[cfg(feature = "parallel")]
+    wave_chroma_row: Vec<i16>,
 
     // Pool guard for adaptive threading. When Some, the pool slot is held
     // for the lifetime of this reader and released on drop.
     pub(super) pool_guard: Option<PoolGuard<'a>>,
 
-    // Boundary 4-tap deblocking state.
-    // When deblock_mode is Off, all deblock fields are inert (None / empty)
-    // and no deblock code runs — zero overhead.
+    /// Boundary 4-tap deblocking: the luma DC strength when the filter
+    /// changes this image; None otherwise, and no deblock code runs. Rows are
+    /// filtered after conversion, as one-shot decoding filters its output.
+    deblock_strength: Option<Taps>,
+    /// Converted, filtered rows around the next one to deliver. Created by
+    /// the first strip read under `deblock_strength`.
+    deblocked: Option<Box<DeblockRows>>,
+    /// The requested deblocking. Float rows reconstruct only when it is
+    /// `Off`: one-shot float decoding filters its planes under any other
+    /// mode, even where `deblock_strength` is None because 8-bit output
+    /// would not change.
     deblock_mode: DeblockMode,
-    /// Per-component boundary strength, computed once from DC quant tables.
-    /// None when deblock_mode is Off.
-    deblock_strength: Option<[BoundaryStrength; 3]>,
-    /// Last 2 rows of each i16 plane from the previous MCU row, for
-    /// horizontal boundary filtering at MCU row junctions.
-    /// Layout: [y_row_minus2, y_row_minus1, cb_row_minus2, cb_row_minus1,
-    ///          cr_row_minus2, cr_row_minus1], each `strip_stride` i16 values.
-    /// Empty when deblock_mode is Off.
-    deblock_prev_rows: Vec<i16>,
-    /// Whether `deblock_prev_rows` contains valid data from a previous MCU row.
-    deblock_has_prev: bool,
 }
 
 /// CMYK channel values in the JPEG sample range, without ICC conversion.
@@ -268,6 +288,7 @@ impl<'a> ScanlineReader<'a> {
             color_model,
             shape: _,
             interleaved: _,
+            recover,
         } = scan;
 
         let mut strip = StripProcessor::new(
@@ -289,44 +310,13 @@ impl<'a> ScanlineReader<'a> {
             }
         }
 
-        // Resolve deblock mode: Auto/AutoStreamable select Boundary4Tap in streaming.
-        // (Knusperli requires coefficients, not available here — but Auto with Knusperli
-        // is caught earlier and routed through the coefficient fallback path.)
-        let effective_deblock = match deblock_mode {
-            DeblockMode::Auto | DeblockMode::AutoStreamable => DeblockMode::Boundary4Tap,
-            other => other,
-        };
-
-        // Compute per-component boundary strength from DC quant values.
-        // Only allocate deblock buffers when actually filtering.
-        let active = effective_deblock == DeblockMode::Boundary4Tap;
-        let deblock_strength = if active {
-            let mut strengths = [BoundaryStrength::from_dc_quant(1); 3];
-            for i in 0..num_components.min(3) as usize {
-                if let Some(ref qt) = quant_tables[quant_indices[i]] {
-                    strengths[i] = BoundaryStrength::from_dc_quant(qt[0]);
-                }
-            }
-            Some(strengths)
-        } else {
-            None
-        };
-
-        // Allocate prev-row buffer for horizontal boundary filtering.
-        // Layout: [Y_row-2, Y_row-1, Cb_row-2, Cb_row-1, Cr_row-2, Cr_row-1]
-        // Y rows use strip_stride, Cb/Cr use chroma_strip_stride.
-        let deblock_prev_rows = if active {
-            let ys = strip.strip_stride;
-            let cs = strip.chroma_strip_stride;
-            let total = if num_components == 1 {
-                2 * ys
-            } else {
-                2 * ys + 2 * cs + 2 * cs
-            };
-            alloc::vec![0i16; total]
-        } else {
-            Vec::new()
-        };
+        // Knusperli needs coefficients; its requests never reach this reader.
+        let deblock_strength = boundary_strength(
+            deblock_mode,
+            quant_tables[quant_indices[0]].as_ref(),
+            width,
+            height,
+        );
 
         Ok(Self {
             component_ids: frame_component_ids(&data_cow),
@@ -335,6 +325,8 @@ impl<'a> ScanlineReader<'a> {
             height,
             num_components,
             buffered_rgb: None,
+            luma_decode: None,
+            buffered_luma: None,
             precision,
             stop: &enough::Unstoppable,
             progress: None,
@@ -360,13 +352,15 @@ impl<'a> ScanlineReader<'a> {
             restart_interval,
             mcu_count: 0,
             next_restart_num: 0,
-            #[cfg(feature = "zencodec")]
-            incremental_permissive_rst: false,
+            recover,
             coeffs_buf: [0i16; DCT_BLOCK_SIZE],
             prev_coeff_counts: [64; 4],
             color_model,
             planes: plane_matrix(color_model, idct_method)?,
             stored_coeffs: None,
+            float: None,
+            float_orientation: zenpixels::Orientation::Identity,
+            integer_fallback: None,
             next_mcu_preloaded: false,
             crop: None,
             crop_skip_done: false,
@@ -396,11 +390,14 @@ impl<'a> ScanlineReader<'a> {
             wave_planar_chroma_rows: 0,
             #[cfg(feature = "parallel")]
             wave_planar_next_seg: 0,
+            #[cfg(feature = "parallel")]
+            wave_planes: false,
+            #[cfg(feature = "parallel")]
+            wave_chroma_row: Vec::new(),
             pool_guard: None,
-            deblock_mode: effective_deblock,
             deblock_strength,
-            deblock_prev_rows,
-            deblock_has_prev: false,
+            deblocked: None,
+            deblock_mode,
         })
     }
 
@@ -469,35 +466,12 @@ impl<'a> ScanlineReader<'a> {
             }
         }
 
-        // Deblock setup — identical to the streaming constructor.
-        let effective_deblock = match deblock_mode {
-            DeblockMode::Auto | DeblockMode::AutoStreamable => DeblockMode::Boundary4Tap,
-            other => other,
-        };
-        let active = effective_deblock == DeblockMode::Boundary4Tap;
-        let deblock_strength = if active {
-            let mut strengths = [BoundaryStrength::from_dc_quant(1); 3];
-            for i in 0..num_components.min(3) as usize {
-                if let Some(ref qt) = quant_tables[quant_indices[i]] {
-                    strengths[i] = BoundaryStrength::from_dc_quant(qt[0]);
-                }
-            }
-            Some(strengths)
-        } else {
-            None
-        };
-        let deblock_prev_rows = if active {
-            let ys = strip.strip_stride;
-            let cs = strip.chroma_strip_stride;
-            let total = if num_components == 1 {
-                2 * ys
-            } else {
-                2 * ys + 2 * cs + 2 * cs
-            };
-            alloc::vec![0i16; total]
-        } else {
-            Vec::new()
-        };
+        let deblock_strength = boundary_strength(
+            deblock_mode,
+            quant_tables[quant_indices[0]].as_ref(),
+            width,
+            height,
+        );
 
         Ok(Self {
             component_ids: frame_component_ids(&data),
@@ -506,6 +480,8 @@ impl<'a> ScanlineReader<'a> {
             height,
             num_components,
             buffered_rgb: None,
+            luma_decode: None,
+            buffered_luma: None,
             precision,
             stop: &enough::Unstoppable,
             progress: None,
@@ -531,13 +507,15 @@ impl<'a> ScanlineReader<'a> {
             restart_interval: 0,
             mcu_count: 0,
             next_restart_num: 0,
-            #[cfg(feature = "zencodec")]
-            incremental_permissive_rst: false,
+            recover: false,
             coeffs_buf: [0i16; DCT_BLOCK_SIZE],
             prev_coeff_counts: [64; 4],
             color_model,
             planes: plane_matrix(color_model, idct_method)?,
             stored_coeffs: Some(coeffs),
+            float: None,
+            float_orientation: zenpixels::Orientation::Identity,
+            integer_fallback: None,
             next_mcu_preloaded: false,
             crop: None,
             crop_skip_done: false,
@@ -567,11 +545,14 @@ impl<'a> ScanlineReader<'a> {
             wave_planar_chroma_rows: 0,
             #[cfg(feature = "parallel")]
             wave_planar_next_seg: 0,
+            #[cfg(feature = "parallel")]
+            wave_planes: false,
+            #[cfg(feature = "parallel")]
+            wave_chroma_row: Vec::new(),
             pool_guard: None,
-            deblock_mode: effective_deblock,
             deblock_strength,
-            deblock_prev_rows,
-            deblock_has_prev: false,
+            deblocked: None,
+            deblock_mode,
         })
     }
 
@@ -617,6 +598,8 @@ impl<'a> ScanlineReader<'a> {
             height,
             num_components,
             buffered_rgb: Some(pixels),
+            luma_decode: None,
+            buffered_luma: None,
             precision: 8,
             stop: &enough::Unstoppable,
             progress: None,
@@ -642,13 +625,15 @@ impl<'a> ScanlineReader<'a> {
             restart_interval: 0,
             mcu_count: 0,
             next_restart_num: 0,
-            #[cfg(feature = "zencodec")]
-            incremental_permissive_rst: false,
+            recover: false,
             coeffs_buf: [0i16; DCT_BLOCK_SIZE],
             prev_coeff_counts: [64; 4],
             color_model,
             planes: PlaneMatrix::Identity,
             stored_coeffs: None,
+            float: None,
+            float_orientation: zenpixels::Orientation::Identity,
+            integer_fallback: None,
             next_mcu_preloaded: false,
             crop: None,
             crop_skip_done: false,
@@ -678,11 +663,14 @@ impl<'a> ScanlineReader<'a> {
             wave_planar_chroma_rows: 0,
             #[cfg(feature = "parallel")]
             wave_planar_next_seg: 0,
+            #[cfg(feature = "parallel")]
+            wave_planes: false,
+            #[cfg(feature = "parallel")]
+            wave_chroma_row: Vec::new(),
             pool_guard: None,
-            deblock_mode: DeblockMode::Off,
             deblock_strength: None,
-            deblock_prev_rows: Vec::new(),
-            deblock_has_prev: false,
+            deblocked: None,
+            deblock_mode: DeblockMode::Off,
         }
     }
 
@@ -772,6 +760,12 @@ impl<'a> ScanlineReader<'a> {
         reader
     }
 
+    /// Filters this buffered reader's rows under `Boundary4Tap` (`taps` from
+    /// [`boundary_strength`]): its pixels were decoded unfiltered.
+    pub(super) fn set_deblock(&mut self, taps: Option<Taps>) {
+        self.deblock_strength = taps;
+    }
+
     /// Component identifiers in frame order. Raw component pixels use this order.
     pub fn component_ids(&self) -> &[u8] {
         &self.component_ids[..self.num_components as usize]
@@ -794,15 +788,19 @@ impl<'a> ScanlineReader<'a> {
         if output.width() < width {
             return Err(Error::invalid_buffer_size(width, output.width()));
         }
-        if self.buffered_rgb.is_some() || self.buffered_native.is_some() || self.is_wave_only() {
+        if self.buffered_rgb.is_some() || self.buffered_native.is_some() {
             return Err(Error::unsupported_feature(
                 "reader holds converted pixels, not source components",
             ));
         }
+        #[cfg(feature = "parallel")]
+        if self.is_wave_only() {
+            self.wave_to_planes();
+        }
         let (rows, stride) = (output.height(), output.stride());
         let max = ((1u32 << self.precision) - 1) as i32;
         let buf = output.buf_mut();
-        self.read_component_rows_with(rows, true, |i, row| {
+        self.read_component_rows_with(rows, RowKind::Components, |i, row| {
             for x in 0..width {
                 buf[i * stride + x] = row.components16(x, max);
             }
@@ -830,7 +828,7 @@ impl<'a> ScanlineReader<'a> {
         let precision = self.precision;
         let max = ((1u32 << precision) - 1) as u16;
         let buf = output.buf_mut();
-        self.read_component_rows_with(rows, true, |i, row| {
+        self.read_component_rows_with(rows, RowKind::Components, |i, row| {
             let RowSrc::Native(p, 4, model) = row else {
                 unreachable!()
             };
@@ -856,7 +854,7 @@ impl<'a> ScanlineReader<'a> {
         let (rows, stride) = (output.height(), output.stride());
         let (precision, matrix) = (self.precision, self.planes);
         let buf = output.buf_mut();
-        self.read_rows_with(rows, |i, row| {
+        self.read_rows_with(rows, false, |i, row| {
             for x in 0..width {
                 let [r, g, b] = row.rgb16(x, precision, matrix);
                 buf[i * stride + x] = rgb::RGB::new(r, g, b);
@@ -865,18 +863,20 @@ impl<'a> ScanlineReader<'a> {
     }
 
     /// Read gray/luma samples in the frame's native integer range.
-    /// Gray and YCbCr retain their gray/Y channel; RGB uses BT.601 luma.
+    /// Gray and YCbCr retain their gray/Y channel; RGB and XYB use BT.601 luma.
+    /// CMYK and YCCK return
+    /// [`UnsupportedFeature`](crate::decoder::ErrorKind::UnsupportedFeature).
     /// Stride is in single-channel u16 samples.
     pub fn read_rows_gray16(&mut self, mut output: ImgRefMut<'_, u16>) -> Result<usize> {
         let width = self.width() as usize;
         if output.width() < width {
             return Err(Error::invalid_buffer_size(width, output.width()));
         }
-        self.check_plane_read("read_rows_gray16 needs the luma plane (use num_threads(1))")?;
+        self.plane_rows();
         let (rows, stride) = (output.height(), output.stride());
         let (precision, matrix) = (self.precision, self.planes);
         let buf = output.buf_mut();
-        self.read_rows_with(rows, |i, row| {
+        self.read_rows_with(rows, true, |i, row| {
             for x in 0..width {
                 buf[i * stride + x] = row.gray16(x, precision, matrix);
             }
@@ -902,16 +902,19 @@ impl<'a> ScanlineReader<'a> {
     pub(super) fn new_wave_parallel(
         data: &'a [u8],
         wave_state: super::fused_parallel::WaveParallelState,
+        planes: bool,
     ) -> Self {
-        Self::new_wave_parallel_cow(Cow::Borrowed(data), wave_state)
+        Self::new_wave_parallel_cow(Cow::Borrowed(data), wave_state, planes)
     }
 
     /// Like [`new_wave_parallel`](Self::new_wave_parallel), but accepts a `Cow`
     /// for the raw JPEG data. When `Cow::Owned`, the reader owns the data.
+    /// `planes` starts the reader on the planar wave, without an RGB wave.
     #[cfg(feature = "parallel")]
     pub(super) fn new_wave_parallel_cow(
         data: Cow<'a, [u8]>,
         wave_state: super::fused_parallel::WaveParallelState,
+        planes: bool,
     ) -> Self {
         let width = wave_state.width as u32;
         let height = wave_state.height as u32;
@@ -919,7 +922,11 @@ impl<'a> ScanlineReader<'a> {
         let rgb_row_bytes = wave_state.width * 3;
         let seg_rgb_bytes = wave_state.pixel_rows_per_seg * rgb_row_bytes;
         let wave_buf_size = wave_state.wave_size * seg_rgb_bytes;
-        let wave_buf = vec![0u8; wave_buf_size];
+        let wave_buf = if planes {
+            Vec::new()
+        } else {
+            vec![0u8; wave_buf_size]
+        };
 
         Self {
             component_ids: frame_component_ids(&data),
@@ -928,6 +935,8 @@ impl<'a> ScanlineReader<'a> {
             height,
             num_components: 3,
             buffered_rgb: None,
+            luma_decode: None,
+            buffered_luma: None,
             precision: 8,
             stop: &enough::Unstoppable,
             progress: None,
@@ -953,13 +962,16 @@ impl<'a> ScanlineReader<'a> {
             restart_interval: 0,
             mcu_count: 0,
             next_restart_num: 0,
-            #[cfg(feature = "zencodec")]
-            incremental_permissive_rst: false,
+            recover: false,
             coeffs_buf: [0i16; DCT_BLOCK_SIZE],
             prev_coeff_counts: [64; 4],
             color_model: wave_state.color_model,
-            planes: PlaneMatrix::Identity,
+            // Plane rows (`wave_planes`) convert as the strip reader's do.
+            planes: wave_state.kernel.matrix(),
             stored_coeffs: None,
+            float: None,
+            float_orientation: zenpixels::Orientation::Identity,
+            integer_fallback: None,
             next_mcu_preloaded: false,
             crop: None,
             crop_skip_done: false,
@@ -984,11 +996,14 @@ impl<'a> ScanlineReader<'a> {
             wave_planar_chroma_rows: 0,
             #[cfg(feature = "parallel")]
             wave_planar_next_seg: 0,
+            #[cfg(feature = "parallel")]
+            wave_planes: planes,
+            #[cfg(feature = "parallel")]
+            wave_chroma_row: Vec::new(),
             pool_guard: None,
-            deblock_mode: DeblockMode::Off,
             deblock_strength: None,
-            deblock_prev_rows: Vec::new(),
-            deblock_has_prev: false,
+            deblocked: None,
+            deblock_mode: DeblockMode::Off,
         }
     }
 
@@ -1008,13 +1023,27 @@ impl<'a> ScanlineReader<'a> {
     /// Returns the output width (crop width if set, otherwise image width).
     #[inline]
     pub fn width(&self) -> u32 {
-        self.crop.map_or(self.width, |c| c.width)
+        self.crop.map_or_else(
+            || {
+                self.float_orientation
+                    .output_dimensions(self.width, self.height)
+                    .0
+            },
+            |c| c.width,
+        )
     }
 
     /// Returns the output height (crop height if set, otherwise image height).
     #[inline]
     pub fn height(&self) -> u32 {
-        self.crop.map_or(self.height, |c| c.height)
+        self.crop.map_or_else(
+            || {
+                self.float_orientation
+                    .output_dimensions(self.width, self.height)
+                    .1
+            },
+            |c| c.height,
+        )
     }
 
     /// Returns image info (reflects crop dimensions if set).
@@ -1228,6 +1257,7 @@ impl<'a> ScanlineReader<'a> {
 
         let scan_data = &self.data[self.scan_data_start..];
         let mut decoder = EntropyDecoder::new(scan_data);
+        decoder.set_permissive_rst(self.recover);
 
         // Set up Huffman tables
         for comp_idx in 0..self.num_components as usize {
@@ -1284,6 +1314,7 @@ impl<'a> ScanlineReader<'a> {
                                         self.prev_coeff_counts[comp_idx].max(c);
                                 }
                                 ScanRead::EndOfScan | ScanRead::Truncated => {
+                                    self.missing_block()?;
                                     self.prev_coeff_counts[comp_idx] = 64;
                                 }
                             }
@@ -1368,6 +1399,7 @@ impl<'a> ScanlineReader<'a> {
         // Always create decoder from the full scan data slice
         let scan_data = &self.data[self.scan_data_start..];
         let mut decoder = EntropyDecoder::new(scan_data);
+        decoder.set_permissive_rst(self.recover);
 
         // Set up Huffman tables first (before restoring state)
         for comp_idx in 0..self.num_components as usize {
@@ -1427,6 +1459,7 @@ impl<'a> ScanlineReader<'a> {
                         )? {
                             ScanRead::Value(c) => c,
                             ScanRead::EndOfScan | ScanRead::Truncated => {
+                                self.missing_block()?;
                                 // Emit the documented zero block. `continue`
                                 // skipped the IDCT and served whatever the
                                 // previous MCU row had left in the strip (#92).
@@ -1455,6 +1488,7 @@ impl<'a> ScanlineReader<'a> {
 
             self.mcu_count += 1;
         }
+        self.check_scan_end(&scan_data[decoder.position()..])?;
 
         // Save full state for next MCU row (includes bit buffer position)
         self.decoder_state = Some(decoder.save_state());
@@ -1469,12 +1503,6 @@ impl<'a> ScanlineReader<'a> {
                 self.current_mcu_row,
             );
 
-            // Apply boundary 4-tap deblock BEFORE upsampling so each component
-            // is filtered at native resolution (matching the coefficient path).
-            if self.deblock_mode == DeblockMode::Boundary4Tap {
-                self.apply_boundary_deblock();
-            }
-
             if !self.native_output {
                 self.strip.upsample_chroma();
             }
@@ -1488,7 +1516,7 @@ impl<'a> ScanlineReader<'a> {
     /// Apply configured restart-number recovery to the incremental slice reader.
     #[cfg(feature = "zencodec")]
     pub(crate) fn set_incremental_restart_recovery(&mut self, recover: bool) {
-        self.incremental_permissive_rst = recover;
+        self.recover = recover;
     }
 
     /// Attempt to decode one MCU row from an incremental scan slice.
@@ -1519,7 +1547,7 @@ impl<'a> ScanlineReader<'a> {
         let saved_restart_num = self.next_restart_num;
 
         let mut decoder = EntropyDecoder::new(scan_slice);
-        decoder.set_permissive_rst(self.incremental_permissive_rst);
+        decoder.set_permissive_rst(self.recover);
 
         // Set up Huffman tables first (before restoring state)
         for comp_idx in 0..self.num_components as usize {
@@ -1647,10 +1675,6 @@ impl<'a> ScanlineReader<'a> {
                 self.current_mcu_row,
             );
 
-            if self.deblock_mode == DeblockMode::Boundary4Tap {
-                self.apply_boundary_deblock();
-            }
-
             if !self.native_output {
                 self.strip.upsample_chroma();
             }
@@ -1711,111 +1735,6 @@ impl<'a> ScanlineReader<'a> {
             self.incremental_halo_pending = false;
         }
         result
-    }
-
-    /// Apply boundary 4-tap deblocking to the current MCU row's strip planes.
-    ///
-    /// Filters each component plane at native resolution:
-    /// - Y: `strip_stride × mcu_height`, boundaries at 8px
-    /// - Cb/Cr: `chroma_strip_stride × chroma_strip_height`, boundaries at 8px
-    ///
-    /// Vertical boundaries (within row) and intra-MCU horizontal boundaries are
-    /// filtered using the current strip data. The inter-MCU horizontal boundary
-    /// (junction with previous MCU row) uses `deblock_prev_rows`.
-    fn apply_boundary_deblock(&mut self) {
-        let strengths = match self.deblock_strength {
-            Some(s) => s,
-            None => return,
-        };
-
-        let mcu_row = self.current_mcu_row;
-        let is_grayscale = self.num_components == 1;
-
-        // --- Filter Y plane ---
-        {
-            let w = self.strip.strip_width;
-            let stride = self.strip.strip_stride;
-            let h = self.strip.mcu_height;
-            let strength = strengths[0];
-
-            // Vertical boundaries within this MCU row
-            filter_strip_vertical_i16(&mut self.strip.y_strip, w, stride, h, &strength);
-
-            // Intra-MCU horizontal boundaries (at row 8 for 16-row MCUs)
-            filter_strip_horizontal_i16(&mut self.strip.y_strip, w, stride, h, &strength);
-
-            // Inter-MCU horizontal boundary with previous MCU row
-            if self.deblock_has_prev && mcu_row > 0 {
-                filter_inter_mcu_horizontal_i16(
-                    &self.deblock_prev_rows,
-                    0, // Y prev rows at offset 0
-                    stride,
-                    &mut self.strip.y_strip,
-                    stride,
-                    w,
-                    &strength,
-                );
-            }
-
-            // Save last 2 rows of Y for next MCU row's inter-MCU boundary
-            if h >= 2 {
-                let src_row_m2 = (h - 2) * stride;
-                let src_row_m1 = (h - 1) * stride;
-                self.deblock_prev_rows[..stride]
-                    .copy_from_slice(&self.strip.y_strip[src_row_m2..src_row_m2 + stride]);
-                self.deblock_prev_rows[stride..2 * stride]
-                    .copy_from_slice(&self.strip.y_strip[src_row_m1..src_row_m1 + stride]);
-            }
-        }
-
-        // --- Filter Cb/Cr planes ---
-        if !is_grayscale {
-            let cw = self.strip.chroma_strip_width;
-            let cs = self.strip.chroma_strip_stride;
-            let ch = self.strip.chroma_strip_height;
-            let ys = self.strip.strip_stride;
-
-            for (comp_idx, plane) in [&mut self.strip.cb_strip, &mut self.strip.cr_strip]
-                .into_iter()
-                .enumerate()
-            {
-                let strength = strengths[comp_idx + 1];
-
-                // Vertical boundaries
-                filter_strip_vertical_i16(plane, cw, cs, ch, &strength);
-
-                // Intra-MCU horizontal boundaries
-                filter_strip_horizontal_i16(plane, cw, cs, ch, &strength);
-
-                // Inter-MCU horizontal boundary
-                // Cb at offset 2*ys, Cr at offset 2*ys + 2*cs
-                if self.deblock_has_prev && mcu_row > 0 {
-                    let prev_offset = 2 * ys + comp_idx * 2 * cs;
-                    filter_inter_mcu_horizontal_i16(
-                        &self.deblock_prev_rows,
-                        prev_offset,
-                        cs,
-                        plane,
-                        cs,
-                        cw,
-                        &strength,
-                    );
-                }
-
-                // Save last 2 chroma rows
-                if ch >= 2 {
-                    let src_row_m2 = (ch - 2) * cs;
-                    let src_row_m1 = (ch - 1) * cs;
-                    let dst_offset = 2 * ys + comp_idx * 2 * cs;
-                    self.deblock_prev_rows[dst_offset..dst_offset + cs]
-                        .copy_from_slice(&plane[src_row_m2..src_row_m2 + cs]);
-                    self.deblock_prev_rows[dst_offset + cs..dst_offset + 2 * cs]
-                        .copy_from_slice(&plane[src_row_m1..src_row_m1 + cs]);
-                }
-            }
-        }
-
-        self.deblock_has_prev = true;
     }
 
     /// Decode an MCU row from pre-stored coefficients (no entropy decoding).
@@ -1891,12 +1810,6 @@ impl<'a> ScanlineReader<'a> {
             self.height as usize,
             self.current_mcu_row,
         );
-
-        // Apply boundary 4-tap deblock BEFORE upsampling so each component
-        // is filtered at native resolution (matching the streaming path).
-        if self.deblock_mode == DeblockMode::Boundary4Tap {
-            self.apply_boundary_deblock();
-        }
 
         // Upsample chroma if needed
         self.strip.upsample_chroma();
@@ -2018,6 +1931,36 @@ impl<'a> ScanlineReader<'a> {
         self.strip.has_next_context = true;
     }
 
+    /// A block the scan ends before: zero-filled at recovering levels, as the
+    /// one-shot decoder does; Strict refuses the file there.
+    fn missing_block(&self) -> Result<()> {
+        if self.recover {
+            Ok(())
+        } else {
+            Err(Error::invalid_jpeg_data("scan data truncated"))
+        }
+    }
+
+    /// After the last MCU row, Strict requires a marker (EOI, or the next
+    /// segment) after the scan's padding bits, as the one-shot decoder's
+    /// marker read does. `rest` is the scan data the entropy decoder has not
+    /// loaded; it stops at a marker, so only padding bytes precede one. Only
+    /// the last row searches it: a search per row would read the rest of the
+    /// scan once per MCU row.
+    fn check_scan_end(&self, rest: &[u8]) -> Result<()> {
+        if self.recover || !self.is_last_mcu_row() {
+            return Ok(());
+        }
+        let marker = rest
+            .windows(2)
+            .any(|w| w[0] == 0xFF && !matches!(w[1], 0x00 | 0xFF));
+        if marker {
+            Ok(())
+        } else {
+            Err(Error::truncated_data("marker data"))
+        }
+    }
+
     /// Returns true if this is the last MCU row of the image.
     fn is_last_mcu_row(&self) -> bool {
         let mcu_height = self.strip.mcu_height;
@@ -2093,13 +2036,6 @@ impl<'a> ScanlineReader<'a> {
             self.current_mcu_row,
         );
 
-        // Apply boundary 4-tap deblock on the preloaded next MCU row BEFORE
-        // computing the deferred bottom chroma or upsampling the next MCU row,
-        // because advance_mcu_row will mark this preloaded row as already decoded.
-        if self.deblock_mode == DeblockMode::Boundary4Tap {
-            self.apply_boundary_deblock();
-        }
-
         // 4. Now cb_strip[0] has the first chroma row of the next MCU.
         //    prev_cb_row still has the last chroma row of the previous MCU.
         //    Compute the corrected bottom chroma.
@@ -2122,8 +2058,27 @@ impl<'a> ScanlineReader<'a> {
     /// the upsample step. Used by `prepare_streaming_bottom` to decode the
     /// next MCU row separately from upsampling.
     fn decode_mcu_row_streaming(&mut self) -> Result<()> {
+        self.decode_blocks(StripProcessor::idct_block)
+    }
+
+    // The integer route consumes blocks immediately. Float reconstruction
+    // needs all statistics for the current MCU row before its first IDCT.
+    fn decode_blocks(
+        &mut self,
+        mut emit: impl FnMut(
+            &mut StripProcessor,
+            usize,
+            usize,
+            usize,
+            usize,
+            &[i16; 64],
+            u8,
+            &[u16; 64],
+        ),
+    ) -> Result<()> {
         let scan_data = &self.data[self.scan_data_start..];
         let mut decoder = EntropyDecoder::new(scan_data);
+        decoder.set_permissive_rst(self.recover);
 
         for comp_idx in 0..self.num_components as usize {
             let (dc_idx, ac_idx) = self.table_mapping[comp_idx];
@@ -2143,6 +2098,7 @@ impl<'a> ScanlineReader<'a> {
         let mcu_cols = self.strip.mcu_cols();
 
         for mcu_x in 0..mcu_cols {
+            self.stop.check()?;
             if self.restart_interval > 0
                 && self.mcu_count > 0
                 && self.mcu_count % self.restart_interval as u32 == 0
@@ -2173,6 +2129,7 @@ impl<'a> ScanlineReader<'a> {
                         )? {
                             ScanRead::Value(c) => c,
                             ScanRead::EndOfScan | ScanRead::Truncated => {
+                                self.missing_block()?;
                                 // Emit the documented zero block. `continue`
                                 // skipped the IDCT and served whatever the
                                 // previous MCU row had left in the strip (#92).
@@ -2184,7 +2141,8 @@ impl<'a> ScanlineReader<'a> {
                         self.prev_coeff_counts[comp_idx] =
                             self.prev_coeff_counts[comp_idx].max(coeff_count);
 
-                        self.strip.idct_block(
+                        emit(
+                            &mut self.strip,
                             comp_idx,
                             mcu_x,
                             h,
@@ -2199,6 +2157,7 @@ impl<'a> ScanlineReader<'a> {
 
             self.mcu_count += 1;
         }
+        self.check_scan_end(&scan_data[decoder.position()..])?;
 
         self.decoder_state = Some(decoder.save_state());
         Ok(())
@@ -2242,31 +2201,63 @@ impl<'a> ScanlineReader<'a> {
         Ok((bpp, src_row_bytes, crop_y))
     }
 
+    /// Serve luma reads of a buffered YCbCr frame from `config`, which must
+    /// decode the image `buffered_rgb` holds, with gray output.
+    pub(super) fn set_luma_decode(&mut self, config: super::DecodeConfig) {
+        self.luma_decode = Some(Box::new(config));
+    }
+
     /// Drive one `read_rows_*` call: for each of up to `max_rows` output
     /// rows, hand `emit(i, row)` that row's source, already cropped to the
     /// output columns. Every read method is this loop plus one conversion,
     /// so the reader modes (streaming, coefficient, buffered, wave) serve
     /// every method the same way.
+    ///
+    /// `gray` reads derive from the luma: under `Boundary4Tap` their rows are
+    /// filtered as gray, as one-shot gray output is.
     fn read_rows_with(
         &mut self,
         max_rows: usize,
+        gray: bool,
         emit: impl FnMut(usize, RowSrc<'_>),
     ) -> Result<usize> {
+        if self.float.is_some() {
+            return Err(Error::invalid_state("cannot switch from float rows"));
+        }
+        // A caller may select an integer read even with a float target. Use
+        // the ordinary post-IDCT transform for that first read.
+        if let Some(config) = self.integer_fallback.take() {
+            self.stored_coeffs = None;
+            let data = core::mem::replace(&mut self.data, Cow::Borrowed(&[]));
+            let mut reader = config.scanline_reader_cow(data)?;
+            reader.stop = self.stop;
+            reader.progress = self.progress;
+            *self = reader;
+        }
         if self.native_output {
             return Err(Error::invalid_state(
                 "native planar mode requires native strip reads",
             ));
         }
-        self.read_component_rows_with(max_rows, false, emit)
+        // As decode(Gray), jpegli and libjpeg-turbo: CMYK has no luma short of
+        // an unmanaged CMYK->RGB conversion.
+        if gray && matches!(self.color_model, ColorModel::Cmyk | ColorModel::Ycck) {
+            return Err(Error::unsupported_feature(
+                "unsupported color conversion: CMYK/YCCK to gray",
+            ));
+        }
+        let kind = if gray { RowKind::Gray } else { RowKind::Rgb };
+        self.read_component_rows_with(max_rows, kind, emit)
     }
 
     fn read_component_rows_with(
         &mut self,
         max_rows: usize,
-        raw: bool,
+        kind: RowKind,
         mut emit: impl FnMut(usize, RowSrc<'_>),
     ) -> Result<usize> {
         self.stop.check()?;
+        let raw = kind == RowKind::Components;
         if !raw && self.color_model == ColorModel::Unknown {
             return Err(Error::unsupported_feature(
                 "unknown component color space: use read_rows_components16",
@@ -2278,6 +2269,10 @@ impl<'a> ScanlineReader<'a> {
         let crop_y = self.crop.map_or(0, |c| c.y as usize);
         let cols = crop_x..crop_x + out_width;
         let mut n = 0;
+
+        if let Some(taps) = self.deblock_strength {
+            return self.read_deblocked_rows(max_rows, kind, taps, emit);
+        }
 
         if let Some(samples) = &self.buffered_native {
             let channels = self.num_components as usize;
@@ -2350,8 +2345,12 @@ impl<'a> ScanlineReader<'a> {
             return Ok(n);
         }
 
-        // Wave-parallel reader: decoded RGB rows, one wave of restart
-        // segments at a time.
+        // Wave-parallel reader: one wave of restart segments at a time, as
+        // decoded RGB rows or, for reads that need them, as planes.
+        #[cfg(feature = "parallel")]
+        if self.wave_planes {
+            return self.read_wave_plane_rows(max_rows, cols, crop_y, emit);
+        }
         #[cfg(feature = "parallel")]
         if self.is_wave_only() {
             let row_bytes = self.width as usize * 3;
@@ -2367,6 +2366,35 @@ impl<'a> ScanlineReader<'a> {
                 }
                 let off = (image_row - self.wave_first_row) * row_bytes + crop_x * 3;
                 emit(n, RowSrc::Rgb8(&self.wave_buf[off..off + out_width * 3]));
+                n += 1;
+                self.current_row += 1;
+                if let Some(progress) = self.progress {
+                    progress.advance(1);
+                }
+            }
+            return Ok(n);
+        }
+
+        // A YCbCr frame's gray output is its Y plane, not the luma of the RGB
+        // held below: decode it the first time a luma read asks for it.
+        if kind == RowKind::Gray
+            && let Some(config) = &self.luma_decode
+        {
+            let rows = max_rows.min(out_height - self.current_row);
+            if rows > 0 && self.buffered_luma.is_none() {
+                let held = self.buffered_rgb.as_ref().map_or(0, Vec::len);
+                self.buffered_luma = Some(decode_luma(config, &self.data, self.stop, held)?);
+            }
+            let luma = self.buffered_luma.as_deref().unwrap_or_default();
+            let width = self.width as usize;
+            for _ in 0..rows {
+                self.stop.check()?;
+                let off = (crop_y + self.current_row) * width + crop_x;
+                let row = luma.get(off..off + out_width);
+                emit(
+                    n,
+                    RowSrc::Gray8(row.ok_or_else(|| Error::internal("luma rows short"))?),
+                );
                 n += 1;
                 self.current_row += 1;
                 if let Some(progress) = self.progress {
@@ -2430,25 +2458,269 @@ impl<'a> ScanlineReader<'a> {
         Ok(n)
     }
 
-    /// Whether this is a wave-parallel reader serving decoded RGB rows.
+    /// Strip rows under `Boundary4Tap`, as one-shot decoding outputs them:
+    /// 8-bit RGB (gray for gray reads and frames), filtered on the 8 x 8
+    /// grid of the full image. Every read derives from these rows.
+    fn read_deblocked_rows(
+        &mut self,
+        max_rows: usize,
+        kind: RowKind,
+        taps: Taps,
+        mut emit: impl FnMut(usize, RowSrc<'_>),
+    ) -> Result<usize> {
+        if kind == RowKind::Components {
+            return Err(Error::unsupported_feature(
+                "Boundary4Tap filters converted RGB or gray rows, not source components",
+            ));
+        }
+        let channels = if kind == RowKind::Gray || self.num_components == 1 {
+            1
+        } else {
+            3
+        };
+        let mut rows = match self.deblocked.take() {
+            Some(rows) => rows,
+            None if self.current_row == 0 => self.start_deblocked_rows(channels)?,
+            None => {
+                return Err(Error::invalid_state(
+                    "deblocked rows cannot resume after an error or a native read",
+                ));
+            }
+        };
+        if rows.channels != channels {
+            self.deblocked = Some(rows);
+            return Err(Error::invalid_state(
+                "cannot switch deblocked rows between gray and colour reads",
+            ));
+        }
+        let (out_width, out_height) = (self.width() as usize, self.height() as usize);
+        let crop_x = self.crop.map_or(0, |c| c.x as usize) * channels;
+        let crop_y = self.crop.map_or(0, |c| c.y as usize);
+        let height = self.height as usize;
+        let mut n = 0;
+        while n < max_rows && self.current_row < out_height {
+            self.stop.check()?;
+            let y = crop_y + self.current_row;
+            // The edges at y and y + 1 move row y; the lower one reads row y + 2.
+            while rows.produced < (y + 3).min(height) {
+                self.produce_deblocked_row(&mut rows, &taps)?;
+            }
+            let row = &rows.row(y)[crop_x..crop_x + out_width * channels];
+            emit(
+                n,
+                if channels == 1 {
+                    RowSrc::Gray8(row)
+                } else {
+                    RowSrc::Rgb8(row)
+                },
+            );
+            n += 1;
+            self.current_row += 1;
+            if let Some(progress) = self.progress {
+                progress.advance(1);
+            }
+        }
+        self.deblocked = Some(rows);
+        Ok(n)
+    }
+
+    /// Starts conversion two rows above the first row to deliver: a crop
+    /// also decodes the strips around it that its edges read. Buffered
+    /// readers hold the whole unfiltered image.
+    fn start_deblocked_rows(&mut self, channels: usize) -> Result<Box<DeblockRows>> {
+        let (width, height) = (self.width as usize, self.height as usize);
+        let first = self.crop.map_or(0, |c| (c.y as usize).saturating_sub(2));
+        // Only strip readers and `set_deblock`'s buffered readers filter.
+        if self.buffered_rgb.is_none() {
+            let mcu_height = self.strip.mcu_height;
+            if let Some(crop) = self.crop {
+                let end = ((crop.y + crop.height) as usize + 2).min(height);
+                self.crop = Some(ResolvedCrop {
+                    mcu_row_start: first / mcu_height,
+                    mcu_row_end: end.div_ceil(mcu_height),
+                    ..crop
+                });
+            }
+            self.ensure_crop_initialized()?;
+            self.row_in_mcu = first % mcu_height;
+        }
+        Ok(Box::new(DeblockRows {
+            rows: crate::foundation::alloc::try_alloc_zeroed(
+                8 * width * channels,
+                "deblocked rows",
+            )?,
+            row_bytes: width * channels,
+            channels,
+            produced: first,
+        }))
+    }
+
+    /// Converts and filters the next image row into `rows`.
+    fn produce_deblocked_row(&mut self, rows: &mut DeblockRows, taps: &Taps) -> Result<()> {
+        let width = self.width as usize;
+        let (y, channels) = (rows.produced, rows.channels);
+        let layout = if channels == 1 {
+            Layout8::Gray
+        } else {
+            Layout8::Rgb
+        };
+        // A YCbCr frame's gray rows are its Y plane (`luma_decode`), filtered
+        // as one-shot gray output is, not the luma of the RGB held below.
+        if channels == 1
+            && self.buffered_luma.is_none()
+            && let Some(config) = &self.luma_decode
+        {
+            let held = self.buffered_rgb.as_ref().map_or(0, Vec::len);
+            self.buffered_luma = Some(decode_luma(config, &self.data, self.stop, held)?);
+        }
+        let out = rows.row_mut(y);
+        if channels == 1
+            && let Some(luma) = &self.buffered_luma
+        {
+            let row = luma.get(y * width..(y + 1) * width);
+            out.copy_from_slice(row.ok_or_else(|| Error::internal("luma rows short"))?);
+        } else if let Some(buffer) = &self.buffered_rgb {
+            // `set_deblock` readers hold the whole image (`new_buffered`).
+            let bpp = if self.num_components == 1 { 1 } else { 3 };
+            let src = &buffer[y * width * bpp..(y + 1) * width * bpp];
+            if bpp == 1 {
+                gray8_row(src, layout, out);
+            } else {
+                rgb8_row(src, layout, out);
+            }
+        } else {
+            self.ensure_row_ready()?;
+            let kernel = RowKernel::new(self.planes, layout);
+            if self.num_components == 1 {
+                kernel.row(self.strip.y_row(self.row_in_mcu, width), &[], &[], out);
+            } else {
+                let (c0, c1, c2) = self.strip.row_planes(self.row_in_mcu, width);
+                kernel.row(c0, c1, c2, out);
+            }
+            self.row_in_mcu += 1;
+            if self.row_in_mcu >= self.strip.mcu_height {
+                self.advance_mcu_row();
+            }
+        }
+        crate::deblock::boundary::filter_row_vertical_u8(rows.row_mut(y), width, channels, taps);
+        rows.produced += 1;
+        // Row y completes the edge above row y - 1.
+        let edge = y.wrapping_sub(1);
+        if edge >= 8 && edge % 8 == 0 && edge < self.height as usize / 8 * 8 {
+            rows.filter_edge(taps);
+        }
+        Ok(())
+    }
+
+    /// Whether this is a wave-parallel reader (RGB rows or planes), not a
+    /// strip reader with an attached planar wave.
+    #[cfg(feature = "parallel")]
     #[inline]
     fn is_wave_only(&self) -> bool {
+        self.wave_state.is_some() && (self.wave_planes || !self.wave_buf.is_empty())
+    }
+
+    /// Reads whose YCbCr meaning is the Y/Cb/Cr planes (gray, YCbCr, f32):
+    /// a wave-parallel reader of a YCbCr frame moves from its RGB rows to the
+    /// planar wave (for an RGB frame these reads are defined from the RGB
+    /// values it already serves).
+    fn plane_rows(&mut self) {
         #[cfg(feature = "parallel")]
-        {
-            self.wave_state.is_some() && !self.wave_buf.is_empty()
-        }
-        #[cfg(not(feature = "parallel"))]
-        {
-            false
+        if self.is_wave_only() && self.color_model == ColorModel::YCbCr {
+            self.wave_to_planes();
         }
     }
 
-    /// Reads whose YCbCr meaning is the Y/Cb/Cr planes (gray, YCbCr): the
-    /// wave-parallel reader holds only RGB rows, so it cannot serve them for
-    /// a YCbCr frame (for an RGB frame they are defined from the RGB values).
-    fn check_plane_read(&self, what: &'static str) -> Result<()> {
-        if self.is_wave_only() && self.color_model == ColorModel::YCbCr {
-            return Err(Error::unsupported_feature(what));
+    /// Serve the rest of a wave-parallel reader's rows from the planar wave,
+    /// releasing the RGB wave.
+    #[cfg(feature = "parallel")]
+    fn wave_to_planes(&mut self) {
+        if !self.wave_planes {
+            self.wave_planes = true;
+            self.wave_buf = Vec::new();
+        }
+    }
+
+    /// Wave-parallel rows from the planar wave. The wave-only route serves
+    /// only nearest-neighbour 4:2:2 and 4:2:0, so chroma is upsampled as the
+    /// strip's `upsample_h2v{1,2}_i16_nearest_strided` does it, from the same
+    /// IDCT samples: every read equals the strip reader's (`num_threads(1)`).
+    #[cfg(feature = "parallel")]
+    fn read_wave_plane_rows(
+        &mut self,
+        max_rows: usize,
+        cols: core::ops::Range<usize>,
+        crop_y: usize,
+        mut emit: impl FnMut(usize, RowSrc<'_>),
+    ) -> Result<usize> {
+        let out_height = self.height() as usize;
+        if max_rows == 0 || self.current_row >= out_height {
+            return Ok(0);
+        }
+        self.ensure_wave_planes()?;
+        let state = self.wave_state.as_ref().unwrap();
+        let (width, rows_per_seg) = (state.width, state.pixel_rows_per_seg);
+        let chroma_width = state.chroma_width();
+        let max_h = state.comp_h_samps.iter().copied().max().unwrap_or(1);
+        let h_ratio = max_h / state.comp_h_samps[1].max(1);
+        let v_ratio = state.max_v_samp / state.comp_v_samps[1].max(1);
+        // The route serves 2x horizontal chroma only: shift, not divide, per pixel.
+        let h_shift = h_ratio.trailing_zeros();
+        debug_assert_eq!(h_ratio, 1 << h_shift);
+        let out_width = cols.len();
+        if self.wave_chroma_row.len() < 2 * out_width {
+            self.wave_chroma_row = try_alloc_vec(2 * out_width, "wave chroma row")?;
+        }
+        let mut n = 0;
+        while n < max_rows && self.current_row < out_height {
+            self.stop.check()?;
+            let image_row = crop_y + self.current_row;
+            let first = self.wave_planar_first_luma_row;
+            if !(first..first + self.wave_planar_luma_rows).contains(&image_row) {
+                self.wave_planar_next_seg = image_row / rows_per_seg;
+                self.decode_next_wave_planar()?;
+                let first = self.wave_planar_first_luma_row;
+                if !(first..first + self.wave_planar_luma_rows).contains(&image_row) {
+                    return Err(Error::internal("wave decode ended before the last row"));
+                }
+            }
+            let y_row = (image_row - self.wave_planar_first_luma_row) * width;
+            let c_row = (image_row / v_ratio - self.wave_planar_first_chroma_row)
+                .min(self.wave_planar_chroma_rows - 1)
+                * chroma_width;
+            let (cb, cr) = (
+                &self.wave_cb[c_row..c_row + chroma_width],
+                &self.wave_cr[c_row..c_row + chroma_width],
+            );
+            let (cb_up, cr_up) = self.wave_chroma_row[..2 * out_width].split_at_mut(out_width);
+            for ((x, b), r) in cols.clone().zip(cb_up.iter_mut()).zip(cr_up.iter_mut()) {
+                let cx = (x >> h_shift).min(chroma_width - 1);
+                (*b, *r) = (cb[cx], cr[cx]);
+            }
+            let y = &self.wave_y[y_row + cols.start..y_row + cols.end];
+            emit(n, RowSrc::Planes(y, cb_up, cr_up));
+            n += 1;
+            self.current_row += 1;
+            if let Some(progress) = self.progress {
+                progress.advance(1);
+            }
+        }
+        Ok(n)
+    }
+
+    /// Allocate the planar wave buffers (one wave of segments) on first use.
+    #[cfg(feature = "parallel")]
+    fn ensure_wave_planes(&mut self) -> Result<()> {
+        if !self.wave_y.is_empty() {
+            return Ok(());
+        }
+        let state = self.wave_state.as_ref().unwrap();
+        let luma = state.wave_size * state.pixel_rows_per_seg * state.width;
+        let chroma = state.wave_size * state.chroma_rows_per_seg() * state.chroma_width();
+        self.wave_y = try_alloc_vec(luma, "wave luma plane")?;
+        if chroma > 0 {
+            self.wave_cb = try_alloc_vec(chroma, "wave chroma plane")?;
+            self.wave_cr = try_alloc_vec(chroma, "wave chroma plane")?;
         }
         Ok(())
     }
@@ -2461,10 +2733,7 @@ impl<'a> ScanlineReader<'a> {
             return Err(Error::invalid_buffer_size(row_bytes, output.width()));
         }
         if layout == Layout8::Gray {
-            self.check_plane_read(
-                "read_rows_gray8 needs the luma plane, which the wave-parallel reader \
-                 does not keep for YCbCr frames (use num_threads(1))",
-            )?;
+            self.plane_rows();
         }
         let planes = self.planes;
         let kernel = RowKernel::new(self.planes, layout);
@@ -2473,7 +2742,7 @@ impl<'a> ScanlineReader<'a> {
         // needs `row_bytes`, not a full stride.
         let buf = output.buf_mut();
         let precision = self.precision;
-        self.read_rows_with(max_rows, |i, row| {
+        self.read_rows_with(max_rows, layout == Layout8::Gray, |i, row| {
             let out = &mut buf[i * stride..i * stride + row_bytes];
             match row {
                 RowSrc::Native(..) => row.write_native_u8(precision, planes, layout, out),
@@ -2537,16 +2806,17 @@ impl<'a> ScanlineReader<'a> {
     /// Read rows into a grayscale u8 buffer.
     ///
     /// Grayscale frames return their samples, YCbCr frames their Y plane, and
-    /// RGB frames the BT.601 luma of the decoded R, G, B (libjpeg-turbo's
-    /// `rgb_gray_convert`). Readers that hold decoded RGB (sampling shapes the strip does not serve, CMYK, XYB,
-    /// orientation and deblock fallbacks) also take
-    /// the luma of the RGB.
-    ///
-    /// On a wave-parallel reader of a YCbCr frame (`parallel`, nearest-neighbour
-    /// 4:2:2 / 4:2:0, MCU-row restart markers, >= 1024 MCUs; see
-    /// [`Decoder::scanline_reader`](crate::decoder::Decoder::scanline_reader))
-    /// this returns [`UnsupportedFeature`](crate::decoder::ErrorKind::UnsupportedFeature):
-    /// that reader holds RGB rows, not the planes. Use `num_threads(1)`.
+    /// RGB and XYB frames the BT.601 luma of the decoded R, G, B
+    /// (libjpeg-turbo's `rgb_gray_convert`): the rows
+    /// [`decode()`](crate::decoder::Decoder::decode) returns for
+    /// [`PixelFormat::Gray`](crate::types::PixelFormat::Gray). A reader that
+    /// holds decoded RGB (sampling shapes the strip does not serve,
+    /// orientation and deblock fallbacks) decodes those rows on its first
+    /// luma read when they are not the luma of its RGB: the Y plane of a
+    /// YCbCr frame, or a deblocked frame filtered as gray. CMYK and YCCK
+    /// frames return
+    /// [`UnsupportedFeature`](crate::decoder::ErrorKind::UnsupportedFeature),
+    /// as `decode()` does: their luma would need an unmanaged CMYK to RGB step.
     ///
     /// Returns the number of rows actually written (may be less than requested
     /// if end of image is reached).
@@ -2556,36 +2826,48 @@ impl<'a> ScanlineReader<'a> {
 
     /// Read rows into a linear f32 RGBA buffer.
     ///
-    /// Output is in linear light (not sRGB gamma), alpha 1.0. Integer samples
-    /// (gray and RGB frames, decoded RGB rows) are linearized through the
-    /// exact 8-bit sRGB table; YCbCr frames convert to RGB in f32 first.
+    /// Output is in linear light (not sRGB gamma), alpha 1.0.
     ///
-    /// On a wave-parallel reader of a YCbCr frame (`parallel`, nearest-neighbour
-    /// 4:2:2 / 4:2:0, MCU-row restart markers, >= 1024 MCUs; see
-    /// [`Decoder::scanline_reader`](crate::decoder::Decoder::scanline_reader))
-    /// this returns [`UnsupportedFeature`](crate::decoder::ErrorKind::UnsupportedFeature):
-    /// that reader holds RGB rows, not the planes. Use `num_threads(1)`.
+    /// Select an f32 [`OutputTarget`](crate::decoder::OutputTarget) before
+    /// reading to keep fractional samples. On 8-bit DCT frames with deblocking
+    /// off, rows are then reconstructed in floating point and equal collected
+    /// decoding to RGB with the linear target of the same precision
+    /// (`LinearF32` or `LinearF32Precise`) bit for bit. Once reconstruction has
+    /// started, keep to the same read: RGB(A), gray or linear gray.
+    ///
+    /// Otherwise (the default `Srgb8` target, deblocking, readers holding
+    /// decoded RGB) integer samples are linearized through the exact 8-bit
+    /// sRGB table; YCbCr frames convert to RGB in f32 first.
     ///
     /// Returns the number of rows actually written.
-    pub fn read_rows_rgba_f32(&mut self, mut output: ImgRefMut<'_, f32>) -> Result<usize> {
-        let row_len = self.width() as usize * 4;
+    pub fn read_rows_rgba_f32(&mut self, output: ImgRefMut<'_, f32>) -> Result<usize> {
+        self.read_rgb_float(output, true)
+    }
+
+    pub(crate) fn read_rgb_float(
+        &mut self,
+        mut output: ImgRefMut<'_, f32>,
+        alpha: bool,
+    ) -> Result<usize> {
+        let channels = 3 + usize::from(alpha);
+        let row_len = self.width() as usize * channels;
         if output.width() < row_len {
             return Err(Error::invalid_buffer_size(row_len, output.width()));
         }
-        // YCbCr frames convert their planes in f32; the wave-only reader holds
-        // 8-bit RGB rows, so it would answer differently from num_threads(1).
-        self.check_plane_read(
-            "read_rows_rgba_f32 converts YCbCr planes in f32, which the wave-parallel \
-             reader does not keep (use num_threads(1))",
-        )?;
+        if self.use_float_rows(false) {
+            return self.read_float_rows(output, channels, false);
+        }
+        // YCbCr frames convert their planes in f32, not rounded RGB rows.
+        self.plane_rows();
         let planes = self.planes;
         let (max_rows, stride) = (output.height(), output.stride());
         let buf = output.buf_mut();
         let precision = self.precision;
-        self.read_rows_with(max_rows, |i, row| {
+        self.read_rows_with(max_rows, false, |i, row| {
             let out = &mut buf[i * stride..i * stride + row_len];
             let mut put = |px: usize, r: f32, g: f32, b: f32| {
-                out[px * 4..px * 4 + 4].copy_from_slice(&[r, g, b, 1.0]);
+                out[px * channels..(px + 1) * channels]
+                    .copy_from_slice(&[r, g, b, 1.0][..channels]);
             };
             match row {
                 RowSrc::Native(..) => {
@@ -2670,12 +2952,6 @@ impl<'a> ScanlineReader<'a> {
     /// orientation and deblock fallbacks), convert R, G, B with the BT.601 matrix; for the
     /// latter that is a re-derivation from rounded RGB.
     ///
-    /// On a wave-parallel reader of a YCbCr frame (`parallel`, nearest-neighbour
-    /// 4:2:2 / 4:2:0, MCU-row restart markers, >= 1024 MCUs; see
-    /// [`Decoder::scanline_reader`](crate::decoder::Decoder::scanline_reader))
-    /// this returns [`UnsupportedFeature`](crate::decoder::ErrorKind::UnsupportedFeature):
-    /// that reader holds RGB rows, not the planes. Use `num_threads(1)`.
-    ///
     /// For native-resolution chroma output (no upsampling), use
     /// [`read_rows_ycbcr_native_i16()`](Self::read_rows_ycbcr_native_i16) instead.
     pub fn read_rows_ycbcr_f32(
@@ -2701,13 +2977,10 @@ impl<'a> ScanlineReader<'a> {
             return Err(Error::invalid_buffer_size(out_width, shortest));
         }
         let max_rows = max_rows.min(capacity);
-        self.check_plane_read(
-            "read_rows_ycbcr_f32 needs the Y/Cb/Cr planes, which the wave-parallel reader \
-             does not keep for YCbCr frames (use num_threads(1))",
-        )?;
+        self.plane_rows();
         let planes = self.planes;
         let precision = self.precision;
-        self.read_rows_with(max_rows, |i, row| {
+        self.read_rows_with(max_rows, false, |i, row| {
             let o = i * stride;
             let (y, cb, cr) = (
                 &mut y_plane[o..o + out_width],
@@ -2818,16 +3091,17 @@ impl<'a> ScanlineReader<'a> {
 
     /// Read rows into a grayscale f32 buffer, normalized to [0, 1].
     ///
-    /// Grayscale frames return their samples, YCbCr frames their Y plane, RGB
-    /// frames (and readers holding decoded RGB) the BT.601 luma of R, G, B.
-    /// With an f32 [`OutputTarget`](crate::decoder::OutputTarget) the gray and
-    /// Y samples come from the unclamped IDCT, so ringing can leave [0, 1].
-    ///
-    /// On a wave-parallel reader of a YCbCr frame (`parallel`, nearest-neighbour
-    /// 4:2:2 / 4:2:0, MCU-row restart markers, >= 1024 MCUs; see
-    /// [`Decoder::scanline_reader`](crate::decoder::Decoder::scanline_reader))
-    /// this returns [`UnsupportedFeature`](crate::decoder::ErrorKind::UnsupportedFeature):
-    /// that reader holds RGB rows, not the planes. Use `num_threads(1)`.
+    /// Grayscale frames return their samples, YCbCr frames their Y plane (also
+    /// on readers that hold decoded RGB; see
+    /// [`read_rows_gray8`](Self::read_rows_gray8)), and RGB and XYB frames
+    /// the BT.601 luma of R, G, B. CMYK and YCCK frames return
+    /// [`UnsupportedFeature`](crate::decoder::ErrorKind::UnsupportedFeature).
+    /// With an f32 [`OutputTarget`](crate::decoder::OutputTarget) the samples
+    /// are not clamped, so ringing can leave [0, 1]. On 8-bit DCT frames with
+    /// deblocking off they are then reconstructed in floating point and equal
+    /// collected decoding to gray with the sRGB target of the same precision
+    /// (`SrgbF32` or `SrgbF32Precise`) bit for bit; keep to this read once
+    /// reconstruction has started.
     ///
     /// Returns the number of rows actually written.
     pub fn read_rows_gray_f32(&mut self, mut output: ImgRefMut<'_, f32>) -> Result<usize> {
@@ -2835,15 +3109,15 @@ impl<'a> ScanlineReader<'a> {
         if output.width() < out_width {
             return Err(Error::invalid_buffer_size(out_width, output.width()));
         }
-        self.check_plane_read(
-            "read_rows_gray_f32 needs the luma plane, which the wave-parallel reader \
-             does not keep for YCbCr frames (use num_threads(1))",
-        )?;
+        if self.use_float_rows(true) {
+            return self.read_float_rows(output, 1, true);
+        }
+        self.plane_rows();
         let planes = self.planes;
         let (max_rows, stride) = (output.height(), output.stride());
         let buf = output.buf_mut();
         let precision = self.precision;
-        self.read_rows_with(max_rows, |i, row| {
+        self.read_rows_with(max_rows, true, |i, row| {
             let out = &mut buf[i * stride..i * stride + out_width];
             match row {
                 RowSrc::Native(..) => {
@@ -2884,16 +3158,20 @@ impl<'a> ScanlineReader<'a> {
 
     /// Read rows into a linear f32 grayscale buffer, range [0, 1].
     ///
-    /// Grayscale and YCbCr frames linearize their gray / Y samples; RGB
-    /// frames (and readers holding decoded RGB) linearize R, G, B and then
-    /// take the BT.601 weighted sum. Samples go through the exact 8-bit sRGB
-    /// table, so every reader mode returns the same bits.
-    ///
-    /// On a wave-parallel reader of a YCbCr frame (`parallel`, nearest-neighbour
-    /// 4:2:2 / 4:2:0, MCU-row restart markers, >= 1024 MCUs; see
-    /// [`Decoder::scanline_reader`](crate::decoder::Decoder::scanline_reader))
-    /// this returns [`UnsupportedFeature`](crate::decoder::ErrorKind::UnsupportedFeature):
-    /// that reader holds RGB rows, not the planes. Use `num_threads(1)`.
+    /// Each sample is the sRGB decoding curve applied to the gray sample
+    /// [`read_rows_gray_f32`](Self::read_rows_gray_f32) defines: the gray or Y
+    /// sample (also on readers that hold decoded RGB; see
+    /// [`read_rows_gray8`](Self::read_rows_gray8)), or for RGB and XYB frames
+    /// the BT.601 luma of R, G, B. A picture therefore gets the same linear
+    /// gray whether it was stored as YCbCr or as RGB. CMYK and YCCK frames
+    /// return [`UnsupportedFeature`](crate::decoder::ErrorKind::UnsupportedFeature).
+    /// 8-bit gray and Y samples go through the exact 8-bit sRGB table, so every
+    /// reader mode returns the same bits. With an f32
+    /// [`OutputTarget`](crate::decoder::OutputTarget) and deblocking off, 8-bit
+    /// gray, YCbCr and RGB frames instead reconstruct in floating point and
+    /// equal collected decoding to gray with the linear target of the same
+    /// precision bit for bit; keep to this read once reconstruction has
+    /// started.
     ///
     /// Returns the number of rows actually written.
     pub fn read_rows_gray_linear_f32(&mut self, mut output: ImgRefMut<'_, f32>) -> Result<usize> {
@@ -2901,67 +3179,55 @@ impl<'a> ScanlineReader<'a> {
         if output.width() < out_width {
             return Err(Error::invalid_buffer_size(out_width, output.width()));
         }
-        self.check_plane_read(
-            "read_rows_gray_linear_f32 needs the luma plane, which the wave-parallel \
-             reader does not keep for YCbCr frames (use num_threads(1))",
-        )?;
+        if self.use_float_rows(true) {
+            return self.read_float_rows(output, 1, false);
+        }
+        self.plane_rows();
         let planes = self.planes;
         let (max_rows, stride) = (output.height(), output.stride());
         let buf = output.buf_mut();
-        let weighted = |r: f32, g: f32, b: f32| 0.299 * r + 0.587 * g + 0.114 * b;
         let precision = self.precision;
-        self.read_rows_with(max_rows, |i, row| {
+        self.read_rows_with(max_rows, true, |i, row| {
             let out = &mut buf[i * stride..i * stride + out_width];
+            // 8-bit gray and Y samples use the table; other gray samples are
+            // fractional, so the row is linearized after the gray is formed.
             match row {
                 RowSrc::Native(..) => {
                     let max = ((1u32 << precision) - 1) as f32;
                     for (x, o) in out.iter_mut().enumerate() {
-                        let [r, g, b] = row
-                            .rgb16(x, precision, planes)
-                            .map(|v| srgb_to_linear_f32(v as f32 / max));
-                        *o = weighted(r, g, b);
-                    }
-                }
-                RowSrc::Planes(y, _, _) if precision != 8 && planes != PlaneMatrix::Identity => {
-                    let max = ((1u32 << precision) - 1) as f32;
-                    for (dst, &sample) in out.iter_mut().zip(y) {
-                        *dst = srgb_to_linear_f32(sample as f32 / max);
+                        *o = row.gray16(x, precision, planes) as f32 / max;
                     }
                 }
                 RowSrc::Planes(..) if precision != 8 => {
                     let max = ((1u32 << precision) - 1) as f32;
                     for (x, o) in out.iter_mut().enumerate() {
-                        let [r, g, b] = row
-                            .rgb16(x, precision, planes)
-                            .map(|v| srgb_to_linear_f32(v as f32 / max));
-                        *o = weighted(r, g, b);
+                        *o = row.gray16(x, precision, planes) as f32 / max;
                     }
                 }
                 RowSrc::Planes(c0, c1, c2) if planes == PlaneMatrix::Identity => {
                     for (o, ((&r, &g), &b)) in out.iter_mut().zip(c0.iter().zip(c1).zip(c2)) {
-                        *o = weighted(lin_i16(r), lin_i16(g), lin_i16(b));
+                        *o = rgb_luma_f32(u8c(r), u8c(g), u8c(b));
                     }
                 }
                 RowSrc::Planes(c0, _, _) => {
                     for (o, &v) in out.iter_mut().zip(c0) {
                         *o = lin_i16(v);
                     }
+                    return;
                 }
                 RowSrc::Rgb8(rgb) => {
                     for (o, p) in out.iter_mut().zip(rgb.as_chunks::<3>().0.iter()) {
-                        *o = weighted(
-                            srgb_to_linear(p[0]),
-                            srgb_to_linear(p[1]),
-                            srgb_to_linear(p[2]),
-                        );
+                        *o = rgb_luma_f32(p[0], p[1], p[2]);
                     }
                 }
                 RowSrc::Gray8(gray) => {
                     for (o, &v) in out.iter_mut().zip(gray) {
                         *o = srgb_to_linear(v);
                     }
+                    return;
                 }
             }
+            crate::color::icc::srgb_to_linear_inplace(out);
         })
     }
 
@@ -3004,8 +3270,13 @@ impl<'a> ScanlineReader<'a> {
         c_stride: usize,
         max_mcu_rows: usize,
     ) -> Result<(usize, usize)> {
+        if max_mcu_rows == 0 || self.current_row >= self.height as usize {
+            return Ok((0, 0));
+        }
+        self.ensure_wave_planes()?;
         let state = self.wave_state.as_ref().unwrap();
         let luma_width = state.width;
+        let rows_per_seg = state.pixel_rows_per_seg;
         let chroma_width = state.chroma_width();
         let luma_rows_per_mcu = state.mcu_pixel_height;
         let chroma_rows_per_mcu = if chroma_width > 0 {
@@ -3013,8 +3284,6 @@ impl<'a> ScanlineReader<'a> {
         } else {
             0
         };
-        let luma_rows_per_seg = state.pixel_rows_per_seg;
-        let chroma_rows_per_seg = state.chroma_rows_per_seg();
         let out_height = state.height;
         let chroma_height = if chroma_width > 0 {
             (state.height + state.max_v_samp - 1) / state.max_v_samp
@@ -3023,20 +3292,11 @@ impl<'a> ScanlineReader<'a> {
         };
         let total_mcu_rows = (out_height + luma_rows_per_mcu - 1) / luma_rows_per_mcu;
 
-        // Lazy allocate wave planar buffers
-        if self.wave_y.is_empty() {
-            let ws = state.wave_size;
-            let y_seg_samples = luma_rows_per_seg * luma_width;
-            let c_seg_samples = chroma_rows_per_seg * chroma_width;
-            self.wave_y = vec![0i16; ws * y_seg_samples];
-            if chroma_width > 0 {
-                self.wave_cb = vec![0i16; ws * c_seg_samples];
-                self.wave_cr = vec![0i16; ws * c_seg_samples];
-            }
-        }
-
         let mut total_luma_rows = 0usize;
         let mut total_chroma_rows = 0usize;
+        // Row reads move only `current_row`. Serve the MCU row holding it, as
+        // the strip reader does, decoding its wave if another one is held.
+        self.current_mcu_row = self.current_row / luma_rows_per_mcu;
 
         for _ in 0..max_mcu_rows {
             self.stop.check()?;
@@ -3047,9 +3307,14 @@ impl<'a> ScanlineReader<'a> {
             let luma_row_abs = self.current_mcu_row * luma_rows_per_mcu;
             let chroma_row_abs = self.current_mcu_row * chroma_rows_per_mcu;
 
-            // Decode next wave if current MCU row is beyond what we have
-            if luma_row_abs >= self.wave_planar_first_luma_row + self.wave_planar_luma_rows {
+            let first = self.wave_planar_first_luma_row;
+            if !(first..first + self.wave_planar_luma_rows).contains(&luma_row_abs) {
+                self.wave_planar_next_seg = luma_row_abs / rows_per_seg;
                 self.decode_next_wave_planar()?;
+                let first = self.wave_planar_first_luma_row;
+                if !(first..first + self.wave_planar_luma_rows).contains(&luma_row_abs) {
+                    return Err(Error::internal("wave decode ended before the last row"));
+                }
             }
 
             // Luma rows for this MCU
@@ -3088,10 +3353,13 @@ impl<'a> ScanlineReader<'a> {
 
             total_luma_rows += luma_rows_this;
             total_chroma_rows += chroma_rows_this;
-            self.current_row += luma_rows_this;
+            // The next row read starts after this MCU row, even when a row
+            // read left the cursor inside it.
+            let end = luma_row_abs + luma_rows_this;
             if let Some(progress) = self.progress {
-                progress.advance(luma_rows_this as u64);
+                progress.advance((end - self.current_row) as u64);
             }
+            self.current_row = end;
             self.current_mcu_row += 1;
         }
 
@@ -3195,6 +3463,11 @@ impl<'a> ScanlineReader<'a> {
                 "read_rows_ycbcr_native_i16 does not support crop",
             ));
         }
+        if self.deblocked.is_some() {
+            return Err(Error::invalid_state(
+                "read_rows_ycbcr_native_i16 cannot follow deblocked pixel reads",
+            ));
+        }
 
         // Wave-parallel mode
         #[cfg(feature = "parallel")]
@@ -3219,6 +3492,7 @@ impl<'a> ScanlineReader<'a> {
             || self.predictive.is_some()
             || self.component_rows.is_some()
             || self.stored_coeffs.is_some()
+            || self.deblocked.is_some()
         {
             return Err(Error::unsupported_feature(
                 "native strip requires sequential 8-bit YCbCr/Gray without transform",
@@ -3452,11 +3726,13 @@ impl<'a> ScanlineReader<'a> {
             total_luma_rows += luma_rows_this;
             total_chroma_rows += chroma_rows_this;
 
-            // Advance to next MCU row
-            self.current_row += luma_rows_this;
+            // The next row read starts after this MCU row, even when a row
+            // read left the cursor inside it.
+            let end = self.current_mcu_row * luma_rows_per_mcu + luma_rows_this;
             if let Some(progress) = self.progress {
-                progress.advance(luma_rows_this as u64);
+                progress.advance((end - self.current_row) as u64);
             }
+            self.current_row = end;
             self.advance_mcu_row();
         }
 
@@ -3489,6 +3765,88 @@ fn u8c(v: i16) -> u8 {
 #[inline(always)]
 fn lin_i16(v: i16) -> f32 {
     srgb_to_linear(u8c(v))
+}
+
+/// What a `read_*` call derives its rows from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowKind {
+    /// RGB, or any read but gray of a colour frame.
+    Rgb,
+    /// Luma: gray reads.
+    Gray,
+    /// Source components without colour conversion.
+    Components,
+}
+
+/// Strip rows under `Boundary4Tap`, filtered as one-shot decoding filters its
+/// whole output (`deblock::boundary`): converted to 8-bit RGB or gray,
+/// vertical edges filtered as each row arrives and each horizontal edge once
+/// the row below it does. Image row `y` sits in slot `y % 8`; conversion runs
+/// at most three rows ahead of delivery.
+struct DeblockRows {
+    rows: Vec<u8>,
+    row_bytes: usize,
+    channels: usize,
+    /// Image rows converted so far.
+    produced: usize,
+}
+
+impl DeblockRows {
+    fn row(&self, y: usize) -> &[u8] {
+        let start = y % 8 * self.row_bytes;
+        &self.rows[start..start + self.row_bytes]
+    }
+
+    fn row_mut(&mut self, y: usize) -> &mut [u8] {
+        let start = y % 8 * self.row_bytes;
+        &mut self.rows[start..start + self.row_bytes]
+    }
+
+    /// Filters the edge at a multiple of 8, whose rows sit in slots 6, 7, 0
+    /// and 1.
+    fn filter_edge(&mut self, taps: &Taps) {
+        let bytes = self.row_bytes;
+        let (below, above) = self.rows.split_at_mut(2 * bytes);
+        let (q0, q1) = below.split_at_mut(bytes);
+        let (p1, p0) = above[4 * bytes..].split_at_mut(bytes);
+        crate::deblock::boundary::filter_rows_horizontal_u8(p1, p0, q0, q1, taps);
+    }
+}
+
+/// `Boundary4Tap`'s strength for a reader of a `width` x `height` image, as
+/// one-shot 8-bit decoding derives it (luma DC step; `Auto` and
+/// `AutoStreamable` filter 8-bit output the same way), or None when the
+/// filter would leave the image unchanged.
+pub(super) fn boundary_strength(
+    mode: DeblockMode,
+    luma_quant: Option<&[u16; DCT_BLOCK_SIZE]>,
+    width: u32,
+    height: u32,
+) -> Option<Taps> {
+    let filters = matches!(
+        mode,
+        DeblockMode::Boundary4Tap | DeblockMode::Auto | DeblockMode::AutoStreamable
+    );
+    let strength = BoundaryStrength::from_dc_quant(luma_quant.map_or(1, |q| q[0]));
+    (filters && !strength.skips(width as usize, height as usize)).then(|| Taps::new(&strength))
+}
+
+/// A buffered frame's gray output, from its `luma_decode`. The reader
+/// already holds `held` bytes of decoded RGB, so the gray decode gets what
+/// is left of the memory budget.
+fn decode_luma(
+    config: &super::DecodeConfig,
+    data: &[u8],
+    stop: &dyn enough::Stop,
+    held: usize,
+) -> Result<Vec<u8>> {
+    let mut config = config.clone();
+    if config.max_memory != 0 {
+        // 0 means unlimited, so the remainder is never 0.
+        config.max_memory = config.max_memory.saturating_sub(held as u64).max(1);
+    }
+    let gray = config.decode_dyn(data, stop)?.into_pixels_u8();
+    gray.ok_or_else(|| Error::internal("gray decode returned no 8-bit pixels"))
 }
 
 /// One output row's source data, cropped to the output columns.
@@ -3612,161 +3970,6 @@ fn srgb_to_linear_f32(s: f32) -> f32 {
     linear_srgb::default::srgb_to_linear(s)
 }
 
-// =============================================================================
-// Boundary 4-tap deblocking helpers for i16 strip planes.
-//
-// These mirror `deblock::boundary::filter_plane_boundary_4tap` but operate on
-// i16 data in a strip (one MCU row) rather than a full f32 plane.
-// =============================================================================
-
-/// Apply vertical boundary filtering (columns at multiples of 8) to an i16
-/// strip plane. `width` is the true pixel width; `stride` >= width.
-/// `height` is the number of rows in the strip.
-fn filter_strip_vertical_i16(
-    plane: &mut [i16],
-    width: usize,
-    stride: usize,
-    height: usize,
-    strength: &BoundaryStrength,
-) {
-    if strength.max_delta < 0.5 || width < 16 || height < 2 {
-        return;
-    }
-
-    let thresh = strength.threshold;
-    let max_d = strength.max_delta;
-
-    let num_boundaries = width / 8;
-
-    for bx in 1..num_boundaries {
-        let col = bx * 8;
-        if col + 1 >= width || col < 2 {
-            continue;
-        }
-
-        for y in 0..height {
-            let base = y * stride;
-            let p1 = plane[base + col - 2] as f32;
-            let p0 = plane[base + col - 1] as f32;
-            let q0 = plane[base + col] as f32;
-            let q1 = plane[base + col + 1] as f32;
-
-            let disc = (p0 - q0).abs();
-            if disc < thresh {
-                continue;
-            }
-
-            let avg = (p1 + 3.0 * p0 + 3.0 * q0 + q1) * 0.125;
-            let delta_p = (avg - p0).clamp(-max_d, max_d);
-            let delta_q = (avg - q0).clamp(-max_d, max_d);
-
-            plane[base + col - 1] = (p0 + delta_p).round() as i16;
-            plane[base + col] = (q0 + delta_q).round() as i16;
-        }
-    }
-}
-
-/// Apply horizontal boundary filtering (rows at multiples of 8) WITHIN a
-/// single strip (intra-MCU boundaries). For an 8-row MCU there are no
-/// intra-MCU boundaries; for a 16-row MCU there is one at row 8.
-fn filter_strip_horizontal_i16(
-    plane: &mut [i16],
-    width: usize,
-    stride: usize,
-    height: usize,
-    strength: &BoundaryStrength,
-) {
-    if strength.max_delta < 0.5 || width < 2 || height < 16 {
-        return;
-    }
-
-    let thresh = strength.threshold;
-    let max_d = strength.max_delta;
-
-    let num_boundaries = height / 8;
-
-    for by in 1..num_boundaries {
-        let row = by * 8;
-        if row + 1 >= height || row < 2 {
-            continue;
-        }
-
-        let off_p1 = (row - 2) * stride;
-        let off_p0 = (row - 1) * stride;
-        let off_q0 = row * stride;
-        let off_q1 = (row + 1) * stride;
-
-        for x in 0..width {
-            let p1 = plane[off_p1 + x] as f32;
-            let p0 = plane[off_p0 + x] as f32;
-            let q0 = plane[off_q0 + x] as f32;
-            let q1 = plane[off_q1 + x] as f32;
-
-            let disc = (p0 - q0).abs();
-            if disc < thresh {
-                continue;
-            }
-
-            let avg = (p1 + 3.0 * p0 + 3.0 * q0 + q1) * 0.125;
-            let delta_p = (avg - p0).clamp(-max_d, max_d);
-            let delta_q = (avg - q0).clamp(-max_d, max_d);
-
-            plane[off_p0 + x] = (p0 + delta_p).round() as i16;
-            plane[off_q0 + x] = (q0 + delta_q).round() as i16;
-        }
-    }
-}
-
-/// Apply horizontal boundary filtering at the junction between two MCU rows.
-///
-/// `prev_rows` contains the last 2 rows of the previous MCU row's strip at
-/// `prev_offset`: row[-2] at `prev_offset`, row[-1] at `prev_offset + prev_stride`.
-/// `curr_plane` is the current strip; row[0] at offset 0, row[1] at `curr_stride`.
-///
-/// The 4-tap filter straddles the boundary: p1=row[-2], p0=row[-1], q0=row[0], q1=row[1].
-/// Only modifies `curr_plane` row[0] (q0 side); the previous MCU row's data has already
-/// been served to the caller, so we don't modify `prev_rows`. This is a one-sided filter
-/// at the MCU junction — slightly weaker than the full two-sided filter, but avoids
-/// requiring access to already-served output.
-fn filter_inter_mcu_horizontal_i16(
-    prev_rows: &[i16],
-    prev_offset: usize,
-    prev_stride: usize,
-    curr_plane: &mut [i16],
-    curr_stride: usize,
-    width: usize,
-    strength: &BoundaryStrength,
-) {
-    if strength.max_delta < 0.5 || width < 2 {
-        return;
-    }
-    // Need at least 2 rows in current plane for q0/q1
-    if curr_plane.len() < 2 * curr_stride {
-        return;
-    }
-
-    let thresh = strength.threshold;
-    let max_d = strength.max_delta;
-
-    for x in 0..width {
-        let p1 = prev_rows[prev_offset + x] as f32;
-        let p0 = prev_rows[prev_offset + prev_stride + x] as f32;
-        let q0 = curr_plane[x] as f32;
-        let q1 = curr_plane[curr_stride + x] as f32;
-
-        let disc = (p0 - q0).abs();
-        if disc < thresh {
-            continue;
-        }
-
-        let avg = (p1 + 3.0 * p0 + 3.0 * q0 + q1) * 0.125;
-        let delta_q = (avg - q0).clamp(-max_d, max_d);
-
-        // Only modify the current MCU row's side (q0).
-        curr_plane[x] = (q0 + delta_q).round() as i16;
-    }
-}
-
 fn native_ycbcr(p: [u16; 3], precision: u8) -> [u16; 3] {
     let max = (1i64 << precision) - 1;
     let [y, b, r] = p.map(i64::from);
@@ -3810,50 +4013,6 @@ mod tests {
     #[should_panic(expected = "converted rows cannot supply source components")]
     fn converted_rows_cannot_be_mislabeled_as_native() {
         RowSrc::Rgb8(&[1, 2, 3]).components16::<3>(0, 255);
-    }
-
-    #[test]
-    fn test_filter_strip_vertical_i16() {
-        // 32x8 plane with sharp step at column 8
-        let stride = 32;
-        let width = 32;
-        let height = 8;
-        let mut plane = vec![0i16; stride * height];
-        for y in 0..height {
-            for x in 0..width {
-                plane[y * stride + x] = if x < 8 { 50 } else { 200 };
-            }
-        }
-        let strength = BoundaryStrength::from_dc_quant(20);
-        filter_strip_vertical_i16(&mut plane, width, stride, height, &strength);
-
-        // Pixels at boundary should be pulled toward each other
-        let p0 = plane[2 * stride + 7]; // col 7
-        let q0 = plane[2 * stride + 8]; // col 8
-        assert!(p0 > 50, "p0 should increase from 50: got {p0}");
-        assert!(q0 < 200, "q0 should decrease from 200: got {q0}");
-    }
-
-    #[test]
-    fn test_filter_strip_horizontal_i16() {
-        // 16x16 plane with sharp step at row 8
-        let stride = 16;
-        let width = 16;
-        let height = 16;
-        let mut plane = vec![0i16; stride * height];
-        for y in 0..height {
-            for x in 0..width {
-                plane[y * stride + x] = if y < 8 { 50 } else { 200 };
-            }
-        }
-        let strength = BoundaryStrength::from_dc_quant(20);
-        filter_strip_horizontal_i16(&mut plane, width, stride, height, &strength);
-
-        // Pixels at horizontal boundary should be pulled toward each other
-        let p0 = plane[7 * stride + 5]; // row 7
-        let q0 = plane[8 * stride + 5]; // row 8
-        assert!(p0 > 50, "p0 should increase from 50: got {p0}");
-        assert!(q0 < 200, "q0 should decrease from 200: got {q0}");
     }
 
     /// Helper to encode RGB pixels with 4:4:4 (no subsampling).
@@ -5664,6 +5823,379 @@ mod native_reader_contract_tests {
         assert_eq!(actual, expected);
     }
 
+    /// Route proof for `colorspace_paths`' wave comparisons: which readers are
+    /// wave-parallel, that an RGB read keeps the RGB wave, that a plane read
+    /// moves a YCbCr frame to the planar wave and releases the RGB rows, and
+    /// that plane-read callers (`for_plane_reads`) start on the planar wave.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn wave_route_and_plane_mode() {
+        use crate::decode::{ChromaUpsampling, DeblockMode};
+        let (width, height) = (512, 512);
+        let pixels: Vec<u8> = (0..width * height * 3)
+            .map(|i| (i * 37 % 251) as u8)
+            .collect();
+        for sub in [
+            ChromaSubsampling::Quarter,
+            ChromaSubsampling::HalfHorizontal,
+        ] {
+            let jpeg = EncoderConfig::ycbcr(90.0, sub)
+                .progressive(false)
+                .restart_mcu_rows_exact(1)
+                .encode_bytes(&pixels, width as u32, height as u32, PixelLayout::Rgb8Srgb)
+                .unwrap();
+            for (target, deblock) in [
+                (OutputTarget::Srgb8, DeblockMode::Off),
+                (OutputTarget::SrgbF32, DeblockMode::Off),
+                (OutputTarget::Srgb8, DeblockMode::Boundary4Tap),
+            ] {
+                for ups in [
+                    ChromaUpsampling::NearestNeighbor,
+                    ChromaUpsampling::Triangle,
+                ] {
+                    let config = DecodeConfig::new()
+                        .num_threads(2)
+                        .chroma_upsampling(ups)
+                        .output_target(target)
+                        .deblock(deblock);
+                    let label = format!("{sub:?} {target:?} {deblock:?} {ups:?}");
+                    let wave = ups == ChromaUpsampling::NearestNeighbor
+                        && target == OutputTarget::Srgb8
+                        && deblock == DeblockMode::Off;
+                    let mut reader = config.scanline_reader(&jpeg).unwrap();
+                    assert_eq!(reader.is_wave_only(), wave, "{label}");
+                    let mut rgb = vec![0; width * 3];
+                    reader
+                        .read_rows_rgb8(ImgRefMut::new(&mut rgb, width * 3, 1))
+                        .unwrap();
+                    assert!(!reader.wave_planes, "{label}: an RGB read keeps RGB rows");
+                    // A filtering reader delivers gray or colour rows, not both.
+                    if reader.deblock_strength.is_some() {
+                        reader = config.scanline_reader(&jpeg).unwrap();
+                    }
+                    let mut gray = vec![0; width];
+                    reader
+                        .read_rows_gray8(ImgRefMut::new(&mut gray, width, 1))
+                        .unwrap();
+                    assert_eq!(reader.wave_planes, wave, "{label}");
+                    assert_eq!(reader.is_wave_only(), wave, "{label}");
+                    if wave {
+                        assert!(reader.wave_buf.is_empty(), "{label}: RGB wave kept");
+                    }
+                    let planes = config.for_plane_reads().scanline_reader(&jpeg).unwrap();
+                    assert_eq!(planes.is_wave_only(), wave, "{label}");
+                    assert_eq!(planes.wave_planes, wave, "{label}");
+                    assert!(planes.wave_buf.is_empty(), "{label}");
+                }
+            }
+        }
+    }
+
+    /// Wave readers refuse rows their wave state does not hold instead of
+    /// indexing past it. Admission keeps truncated scans off the route
+    /// (`colorspace_paths` checks them against `num_threads(1)`), so this
+    /// drops the last segment by hand.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn wave_readers_refuse_rows_past_their_segments() {
+        let (width, height) = (512, 512);
+        let jpeg = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
+            .progressive(false)
+            .restart_mcu_rows_exact(1)
+            .encode_bytes(
+                &vec![128; width * height * 3],
+                width as u32,
+                height as u32,
+                PixelLayout::Rgb8Srgb,
+            )
+            .unwrap();
+        for read in ["gray", "rgb", "native"] {
+            let mut reader = DecodeConfig::new()
+                .num_threads(2)
+                .chroma_upsampling(crate::decode::ChromaUpsampling::NearestNeighbor)
+                .scanline_reader(&jpeg)
+                .unwrap();
+            assert!(reader.is_wave_only());
+            reader.wave_state.as_mut().unwrap().num_segments -= 1;
+            let err = match read {
+                "gray" => {
+                    let mut buf = vec![0; width * height];
+                    reader
+                        .read_rows_gray8(ImgRefMut::new(&mut buf, width, height))
+                        .map(drop)
+                }
+                "rgb" => {
+                    let mut buf = vec![0; width * 3 * height];
+                    reader
+                        .read_rows_rgb8(ImgRefMut::new(&mut buf, width * 3, height))
+                        .map(drop)
+                }
+                _ => {
+                    let (mut y, cw) = (vec![0i16; width * height], width / 2);
+                    let (mut cb, mut cr) =
+                        (vec![0i16; cw * height / 2], vec![0i16; cw * height / 2]);
+                    reader
+                        .read_rows_ycbcr_native_i16(
+                            &mut y,
+                            width,
+                            &mut cb,
+                            &mut cr,
+                            cw,
+                            height / 16,
+                        )
+                        .map(drop)
+                }
+            }
+            .unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("wave decode ended before the last row"),
+                "{read}: {err}"
+            );
+        }
+    }
+
+    /// A 4:2:0 frame of `mcu_rows` MCU rows, 1024 MCUs in all, with a restart
+    /// marker per MCU row: wave-eligible apart from its segment count.
+    #[cfg(feature = "parallel")]
+    fn wave_frame(mcu_rows: usize) -> (Vec<u8>, usize, usize) {
+        let (width, height) = (16 * 1024 / mcu_rows, 16 * mcu_rows);
+        let pixels: Vec<u8> = (0..width * height * 3)
+            .map(|i| (i * 7 % 251) as u8)
+            .collect();
+        let jpeg = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
+            .progressive(false)
+            .restart_mcu_rows_exact(1)
+            .encode_bytes(&pixels, width as u32, height as u32, PixelLayout::Rgb8Srgb)
+            .unwrap();
+        (jpeg, width, height)
+    }
+
+    #[cfg(feature = "parallel")]
+    fn wave_reader(jpeg: &[u8], threads: usize) -> ScanlineReader<'_> {
+        DecodeConfig::new()
+            .num_threads(threads)
+            .chroma_upsampling(crate::decode::ChromaUpsampling::NearestNeighbor)
+            .scanline_reader(jpeg)
+            .unwrap()
+    }
+
+    /// Fewer than four restart segments are not worth a wave: such a frame
+    /// keeps the strip reader, with the same rows.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn wave_admission_needs_four_segments() {
+        for (mcu_rows, wave) in [(2, false), (4, true)] {
+            let (jpeg, width, height) = wave_frame(mcu_rows);
+            let mut reader = wave_reader(&jpeg, 2);
+            assert_eq!(reader.wave_state.is_some(), wave, "{mcu_rows} MCU rows");
+            let mut got = vec![0; width * 3 * height];
+            let mut want = got.clone();
+            reader
+                .read_rows_rgb8(ImgRefMut::new(&mut got, width * 3, height))
+                .unwrap();
+            wave_reader(&jpeg, 1)
+                .read_rows_rgb8(ImgRefMut::new(&mut want, width * 3, height))
+                .unwrap();
+            assert!(got == want, "{mcu_rows} MCU rows");
+        }
+    }
+
+    /// A plane read whose buffer outlasts the image returns the rows left,
+    /// then nothing, as the sequential reader does.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn wave_plane_reads_stop_at_the_last_row() {
+        let (jpeg, width, height) = wave_frame(8);
+        let read = |threads| {
+            let mut reader = wave_reader(&jpeg, threads);
+            assert_eq!(reader.is_wave_only(), threads != 1);
+            let mut rows = Vec::new();
+            for batch in [height - 5, 64, 64] {
+                let mut buf = vec![0; width * batch];
+                let n = reader
+                    .read_rows_gray8(ImgRefMut::new(&mut buf, width, batch))
+                    .unwrap();
+                rows.push(n);
+                rows.extend(buf[..n * width].iter().map(|&v| usize::from(v)));
+            }
+            rows
+        };
+        let wave = read(2);
+        assert_eq!(wave[0], height - 5);
+        assert!(wave == read(1));
+    }
+
+    /// Native i16 planes follow any row read from the MCU row holding the
+    /// next row, decoding that row's wave when another is held, and row reads
+    /// resume after the last MCU row served. Two threads make four-segment
+    /// waves, so every prefix past row 63 changes wave. The rows read add up
+    /// to the frame: before, a native read from row 63 left the strip reader
+    /// returning rows 96..1008 for a cursor at 111.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn wave_native_reads_follow_row_reads() {
+        let (jpeg, width, height) = wave_frame(64);
+        let two = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        let (cw, mcus) = (width / 2, 3);
+        let read = |mut reader: ScanlineReader<'_>, gray: bool, prefix: usize| {
+            let bpp = if gray { 1 } else { 3 };
+            let mut out = Vec::new();
+            let rows = |reader: &mut ScanlineReader<'_>, n: usize, out: &mut Vec<i32>| {
+                let mut buf = vec![0u8; width * bpp * n];
+                let img = ImgRefMut::new(&mut buf, width * bpp, n);
+                let got = if gray {
+                    reader.read_rows_gray8(img)
+                } else {
+                    reader.read_rows_rgb8(img)
+                }
+                .unwrap();
+                out.push(got as i32);
+                out.extend(buf[..got * width * bpp].iter().map(|&v| i32::from(v)));
+            };
+            rows(&mut reader, prefix, &mut out);
+            let mut y = vec![0i16; width * 16 * mcus];
+            let (mut cb, mut cr) = (vec![0i16; cw * 8 * mcus], vec![0i16; cw * 8 * mcus]);
+            let (ly, lc) = reader
+                .read_rows_ycbcr_native_i16(&mut y, width, &mut cb, &mut cr, cw, mcus)
+                .unwrap();
+            out.extend([ly as i32, lc as i32]);
+            let planes = y[..ly * width]
+                .iter()
+                .chain(&cb[..lc * cw])
+                .chain(&cr[..lc * cw]);
+            out.extend(planes.map(|&v| i32::from(v)));
+            rows(&mut reader, height, &mut out);
+            out
+        };
+        // Progress reports the rows the cursor moves, so it totals the frame.
+        #[derive(Default)]
+        struct Meter(core::sync::atomic::AtomicU64);
+        impl how_far::Report for Meter {
+            fn advance(&self, n: u64) {
+                self.0.fetch_add(n, core::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        for gray in [false, true] {
+            for prefix in [0, 63, 64, 65, 769] {
+                let meters = [Meter::default(), Meter::default()];
+                let mut wave = two.install(|| wave_reader(&jpeg, 0));
+                assert_eq!(wave.wave_state.as_ref().unwrap().wave_size, 4);
+                wave.progress = Some(&meters[0]);
+                let mut strip = wave_reader(&jpeg, 1);
+                strip.progress = Some(&meters[1]);
+                let want = read(strip, gray, prefix);
+                let served = prefix / 16 * 16 + 48;
+                let bpp = if gray { 1 } else { 3 };
+                let rest = 1 + prefix * width * bpp + 2 + 48 * width + 2 * 24 * cw;
+                assert_eq!(want[0] as usize, prefix);
+                assert_eq!(want[rest] as usize, height - served, "{prefix} rows first");
+                assert!(
+                    read(wave, gray, prefix) == want,
+                    "gray {gray}, {prefix} rows first"
+                );
+                for meter in &meters {
+                    assert_eq!(
+                        meter.0.load(core::sync::atomic::Ordering::Relaxed),
+                        height as u64
+                    );
+                }
+            }
+        }
+    }
+
+    /// Plane reads that return no rows, empty or past the end, allocate no
+    /// wave planes.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn wave_empty_plane_reads_allocate_nothing() {
+        let (jpeg, width, height) = wave_frame(8);
+        let (mut y, mut cb, mut cr) = (
+            vec![0i16; width * 16],
+            vec![0; width * 4],
+            vec![0; width * 4],
+        );
+        let mut fresh = wave_reader(&jpeg, 2);
+        let mut none: Vec<u8> = Vec::new();
+        let empty = fresh.read_rows_gray8(ImgRefMut::new(&mut none, width, 0));
+        assert_eq!(empty.unwrap(), 0);
+        let native =
+            fresh.read_rows_ycbcr_native_i16(&mut y, width, &mut cb, &mut cr, width / 2, 0);
+        assert_eq!(native.unwrap(), (0, 0));
+        assert_eq!((fresh.wave_y.len(), fresh.wave_cb.len()), (0, 0));
+
+        let mut done = wave_reader(&jpeg, 2);
+        let mut all = vec![0; width * 3 * height];
+        let n = done.read_rows_rgb8(ImgRefMut::new(&mut all, width * 3, height));
+        assert_eq!(n.unwrap(), height);
+        let mut row = vec![0; width];
+        assert_eq!(
+            done.read_rows_gray8(ImgRefMut::new(&mut row, width, 1))
+                .unwrap(),
+            0
+        );
+        let native = done.read_rows_ycbcr_native_i16(&mut y, width, &mut cb, &mut cr, width / 2, 1);
+        assert_eq!(native.unwrap(), (0, 0));
+        assert_eq!((done.wave_y.len(), done.wave_cb.len()), (0, 0));
+    }
+
+    /// A wave that would exceed `max_memory` keeps the strip reader, which
+    /// returns the same rows; a budget that holds the wave admits it. A
+    /// segment is sized by the larger of its RGB rows and its i16 planes:
+    /// 3 bytes a pixel both ways at 4:2:0, but 4 for 4:2:2 planes, so a 4:2:2
+    /// budget that holds only the RGB wave refuses.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn wave_admission_respects_max_memory() {
+        let two = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        // 1024 MCUs 256 px wide, one restart segment per MCU row; two threads
+        // make four-segment waves.
+        for (sub, mcu_rows, plane_px) in [
+            (ChromaSubsampling::Quarter, 16, 3),
+            (ChromaSubsampling::HalfHorizontal, 8, 4),
+        ] {
+            let (width, height) = (256, 64 * mcu_rows);
+            let pixels: Vec<u8> = (0..width * height * 3)
+                .map(|i| (i * 7 % 251) as u8)
+                .collect();
+            let jpeg = EncoderConfig::ycbcr(90.0, sub)
+                .progressive(false)
+                .restart_mcu_rows_exact(1)
+                .encode_bytes(&pixels, width as u32, height as u32, PixelLayout::Rgb8Srgb)
+                .unwrap();
+            let held = 4 * (mcu_rows * width) as u64 * plane_px;
+            let rows = |budget: u64, threads: usize| {
+                let mut reader = two.install(|| {
+                    DecodeConfig::new()
+                        .num_threads(threads)
+                        .max_memory(budget)
+                        .chroma_upsampling(crate::decode::ChromaUpsampling::NearestNeighbor)
+                        .scanline_reader(&jpeg)
+                        .unwrap()
+                });
+                let wave = reader.wave_state.is_some();
+                let mut out = vec![0; width * 3 * height];
+                reader
+                    .read_rows_rgb8(ImgRefMut::new(&mut out, width * 3, height))
+                    .unwrap();
+                (wave, out)
+            };
+            let (_, want) = rows(0, 1);
+            let rgb_held = 4 * (mcu_rows * width) as u64 * 3;
+            for (budget, wave) in [(rgb_held.min(held - 1), false), (held, true)] {
+                let (got_wave, got) = rows(budget, 0);
+                assert_eq!(got_wave, wave, "{sub:?}, budget {budget}");
+                assert!(got == want, "{sub:?}, budget {budget}");
+            }
+        }
+    }
+
     #[cfg(feature = "parallel")]
     #[test]
     fn native_admission_preserves_wave_reader() {
@@ -5999,5 +6531,366 @@ mod native_planar_geometry_tests {
                 reason: "native planar geometry"
             }
         ));
+    }
+}
+
+#[cfg(test)]
+mod restart_strictness_parity_tests {
+    use crate::decode::{ChromaUpsampling, DecodeConfig, Strictness};
+    use crate::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout, ProgressiveScanMode};
+    use enough::Unstoppable;
+    use imgref::ImgRefMut;
+
+    const W: usize = 256;
+    const H: usize = 1024;
+
+    /// 4:2:0 noise, a restart marker after every MCU row: 1024 MCUs and 64
+    /// segments, enough for the wave reader.
+    fn frame() -> Vec<u8> {
+        let mut state = 0x2545_f491u32;
+        let rgb: Vec<u8> = (0..W * H * 3)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as u8
+            })
+            .collect();
+        EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+            .progressive(ProgressiveScanMode::Baseline)
+            .restart_mcu_rows_exact(1)
+            .encode_bytes(&rgb, W as u32, H as u32, PixelLayout::Rgb8Srgb)
+            .unwrap()
+    }
+
+    /// Renumbers every restart marker after the scan header to RST0 and
+    /// returns how many it rewrote.
+    fn all_rst0(jpeg: &mut [u8]) -> usize {
+        let sos = jpeg.windows(2).position(|w| w == [0xFF, 0xDA]).unwrap();
+        let scan = sos + 2 + usize::from(u16::from_be_bytes([jpeg[sos + 2], jpeg[sos + 3]]));
+        let mut n = 0;
+        for i in scan..jpeg.len() - 1 {
+            if jpeg[i] == 0xFF && (0xD0..=0xD7).contains(&jpeg[i + 1]) {
+                jpeg[i + 1] = 0xD0;
+                n += 1;
+            }
+        }
+        n
+    }
+
+    fn config(strictness: Strictness, threads: usize) -> DecodeConfig {
+        DecodeConfig::new()
+            .strictness(strictness)
+            .num_threads(threads)
+            .chroma_upsampling(ChromaUpsampling::NearestNeighbor)
+    }
+
+    fn one_shot(jpeg: &[u8], strictness: Strictness, threads: usize) -> Result<Vec<u8>, String> {
+        config(strictness, threads)
+            .decode(jpeg, Unstoppable)
+            .map(|r| r.into_pixels_u8().unwrap())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Reads every row; `wave` says which reader the configuration must
+    /// build, when it matters.
+    fn streamed(
+        jpeg: &[u8],
+        strictness: Strictness,
+        threads: usize,
+        wave: Option<bool>,
+    ) -> Result<Vec<u8>, String> {
+        let mut reader = config(strictness, threads)
+            .scanline_reader(jpeg)
+            .map_err(|e| e.to_string())?;
+        #[cfg(feature = "parallel")]
+        if let Some(wave) = wave {
+            assert_eq!(
+                reader.wave_state.is_some(),
+                wave,
+                "{strictness:?}, {threads} threads"
+            );
+        }
+        #[cfg(not(feature = "parallel"))]
+        let _ = wave;
+        let mut out = vec![0; W * H * 3];
+        let n = reader
+            .read_rows_rgb8(ImgRefMut::new(&mut out, W * 3, H))
+            .map_err(|e| e.to_string())?;
+        assert_eq!(n, H);
+        Ok(out)
+    }
+
+    const LEVELS: [Strictness; 4] = [
+        Strictness::Strict,
+        Strictness::Balanced,
+        Strictness::Lenient,
+        Strictness::Permissive,
+    ];
+
+    /// Markers 0, 8, .., 56 of the 63 already read RST0.
+    const RESYNCS: usize = H / 16 - 1 - (H / 16 - 1).div_ceil(8);
+
+    #[test]
+    fn misnumbered_restart_markers_follow_strictness_on_every_path() {
+        let clean = frame();
+        let mut jpeg = clean.clone();
+        assert_eq!(all_rst0(&mut jpeg), H / 16 - 1);
+        let reference = one_shot(&clean, Strictness::Strict, 1).unwrap();
+        let mut wrong = Vec::new();
+        for strictness in LEVELS {
+            #[cfg_attr(not(feature = "parallel"), allow(unused_mut))]
+            let mut results = vec![
+                ("one-shot", one_shot(&jpeg, strictness, 1)),
+                ("strip", streamed(&jpeg, strictness, 1, Some(false))),
+            ];
+            #[cfg(feature = "parallel")]
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(2)
+                .build()
+                .unwrap()
+                .install(|| {
+                    results.push(("fused", one_shot(&jpeg, strictness, 0)));
+                    // Strict leaves misnumbered files to the strip reader.
+                    let wave = strictness != Strictness::Strict;
+                    results.push(("wave", streamed(&jpeg, strictness, 0, Some(wave))));
+                });
+            for (path, result) in results {
+                let outcome = match (strictness, result) {
+                    (Strictness::Strict, Err(e))
+                        if e.contains("restart marker sequence mismatch") =>
+                    {
+                        continue;
+                    }
+                    (Strictness::Strict, Err(e)) => format!("refused with another error: {e}"),
+                    (Strictness::Strict, Ok(_)) => "accepted".into(),
+                    (_, Ok(pixels)) if pixels == reference => continue,
+                    (_, Ok(_)) => "decoded different pixels".into(),
+                    (_, Err(e)) => format!("refused: {e}"),
+                };
+                wrong.push(format!("{path} {strictness:?}: {outcome}"));
+            }
+            // One-shot decodes report the accepted markers on every path.
+            let warned = |threads| {
+                config(strictness, threads)
+                    .decode(&jpeg, Unstoppable)
+                    .is_ok_and(|r| {
+                        r.warnings().iter().any(|w| {
+                            matches!(w, crate::decode::DecodeWarning::RestartMarkerResync { count }
+                                if *count as usize == RESYNCS)
+                        })
+                    })
+            };
+            if strictness != Strictness::Strict && !warned(1) {
+                wrong.push(format!("one-shot {strictness:?}: no resync warning"));
+            }
+            #[cfg(feature = "parallel")]
+            if strictness != Strictness::Strict
+                && !rayon::ThreadPoolBuilder::new()
+                    .num_threads(2)
+                    .build()
+                    .unwrap()
+                    .install(|| warned(0))
+            {
+                wrong.push(format!("fused {strictness:?}: no resync warning"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn truncated_scans_follow_strictness_on_every_path() {
+        let clean = frame();
+        let mut wrong = Vec::new();
+        let cut = clean.len() * 3 / 5;
+        let mut cut_eoi = clean[..cut].to_vec();
+        cut_eoi.extend_from_slice(&[0xFF, 0xD9]);
+        // 64 bytes gone from inside one segment, every marker kept.
+        let mut short = clean.clone();
+        let at = (cut..)
+            .find(|&i| clean[i - 1] != 0xFF && clean[i + 64] != 0x00)
+            .unwrap();
+        short.drain(at..at + 64);
+        let count = |j: &[u8]| j.windows(2).filter(|w| w[0] == 0xFF && w[1] != 0).count();
+        assert_eq!(count(&short), count(&clean));
+        // One segment's data gone: two restart markers back to back.
+        let rst = |i: usize| clean[i] == 0xFF && (0xD0..=0xD7).contains(&clean[i + 1]);
+        let first = (cut..).find(|&i| rst(i)).unwrap() + 2;
+        let next = (first..).find(|&i| rst(i)).unwrap();
+        let mut empty = clean.clone();
+        empty.drain(first..next);
+        // Cut inside the scan, with and without an EOI after the cut, and
+        // after the scan (no EOI).
+        for (name, jpeg) in [
+            ("cut", &clean[..cut]),
+            ("cut+EOI", &cut_eoi[..]),
+            ("short segment", &short[..]),
+            ("empty segment", &empty[..]),
+            ("no EOI", &clean[..clean.len() - 2]),
+        ] {
+            for strictness in LEVELS {
+                let reference = one_shot(jpeg, strictness, 1);
+                #[cfg_attr(not(feature = "parallel"), allow(unused_mut))]
+                let mut results = vec![("strip", streamed(jpeg, strictness, 1, Some(false)))];
+                #[cfg(feature = "parallel")]
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(2)
+                    .build()
+                    .unwrap()
+                    .install(|| {
+                        results.push(("fused", one_shot(jpeg, strictness, 0)));
+                        results.push(("wave", streamed(jpeg, strictness, 0, None)));
+                    });
+                // A crop below the cut that ends above the last row: the
+                // reader skips the rows above it and never reaches the end.
+                let crop = crate::decode::CropRegion::pixels(0, 896, W as u32, 64);
+                let cropped = |jpeg: &[u8]| -> Result<Vec<u8>, String> {
+                    let mut reader = config(strictness, 1)
+                        .crop(crop)
+                        .scanline_reader(jpeg)
+                        .map_err(|e| e.to_string())?;
+                    let mut out = vec![0; W * 64 * 3];
+                    reader
+                        .read_rows_rgb8(ImgRefMut::new(&mut out, W * 3, 64))
+                        .map_err(|e| e.to_string())?;
+                    Ok(out)
+                };
+                let whole = config(strictness, 1)
+                    .crop(crop)
+                    .decode(jpeg, Unstoppable)
+                    .map(|r| r.into_pixels_u8().unwrap())
+                    .map_err(|e| e.to_string());
+                // The reader stops at the crop's last row; the missing EOI
+                // lies below it (`DecodeConfig::crop`).
+                let unread = name == "no EOI" && strictness == Strictness::Strict;
+                if !unread && cropped(jpeg).map_err(|_| ()) != whole.clone().map_err(|_| ()) {
+                    wrong.push(format!(
+                        "{name} cropped strip {strictness:?}: one-shot {:?}",
+                        whole.map(|_| "pixels")
+                    ));
+                }
+                for (path, result) in results {
+                    let same = match (&reference, &result) {
+                        (Ok(a), Ok(b)) => a == b,
+                        // A refusal, not a reader that lost its rows.
+                        (Err(_), Err(e)) => !e.contains("internal error"),
+                        _ => false,
+                    };
+                    if !same {
+                        wrong.push(format!(
+                            "{name} {path} {strictness:?}: one-shot {:?}, {path} {:?}",
+                            reference.as_ref().map(|_| "pixels"),
+                            result.as_ref().map(|_| "pixels"),
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[cfg(feature = "extended-jpeg")]
+    fn segment(jpeg: &mut Vec<u8>, marker: u8, payload: &[u8]) {
+        jpeg.extend_from_slice(&[0xFF, marker]);
+        jpeg.extend_from_slice(&(payload.len() as u16 + 2).to_be_bytes());
+        jpeg.extend_from_slice(payload);
+    }
+
+    /// A 16x32 8-bit frame of `n` components, each symbol the one-bit code
+    /// `0` (difference category zero; AC end-of-block), a restart marker
+    /// after every MCU row. `rst` numbers the k-th marker.
+    #[cfg(feature = "extended-jpeg")]
+    fn restart_fixture(lossless: bool, n: u8, rst: impl Fn(usize) -> u8) -> Vec<u8> {
+        let (w, h) = (16usize, 32usize);
+        let mut jpeg = vec![0xFF, 0xD8];
+        let mut frame = vec![8, 0, h as u8, 0, w as u8, n];
+        for c in 0..n {
+            frame.extend_from_slice(&[10 + c, 0x11, 0]);
+        }
+        segment(&mut jpeg, if lossless { 0xC3 } else { 0xC1 }, &frame);
+        let mut table = vec![0, 1];
+        table.extend_from_slice(&[0; 15]);
+        table.push(0);
+        segment(&mut jpeg, 0xC4, &table);
+        if !lossless {
+            table[0] = 0x10;
+            segment(&mut jpeg, 0xC4, &table);
+            let mut quant = vec![0];
+            quant.extend_from_slice(&[1; 64]);
+            segment(&mut jpeg, 0xDB, &quant);
+        }
+        // One MCU row per interval: a pixel per MCU lossless, a block per
+        // component per MCU otherwise.
+        let (mcus, rows, bits_per_mcu) = if lossless {
+            (w, h, usize::from(n))
+        } else {
+            (w / 8, h / 8, 2 * usize::from(n))
+        };
+        segment(&mut jpeg, 0xDD, &(mcus as u16).to_be_bytes());
+        let mut scan = vec![n];
+        for c in 0..n {
+            scan.extend_from_slice(&[10 + c, 0]);
+        }
+        scan.extend_from_slice(if lossless { &[1, 0, 0] } else { &[0, 63, 0] });
+        segment(&mut jpeg, 0xDA, &scan);
+        let bits = mcus * bits_per_mcu;
+        for row in 0..rows {
+            if row > 0 {
+                jpeg.extend_from_slice(&[0xFF, 0xD0 + rst(row - 1)]);
+            }
+            jpeg.resize(jpeg.len() + bits.div_ceil(8), 0);
+            if bits % 8 != 0 {
+                *jpeg.last_mut().unwrap() = (1 << (8 - bits % 8)) - 1;
+            }
+        }
+        jpeg.extend_from_slice(&[0xFF, 0xD9]);
+        jpeg
+    }
+
+    #[cfg(feature = "extended-jpeg")]
+    #[test]
+    fn misnumbered_restart_markers_follow_strictness_on_component_and_lossless_readers() {
+        use crate::decode::OutputTarget;
+        let mut wrong = Vec::new();
+        for (lossless, n) in [(false, 2u8), (true, 1), (true, 2)] {
+            let read = |jpeg: &[u8], strictness| -> Result<Vec<u16>, String> {
+                let config = DecodeConfig::new()
+                    .strictness(strictness)
+                    .output_target(OutputTarget::Native16);
+                let mut reader = config.scanline_reader(jpeg).map_err(|e| e.to_string())?;
+                let mut out = vec![0u16; 16 * 32 * usize::from(n)];
+                let rows = if n == 1 {
+                    reader.read_rows_gray16(ImgRefMut::new(&mut out, 16, 32))
+                } else {
+                    let (pairs, _) = out.as_chunks_mut::<2>();
+                    reader.read_rows_components16(ImgRefMut::new(pairs, 16, 32))
+                }
+                .map_err(|e| e.to_string())?;
+                assert_eq!(rows, 32);
+                Ok(out)
+            };
+            let reference = read(
+                &restart_fixture(lossless, n, |k| (k & 7) as u8),
+                Strictness::Strict,
+            )
+            .unwrap();
+            let jpeg = restart_fixture(lossless, n, |_| 0);
+            for strictness in LEVELS {
+                let outcome = match (strictness, read(&jpeg, strictness)) {
+                    (Strictness::Strict, Err(e))
+                        if e.contains("restart marker sequence mismatch") =>
+                    {
+                        continue;
+                    }
+                    (Strictness::Strict, Err(e)) => format!("refused with another error: {e}"),
+                    (Strictness::Strict, Ok(_)) => "accepted".into(),
+                    (_, Ok(samples)) if samples == reference => continue,
+                    (_, Ok(_)) => "decoded different samples".into(),
+                    (_, Err(e)) => format!("refused: {e}"),
+                };
+                wrong.push(format!(
+                    "lossless={lossless} n={n} {strictness:?}: {outcome}"
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

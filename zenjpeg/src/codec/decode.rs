@@ -211,36 +211,18 @@ impl zencodec::decode::DecoderConfig for JpegDecoderConfig {
         compute: &zencodec::estimate::ComputeEnvironment,
     ) -> zencodec::estimate::ResourceEstimate {
         use zencodec::estimate::{ResourceEstimate, ThreadingInformation};
-        // Mirror the codec's `estimate_encode_resources` shape, sourcing the
-        // peak (output buffer + MCU strips, plus full-frame coeff storage for
-        // progressive/subsampled) and wall time from `heuristics::estimate_decode`.
-        // Decode is serial by default (the `parallel` fast paths are opt-in via
-        // restart segments); report SERIAL and let `at_cores` scale time.
-        //
-        // `estimate_decode` keys the output-buffer size off a `PixelFormat`, so
-        // map the negotiated descriptor's bytes-per-pixel to the closest format.
-        let format = match image.pixel_format().layout().bytes_per_pixel() {
-            1 | 2 => PixelFormat::Gray,
-            4 | 8 => PixelFormat::Rgba,
-            _ => PixelFormat::Rgb,
-        };
-        let e = crate::heuristics::estimate_decode(image.width(), image.height(), format);
-        // The model counts one byte per sample. U16 exits hold one more byte per
-        // sample in their output buffer.
-        let wide_output = if image.pixel_format().layout().sample() == SampleType::U16 {
-            u64::from(image.width())
-                .saturating_mul(u64::from(image.height()))
-                .saturating_mul(image.pixel_format().layout().bytes_per_pixel() as u64 / 2)
-        } else {
-            0
-        };
-        ResourceEstimate::new(
-            e.peak_memory_bytes.saturating_add(wide_output),
-            e.time_ms as u64,
-        )
-        .with_peak_memory_bytes_max(e.peak_memory_bytes_max.saturating_add(wide_output))
-        .with_threading(ThreadingInformation::SERIAL)
-        .at_cores(compute.cores())
+        let layout = image.pixel_format().layout();
+        let e = crate::heuristics::decode_layout(
+            image.width(),
+            image.height(),
+            layout.bytes_per_pixel(),
+            layout.sample() == SampleType::F32,
+            false,
+        );
+        ResourceEstimate::new(e.peak_memory_bytes, e.time_ms as u64)
+            .with_peak_memory_bytes_max(e.peak_memory_bytes_max)
+            .with_threading(ThreadingInformation::SERIAL)
+            .at_cores(compute.cores())
     }
 
     fn job<'a>(self) -> Self::Job<'a> {
@@ -823,7 +805,9 @@ fn push_decoder_native<'a>(
         begun = true;
     }
 
-    let cfg = if u16_uses_native_codes(&descriptor, header.precision) {
+    let cfg = if descriptor.layout().sample() == SampleType::F32 {
+        cfg.output_target(crate::decode::OutputTarget::LinearF32)
+    } else if u16_uses_native_codes(&descriptor, header.precision) {
         cfg.output_target(crate::decode::OutputTarget::Native16)
     } else {
         cfg
@@ -838,24 +822,10 @@ fn push_decoder_native<'a>(
 
     let width = reader.width() as usize;
     let height = reader.height() as usize;
-    let mut descriptor = descriptor;
     let mcu_height = reader.luma_rows_per_mcu();
 
     let ch_type = descriptor.layout().sample();
     let ch_layout = descriptor.layout().order();
-
-    // read_rows_rgba_f32 always outputs 4 channels, so if caller requested
-    // RGBF32 we must upgrade to RGBAF32 to match the actual output layout.
-    if ch_type == SampleType::F32 && ch_layout == ChannelOrder::Rgb {
-        descriptor = ZenPixelFormat::new(
-            zenpixels::SampleLayout::RGBAF32,
-            descriptor
-                .color()
-                .clone()
-                .with_alpha(zenpixels::AlphaMode::Straight),
-        )
-        .map_err(|error| Error::decode_error(alloc::format!("{error}")))?;
-    }
 
     let row_bytes = width * descriptor.layout().bytes_per_pixel();
     if !begun {
@@ -945,13 +915,11 @@ fn push_decoder_native<'a>(
                 reader.read_rows_gray_linear_f32(f_out)?
             }
             (SampleType::F32, ChannelOrder::Rgb | ChannelOrder::Rgba) => {
-                // read_rows_rgba_f32 always writes 4 f32 channels; descriptor
-                // was already upgraded to RGBAF32 above.
                 let float_slice: &mut [f32] = bytemuck::cast_slice_mut(dst_bytes);
                 let float_stride = dst_stride / 4;
                 let f_out =
                     ImgRefMut::new_stride(float_slice, row_bytes / 4, batch_max, float_stride);
-                reader.read_rows_rgba_f32(f_out)?
+                reader.read_rgb_float(f_out, ch_layout == ChannelOrder::Rgba)?
             }
             (SampleType::U16, ChannelOrder::Gray | ChannelOrder::Rgb | ChannelOrder::Rgba) => {
                 read_canonical_u16_rows(
@@ -1567,6 +1535,9 @@ impl<'a> JpegDecoder<'a> {
             let wants_f32 = selected.layout().sample() == SampleType::F32;
             if wants_f32 {
                 cfg = cfg.output_target(OutputTarget::LinearF32);
+                if selected.layout().order() == ChannelOrder::Gray {
+                    cfg = cfg.output_format(PixelFormat::Gray);
+                }
             }
 
             // Dimension and pixel limits (including explicit `max_pixels: Some(0)`).

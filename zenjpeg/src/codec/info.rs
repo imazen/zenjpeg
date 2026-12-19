@@ -90,8 +90,8 @@ pub(super) fn source_color_from_header(
     sc
 }
 
-/// Whether reads for `descriptor` need the strip's planes (gray and f32
-/// reads of YCbCr frames), which the wave-only scanline reader does not keep.
+/// Whether reads for `descriptor` read the planes (gray and f32 reads of
+/// YCbCr frames), so a wave-parallel reader should start on its planar wave.
 pub(super) fn needs_plane_reads(descriptor: &PixelFormat) -> bool {
     use zenpixels::{ChannelOrder, SampleType};
     descriptor.layout().sample() == SampleType::F32

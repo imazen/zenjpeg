@@ -29,6 +29,8 @@ pub(in crate::decode) struct ComponentRows {
     state: Option<EntropyDecoderState>,
     restart: usize,
     next_restart: u8,
+    /// Accept a misnumbered restart marker (every level but Strict).
+    permissive_rst: bool,
     mcus: usize,
     columns: usize,
     strip_height: usize,
@@ -128,6 +130,7 @@ impl JpegParser<'_> {
             state: None,
             restart: self.restart_interval as usize,
             next_restart: 0,
+            permissive_rst: self.strictness.recovers_data_errors(),
             mcus: 0,
             columns,
             strip_height: max_v * 8,
@@ -147,6 +150,7 @@ impl JpegParser<'_> {
 impl ComponentRows {
     fn load(&mut self, data: &[u8], stop: &dyn enough::Stop) -> Result<()> {
         let mut entropy = EntropyDecoder::new(&data[self.start..]);
+        entropy.set_permissive_rst(self.permissive_rst);
         for i in 0..MAX_HUFFMAN_TABLES {
             if let Some(t) = &self.dc[i] {
                 entropy.set_dc_table(i, t);

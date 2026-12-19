@@ -33,7 +33,7 @@ fast-ssim2 = { workspace = true }
 butteraugli = { workspace = true }
 
 # For test image discovery and encoding (decoder required for comparison utilities)
-zenjpeg = { path = "../zenjpeg", default-features = false, features = ["__test-utils"] }
+zenjpeg = { path = "../zenjpeg", default-features = false, features = ["__test-utils", "__precise-fma"] }
 
 # C++ jpegli FFI bindings (optional)
 jpegli-internals-sys = { path = "../internal/jpegli-internals-sys", optional = true }

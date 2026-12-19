@@ -6,29 +6,29 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjpeg.txt 2026 lines (supported surface) | zenjpeg.features.txt 588 added (features: controlled-decode,extended-jpeg,extended-metadata,inventory,layout,metadata,metadata-rewrite,parallel,recompress,ultrahdr,zencodec) | zenjpeg.internal.txt 3730 lines (1034 hidden + 7475 excluded-feature)
+# files: zenjpeg.txt 1992 lines (supported surface) | zenjpeg.features.txt 588 added (features: controlled-decode,extended-jpeg,extended-metadata,inventory,layout,metadata,metadata-rewrite,parallel,recompress,ultrahdr,zencodec) | zenjpeg.internal.txt 3717 lines (1034 hidden + 7461 excluded-feature)
 
 ## summary
 #
 #   pub modules                                21
-#   pub types (struct/enum/trait/alias)       176
+#   pub types (struct/enum/trait/alias)       174
 #   pub consts/statics                        113
 #   pub macros                                  2
 #   free functions                             68
-#   inherent methods                          642
-#   struct fields                             433
+#   inherent methods                          621
+#   struct fields                             425
 #   enum variants                             462
 #   re-exports                                  2
-#   trait roster entries (type × trait)       614
-#   auto-trait-complete types                 133
-#   auto-trait exceptions                      14
+#   trait roster entries (type × trait)       610
+#   auto-trait-complete types                 132
+#   auto-trait exceptions                      13
 #
 # per-module pub lines:
 #   (root)                           77
 #   blur                              1
 #   container                       297
 #   deblock                          16
-#   decoder                         618
+#   decoder                         587
 #   detect                          145
 #   encoder                         666
 #   heuristics                       24
@@ -37,7 +37,7 @@
 #   streaming                         7
 #   target_quality                   18
 
-## items (1861 lines)
+## items (1830 lines)
 
 pub mod zenjpeg
 pub mod blur
@@ -749,37 +749,6 @@ pub fn decoder::DecodedExtras::to_raw_segments(&self) -> alloc::vec::Vec<(u8, al
 pub fn decoder::DecodedExtras::xmp(&self) -> core::option::Option<&str>
 pub fn decoder::DecodedExtras::extract_depth_map(&self, core::option::Option<&[u8]>) -> core::option::Option<decoder::DepthMapData>
 pub fn decoder::DecodedExtras::has_depth_map(&self) -> bool
-#[non_exhaustive] pub struct decoder::DecodedImage
-pub decoder::DecodedImage::data: alloc::vec::Vec<u8>
-pub decoder::DecodedImage::format: decoder::PixelFormat
-pub decoder::DecodedImage::height: u32
-pub decoder::DecodedImage::width: u32
-pub fn decoder::DecodedImage::bytes_per_pixel(&self) -> usize
-pub fn decoder::DecodedImage::dimensions(&self) -> (u32, u32)
-pub fn decoder::DecodedImage::extras(&self) -> core::option::Option<&decoder::DecodedExtras>
-pub fn decoder::DecodedImage::has_warnings(&self) -> bool
-pub fn decoder::DecodedImage::height(&self) -> u32
-pub fn decoder::DecodedImage::into_parts(self) -> (alloc::vec::Vec<u8>, u32, u32, decoder::PixelFormat, core::option::Option<decoder::DecodedExtras>)
-pub fn decoder::DecodedImage::pixels(&self) -> &[u8]
-pub fn decoder::DecodedImage::stride(&self) -> usize
-pub fn decoder::DecodedImage::take_extras(&mut self) -> core::option::Option<decoder::DecodedExtras>
-pub fn decoder::DecodedImage::warnings(&self) -> &[decoder::DecodeWarning]
-pub fn decoder::DecodedImage::width(&self) -> u32
-#[non_exhaustive] pub struct decoder::DecodedImageF32
-pub decoder::DecodedImageF32::data: alloc::vec::Vec<f32>
-pub decoder::DecodedImageF32::format: decoder::PixelFormat
-pub decoder::DecodedImageF32::height: u32
-pub decoder::DecodedImageF32::width: u32
-pub fn decoder::DecodedImageF32::channels(&self) -> usize
-pub fn decoder::DecodedImageF32::dimensions(&self) -> (u32, u32)
-pub fn decoder::DecodedImageF32::has_warnings(&self) -> bool
-pub fn decoder::DecodedImageF32::height(&self) -> u32
-pub fn decoder::DecodedImageF32::pixels(&self) -> &[f32]
-pub fn decoder::DecodedImageF32::stride(&self) -> usize
-pub fn decoder::DecodedImageF32::to_u16(&self) -> alloc::vec::Vec<u16>
-pub fn decoder::DecodedImageF32::to_u8(&self) -> decoder::DecodedImage
-pub fn decoder::DecodedImageF32::warnings(&self) -> &[decoder::DecodeWarning]
-pub fn decoder::DecodedImageF32::width(&self) -> u32
 #[non_exhaustive] pub struct decoder::DecodedYCbCr
 pub decoder::DecodedYCbCr::cb: alloc::vec::Vec<f32>
 pub decoder::DecodedYCbCr::cr: alloc::vec::Vec<f32>
@@ -1901,7 +1870,7 @@ pub fn target_quality::search_target<E, Err>(f64, &target_quality::TargetOptions
 pub macro profile_block!
 pub macro profile_scope!
 
-## trait impls (150 types)
+## trait impls (148 types)
 
 container::marker::MarkerIter<'a>: Iterator
 container::marker::MarkerKind: Clone, Copy, Debug, Eq, PartialEq
@@ -1933,8 +1902,6 @@ decoder::DecodeResult: Clone, Debug
 decoder::DecodeWarning: Clone, Debug, Display, Eq, PartialEq
 decoder::DecodedCoefficients: Clone, Debug
 decoder::DecodedExtras: Clone, Debug
-decoder::DecodedImage: Clone, Debug
-decoder::DecodedImageF32: Clone, Debug
 decoder::DecodedPixels<'a>: Clone, Copy, Debug
 decoder::DecodedYCbCr: Clone, Debug
 decoder::DensityUnits: Clone, Copy, Debug, Default, Eq, PartialEq
@@ -2056,13 +2023,12 @@ whereat::at::At<zencodec::error::CodecError>: From<encoder::Error>, From<encoder
 
 ## auto traits
 
-133 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+132 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 decoder::DecodeConfig: !RefUnwindSafe !UnwindSafe
 decoder::DecodePool: !Freeze
 decoder::DecodeRequest<'a, S>: !Freeze !RefUnwindSafe !Unpin !UnwindSafe
 decoder::DecodeResult: !Freeze
 decoder::DecodedExtras: !Freeze
-decoder::DecodedImage: !Freeze
 decoder::PreserveConfig: !RefUnwindSafe !UnwindSafe
 decoder::ScanlineReader<'a>: !RefUnwindSafe !UnwindSafe
 encoder::BytesEncoder: !RefUnwindSafe !Sync !UnwindSafe

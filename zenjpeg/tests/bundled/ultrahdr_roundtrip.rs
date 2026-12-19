@@ -380,13 +380,8 @@ fn test_standalone_grayscale_encode_decode() {
     }
 }
 
-/// Test that UltraHdrReader correctly detects UltraHDR files.
-///
-/// This test currently FAILS because UltraHdrReader's `extract_gainmap_early()`
-/// does not find the gain map in this valid UltraHDR file, even though:
-/// - The file has correct XMP with hdrgm:Version, hdrgm:GainMapMax, etc.
-/// - The file has correct MPF marker with secondary image (type=Undefined=gainmap)
-/// - The native `ultrahdr_rs::Decoder` correctly detects it as UltraHDR
+/// Regression for UltraHdrReader missing the gain map in a valid file that
+/// `ultrahdr_rs::Decoder` detected (XMP hdrgm fields plus an MPF secondary).
 ///
 /// Verifies that both ultrahdr_rs::Decoder and zenjpeg's UltraHdrReader
 /// correctly detect and parse UltraHDR JPEGs with gain map metadata in

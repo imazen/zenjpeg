@@ -27,7 +27,13 @@
 //! working set without the output. Build with `--features parallel`, generate
 //! with `dri` and pass threads 0 to measure the fused path.
 //!
-//! TSV row:
+//! `full-f32` and `scanline-f32` checksum every linear RGB sample as bits.
+//! The latter also checks alpha and consumes a reusable 16-row RGBA batch.
+//!
+//! `estimate width height` prints the serial layout models separately, in
+//! KiB (typical, upper). The row model covers RGB8 only.
+//!
+//! Decode TSV row:
 //!   mode  file_bytes  w  h  pixels  pre_rss_kb  vmhwm_kb  marginal_kb  bytes_per_px  checksum
 
 use enough::Unstoppable;
@@ -112,11 +118,32 @@ fn gen_jpeg(args: &[String]) {
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     if a.len() < 2 {
-        eprintln!("usage: mem_probe_decode <in.jpg> <scanline|full|into-rgba [threads]>");
+        eprintln!(
+            "usage: mem_probe_decode <in.jpg> <scanline|full|scanline-f32|full-f32|into-rgba [threads]>"
+        );
         eprintln!(
             "       mem_probe_decode gen <out.jpg> <w> <h> <444|422|420|440|xyb> <prog|base> [dri]"
         );
+        eprintln!("       mem_probe_decode estimate <w> <h>");
         std::process::exit(2);
+    }
+    if a[1] == "estimate" {
+        use zenjpeg::decode::PixelFormat;
+        use zenjpeg::heuristics::{estimate_decode, estimate_decode_streaming};
+        let w = a[2].parse().expect("width");
+        let h = a[3].parse().expect("height");
+        for (mode, model) in [
+            ("scanline", estimate_decode_streaming(w, h)),
+            ("full", estimate_decode(w, h, PixelFormat::Rgb)),
+            ("full-f32", estimate_decode(w, h, PixelFormat::RgbF32)),
+        ] {
+            println!(
+                "{mode}\t{w}\t{h}\t{}\t{}",
+                model.peak_memory_bytes.div_ceil(1024),
+                model.peak_memory_bytes_max.div_ceil(1024)
+            );
+        }
+        return;
     }
     if a[1] == "gen" {
         gen_jpeg(&a);
@@ -142,6 +169,43 @@ fn main() {
     let pre = status_kb("VmRSS:");
 
     let (w, h, checksum) = match mode {
+        "full-f32" | "scanline-f32" => {
+            let decoder = Decoder::new()
+                .auto_orient(false)
+                .num_threads(1)
+                .output_target(zenjpeg::decode::OutputTarget::LinearF32);
+            let mut sum = 0u64;
+            let mut sample = |v: f32| sum = sum.rotate_left(5) ^ u64::from(v.to_bits());
+            if mode == "full-f32" {
+                let image = decoder.decode(&data, Unstoppable).unwrap();
+                let size = (image.width() as usize, image.height() as usize);
+                let rgb = image.into_pixels_f32().unwrap();
+                for &v in &rgb {
+                    sample(v);
+                }
+                (size.0, size.1, sum)
+            } else {
+                let mut reader = decoder.scanline_reader(&data).unwrap();
+                let (w, h) = (reader.width() as usize, reader.height() as usize);
+                let mut rgba = vec![0.0; w * 4 * 16];
+                let mut total = 0;
+                while total < h {
+                    let rows = reader
+                        .read_rows_rgba_f32(imgref::ImgRefMut::new(&mut rgba, w * 4, 16))
+                        .unwrap();
+                    assert!(rows > 0);
+                    for pixel in rgba[..rows * w * 4].as_chunks::<4>().0 {
+                        assert_eq!(pixel[3], 1.0);
+                        for &v in &pixel[..3] {
+                            sample(v);
+                        }
+                    }
+                    total += rows;
+                }
+                assert_eq!(total, h);
+                (w, h, sum)
+            }
+        }
         "scanline" => {
             let mut r = Decoder::new()
                 .auto_orient(false)
@@ -205,7 +269,7 @@ fn main() {
             let sum = rgba.iter().fold(0u64, |s, &b| s.wrapping_add(b as u64));
             (w, h, sum)
         }
-        other => panic!("mode must be scanline|full|into-rgba, got {other}"),
+        other => panic!("mode must be scanline|full|scanline-f32|full-f32|into-rgba, got {other}"),
     };
 
     // VmHWM is monotonic, so reading it after the decode reflects the peak

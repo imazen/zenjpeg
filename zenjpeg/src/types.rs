@@ -306,8 +306,9 @@ impl From<crate::encode::encoder_types::PixelLayout> for PixelFormat {
             PixelLayout::RgbF32Linear => Self::RgbF32,
             PixelLayout::RgbxF32Linear | PixelLayout::RgbaF32Linear => Self::RgbaF32,
             PixelLayout::GrayF32Linear => Self::GrayF32,
-            // YCbCr layouts don't have direct legacy equivalents
-            PixelLayout::YCbCr8 | PixelLayout::YCbCrF32 => Self::Rgb,
+            // Pre-converted YCbCr is sized like RGB of its sample type.
+            PixelLayout::YCbCr8 => Self::Rgb,
+            PixelLayout::YCbCrF32 => Self::RgbF32,
         }
     }
 }

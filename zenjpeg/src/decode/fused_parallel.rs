@@ -104,6 +104,23 @@ struct SegmentWarnings {
     had_padding_error: bool,
 }
 
+impl SegmentWarnings {
+    /// Wave reads return no warnings, so under Strict a segment refuses what
+    /// fused decoding's `JpegParser::warn` would. A Strict segment never
+    /// rewinds a padding block or recovers a Huffman code, and the wave
+    /// admits a Strict scan only when a marker ends every segment, where
+    /// the bit reader pads with zero bits instead of reporting a cut. An AC
+    /// run past the block is what is left.
+    fn refuse_under_strict(&self, strict: bool) -> Result<()> {
+        if strict && self.had_ac_overflow {
+            return Err(Error::invalid_jpeg_data(
+                "AC coefficient index out of bounds",
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl<'a> JpegParser<'a> {
     /// Try fused parallel decode for baseline JPEG with MCU-row-aligned DRI.
     ///
@@ -211,9 +228,26 @@ impl<'a> JpegParser<'a> {
         if rst_result.markers.is_empty() {
             return Ok(false);
         }
+        // Segments split at marker positions whatever their numbers, so a
+        // misnumbered marker that Strict refuses is left to the sequential
+        // decoder, which refuses it at the same place.
+        let rst_resyncs = super::rst_scan::misnumbered(&rst_result.markers);
+        if rst_resyncs != 0 && !self.strictness.recovers_data_errors() {
+            return Ok(false);
+        }
 
         // Compute raw segments (one per restart interval)
-        let (seg_starts, seg_ends) = compute_segments(&rst_result.markers, rst_result.entropy_end);
+        let (mut seg_starts, mut seg_ends) =
+            compute_segments(&rst_result.markers, rst_result.entropy_end, scan_data.len());
+        // A cut scan lacks the intervals after its last marker. Each gets an
+        // empty segment whose blocks decode `Truncated` and zero-fill, as the
+        // sequential decoder's do once its restart resync runs out of data;
+        // otherwise the cut segment would decode them from its padding bits.
+        let intervals = total_mcus.div_ceil(ri);
+        if seg_starts.len() < intervals {
+            seg_starts.resize(intervals, scan_data.len());
+            seg_ends.resize(intervals, scan_data.len());
+        }
         let num_raw_segments = seg_starts.len();
 
         // Compute group_stride from parallel strategy
@@ -377,6 +411,9 @@ impl<'a> JpegParser<'a> {
         }
         if any_huff {
             self.warn(DecodeWarning::InvalidHuffmanCode)?;
+        }
+        if rst_resyncs > 0 {
+            self.warn(DecodeWarning::RestartMarkerResync { count: rst_resyncs })?;
         }
 
         self.fused_result = Some(result);
@@ -582,22 +619,6 @@ impl<'a> JpegParser<'a> {
             .map(|(group_idx, rgb_chunk)| {
                 let first_raw = group_idx * group_stride;
                 let last_raw_excl = ((group_idx + 1) * group_stride).min(num_raw_segments);
-
-                // Truncated files may have fewer restart segments than expected,
-                // leaving trailing RGB chunks with no data to decode. Return empty
-                // warnings — the RGB chunk is the zero-block grey.
-                if first_raw >= num_raw_segments {
-                    // Fill with the neutral grey a zero block decodes to, so a
-                    // missing trailing segment matches the sequential path's
-                    // zero fill (it used to stay black).
-                    rgb_chunk.fill(128);
-                    return Ok(SegmentWarnings {
-                        had_ac_overflow: false,
-                        had_invalid_huffman: false,
-                        truncation_mcu: None,
-                        had_padding_error: false,
-                    });
-                }
 
                 let group_first_pixel_row = (first_raw * mcu_rows_per_ri) * 8;
 
@@ -929,21 +950,6 @@ impl<'a> JpegParser<'a> {
             .map(|(group_idx, rgb_chunk)| {
                 let first_raw = group_idx * group_stride;
                 let last_raw_excl = ((group_idx + 1) * group_stride).min(num_raw_segments);
-
-                // Truncated files may have fewer restart segments than expected,
-                // leaving trailing RGB chunks with no data to decode.
-                if first_raw >= num_raw_segments {
-                    // Fill with the neutral grey a zero block decodes to, so a
-                    // missing trailing segment matches the sequential path's
-                    // zero fill (it used to stay black).
-                    rgb_chunk.fill(128);
-                    return Ok(SegmentWarnings {
-                        had_ac_overflow: false,
-                        had_invalid_huffman: false,
-                        truncation_mcu: None,
-                        had_padding_error: false,
-                    });
-                }
 
                 let group_first_pixel_row = (first_raw * mcu_rows_per_ri) * mcu_pixel_height;
 
@@ -1282,21 +1288,6 @@ impl<'a> JpegParser<'a> {
             .map(|(group_idx, rgb_chunk)| {
                 let first_raw = group_idx * group_stride;
                 let last_raw_excl = ((group_idx + 1) * group_stride).min(num_raw_segments);
-
-                // Truncated files may have fewer restart segments than expected,
-                // leaving trailing RGB chunks with no data to decode.
-                if first_raw >= num_raw_segments {
-                    // Fill with the neutral grey a zero block decodes to, so a
-                    // missing trailing segment matches the sequential path's
-                    // zero fill (it used to stay black).
-                    rgb_chunk.fill(128);
-                    return Ok(SegmentWarnings {
-                        had_ac_overflow: false,
-                        had_invalid_huffman: false,
-                        truncation_mcu: None,
-                        had_padding_error: false,
-                    });
-                }
 
                 let group_first_pixel_row = (first_raw * mcu_rows_per_ri) * mcu_pixel_height;
 
@@ -1743,43 +1734,6 @@ impl<'a> JpegParser<'a> {
             .map(|(group_idx, rgb_chunk)| {
                 let first_raw = group_idx * group_stride;
                 let last_raw_excl = ((group_idx + 1) * group_stride).min(num_raw_segments);
-
-                // Truncated files may have fewer restart segments than expected,
-                // leaving trailing RGB chunks with no data to decode.
-                if first_raw >= num_raw_segments {
-                    // Fill with the neutral grey a zero block decodes to, so a
-                    // missing trailing segment matches the sequential path's
-                    // zero fill (it used to stay black).
-                    rgb_chunk.fill(128);
-                    // The zero blocks still have chroma (128) that the fixup
-                    // pass below blends into the last real segment's bottom
-                    // row and this segment's top row — exactly as the
-                    // sequential path's fancy upsampler sees them. Without
-                    // these boundaries the junction stayed unblended and the
-                    // fused output differed from sequential on the first
-                    // pixel row below the cut (#92).
-                    let expected_raw = mcu_rows.div_ceil(mcu_rows_per_ri);
-                    let boundaries: Vec<SegmentBoundary> = (first_raw
-                        ..((group_idx + 1) * group_stride).min(expected_raw))
-                        .map(|_| SegmentBoundary {
-                            first_cb_row: vec![128i16; c_strip_width],
-                            first_cr_row: vec![128i16; c_strip_width],
-                            last_cb_row: vec![128i16; c_strip_width],
-                            last_cr_row: vec![128i16; c_strip_width],
-                            first_y_row: vec![128i16; y_strip_width],
-                            last_y_row: vec![128i16; y_strip_width],
-                        })
-                        .collect();
-                    return Ok((
-                        SegmentWarnings {
-                            had_ac_overflow: false,
-                            had_invalid_huffman: false,
-                            truncation_mcu: None,
-                            had_padding_error: false,
-                        },
-                        boundaries,
-                    ));
-                }
 
                 let group_first_pixel_row = (first_raw * mcu_rows_per_ri) * mcu_pixel_height;
 
@@ -2821,9 +2775,9 @@ impl WaveParallelState {
             })
             .collect();
 
-        // Aggregate warnings (ignore for wave mode — just propagate errors)
+        // Wave reads return no warnings; Strict refuses as fused decoding does.
         for result in seg_warnings {
-            result?;
+            result?.refuse_under_strict(self.strict)?;
         }
 
         // Compute valid pixel rows
@@ -3197,7 +3151,7 @@ impl WaveParallelState {
             } else {
                 NATIVE_WAVE_SCRATCH.with_borrow_mut(decode)
             };
-            result.map(|_: SegmentWarnings| ())
+            result.and_then(|w: SegmentWarnings| w.refuse_under_strict(self.strict))
         };
         if has_chroma {
             wave_y[..wave_count * y_seg_samples]

@@ -328,6 +328,7 @@ impl StreamingEncoder {
 
         // Set deringing (on by default in both builder and processor)
         processor.set_deringing(builder.deringing);
+        processor.set_ycbcr_input(builder.ycbcr_input);
 
         // Configure zenjpeg AQ refinements (distance tapering on 4:2:0 YCbCr,
         // 5-pt cross spatial smoothing on 4:4:4 YCbCr) when `AqMode::Zen` is selected.

@@ -16,6 +16,20 @@ pub(crate) struct RstMarkerPos {
     pub rst_num: u8,
 }
 
+/// How many markers break the RST0..RST7 cycle: the n-th marker of a scan
+/// must be RST(n mod 8). The sequential decoder refuses the first such marker
+/// under `Strictness::Strict` and accepts it with a `RestartMarkerResync`
+/// warning otherwise; paths that split the scan at markers must agree.
+#[cfg(feature = "parallel")]
+pub(crate) fn misnumbered(markers: &[RstMarkerPos]) -> u32 {
+    let wrong = markers
+        .iter()
+        .enumerate()
+        .filter(|(i, m)| usize::from(m.rst_num) != i & 7)
+        .count();
+    u32::try_from(wrong).unwrap_or(u32::MAX)
+}
+
 /// Result of scanning entropy-coded data for RST markers.
 pub(crate) struct RstScanResult {
     /// All RST marker positions found, in order.
@@ -336,16 +350,20 @@ fn scan_rst_markers_avx2_reusing(
 
 /// Given RST marker positions, compute segment byte ranges for parallel decode.
 ///
-/// Each segment is a byte range `[start, end)` within the scan data.
-/// The first segment starts at offset 0.
-/// Each subsequent segment starts at the byte after the RST marker (offset + 2).
-/// The last segment ends at `scan_data_len`.
+/// Each segment is a byte range `[start, end)` within the scan data. The
+/// first starts at offset 0, each later one after the previous RST marker.
+/// Each range ends after the marker that terminates it (the next RSTn, or the
+/// marker at `entropy_end` for the last), so a segment decoder meets that
+/// marker as the sequential decoder does: a short segment ends `EndOfScan`,
+/// not `Truncated`. With no marker at `entropy_end` (a cut scan) the last
+/// range ends at `data_len`.
 ///
 /// Returns `(segment_starts, segment_ends)` where both have `markers.len() + 1` entries.
 #[cfg(any(feature = "parallel", test))]
 pub(crate) fn compute_segments(
     markers: &[RstMarkerPos],
-    scan_data_len: usize,
+    entropy_end: usize,
+    data_len: usize,
 ) -> (Vec<usize>, Vec<usize>) {
     let n = markers.len() + 1;
     let mut starts = Vec::with_capacity(n);
@@ -355,14 +373,10 @@ pub(crate) fn compute_segments(
     starts.push(0);
 
     for m in markers {
-        // Current segment ends at the 0xFF of the RST marker
-        ends.push(m.offset);
-        // Next segment starts after the 2-byte RST marker
+        ends.push(m.offset + 2);
         starts.push(m.offset + 2);
     }
-
-    // Last segment ends at end of scan data
-    ends.push(scan_data_len);
+    ends.push((entropy_end + 2).min(data_len));
 
     (starts, ends)
 }
@@ -414,7 +428,7 @@ mod tests {
         let result = scan_rst_markers(&data, 0);
         assert_eq!(result.markers.len(), 1);
         assert_eq!(result.entropy_end, data.len());
-        let (_, ends) = compute_segments(&result.markers, result.entropy_end);
+        let (_, ends) = compute_segments(&result.markers, result.entropy_end, data.len());
         assert_eq!(*ends.last().unwrap(), data.len());
     }
 
@@ -466,9 +480,9 @@ mod tests {
                 rst_num: 1,
             },
         ];
-        let (starts, ends) = compute_segments(&markers, 400);
+        let (starts, ends) = compute_segments(&markers, 400, 402);
         assert_eq!(starts, vec![0, 102, 252]);
-        assert_eq!(ends, vec![100, 250, 400]);
+        assert_eq!(ends, vec![102, 252, 402]);
     }
 
     #[test]
@@ -605,8 +619,8 @@ mod restart_coverage_tests {
             );
             assert_eq!(result.entropy_end, 94);
             assert_eq!(
-                compute_segments(&result.markers, result.entropy_end),
-                (vec![0, 33, 82], vec![31, 80, 94])
+                compute_segments(&result.markers, result.entropy_end, bytes.len()),
+                (vec![0, 33, 82], vec![33, 82, 96])
             );
         }
         for chunk in [1, 2, 7, 31, 32, 33, 64, 96] {

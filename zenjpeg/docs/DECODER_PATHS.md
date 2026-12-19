@@ -45,8 +45,8 @@ let img = Decoder::new()
     .deblock(DeblockMode::Auto)
     .decode(&jpeg, stop)?;
 
-// Also works with scanline_reader (streaming when possible,
-// falls back to buffered when Knusperli needed at low Q):
+// Also works with scanline_reader (streaming; only explicit
+// Knusperli falls back to a buffered decode):
 let mut reader = Decoder::new()
     .deblock(DeblockMode::Auto)
     .scanline_reader(&jpeg)?;
@@ -55,10 +55,14 @@ let mut reader = Decoder::new()
 | DeblockMode | Quality sweet spot | Speed overhead | Streaming? |
 |-------------|-------------------|---------------|------------|
 | `Off` | — | 0% | yes |
-| `Boundary4Tap` | All Q levels | 5-15% | yes |
+| `Boundary4Tap` | All Q levels | 13-30% (8-bit) | yes |
 | `Knusperli` | Q5-Q30 | 20-40% | fallback to buffered |
-| `Auto` | Picks best | varies | falls back when needed |
-| `AutoStreamable` | All Q levels | 5-15% | always streaming |
+| `Auto` | Picks best | varies | 8-bit: yes (`Boundary4Tap`) |
+| `AutoStreamable` | All Q levels | 13-30% (8-bit) | always streaming |
+
+8-bit `Boundary4Tap` filters RGB or gray rows after colour conversion, so
+`decode()` and `scanline_reader()` return identical rows (`tests/deblock_paths.rs`).
+Cost measured at 2048x1360 4:2:0, Q20-Q75, one thread: about 1.3 ms.
 
 ### Maximum reconstruction quality
 
@@ -168,13 +172,12 @@ Entropy decode runs for full image (DC predictor chain), but IDCT only runs for 
 
 ### Output types
 
-| `OutputTarget` | Pixel type | Precision | Speed |
-|---------------|------------|-----------|-------|
-| `Srgb8` (default) | `u8` | Standard | Fastest |
-| `SrgbF32` | `f32` | Standard | ~same |
-| `LinearF32` | `f32` | Standard + linearize | ~same |
-| `SrgbF32Precise` | `f32` | Laplacian dequant bias | 1.5-2x slower |
-| `LinearF32Precise` | `f32` | Laplacian + linearize | 1.5-2x slower |
+For 8-bit DCT frames the collected decoder uses an integer IDCT for
+`Srgb8` and a floating-point IDCT for the four f32 targets.
+`SrgbF32` retains the encoded transfer and `LinearF32` linearizes it.
+Only `SrgbF32Precise` and `LinearF32Precise` gather coefficient statistics
+for Laplacian dequantization bias. This applies to full-resolution planes
+starting at the fourth MCU row. XYB skips bias.
 
 ### Pixel formats
 
@@ -287,7 +290,7 @@ from the same `relayout_u8` the single-pass results use.
 |---|---|---|
 | streaming baseline (`decode`) | Gray, YCbCr, Rgb | one interleaved scan; Gray 1x1; 4:4:4, 4:2:2, 4:2:0 with 1x1 chroma |
 | fused parallel (`parallel`, MCU-row DRI, >= 1024 MCUs) | Gray, YCbCr, Rgb | same; 4:4:4/gray kernel, box for nearest 4:2:2/4:2:0, h2v1 / fancy for triangle |
-| wave-parallel scanline (`parallel`, MCU-row DRI, >= 1024 MCUs, `Srgb8` target, deblock off) | YCbCr, Rgb (RGB rows); YCbCr, Gray (native planes) | same as fused; RGB rows (the wave-only reader) only for nearest 4:2:2/4:2:0 |
+| wave-parallel scanline (`parallel`, MCU-row DRI, >= 1024 MCUs, `Srgb8` target, deblock off) | YCbCr, Rgb (RGB or plane rows); YCbCr, Gray (native planes) | same as fused; RGB and plane rows (the wave-only reader) only for nearest 4:2:2/4:2:0 |
 | fast integer coefficient path (threaded at >= 2,000,000 px) | YCbCr, Rgb | exact chroma ratios 1x1, 2x1, 2x2, 1x2 (4:4:4, 4:2:2, 4:2:0, 4:4:0) with any chroma factors, e.g. (2,2)x3 or (4,2)/(2,1)/(2,1) |
 | scanline strip (streaming and coefficient readers) | Gray, YCbCr, Rgb | Gray 1x1; the same ratios with every factor <= 2; the streaming reader needs one interleaved scan, the coefficient reader does not |
 | per-component path (f32 planes) | every model | every shape |
@@ -329,18 +332,26 @@ Two rules make that hold:
 
 ### Reads derived from RGB
 
-For RGB frames (and readers that hold decoded RGB: sampling shapes the strip
-does not serve, CMYK, XYB, transform and deblock fallbacks) the scanline reads
-that need luma or YCbCr compute it from the decoded R, G, B with one shared
-formula set, so every reader mode returns the same bits. (Progressive
-grayscale readers hold a one-byte gray buffer and return it directly.)
+For RGB, XYB, CMYK and YCCK frames the scanline reads that need luma or
+YCbCr compute it from the decoded R, G, B with one shared formula set, so every
+reader mode returns the same bits. Gray reads of CMYK and YCCK frames refuse
+instead, as `decode(Gray)`, jpegli and libjpeg-turbo do. (Progressive grayscale readers hold a
+one-byte gray buffer and return it directly.) Readers that hold decoded RGB
+(sampling shapes the strip does not serve, transform and deblock fallbacks)
+serve luma reads of a YCbCr frame from its Y plane, and of a deblocked frame
+from its gray output, decoded on the first luma read as `decode(Gray)` would:
+the luma of the RGB they hold is not those rows. Their `read_rows_ycbcr_f32`
+still converts the RGB. `tests/colorspace_paths.rs`
+`gray_output_agrees_on_every_frame_and_entry_point` checks every gray entry
+point against `decode(Gray)`.
 
 - `read_rows_gray8`: libjpeg-turbo's `rgb_gray_convert`,
   `(19595 R + 38470 G + 7471 B + 32768) >> 16`.
 - `read_rows_gray_f32` / `read_rows_ycbcr_f32`: the BT.601 matrix
   (`foundation::consts::YCBCR_*`) in f32, normalized.
-- `read_rows_gray_linear_f32`: linearize each channel through the exact 8-bit
-  sRGB table, then weight.
+- `read_rows_gray_linear_f32`: the sRGB curve applied to the
+  `read_rows_gray_f32` value, so RGB and YCbCr storage of one picture give
+  the same linear gray.
 - `read_rows_ycbcr_native_i16`: an error for RGB, XYB and CMYK/YCCK frames
   (they have no native YCbCr planes) and for readers that hold decoded pixels.
 - `Decoder::decode_to_ycbcr_f32`: the BT.601 matrix applied to the R, G, B
@@ -349,14 +360,18 @@ grayscale readers hold a one-byte gray buffer and return it directly.)
 Integer samples (gray, Y, RGB) linearize through the 8-bit table on every
 path; YCbCr frames' `read_rows_rgba_f32` converts the planes to RGB in f32
 first. Wave-only readers (`parallel`, nearest 4:2:2/4:2:0, MCU-row DRI,
->= 1024 MCUs, `Srgb8` target, deblock off) keep decoded RGB rows, so on YCbCr
-frames the reads that need the upsampled planes (`gray8`, `gray_f32`,
-`gray_linear_f32`, `ycbcr_f32`, `rgba_f32`) are refused with an
-`UnsupportedFeature` error naming `num_threads(1)` (CLAUDE.md Known Bugs 3).
-`read_rows_ycbcr_native_i16` is served from the planar wave; its chroma
-padding columns repeat the last real column, as the strip's do.
-`decode_rows(Gray)`, `decode_rows_f32` and the zencodec gray/f32 streaming
-decode build their reader without the wave-only route.
+>= 1024 MCUs, `Srgb8` target, deblock off) start on decoded RGB rows. On YCbCr
+frames the first read that needs the upsampled planes (`gray8`, `gray16`,
+`gray_f32`, `gray_linear_f32`, `ycbcr_f32`, `rgba_f32`, and
+`read_rows_components16` on any frame) moves the reader to its planar wave
+for the rest of the image and releases the RGB rows. Plane rows upsample
+chroma nearest-neighbour from the same IDCT samples as the strip and convert
+with the strip's matrix, so every read equals `num_threads(1)`
+(`colorspace_paths::wave_reader_f32_and_plane_reads`, which also alternates
+RGB and plane reads and crops). `read_rows_ycbcr_native_i16` is served from
+the planar wave; its chroma padding columns repeat the last real column, as
+the strip's do. `decode_rows(Gray)`, `decode_rows_f32` and the zencodec
+gray/f32 streaming decode start the reader on its planar wave.
 
 ### Proving a test reaches a path
 
@@ -386,3 +401,32 @@ compared with `decode()` running the same arm (hence
 tested: give each site an anchor outside its own arm. Repeat this whenever a
 gate or a conversion site changes.
 
+
+### Linear float scanlines
+
+With an f32 target (`SrgbF32`, `LinearF32` or a `Precise` form), f32 reads of
+8-bit DCT grayscale, YCbCr and RGB frames on the strip reader, with deblocking
+off, share the full decoder's floating-point IDCT, interpolation,
+dequantization bias and transfer: they return the bits `decode()` returns with
+the same settings. Gray reads reconstruct only Y of a YCbCr frame and take the
+BT.601 luma of an RGB frame's reconstructed samples; linear gray is the sRGB
+curve applied to that value. A reader keeps its first float read (RGBA,
+encoded gray or linear gray) and refuses another. A rotated reader with
+deblocking or ICC correction takes the transform route, which serves
+`decode()`'s pixels. Other readers (the default `Srgb8` target, deblocking,
+readers holding decoded RGB) convert their integer samples; each read's
+documentation gives the rule. Controlled decoding still declines float
+output before delivery.
+
+The interleaved baseline path retains three MCU rows of coefficients for
+chroma context. The ring uses 128 bytes per block. The reconstructed band
+uses 192 bytes per output column, plus 84 KiB of reusable tile storage.
+Progressive and non-interleaved scans use their retained coefficient grids.
+An orientation change requires random access to coefficients. LinearF32Precise also needs 768 bytes
+per bias checkpoint (initially and after each four source MCU rows). These
+amounts are in addition to ordinary reader state, compressed input and the
+caller's strided batch. Cropping reduces delivery dimensions while the
+reconstruction band still spans the oriented width.
+
+`tests/float_rows.rs` compares float bits, channel count, opaque alpha,
+unwritten padding, sampling modes, all eight orientations and cropped edges.

@@ -41,7 +41,7 @@ use imgref::ImgRefMut;
 use jpeg_writer::{Comp, Segment, Spec, app14, dc_block, jfif, resignal};
 use std::borrow::Cow;
 use zenjpeg::decode::{
-    ChromaUpsampling, CropRegion, DecodeWarning, Decoder, OutputTarget, Strictness,
+    ChromaUpsampling, CropRegion, DeblockMode, DecodeWarning, Decoder, OutputTarget, Strictness,
 };
 use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout, XybSubsampling};
 use zenjpeg::types::{ColorSpace, PixelFormat};
@@ -1453,9 +1453,10 @@ fn xyb_every_path_agrees_and_reports_xyb() {
 /// RGB) readers agree bit-for-bit, and equal one formula set applied to the
 /// decoded RGB: libjpeg-turbo's `rgb_gray_convert` luma
 /// `(19595 R + 38470 G + 7471 B + 32768) >> 16` for gray8, the BT.601 matrix
-/// (`foundation::consts::YCBCR_*`) in f32 for gray_f32 / ycbcr_f32, and
-/// linearize-then-weight with the exact u8 sRGB LUT for gray_linear_f32, and
-/// the same LUT per channel (alpha 1) for rgba_f32.
+/// (`foundation::consts::YCBCR_*`) in f32 for gray_f32 / ycbcr_f32, the sRGB
+/// decoding curve applied to that gray_f32 for gray_linear_f32 (the linear
+/// form of the same gray picture, as collected decoding returns it), and the
+/// exact u8 sRGB LUT per channel (alpha 1) for rgba_f32.
 #[test]
 fn rgb_derived_reads_agree_across_reader_modes() {
     let mut f = Failures::default();
@@ -1538,7 +1539,7 @@ fn check_rgb_derived(
         let (r, g, b) = (p[0] as f32, p[1] as f32, p[2] as f32);
         let gf = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
         let lin = |v: u8| linear_srgb::default::srgb_u8_to_linear(v);
-        let gl = 0.299 * lin(p[0]) + 0.587 * lin(p[1]) + 0.114 * lin(p[2]);
+        let gl = linear_srgb::default::srgb_to_linear(gf);
         let yy = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
         let cbv = (-0.168_736 * r - 0.331_264 * g + 0.5 * b) / 255.0;
         let crv = (0.5 * r - 0.418_688 * g - 0.081_312 * b) / 255.0;
@@ -1870,8 +1871,8 @@ fn owned_and_borrowed_progressive_reads_agree() {
 /// the Y plane exactly: (A) DC-only writer frames against the known answer,
 /// (B) encoded content (baseline, DRI, progressive) against component 0 of the
 /// same file signalled RGB, which the identity kernel returns unchanged. The
-/// native i16 Y plane too. (Readers that hold decoded RGB, for exotic
-/// sampling, derive luma from R, G, B by design; they are not covered here.)
+/// native i16 Y plane too. (Readers that hold decoded RGB serve the same Y
+/// plane; `gray_output_agrees_on_every_frame_and_entry_point` covers them.)
 #[test]
 fn ycbcr_luma_reads_equal_the_y_plane_every_reader() {
     let mut f = Failures::default();
@@ -3319,32 +3320,76 @@ fn gray_output_from_colour_frames_agrees_across_paths() {
         });
     }
 
-    // 4-component frames still refuse PixelFormat::Gray on both decode and decode_into.
-    let cmyk_spec = Spec {
-        width: 32,
-        height: 16,
-        comps: (1..=4).map(|id| Comp { id, h: 1, v: 1 }).collect(),
-        block: &dc_only,
-        restart_interval: 0,
-        quant: 8,
-        segments: vec![],
-    };
-    let cmyk_jpeg = jpeg_writer::write(&cmyk_spec);
-    let a = Decoder::new()
-        .output_format(PixelFormat::Gray)
-        .decode(&cmyk_jpeg, Unstoppable)
-        .map(|_| ());
-    let mut dst = vec![0u8; 32 * 16];
-    let b = Decoder::new()
-        .decode_into(&cmyk_jpeg, PixelFormat::Gray, &mut dst, Unstoppable)
-        .map(|_| ());
-    for (name, r) in [("decode", a), ("decode_into", b)] {
-        match r {
-            Ok(()) => f.check(false, || format!("4-comp {name}(Gray) succeeded")),
-            Err(e) => f.check(
-                e.to_string().contains("unsupported color conversion"),
-                || format!("4-comp {name}(Gray): unexpected error {e}"),
+    // CMYK and YCCK frames refuse gray output on every entry point, as jpegli
+    // and libjpeg-turbo do: there is no luma short of an unmanaged CMYK->RGB.
+    for (label, transform) in [("cmyk", None), ("ycck", Some(2u8))] {
+        let spec = Spec {
+            width: 32,
+            height: 16,
+            comps: (1..=4).map(|id| Comp { id, h: 1, v: 1 }).collect(),
+            block: &dc_only,
+            restart_interval: 0,
+            quant: 8,
+            segments: transform.map_or(vec![], |t| vec![Segment::PreFrame(app14(t))]),
+        };
+        let jpeg = jpeg_writer::write(&spec);
+        let mut dst = vec![0u8; 32 * 16];
+        let mut dst16 = vec![0u16; 32 * 16];
+        let mut dstf = vec![0f32; 32 * 16];
+        let reader = || Decoder::new().scanline_reader(&jpeg).expect("reader");
+        let results: [(&str, Result<(), zenjpeg::decoder::Error>); 7] = [
+            (
+                "decode",
+                Decoder::new()
+                    .output_format(PixelFormat::Gray)
+                    .decode(&jpeg, Unstoppable)
+                    .map(|_| ()),
             ),
+            (
+                "decode_into",
+                Decoder::new()
+                    .decode_into(&jpeg, PixelFormat::Gray, &mut dst, Unstoppable)
+                    .map(|_| ()),
+            ),
+            (
+                "decode_rows",
+                Decoder::new()
+                    .decode_rows(&jpeg, PixelFormat::Gray, |_| Ok(()), Unstoppable)
+                    .map(|_| ()),
+            ),
+            (
+                "read_rows_gray8",
+                reader()
+                    .read_rows_gray8(ImgRefMut::new(&mut dst, 32, 16))
+                    .map(|_| ()),
+            ),
+            (
+                "read_rows_gray16",
+                reader()
+                    .read_rows_gray16(ImgRefMut::new(&mut dst16, 32, 16))
+                    .map(|_| ()),
+            ),
+            (
+                "read_rows_gray_f32",
+                reader()
+                    .read_rows_gray_f32(ImgRefMut::new(&mut dstf, 32, 16))
+                    .map(|_| ()),
+            ),
+            (
+                "read_rows_gray_linear_f32",
+                reader()
+                    .read_rows_gray_linear_f32(ImgRefMut::new(&mut dstf, 32, 16))
+                    .map(|_| ()),
+            ),
+        ];
+        for (name, r) in results {
+            match r {
+                Ok(()) => f.check(false, || format!("{label} {name}(Gray) succeeded")),
+                Err(e) => f.check(
+                    e.to_string().contains("unsupported color conversion"),
+                    || format!("{label} {name}(Gray): unexpected error {e}"),
+                ),
+            }
         }
     }
     f.finish("gray output from colour frames");
@@ -3568,6 +3613,23 @@ fn gray_frames_use_libjpeg_idct_on_every_path() {
     f.finish("gray IDCT method");
 }
 
+#[cfg(feature = "parallel")]
+#[test]
+fn two_restart_intervals_keep_strip_gray_rows() {
+    // 32 x 32 MCUs meet the wave size threshold, but two segments need the strip.
+    let jpeg = EncoderConfig::ycbcr(85, ChromaSubsampling::Quarter)
+        .progressive(false)
+        .restart_mcu_rows_exact(16)
+        .encode_bytes(&noise_image(512, 512, 340), 512, 512, PixelLayout::Rgb8Srgb)
+        .expect("encode");
+    assert_eq!(jpeg.windows(2).filter(|w| *w == [0xff, 0xd0]).count(), 1);
+    let rows = |threads| {
+        let dec = decoder(ChromaUpsampling::NearestNeighbor, threads);
+        scanline_gray8(&dec, &jpeg)
+    };
+    assert_eq!(rows(2), rows(1));
+}
+
 /// Wave-only readers report the frame's subsampling (they reported 4:2:0
 /// for 4:2:2 frames).
 #[test]
@@ -3670,17 +3732,22 @@ fn plane_read(
     plane_read_with(&decoder(ups, threads), jpeg, which)
 }
 
-/// [`plane_read`] with a configured decoder. Also `rgb8` (bytes) and
-/// `native_i16` (Y rows, then every Cb and Cr column `chroma_width` names,
-/// MCU row by MCU row, as i16 bit patterns).
+/// [`plane_read`] with a configured decoder. Also `rgb8` (bytes),
+/// `gray16`, `components16` and `native_i16` (Y rows, then every Cb and Cr
+/// column `chroma_width` names, MCU row by MCU row, as i16 bit patterns).
+/// `a+b` alternates the reads batch by batch on one reader.
 fn plane_read_with(dec: &Decoder, jpeg: &[u8], which: &str) -> Result<Vec<u32>, String> {
     let mut r = dec.scanline_reader(jpeg).map_err(|e| e.to_string())?;
     let (w, h) = (r.width() as usize, r.height() as usize);
+    let reads: Vec<&str> = which.split('+').collect();
     let mut row = 0;
     let mut out = Vec::new();
-    while row < h {
+    for batch in 0.. {
+        if row >= h {
+            break;
+        }
         let n = 7.min(h - row);
-        let got = match which {
+        let got = match reads[batch % reads.len()] {
             "rgb8" => {
                 let mut b = vec![0u8; w * 3 * n];
                 let k = r
@@ -3708,6 +3775,22 @@ fn plane_read_with(dec: &Decoder, jpeg: &[u8], which: &str) -> Result<Vec<u32>, 
                     .read_rows_gray8(ImgRefMut::new(&mut b, w, n))
                     .map_err(|e| e.to_string())?;
                 out.extend(b[..w * k].iter().map(|&v| v as u32));
+                k
+            }
+            "gray16" => {
+                let mut b = vec![0u16; w * n];
+                let k = r
+                    .read_rows_gray16(ImgRefMut::new(&mut b, w, n))
+                    .map_err(|e| e.to_string())?;
+                out.extend(b[..w * k].iter().map(|&v| v as u32));
+                k
+            }
+            "components16" => {
+                let mut b = vec![[0u16; 3]; w * n];
+                let k = r
+                    .read_rows_components16(ImgRefMut::new(&mut b, w, n))
+                    .map_err(|e| e.to_string())?;
+                out.extend(b[..w * k].iter().flatten().map(|&v| v as u32));
                 k
             }
             "gray_f32" | "gray_linear_f32" => {
@@ -3758,9 +3841,8 @@ fn plane_read_with(dec: &Decoder, jpeg: &[u8], which: &str) -> Result<Vec<u32>, 
 /// deblock mode. Baseline 4:2:0 and 4:2:2 with MCU-row DRI and >= 1024 MCUs,
 /// 0/255 noise at q40 (the unclamped Y plane is asserted to leave [0, 255]),
 /// both upsamplers (nearest: wave-only reader; triangle: planar attach).
-/// Route proof under `parallel`: with the 8-bit target and no deblocking the
-/// nearest reader of a YCbCr frame is wave-only (`gray8` refused); with an f32
-/// target or a deblock mode it serves `gray8`.
+/// `gray8` matches too. Route proof (which of these readers are wave-parallel)
+/// is `scanline::tests::wave_route_and_plane_mode`, which sees the reader.
 #[test]
 fn wave_route_follows_output_target_and_deblock() {
     use zenjpeg::decode::DeblockMode;
@@ -3820,14 +3902,16 @@ fn wave_route_follows_output_target_and_deblock() {
                         )
                     });
                 }
-                let wave_expected = cfg!(feature = "parallel")
-                    && ups == ChromaUpsampling::NearestNeighbor
-                    && target == OutputTarget::Srgb8
-                    && deblock == DeblockMode::Off;
-                let gray = plane_read_with(&dec(0), &jpeg, "gray8");
-                f.check(gray.is_err() == wave_expected, || {
-                    format!("{label}: threads 0 gray8 {:?} (wave-only reader expected: {wave_expected})",
-                        gray.as_ref().map(|v| v.len()))
+                let (a, b) = (
+                    plane_read_with(&dec(1), &jpeg, "gray8"),
+                    plane_read_with(&dec(0), &jpeg, "gray8"),
+                );
+                f.check(a.is_ok() && a == b, || {
+                    format!(
+                        "{label}: gray8 threads 0 {:?} vs threads 1 {:?}",
+                        b.as_ref().map(|v| v.len()),
+                        a.as_ref().map(|v| v.len())
+                    )
                 });
             }
         }
@@ -3835,16 +3919,19 @@ fn wave_route_follows_output_target_and_deblock() {
     f.finish("wave route vs output target and deblock");
 }
 
-/// C1-4 and Known Bugs 3: f32 and luma reads on wave-parallel readers
-/// (nearest 4:2:0 / 4:2:2, MCU-row DRI, threads 0 under `parallel`).
+/// C1-4 and Known Bugs 3: luma, f32, YCbCr and component reads on
+/// wave-parallel readers (nearest 4:2:0 / 4:2:2, MCU-row DRI, threads 0 under
+/// `parallel`) equal `num_threads(1)` bit for bit, with AC and with DC-only
+/// (flat within each block) chroma, whole, cropped and truncated.
 /// - RGB frames: the wave holds the same 8-bit R, G, B the strip derives
-///   these reads from, so every read equals `num_threads(1)` bit for bit.
-/// - YCbCr frames: f32 and luma reads need the planes, which a wave-only
-///   reader does not keep, so they are an explicit error naming
-///   `num_threads(1)` (`read_rows_rgba_f32` used to convert rounded RGB and
-///   disagree with the strip). The internal callers that need such reads
-///   (`decode_rows(Gray)`, `decode_rows_f32`) build their reader without the
-///   wave-only route and match `num_threads(1)`.
+///   these reads from.
+/// - YCbCr frames: these reads need the planes; the first one moves the
+///   reader from RGB rows to its planar wave, upsampled as the strip does
+///   (`read_rows_rgba_f32` once converted rounded RGB, then refused).
+///   Alternating RGB and plane reads switches mid-image; later RGB reads
+///   come from the planes and still match. The internal callers that need
+///   such reads (`decode_rows(Gray)`, `decode_rows_f32`) start the reader on
+///   its planar wave and match `num_threads(1)`.
 /// - Native i16 (`read_rows_ycbcr_native_i16`) is served from the planar wave
 ///   (wave-only nearest readers, and triangle readers through the attached
 ///   wave state) and must equal `num_threads(1)` in every column
@@ -3858,39 +3945,59 @@ fn wave_route_follows_output_target_and_deblock() {
 fn wave_reader_f32_and_plane_reads() {
     let mut f = Failures::default();
     let ups = ChromaUpsampling::NearestNeighbor;
+    let crop = CropRegion::pixels(37, 51, 300, 150);
     for layout in [LAYOUTS[1], LAYOUTS[2]] {
         for signal in [Signal::Rgb, Signal::YCbCr] {
-            let jpeg = frame(layout, signal, true, &with_ac);
-            let label = format!("{} {signal:?}", layout.name);
-            let refused = cfg!(feature = "parallel") && signal == Signal::YCbCr;
-            for which in [
-                "gray8",
-                "gray_f32",
-                "gray_linear_f32",
-                "rgba_f32",
-                "ycbcr_f32",
-            ] {
-                let seq = plane_read(&jpeg, ups, 1, which);
-                let wave = plane_read(&jpeg, ups, 0, which);
-                match (&seq, &wave) {
-                    (Ok(a), Ok(b)) if !refused => f.check(a == b, || {
-                        format!("{label}: {which} threads 0 differs from threads 1")
-                    }),
-                    (Ok(_), Err(e)) if refused => f.check(e.contains("num_threads(1)"), || {
-                        format!("{label}: {which} on the wave-only reader: unexpected error {e}")
-                    }),
-                    _ => f.check(false, || {
-                        format!("{label}: {which}: threads 1 {:?}, threads 0 {:?} (refusal expected: {refused})",
-                            seq.as_ref().map(|v| v.len()), wave.as_ref().map(|v| v.len()))
-                    }),
+            for (cname, content) in CONTENTS {
+                let jpeg = frame(layout, signal, true, content);
+                let label = format!("{} {signal:?} {cname}", layout.name);
+                for (which, cropped) in [
+                    ("gray8", false),
+                    ("gray16", false),
+                    ("gray_f32", false),
+                    ("gray_linear_f32", false),
+                    ("rgba_f32", false),
+                    ("ycbcr_f32", false),
+                    ("components16", false),
+                    ("rgb8+gray8", false),
+                    ("rgb8+rgb8+rgba_f32+rgb8", false),
+                    ("gray8", true),
+                    ("ycbcr_f32", true),
+                    ("rgb8+rgba_f32", true),
+                ] {
+                    let dec = |t: usize| {
+                        let d = decoder(ups, t);
+                        if cropped { d.crop(crop) } else { d }
+                    };
+                    let seq = plane_read_with(&dec(1), &jpeg, which);
+                    let wave = plane_read_with(&dec(0), &jpeg, which);
+                    f.check(seq.is_ok() && seq == wave, || {
+                    let first = seq.as_ref().ok().zip(wave.as_ref().ok())
+                        .and_then(|(a, b)| a.iter().zip(b).position(|(x, y)| x != y));
+                    format!("{label} {which} cropped {cropped}: threads 1 {:?}, threads 0 {:?}, first difference {first:?}",
+                        seq.as_ref().map(|v| v.len()), wave.as_ref().map(|v| v.len()))
+                });
                 }
-            }
-            for ups in UPS {
-                let (t1, t0) = (
-                    plane_read(&jpeg, ups, 1, "native_i16"),
-                    plane_read(&jpeg, ups, 0, "native_i16"),
-                );
-                match (signal, &t1, &t0) {
+                // Cut before the last restart markers: threads 1 pads the
+                // missing rows; threads 0 once stopped with an internal error.
+                let cut = &jpeg[..jpeg.len() * 3 / 5];
+                for which in ["rgb8", "gray8", "rgba_f32"] {
+                    let seq = plane_read_with(&decoder(ups, 1), cut, which);
+                    let wave = plane_read_with(&decoder(ups, 0), cut, which);
+                    f.check(seq.is_ok() && seq == wave, || {
+                        format!(
+                            "{label} {which} truncated: threads 1 {:?}, threads 0 {:?}",
+                            seq.as_ref().map(|v| v.len()),
+                            wave.as_ref().map(|v| v.len())
+                        )
+                    });
+                }
+                for ups in UPS {
+                    let (t1, t0) = (
+                        plane_read(&jpeg, ups, 1, "native_i16"),
+                        plane_read(&jpeg, ups, 0, "native_i16"),
+                    );
+                    match (signal, &t1, &t0) {
                     (Signal::YCbCr, Ok(a), Ok(b)) => f.check(a == b, || {
                         let first = a.iter().zip(b).position(|(x, y)| x != y);
                         format!("{label} {ups:?}: native i16 threads 0 differs from threads 1 at {first:?}")
@@ -3901,50 +4008,51 @@ fn wave_reader_f32_and_plane_reads() {
                             t1.as_ref().map(|v| v.len()), t0.as_ref().map(|v| v.len()))
                     }),
                 }
+                }
+                // The internal callers start wave readers on the planar wave.
+                let rows_f32 = |threads: usize| {
+                    let mut v = Vec::new();
+                    decoder(ups, threads)
+                        .decode_rows_f32(
+                            &jpeg,
+                            PixelFormat::RgbaF32,
+                            |row| {
+                                v.extend(row.as_slice().iter().map(|x| x.to_bits()));
+                                Ok(())
+                            },
+                            Unstoppable,
+                        )
+                        .map(|_| v)
+                        .map_err(|e| e.to_string())
+                };
+                let rows_gray = |threads: usize| {
+                    let mut v = Vec::new();
+                    decoder(ups, threads)
+                        .decode_rows(
+                            &jpeg,
+                            PixelFormat::Gray,
+                            |row| {
+                                v.extend_from_slice(row.as_gray());
+                                Ok(())
+                            },
+                            Unstoppable,
+                        )
+                        .map(|_| v)
+                        .map_err(|e| e.to_string())
+                };
+                f.check(rows_f32(0).is_ok() && rows_f32(0) == rows_f32(1), || {
+                    format!(
+                        "{label}: decode_rows_f32 threads 0 {:?} vs threads 1",
+                        rows_f32(0).map(|v| v.len())
+                    )
+                });
+                f.check(rows_gray(0).is_ok() && rows_gray(0) == rows_gray(1), || {
+                    format!(
+                        "{label}: decode_rows(Gray) threads 0 {:?} vs threads 1",
+                        rows_gray(0).map(|v| v.len())
+                    )
+                });
             }
-            // The internal callers avoid the wave-only route for these reads.
-            let rows_f32 = |threads: usize| {
-                let mut v = Vec::new();
-                decoder(ups, threads)
-                    .decode_rows_f32(
-                        &jpeg,
-                        PixelFormat::RgbaF32,
-                        |row| {
-                            v.extend(row.as_slice().iter().map(|x| x.to_bits()));
-                            Ok(())
-                        },
-                        Unstoppable,
-                    )
-                    .map(|_| v)
-                    .map_err(|e| e.to_string())
-            };
-            let rows_gray = |threads: usize| {
-                let mut v = Vec::new();
-                decoder(ups, threads)
-                    .decode_rows(
-                        &jpeg,
-                        PixelFormat::Gray,
-                        |row| {
-                            v.extend_from_slice(row.as_gray());
-                            Ok(())
-                        },
-                        Unstoppable,
-                    )
-                    .map(|_| v)
-                    .map_err(|e| e.to_string())
-            };
-            f.check(rows_f32(0).is_ok() && rows_f32(0) == rows_f32(1), || {
-                format!(
-                    "{label}: decode_rows_f32 threads 0 {:?} vs threads 1",
-                    rows_f32(0).map(|v| v.len())
-                )
-            });
-            f.check(rows_gray(0).is_ok() && rows_gray(0) == rows_gray(1), || {
-                format!(
-                    "{label}: decode_rows(Gray) threads 0 {:?} vs threads 1",
-                    rows_gray(0).map(|v| v.len())
-                )
-            });
         }
     }
     f.finish("wave f32 and plane reads");
@@ -4615,4 +4723,388 @@ fn gray_dc_ramp_resolves_integer_half_steps_exactly() {
         }
     }
     f.finish("gray DC half steps");
+}
+
+// ===========================================================================
+// 8. Gray output on every frame and entry point
+// ===========================================================================
+
+/// libjpeg-turbo's `rgb_gray_convert` luma, which gray output from RGB uses.
+fn luma_of_rgb(rgb: &[u8]) -> Vec<u8> {
+    rgb.as_chunks::<3>()
+        .0
+        .iter()
+        .map(|&[r, g, b]| {
+            ((19595 * r as u32 + 38470 * g as u32 + 7471 * b as u32 + 32768) >> 16) as u8
+        })
+        .collect()
+}
+
+/// Every 8-bit route to gray pixels returns the same bytes: `decode(Gray)`,
+/// `decode_into(Gray)`, `decode_rows(Gray)` and a scanline reader's `gray8`
+/// and `gray16`, borrowed and owned, whole and cropped, upright and under an
+/// orientation transform.
+/// A YCbCr frame gives its Y plane, checked against component 0 of an
+/// RGB-signalled twin, which the identity kernel returns unchanged. RGB and
+/// XYB frames give the luma of their decoded RGB.
+///
+/// Pre-existing: readers that hold decoded RGB (the sampling shapes the strip
+/// does not serve, and every transform reader) derived luma from RGB for
+/// YCbCr frames too, up to 30 levels from the Y plane.
+#[test]
+fn gray_output_agrees_on_every_frame_and_entry_point() {
+    use zenjpeg::lossless::LosslessTransform;
+    let mut f = Failures::default();
+    let (w, h) = (77u32, 61u32);
+    let write = |samp: &[(u8, u8)], ids: &[u8], segments: Vec<Segment>| {
+        let comps = samp
+            .iter()
+            .zip(ids)
+            .map(|(&(h, v), &id)| Comp { id, h, v })
+            .collect();
+        jpeg_writer::write(&Spec {
+            width: w,
+            height: h,
+            comps,
+            block: &with_ac,
+            restart_interval: 0,
+            quant: 8,
+            segments,
+        })
+    };
+    let jfif = || vec![Segment::PreFrame(jfif())];
+    let adobe = |t: u8| vec![Segment::PreFrame(app14(t))];
+    // (name, file, Y plane for YCbCr frames)
+    let mut frames: Vec<(&str, Vec<u8>, Option<Vec<u8>>)> = Vec::new();
+    for (name, samp) in [
+        ("ycc 4:2:0", [(2, 2), (1, 1), (1, 1)]),
+        ("ycc 4:4:4", [(1, 1), (1, 1), (1, 1)]),
+        ("ycc 4:1:1", [(4, 1), (1, 1), (1, 1)]),
+        ("ycc 3x1 over 2x1", [(3, 1), (2, 1), (2, 1)]),
+        ("ycc asymmetric", [(2, 2), (2, 2), (1, 1)]),
+        ("ycc 4x1 over 2x1", [(4, 1), (2, 1), (2, 1)]),
+    ] {
+        let twin = decode_rgb(
+            &write(&samp, b"RGB", adobe(0)),
+            ChromaUpsampling::Triangle,
+            1,
+        );
+        let y = twin.as_chunks::<3>().0.iter().map(|p| p[0]).collect();
+        frames.push((name, write(&samp, &[1, 2, 3], jfif()), Some(y)));
+    }
+    frames.push((
+        "rgb 4:1:1",
+        write(&[(4, 1), (1, 1), (1, 1)], b"RGB", adobe(0)),
+        None,
+    ));
+    frames.push(("gray 2x2", write(&[(2, 2)], &[1], jfif()), None));
+    let src = noise_image(w as usize, h as usize, 7);
+    let xyb = EncoderConfig::xyb(80.0, XybSubsampling::Full)
+        .encode_bytes(&src, w, h, PixelLayout::Rgb8Srgb)
+        .expect("xyb encode");
+    frames.push(("xyb", xyb, None));
+
+    type Got = Result<Vec<u8>, String>;
+    fn text(e: impl std::fmt::Display) -> String {
+        e.to_string()
+    }
+    for (name, jpeg, y_plane) in &frames {
+        // The upright, uncropped answer: the Y plane, or the luma of RGB.
+        let want = match y_plane {
+            Some(y) => y.clone(),
+            None => luma_of_rgb(&decode_rgb(jpeg, ChromaUpsampling::Triangle, 1)),
+        };
+        for (deblock, transform, crop) in [DeblockMode::Off, DeblockMode::Knusperli]
+            .into_iter()
+            .flat_map(|d| [None, Some(LosslessTransform::Rotate90)].map(|t| (d, t)))
+            .flat_map(|(d, t)| [None, Some(CropRegion::pixels(3, 5, 43, 47))].map(|c| (d, t, c)))
+        {
+            let label = format!("{name} {deblock:?} transform={transform:?} crop={crop:?}");
+            let config = || {
+                let mut d = Decoder::new().num_threads(1).deblock(deblock);
+                if let Some(t) = transform {
+                    d = d.transform(t);
+                }
+                if let Some(c) = crop {
+                    d = d.crop(c);
+                }
+                d
+            };
+            let one_shot: Got = config()
+                .output_format(PixelFormat::Gray)
+                .decode(jpeg, Unstoppable)
+                .map_err(text)
+                .and_then(|img| img.into_pixels_u8().ok_or_else(|| "not u8".into()));
+            if deblock == DeblockMode::Off && transform.is_none() && crop.is_none() {
+                f.check(one_shot.as_ref() == Ok(&want), || match &one_shot {
+                        Ok(got) => {
+                            let (max, first) = diff(&want, got);
+                            format!("{label}: decode(Gray) differs from the expected gray by {max} at {first:?}")
+                        }
+                        Err(e) => format!("{label}: decode(Gray) failed: {e}"),
+                    });
+            }
+            let mut entries: Vec<(String, Got)> = Vec::new();
+            if crop.is_none() {
+                let into = (|| {
+                    let mut dst = vec![0u8; (w * h) as usize];
+                    let n = config()
+                        .decode_into(jpeg, PixelFormat::Gray, &mut dst, Unstoppable)
+                        .map_err(text)?;
+                    dst.truncate(n);
+                    Ok(dst)
+                })();
+                entries.push(("decode_into(Gray)".into(), into));
+            }
+            let mut rows = Vec::new();
+            let streamed = config()
+                .decode_rows(
+                    jpeg,
+                    PixelFormat::Gray,
+                    |row| {
+                        rows.extend_from_slice(row.as_bytes());
+                        Ok(())
+                    },
+                    Unstoppable,
+                )
+                .map(|_| rows)
+                .map_err(text);
+            entries.push(("decode_rows(Gray)".into(), streamed));
+            for owned in [false, true] {
+                for wide in [false, true] {
+                    let read = (|| {
+                        let d = config();
+                        let mut r = if owned {
+                            d.scanline_reader_cow(Cow::Owned(jpeg.clone()))
+                        } else {
+                            d.scanline_reader(jpeg)
+                        }
+                        .map_err(text)?;
+                        let (rw, rh) = (r.width() as usize, r.height() as usize);
+                        let mut out = vec![0u8; rw * rh];
+                        let mut wide_out = vec![0u16; rw * rh];
+                        let mut row = 0;
+                        while row < rh {
+                            let n = (rh - row).min(7);
+                            let got = if wide {
+                                let img = ImgRefMut::new(&mut wide_out[row * rw..], rw, n);
+                                r.read_rows_gray16(img).map_err(text)?
+                            } else {
+                                let img = ImgRefMut::new(&mut out[row * rw..], rw, n);
+                                r.read_rows_gray8(img).map_err(text)?
+                            };
+                            if got == 0 {
+                                return Err(format!("stalled at row {row}"));
+                            }
+                            row += got;
+                        }
+                        if wide {
+                            if let Some(v) = wide_out.iter().find(|&&v| v > 255) {
+                                return Err(format!("gray16 of an 8-bit frame holds {v}"));
+                            }
+                            out = wide_out.iter().map(|&v| v as u8).collect();
+                        }
+                        Ok(out)
+                    })();
+                    let what = if wide { "gray16" } else { "gray8" };
+                    entries.push((format!("scanline {what} owned={owned}"), read));
+                }
+            }
+            for (entry, got) in entries {
+                f.check(got == one_shot, || match (&one_shot, &got) {
+                    (Ok(a), Ok(b)) if a.len() == b.len() => {
+                        let (max, first) = diff(a, b);
+                        format!("{label}: {entry} differs from decode(Gray) by {max} at {first:?}")
+                    }
+                    (Ok(a), Ok(b)) => {
+                        format!(
+                            "{label}: {entry} has {} bytes, decode(Gray) {}",
+                            b.len(),
+                            a.len()
+                        )
+                    }
+                    (a, b) => format!(
+                        "{label}: {entry} {:?} but decode(Gray) {:?}",
+                        b.as_ref().map(|v| v.len()),
+                        a.as_ref().map(|v| v.len())
+                    ),
+                });
+            }
+        }
+    }
+    f.finish("gray output");
+}
+
+/// A buffered reader decodes gray on its first luma read, within what the
+/// RGB it holds leaves of the memory budget, and reports each row to the
+/// caller's pulse. An unlimited budget (`0` or `u64::MAX`) stays unlimited.
+#[test]
+fn buffered_gray_reads_share_the_budget_and_report_rows() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use zenjpeg::decoder::ErrorKind;
+    struct Rows(AtomicU64);
+    impl enough::Stop for Rows {
+        fn check(&self) -> Result<(), enough::StopReason> {
+            Ok(())
+        }
+    }
+    impl how_far::Report for Rows {
+        fn advance(&self, n: u64) {
+            self.0.fetch_add(n, Ordering::Relaxed);
+        }
+    }
+    impl how_far::Pulse for Rows {
+        fn split(
+            &self,
+            _: how_far::Execution,
+            _: &[how_far::PhaseSpec<'_>],
+        ) -> Result<Vec<how_far::Child<'_>>, how_far::PlanError> {
+            Err(how_far::PlanError::Unsupported)
+        }
+    }
+    let (w, h) = (77usize, 61usize);
+    // 4:1:1, which the strip does not serve: the reader holds decoded RGB.
+    let jpeg = jpeg_writer::write(&Spec {
+        width: w as u32,
+        height: h as u32,
+        comps: [(4, 1), (1, 1), (1, 1)]
+            .into_iter()
+            .zip([1, 2, 3])
+            .map(|((h, v), id)| Comp { id, h, v })
+            .collect(),
+        block: &with_ac,
+        restart_interval: 0,
+        quant: 8,
+        segments: vec![Segment::PreFrame(jfif())],
+    });
+    let decoder = |budget: u64| Decoder::new().num_threads(1).max_memory(budget);
+    let decode_gray = |budget: u64| {
+        decoder(budget)
+            .output_format(PixelFormat::Gray)
+            .decode(&jpeg, Unstoppable)
+            .map(|img| img.into_pixels_u8().expect("8-bit gray"))
+    };
+    let read_gray = |budget: u64, pulse: Option<&dyn how_far::Pulse>| {
+        let mut reader = decoder(budget).scanline_reader_with_pulse(&jpeg, pulse)?;
+        let mut out = vec![0u8; w * h];
+        for (i, rows) in out.chunks_mut(w * 7).enumerate() {
+            let n = rows.len() / w;
+            let got = reader.read_rows_gray8(ImgRefMut::new(rows, w, n))?;
+            assert_eq!(got, n, "batch {i}");
+        }
+        Ok::<_, zenjpeg::decoder::Error>(out)
+    };
+    // The smallest budget `ok` accepts.
+    let least = |ok: &dyn Fn(u64) -> bool| {
+        let (mut lo, mut hi) = (1u64, 1u64 << 32);
+        assert!(ok(hi));
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if ok(mid) { hi = mid } else { lo = mid + 1 }
+        }
+        lo
+    };
+    let want = decode_gray(0).expect("unlimited decode(Gray)");
+    let reader_needs = least(&|b| decoder(b).scanline_reader(&jpeg).is_ok());
+    let gray_needs = least(&|b| decode_gray(b).is_ok());
+    let held = (w * h * 3) as u64; // the reader's decoded RGB
+    let fits = held + gray_needs;
+    assert!(
+        reader_needs < fits,
+        "no budget admits the reader but not its gray decode: reader {reader_needs}, held {held}, gray {gray_needs}"
+    );
+    assert_eq!(
+        read_gray(fits, None).expect("budget for RGB and gray"),
+        want
+    );
+    let short =
+        read_gray(fits - 1, None).expect_err("the gray decode must not use the RGB's share");
+    assert!(
+        matches!(short.kind(), ErrorKind::ResourceLimitExceeded { .. }),
+        "{short}"
+    );
+    // An empty read asks for no rows: it must not run (and fail) the gray decode.
+    let mut reader = decoder(fits - 1).scanline_reader(&jpeg).expect("reader");
+    let mut none = vec![0u8; w];
+    let empty = reader.read_rows_gray8(ImgRefMut::new(&mut none, w, 0));
+    assert_eq!(empty.expect("empty read"), 0);
+    for budget in [0, u64::MAX] {
+        assert_eq!(
+            read_gray(budget, None).expect("unlimited"),
+            want,
+            "budget {budget}"
+        );
+    }
+    let pulse = Rows(AtomicU64::new(0));
+    assert_eq!(read_gray(0, Some(&pulse)).expect("with a pulse"), want);
+    assert_eq!(pulse.0.load(Ordering::Relaxed), h as u64);
+}
+
+#[test]
+fn full_sampling_four_component_scratch_is_one_strip() {
+    let (width, height) = (97, 129);
+    for block in [dc_only, with_ac] {
+        for transform in [0, 2] {
+            let jpeg = jpeg_writer::write(&Spec {
+                width,
+                height,
+                comps: (1..=4).map(|id| Comp { id, h: 1, v: 1 }).collect(),
+                block: &block,
+                restart_interval: 0,
+                quant: 8,
+                segments: vec![Segment::PreFrame(app14(transform))],
+            });
+            for format in [PixelFormat::Rgb, PixelFormat::Cmyk] {
+                let expected = decode_fmt(&jpeg, UPS[0], 1, format);
+                let actual = Decoder::new()
+                    .num_threads(1)
+                    .output_format(format)
+                    .max_memory(200_000)
+                    .decode(&jpeg, Unstoppable)
+                    .unwrap();
+                assert_eq!(actual.pixels_u8().unwrap(), expected);
+            }
+        }
+    }
+}
+
+/// Full-sampling CMYK and YCCK against an independent reader. jpeg-decoder
+/// removes the Adobe inversion that `PixelFormat::Cmyk` keeps. DC-only blocks
+/// agree exactly; AC blocks differ by the readers' IDCT rounding. The partial
+/// last MCU column and row expose a misplaced strip row.
+#[test]
+fn full_sampling_four_component_matches_jpeg_decoder() {
+    let (width, height) = (97, 129);
+    let blocks: [(fn(usize, usize, usize) -> [i16; 64], u8); 2] = [(dc_only, 0), (with_ac, 3)];
+    for (block, limit) in blocks {
+        for transform in [0, 2] {
+            let jpeg = jpeg_writer::write(&Spec {
+                width,
+                height,
+                comps: (1..=4).map(|id| Comp { id, h: 1, v: 1 }).collect(),
+                block: &block,
+                restart_interval: 0,
+                quant: 8,
+                segments: vec![Segment::PreFrame(app14(transform))],
+            });
+            let ours = decode_fmt(&jpeg, UPS[0], 1, PixelFormat::Cmyk);
+            let mut reader = jpeg_decoder::Decoder::new(&jpeg[..]);
+            let theirs = reader.decode().unwrap();
+            assert_eq!(
+                reader.info().unwrap().pixel_format,
+                jpeg_decoder::PixelFormat::CMYK32
+            );
+            assert_eq!(ours.len(), theirs.len());
+            let diff = ours
+                .iter()
+                .zip(&theirs)
+                .map(|(&a, &b)| a.abs_diff(255 - b))
+                .max()
+                .unwrap();
+            assert!(
+                diff <= limit,
+                "transform {transform}: max difference {diff} > {limit}"
+            );
+        }
+    }
 }
