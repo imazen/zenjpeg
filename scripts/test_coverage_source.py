@@ -189,6 +189,30 @@ mod same_name {
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Changed branch outcomes: 0/0", result.stdout)
 
+    def test_out_of_line_module_inherits_its_declaration_cfg(self):
+        strip = self.root / "zenjpeg/src/strip"
+        (strip / "padding_tests").mkdir(parents=True)
+        (strip / "inventory").mkdir()
+        (strip / "mod.rs").write_text(
+            "mod convert;\n#[cfg(test)]\n// Witnesses.\nmod padding_tests;\n"
+            "#[cfg(not(test))]\nmod release;\nmod inventory;\n")
+        (strip / "inventory.rs").write_text("#[cfg(test)]\nmod tests;\n")
+        (strip / "padding_tests.rs").write_text("mod deep;\n")
+        body = "fn helper() {\n    let x = 1;\n}\n"
+        expected = {
+            "padding_tests.rs": True,
+            "padding_tests/deep.rs": True,
+            "inventory/tests.rs": True,
+            "convert.rs": False,
+            "release.rs": False,
+            "stray.rs": False,
+        }
+        for name, test_only in expected.items():
+            path = strip / name
+            if name != "padding_tests.rs":
+                path.write_text(body)
+            self.assertEqual(Source(path).test_line(1) is not None, test_only, name)
+
     def test_unmapped_function_fails_even_with_other_coverage_in_the_same_file(self):
         original = "fn existing() {\n    if a() {}\n}\n"
         self.put_source(original)

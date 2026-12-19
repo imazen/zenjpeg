@@ -636,6 +636,7 @@ migrated to `docs/TUNING_HISTORY.md` (2026-07-13):
 - **Pre-refill AC first scan (2026-02-15):** +11% callgrind regression; the function is only 2.43% of decode.
 - **Conditional read_bit_fast in AC refinement (2026-02-15):** the per-read mode branch costs exactly what the refill check costs — zero net.
 - **Branchy coefficient update in AC refinement (2026-02-15):** -18% instructions but 5-21% WORSE wall-clock — coefficient signs are unpredictable; branchless wins. (Callgrind counts mislead when prediction dominates.)
+- **Joining refinement EOB runs across established-only blocks (2026-12-17):** saves 0.001-0.017%; moves trellis RDO EOB pricing, so search-config hashes change.
 - **Decoder zero-copy architecture (2026-01-22): IMPLEMENTED** — `decode_block_into` with caller buffer + max-coeff-count-since-restart zeroing; 5-6.5% wall-clock win. Key insight: reusable buffers accumulate stale state from ALL prior blocks, so track the maximum coefficient count since the last restart, not just the previous block's.
 
 ## Investigation Notes
@@ -658,34 +659,46 @@ full-image A/B output is unchanged. Measurements and limits:
 `just xyb-kernel-check` and `just xyb-kernel-check-wasm` (wasmtime required).
 
 
-**Cross-backend dispatch parity tolerance (2026-04-21):**
+**Cross-backend dispatch parity (resolved 2026-12-17):**
 
-`test_dispatch_parity` (zenjpeg/tests/encoder_regression.rs) tolerates up to
-**64 bytes** of size divergence between archmage token permutations. The
-April 1 ties-to-even fix (archmage c566f76) IS landed in magetypes 0.9.21,
-so this is NOT the old scalar-vs-SSE ties-away rounding bug.
+`test_dispatch_parity` used to tolerate 64 bytes between archmage token
+permutations. Three things in zenjpeg's own code made SIMD tiers round
+differently:
 
-Observed failure was `progressive_444_opt Q90 ~41 bytes` on frymire when
-v3/v3-Crypto/AVX-512/v4x are all disabled. zenjpeg only registers
-`v3, neon, wasm128, scalar` tiers, so that permutation falls directly to
-scalar. Baseline configs stay within a handful of bytes; progressive Q90
-amplifies each boundary-flip through AC-refinement tokenization.
+- The generic forward DCT (scalar, NEON, WASM) computed `B<N>`'s
+  `c0 * sqrt2 + c1` with two roundings; the AVX2 DCT (`mage_simd`) fuses it.
+- `mul_add_relaxed` fuses on x86-64-v3 and NEON but rounds twice on scalar
+  and on WASM without relaxed SIMD.
+- Adaptive quantization's generic per-block kernel skipped the replicated
+  rows below the image, which the x86 kernel and jpegli read, and differed
+  from it by a few ULPs everywhere (fused `ComputeMask`, separate sums).
 
-Source is NOT YET LOCALIZED. A few ULPs of FP intermediate difference
-between the AVX2 and scalar paths cascade into occasional DCT coefficient
-flips near the zero-bias threshold, but it is not currently proven whether
-the divergence originates in magetypes or in zenjpeg's own SIMD code.
+The first two now go through `MulAddTier::mul_add_tier`
+(`foundation/simd_types.rs`). Production builds fuse where the target has an
+FMA instruction (x86-64-v3 and up, NEON, WASM relaxed-simd) and round twice on
+scalar and WASM simd128, which keeps those fast (owner decision for 0.10,
+2026-12-19). The test-only `__precise-fma` feature fuses on every tier, in
+software where needed; native test builds get it from zenjpeg-bench-utils,
+and CI's WASM simd128 and scalar jobs enable it while the relaxed-simd job
+runs as shipped. The generic AQ kernel now repeats the x86 kernel's operations
+in its order. Decoder kernels (`ycbcr_planes_f32_to_rgb_*`) and the sRGB
+polynomial `linear_to_srgb_v8` stay `mul_add_fused`, so decoded pixels match on
+every tier. x86-64-v3 output is unchanged; under `__precise-fma`, encodes
+of 8-bit input are byte-identical on every tier and across x86, ARM and WASM.
+Without it, scalar and WASM simd128 differ from the fused tiers by FMA
+rounding. Gates: `encodes_are_identical_on_every_simd_tier`,
+`edge_blocks_encode_identically_on_every_simd_tier`, the exact
+`test_dispatch_parity`, and the AQ unit test
+`generic_row_kernel_matches_the_x86_kernel_bit_for_bit`. Use `mul_add_tier`
+in encoder kernels (not `mul_add_fused`, which costs WASM simd128 encodes
+10-35%, nor bare `mul_add_relaxed`), `mul_add_fused` in decoder kernels, and
+change a hand-written x86 kernel only together with its generic twin.
 
-Before filing anything upstream: write a unit test against magetypes only
-(no zenjpeg) that exercises the AVX2 vs scalar backends on the same input
-and looks for ULP-level divergence in the specific operations we use (DCT
-butterflies, quantization, AQ pre-erosion). If magetypes alone is
-bit-identical across backends, the divergence is ours.
-
-If the 64-byte threshold is exceeded again on baseline configs or at a
-quality/subsampling combination that previously passed, localize the
-regression to the specific encode-side SIMD change rather than raising
-the tolerance further.
+Still tier-dependent: linear f32/u16 input (`linear_lut` uses per-arch sRGB
+transfer kernels, tested against scalar to 1e-3). Still position-dependent:
+XYB converts each row's last `width % 8` pixels with the scalar
+`srgb_to_scaled_xyb` (`cbrtf_fast`) instead of the SIMD body's `cbrt_midp`
+(up to 0.0016 sample units apart).
 
 **Mozjpeg Parity Investigation (2026-03-26, commit 1aba86cf):**
 

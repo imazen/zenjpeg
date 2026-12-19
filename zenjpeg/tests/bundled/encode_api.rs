@@ -704,12 +704,8 @@ fn test_encode_ycbcr8_input() {
 }
 
 #[test]
-#[ignore = "YCbCrF32 layout not yet fully supported - to_legacy() returns Rgb which has wrong bytes_per_pixel"]
 fn test_encode_ycbcr_f32_input() {
-    // Test pre-converted YCbCrF32 input
-    // NOTE: This test is ignored because YCbCrF32.to_legacy() returns PixelFormat::Rgb,
-    // which the streaming encoder uses for buffer validation. Rgb is 3 bytes/pixel
-    // but YCbCrF32 is 12 bytes/pixel, causing InvalidBufferSize errors.
+    // Test pre-converted YCbCrF32 input (12 bytes per pixel).
     let width = 32u32;
     let height = 32u32;
 
@@ -909,6 +905,100 @@ fn test_encode_ycbcr8_progressive() {
         .expect("decode should succeed");
     assert_eq!(decoded.width(), width);
     assert_eq!(decoded.height(), height);
+}
+
+/// Pre-converted YCbCr samples are stored as given, not converted again as
+/// RGB. Y=128, Cb=255, Cr=128 is a blue (BT.601: R 128, G 84, B 255).
+#[test_case(PixelLayout::YCbCr8, ChromaSubsampling::None; "u8 444")]
+#[test_case(PixelLayout::YCbCr8, ChromaSubsampling::Quarter; "u8 420")]
+#[test_case(PixelLayout::YCbCrF32, ChromaSubsampling::None; "f32 444")]
+#[test_case(PixelLayout::YCbCrF32, ChromaSubsampling::HalfHorizontal; "f32 422")]
+fn test_encode_ycbcr_layouts_store_ycbcr(layout: PixelLayout, sub: ChromaSubsampling) {
+    let (w, h) = (37u32, 21u32);
+    let n = (w * h) as usize;
+    let data: Vec<u8> = match layout {
+        PixelLayout::YCbCr8 => [128u8, 255, 128].repeat(n),
+        _ => [128.0f32, 255.0, 128.0]
+            .repeat(n)
+            .iter()
+            .flat_map(|v| v.to_ne_bytes())
+            .collect(),
+    };
+    let row = data.len() / h as usize;
+    let mut enc = EncoderConfig::ycbcr(95.0, sub)
+        .encode_from_bytes(w, h, layout)
+        .unwrap();
+    for rows in data.chunks(row * 5) {
+        enc.push_packed(rows, Unstoppable).unwrap();
+    }
+    let jpeg = enc.finish().unwrap();
+    let decoded = Decoder::new().decode(&jpeg, Unstoppable).unwrap();
+    for (i, px) in decoded.pixels_u8().unwrap().chunks_exact(3).enumerate() {
+        let want = [128i32, 84, 255];
+        let diff = px
+            .iter()
+            .zip(want)
+            .map(|(&a, b)| (a as i32 - b).abs())
+            .max();
+        assert!(diff <= Some(2), "pixel {i}: {px:?}, want {want:?}");
+    }
+}
+
+/// YCbCr input converted with the BT.601 full-range matrix decodes to the
+/// RGB it came from, within 1 as RGB input does. Flat 8x8 patches of random
+/// colours keep quantization from amplifying the matrices' rounding.
+#[test]
+fn test_encode_ycbcr_f32_matches_rgb_input() {
+    let (w, h) = (48u32, 40u32);
+    let mut colours = Vec::new();
+    let mut state = 0x7f4a_7c15_u32;
+    for _ in 0..(w / 8) * (h / 8) {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        let [r, g, b, _] = state.to_le_bytes();
+        colours.push([r, g, b]);
+    }
+    let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+    let mut ycc = Vec::with_capacity((w * h * 12) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let [r, g, b] = colours[((y / 8) * (w / 8) + x / 8) as usize];
+            rgb.extend_from_slice(&[r, g, b]);
+            let (yy, cb, cr) = rgb_to_ycbcr_f32(r, g, b);
+            for v in [yy, cb, cr] {
+                ycc.extend_from_slice(&v.to_ne_bytes());
+            }
+        }
+    }
+    let config = EncoderConfig::ycbcr(95.0, ChromaSubsampling::None);
+    let from_rgb = config
+        .encode_bytes(&rgb, w, h, PixelLayout::Rgb8Srgb)
+        .unwrap();
+    let from_ycc = config
+        .encode_bytes(&ycc, w, h, PixelLayout::YCbCrF32)
+        .unwrap();
+    let a = Decoder::new().decode(&from_rgb, Unstoppable).unwrap();
+    let b = Decoder::new().decode(&from_ycc, Unstoppable).unwrap();
+    let (a, b) = (a.pixels_u8().unwrap(), b.pixels_u8().unwrap());
+    assert!(max_pixel_diff(&rgb, a) <= 1, "RGB input");
+    assert!(max_pixel_diff(&rgb, b) <= 1, "YCbCr input");
+}
+
+/// XYB and RGB modes cannot take pre-converted YCbCr, as for planar input.
+#[test]
+fn test_encode_ycbcr_layouts_refuse_other_color_modes() {
+    for layout in [PixelLayout::YCbCr8, PixelLayout::YCbCrF32] {
+        for config in [
+            EncoderConfig::xyb(90, XybSubsampling::Full),
+            EncoderConfig::rgb(90),
+        ] {
+            assert!(
+                config.encode_from_bytes(16, 16, layout).is_err(),
+                "{layout:?} accepted"
+            );
+        }
+    }
 }
 
 #[test]

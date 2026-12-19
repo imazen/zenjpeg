@@ -149,6 +149,38 @@ fn compare(jpeg: &[u8], bits: u8, label: &str, nearest: bool) {
         .unwrap();
     let expected_float: Vec<f32> = expected.iter().map(|&v| v as f32 / max).collect();
     assert_eq!(floats.pixels_f32().unwrap(), expected_float, "f32 {label}");
+    let linear = config.clone().output_target(OutputTarget::LinearF32);
+    let full = linear.decode(jpeg, Unstoppable).unwrap();
+    let mut rows = Vec::new();
+    let format = if ch == 1 {
+        PixelFormat::GrayF32
+    } else {
+        PixelFormat::RgbaF32
+    };
+    linear
+        .decode_rows_f32(
+            jpeg,
+            format,
+            |row| {
+                for p in row.as_slice().chunks_exact(format.bytes_per_pixel() / 4) {
+                    rows.extend_from_slice(&p[..ch]);
+                }
+                Ok(())
+            },
+            Unstoppable,
+        )
+        .unwrap();
+    assert_eq!(rows.len(), expected.len(), "{label}");
+    assert_eq!(full.pixels_f32().unwrap().len(), expected.len());
+    for (i, &v) in expected_float.iter().enumerate() {
+        let bits = linear_srgb::default::srgb_to_linear(v).to_bits();
+        assert_eq!(
+            full.pixels_f32().unwrap()[i].to_bits(),
+            bits,
+            "full {label} {i}"
+        );
+        assert_eq!(rows[i].to_bits(), bits, "rows {label} {i}");
+    }
     let bytes = config
         .clone()
         .output_target(OutputTarget::Srgb8)
