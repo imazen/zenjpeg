@@ -1,11 +1,12 @@
 //! XYB encoding of linear float input far above white.
 //!
 //! XYB keeps linear samples above 1.0, but a JPEG coefficient is bounded: the
-//! encoder caps linear samples at 256, where XYB's scaled samples still fit
-//! the 16383 DC limit of its SOF1 frames at every quantizer. Larger values,
-//! infinity included, encode exactly like the cap, on one-shot and row
-//! pushes, at both B-channel layouts. Before the cap, 1e30 and f32::MAX
-//! quantized to i16::MIN, a category-16 coefficient no JPEG can hold.
+//! encoder clamps linear samples to [0, 256], where XYB's scaled samples still
+//! fit the 16383 DC limit of its SOF1 frames at every quantizer. Larger
+//! values, infinity included, encode exactly like the cap, and negative values
+//! like 0, on one-shot and row pushes, at both B-channel layouts. Before the
+//! clamp, 1e30 and f32::MAX quantized to i16::MIN, a category-16 coefficient
+//! no JPEG can hold, and so did (-531, 256, 0).
 
 use enough::Unstoppable;
 use zenjpeg::decoder::Decoder;
@@ -111,6 +112,49 @@ fn xyb_linear_input_above_the_cap_encodes_as_the_cap() {
     assert!(
         bad.is_empty(),
         "{} cases differ from the cap: {bad:#?}",
+        bad.len()
+    );
+}
+
+/// Negative linear samples encode as 0. Beside a large sample in another
+/// channel they once overflowed: (-531, 256, 0) saturated X's DC to
+/// i16::MIN (a debug panic in the entropy coder, an unreadable file in
+/// release).
+#[test]
+fn xyb_negative_linear_input_encodes_as_zero() {
+    let patches = |neg: f32, ch: usize| {
+        let mut v = samples(ch, 0.5);
+        for (k, px) in [
+            [neg, CAP, 0.0],
+            [CAP, neg, 0.0],
+            [0.0, CAP, neg],
+            [neg, neg, CAP],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for y in k * 9 + 2..k * 9 + 7 {
+                for x in 30..38 {
+                    v[(y * W + x) * ch..][..3].copy_from_slice(&px);
+                }
+            }
+        }
+        v
+    };
+    let mut bad = Vec::new();
+    for (name, config, layout, rows) in cases() {
+        let ch = channels(layout);
+        let want = encode(&config, &patches(0.0, ch), layout, rows);
+        for value in [-1.0e-3, -1.0, -531.0, -1.0e30, f32::MIN, f32::NEG_INFINITY] {
+            let got = encode(&config, &patches(value, ch), layout, rows);
+            if got != want {
+                bad.push(format!("{name}: {value:e}"));
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{} cases differ from 0: {bad:#?}",
         bad.len()
     );
 }
