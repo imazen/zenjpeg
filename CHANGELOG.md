@@ -17,6 +17,8 @@ All notable changes to zenjpeg are documented here. Earlier history
 - Fixed misplaced samples in JPEGs with fractional component ratios such as 3:2 and 4:3. Nearest and triangle upsampling now follow the frame geometry.
 - With `parallel`, multithreaded scanline readers of baseline 4:2:0 / 4:2:2 JPEGs with restart markers (nearest-neighbour chroma) now serve `read_rows_gray8`, `read_rows_gray16`, `read_rows_gray_f32`, `read_rows_gray_linear_f32`, `read_rows_ycbcr_f32`, `read_rows_rgba_f32` and `read_rows_components16` instead of returning `UnsupportedFeature`. Output is bit-identical to `num_threads(1)`. Entropy decoding and the IDCT run on the thread pool: on a 4096x4096 4:2:0 photo, `read_rows_gray8` takes 13.6 ms against 29.4 ms with one thread and `decode_rows(Gray)` 25 ms against 40 ms; float reads gain about 8%, since their conversion runs on the reading thread.
 - Parallel scanline readers no longer fail with "internal error: wave decode ended before the last row" on baseline files cut off before their last restart marker. Those files now decode as with `num_threads(1)`: the missing rows are padded or refused, as the strictness says.
+- Scanline readers: `read_rows_ycbcr_native_i16` after a row read that stopped inside an MCU row now resumes row reads after the MCU rows it served. Before, the single-thread reader returned rows from that point while counting from the old cursor, dropping the frame's last rows, and the parallel reader served the wrong MCU row or panicked.
+- Parallel scanline readers stay sequential when one restart segment exceeds the ~6 MB wave buffer or a wave would exceed `max_memory`, and size 4:2:2 waves by their planes. Empty or past-the-end plane reads no longer allocate.
 
 ## [0.9.1] - 2026-12-15
 
