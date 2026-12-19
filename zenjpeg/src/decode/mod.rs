@@ -77,8 +77,8 @@ mod ultrahdr_reader;
 // These types are public API for coefficient analysis and decode results
 #[allow(unused_imports)]
 pub use image::{
-    CoefficientComparison, ComponentCoefficients, DecodedCoefficients, DecodedImage,
-    DecodedImageF32, DecodedYCbCr, JbrdMetadata, JbrdScanInfo,
+    CoefficientComparison, ComponentCoefficients, DecodedCoefficients, DecodedYCbCr, JbrdMetadata,
+    JbrdScanInfo,
 };
 
 // New unified types
