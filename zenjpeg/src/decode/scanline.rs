@@ -81,6 +81,11 @@ pub struct ScanlineReader<'a> {
     // Buffered mode for progressive JPEGs
     // When Some, we serve from this buffer instead of decoding on-the-fly
     buffered_rgb: Option<Vec<u8>>,
+    /// Buffered readers of YCbCr frames: the decode that gives the frame's
+    /// gray output, its Y plane (the luma of `buffered_rgb` is not). It runs
+    /// on the first luma read, into `buffered_luma`.
+    luma_decode: Option<Box<super::DecodeConfig>>,
+    buffered_luma: Option<Vec<u8>>,
     precision: u8,
     component_rows: Option<super::parser::component_rows::ComponentRows>,
     component_ids: [u8; MAX_COMPONENTS],
@@ -306,6 +311,8 @@ impl<'a> ScanlineReader<'a> {
             height,
             num_components,
             buffered_rgb: None,
+            luma_decode: None,
+            buffered_luma: None,
             precision,
             stop: &enough::Unstoppable,
             progress: None,
@@ -456,6 +463,8 @@ impl<'a> ScanlineReader<'a> {
             height,
             num_components,
             buffered_rgb: None,
+            luma_decode: None,
+            buffered_luma: None,
             precision,
             stop: &enough::Unstoppable,
             progress: None,
@@ -569,6 +578,8 @@ impl<'a> ScanlineReader<'a> {
             height,
             num_components,
             buffered_rgb: Some(pixels),
+            luma_decode: None,
+            buffered_luma: None,
             precision: 8,
             stop: &enough::Unstoppable,
             progress: None,
@@ -825,7 +836,9 @@ impl<'a> ScanlineReader<'a> {
     }
 
     /// Read gray/luma samples in the frame's native integer range.
-    /// Gray and YCbCr retain their gray/Y channel; RGB uses BT.601 luma.
+    /// Gray and YCbCr retain their gray/Y channel; RGB and XYB use BT.601 luma.
+    /// CMYK and YCCK return
+    /// [`UnsupportedFeature`](crate::decoder::ErrorKind::UnsupportedFeature).
     /// Stride is in single-channel u16 samples.
     pub fn read_rows_gray16(&mut self, mut output: ImgRefMut<'_, u16>) -> Result<usize> {
         let width = self.width() as usize;
@@ -888,6 +901,8 @@ impl<'a> ScanlineReader<'a> {
             height,
             num_components: 3,
             buffered_rgb: None,
+            luma_decode: None,
+            buffered_luma: None,
             precision: 8,
             stop: &enough::Unstoppable,
             progress: None,
@@ -2110,6 +2125,12 @@ impl<'a> ScanlineReader<'a> {
         Ok((bpp, src_row_bytes, crop_y))
     }
 
+    /// Serve luma reads of a buffered YCbCr frame from `config`, which must
+    /// decode the image `buffered_rgb` holds, with gray output.
+    pub(super) fn set_luma_decode(&mut self, config: super::DecodeConfig) {
+        self.luma_decode = Some(Box::new(config));
+    }
+
     /// Drive one `read_rows_*` call: for each of up to `max_rows` output
     /// rows, hand `emit(i, row)` that row's source, already cropped to the
     /// output columns. Every read method is this loop plus one conversion,
@@ -2142,6 +2163,13 @@ impl<'a> ScanlineReader<'a> {
                 "native planar mode requires native strip reads",
             ));
         }
+        // As decode(Gray), jpegli and libjpeg-turbo: CMYK has no luma short of
+        // an unmanaged CMYK->RGB conversion.
+        if gray && matches!(self.color_model, ColorModel::Cmyk | ColorModel::Ycck) {
+            return Err(Error::unsupported_feature(
+                "unsupported color conversion: CMYK/YCCK to gray",
+            ));
+        }
         let kind = if gray { RowKind::Gray } else { RowKind::Rgb };
         self.read_component_rows_with(max_rows, kind, emit)
     }
@@ -2152,8 +2180,8 @@ impl<'a> ScanlineReader<'a> {
         kind: RowKind,
         mut emit: impl FnMut(usize, RowSrc<'_>),
     ) -> Result<usize> {
-        let raw = kind == RowKind::Components;
         self.stop.check()?;
+        let raw = kind == RowKind::Components;
         if !raw && self.color_model == ColorModel::Unknown {
             return Err(Error::unsupported_feature(
                 "unknown component color space: use read_rows_components16",
@@ -2258,6 +2286,35 @@ impl<'a> ScanlineReader<'a> {
                 }
                 let off = (image_row - self.wave_first_row) * row_bytes + crop_x * 3;
                 emit(n, RowSrc::Rgb8(&self.wave_buf[off..off + out_width * 3]));
+                n += 1;
+                self.current_row += 1;
+                if let Some(progress) = self.progress {
+                    progress.advance(1);
+                }
+            }
+            return Ok(n);
+        }
+
+        // A YCbCr frame's gray output is its Y plane, not the luma of the RGB
+        // held below: decode it the first time a luma read asks for it.
+        if kind == RowKind::Gray
+            && let Some(config) = &self.luma_decode
+        {
+            let rows = max_rows.min(out_height - self.current_row);
+            if rows > 0 && self.buffered_luma.is_none() {
+                let held = self.buffered_rgb.as_ref().map_or(0, Vec::len);
+                self.buffered_luma = Some(decode_luma(config, &self.data, self.stop, held)?);
+            }
+            let luma = self.buffered_luma.as_deref().unwrap_or_default();
+            let width = self.width as usize;
+            for _ in 0..rows {
+                self.stop.check()?;
+                let off = (crop_y + self.current_row) * width + crop_x;
+                let row = luma.get(off..off + out_width);
+                emit(
+                    n,
+                    RowSrc::Gray8(row.ok_or_else(|| Error::internal("luma rows short"))?),
+                );
                 n += 1;
                 self.current_row += 1;
                 if let Some(progress) = self.progress {
@@ -2427,8 +2484,22 @@ impl<'a> ScanlineReader<'a> {
         } else {
             Layout8::Rgb
         };
+        // A YCbCr frame's gray rows are its Y plane (`luma_decode`), filtered
+        // as one-shot gray output is, not the luma of the RGB held below.
+        if channels == 1
+            && self.buffered_luma.is_none()
+            && let Some(config) = &self.luma_decode
+        {
+            let held = self.buffered_rgb.as_ref().map_or(0, Vec::len);
+            self.buffered_luma = Some(decode_luma(config, &self.data, self.stop, held)?);
+        }
         let out = rows.row_mut(y);
-        if let Some(buffer) = &self.buffered_rgb {
+        if channels == 1
+            && let Some(luma) = &self.buffered_luma
+        {
+            let row = luma.get(y * width..(y + 1) * width);
+            out.copy_from_slice(row.ok_or_else(|| Error::internal("luma rows short"))?);
+        } else if let Some(buffer) = &self.buffered_rgb {
             // `set_deblock` readers hold the whole image (`new_buffered`).
             let bpp = if self.num_components == 1 { 1 } else { 3 };
             let src = &buffer[y * width * bpp..(y + 1) * width * bpp];
@@ -2568,10 +2639,17 @@ impl<'a> ScanlineReader<'a> {
     /// Read rows into a grayscale u8 buffer.
     ///
     /// Grayscale frames return their samples, YCbCr frames their Y plane, and
-    /// RGB frames the BT.601 luma of the decoded R, G, B (libjpeg-turbo's
-    /// `rgb_gray_convert`). Readers that hold decoded RGB (sampling shapes the strip does not serve, CMYK, XYB,
-    /// orientation and deblock fallbacks) also take
-    /// the luma of the RGB.
+    /// RGB and XYB frames the BT.601 luma of the decoded R, G, B
+    /// (libjpeg-turbo's `rgb_gray_convert`): the rows
+    /// [`decode()`](crate::decoder::Decoder::decode) returns for
+    /// [`PixelFormat::Gray`](crate::types::PixelFormat::Gray). A reader that
+    /// holds decoded RGB (sampling shapes the strip does not serve,
+    /// orientation and deblock fallbacks) decodes those rows on its first
+    /// luma read when they are not the luma of its RGB: the Y plane of a
+    /// YCbCr frame, or a deblocked frame filtered as gray. CMYK and YCCK
+    /// frames return
+    /// [`UnsupportedFeature`](crate::decoder::ErrorKind::UnsupportedFeature),
+    /// as `decode()` does: their luma would need an unmanaged CMYK to RGB step.
     ///
     /// On a wave-parallel reader of a YCbCr frame (`parallel`, nearest-neighbour
     /// 4:2:2 / 4:2:0, MCU-row restart markers, >= 1024 MCUs; see
@@ -2871,8 +2949,11 @@ impl<'a> ScanlineReader<'a> {
 
     /// Read rows into a grayscale f32 buffer, normalized to [0, 1].
     ///
-    /// Grayscale frames return their samples, YCbCr frames their Y plane, RGB
-    /// frames (and readers holding decoded RGB) the BT.601 luma of R, G, B.
+    /// Grayscale frames return their samples, YCbCr frames their Y plane (also
+    /// on readers that hold decoded RGB; see
+    /// [`read_rows_gray8`](Self::read_rows_gray8)), and RGB and XYB frames
+    /// the BT.601 luma of R, G, B. CMYK and YCCK frames return
+    /// [`UnsupportedFeature`](crate::decoder::ErrorKind::UnsupportedFeature).
     /// With an f32 [`OutputTarget`](crate::decoder::OutputTarget) the samples
     /// are not clamped, so ringing can leave [0, 1]. On 8-bit DCT frames with
     /// deblocking off they are then reconstructed in floating point and equal
@@ -2946,15 +3027,18 @@ impl<'a> ScanlineReader<'a> {
     ///
     /// Each sample is the sRGB decoding curve applied to the gray sample
     /// [`read_rows_gray_f32`](Self::read_rows_gray_f32) defines: the gray or Y
-    /// sample, or for RGB frames (and readers holding decoded RGB) the BT.601
-    /// luma of R, G, B. A picture therefore gets the same linear gray whether
-    /// it was stored as YCbCr or as RGB. 8-bit gray and Y samples go through
-    /// the exact 8-bit sRGB table, so every reader mode returns the same bits.
-    /// With an f32 [`OutputTarget`](crate::decoder::OutputTarget) and
-    /// deblocking off, 8-bit gray, YCbCr and RGB frames instead reconstruct in
-    /// floating point and equal collected decoding to gray with the linear
-    /// target of the same precision bit for bit; keep to this read once
-    /// reconstruction has started.
+    /// sample (also on readers that hold decoded RGB; see
+    /// [`read_rows_gray8`](Self::read_rows_gray8)), or for RGB and XYB frames
+    /// the BT.601 luma of R, G, B. A picture therefore gets the same linear
+    /// gray whether it was stored as YCbCr or as RGB. CMYK and YCCK frames
+    /// return [`UnsupportedFeature`](crate::decoder::ErrorKind::UnsupportedFeature).
+    /// 8-bit gray and Y samples go through the exact 8-bit sRGB table, so every
+    /// reader mode returns the same bits. With an f32
+    /// [`OutputTarget`](crate::decoder::OutputTarget) and deblocking off, 8-bit
+    /// gray, YCbCr and RGB frames instead reconstruct in floating point and
+    /// equal collected decoding to gray with the linear target of the same
+    /// precision bit for bit; keep to this read once reconstruction has
+    /// started.
     ///
     /// On a wave-parallel reader of a YCbCr frame (`parallel`, nearest-neighbour
     /// 4:2:2 / 4:2:0, MCU-row restart markers, >= 1024 MCUs; see
@@ -3617,6 +3701,24 @@ pub(super) fn boundary_strength(
     );
     let strength = BoundaryStrength::from_dc_quant(luma_quant.map_or(1, |q| q[0]));
     (filters && !strength.skips(width as usize, height as usize)).then(|| Taps::new(&strength))
+}
+
+/// A buffered frame's gray output, from its `luma_decode`. The reader
+/// already holds `held` bytes of decoded RGB, so the gray decode gets what
+/// is left of the memory budget.
+fn decode_luma(
+    config: &super::DecodeConfig,
+    data: &[u8],
+    stop: &dyn enough::Stop,
+    held: usize,
+) -> Result<Vec<u8>> {
+    let mut config = config.clone();
+    if config.max_memory != 0 {
+        // 0 means unlimited, so the remainder is never 0.
+        config.max_memory = config.max_memory.saturating_sub(held as u64).max(1);
+    }
+    let gray = config.decode_dyn(data, stop)?.into_pixels_u8();
+    gray.ok_or_else(|| Error::internal("gray decode returned no 8-bit pixels"))
 }
 
 /// One output row's source data, cropped to the output columns.

@@ -196,6 +196,13 @@ fn native_output_formats_and_precision_options() {
                     || (format == PixelFormat::Cmyk && target.is_linear())
                 {
                     assert!(result.is_err());
+                // CMYK and YCCK have no gray output, as jpegli and libjpeg-turbo.
+                } else if n == 4 && matches!(format, PixelFormat::Gray | PixelFormat::GrayF32) {
+                    let err = result.map(|_| ()).unwrap_err();
+                    assert!(
+                        err.to_string().contains("unsupported color conversion"),
+                        "n={n}, target={target:?}, format={format:?}: {err}"
+                    );
                 } else {
                     let result = result.unwrap_or_else(|e| {
                         panic!("n={n}, target={target:?}, format={format:?}: {e}")
@@ -289,8 +296,18 @@ fn native_row_formats_report_and_check_buffers() {
                     );
                     reader.read_rows_gray16(ImgRefMut::new(&mut row, w, h + 1))
                 }
+            };
+            // Gray reads (gray8, gray_f32, gray_linear_f32, gray16) refuse CMYK
+            // and YCCK, as decode(Gray) does.
+            if n == 4 && matches!(method, 3 | 5 | 6 | 9) {
+                let err = rows.unwrap_err();
+                assert!(
+                    err.to_string().contains("unsupported color conversion"),
+                    "method {method}: {err}"
+                );
+                continue;
             }
-            .unwrap();
+            let rows = rows.unwrap();
             assert_eq!(rows, h);
             assert_eq!(pulse.rows.load(Ordering::Relaxed), h as u64);
             assert!(reader.is_finished());

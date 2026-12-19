@@ -1118,6 +1118,10 @@ impl DecodeConfig {
                     pixels,
                     route.color_model,
                 );
+                let luma = self.buffered_pixels_config().luma_decode(route.color_model);
+                if let Some(luma) = luma {
+                    reader.set_luma_decode(luma);
+                }
                 reader.set_deblock(self.scanline_deblock(&parser));
                 self.apply_crop(&mut reader, width, height, mcu_height)?;
                 return Ok(reader);
@@ -1627,6 +1631,9 @@ impl DecodeConfig {
                     pixels,
                     color_model,
                 );
+                if let Some(luma) = self.buffered_pixels_config().luma_decode(color_model) {
+                    reader.set_luma_decode(luma);
+                }
                 reader.set_deblock(deblock);
                 self.apply_crop(&mut reader, width, height, mcu_height)?;
                 Ok(reader)
@@ -1716,6 +1723,36 @@ impl DecodeConfig {
         config
     }
 
+    /// `self` with gray output, for a buffered reader whose gray rows are not
+    /// the luma of the RGB it holds: a YCbCr frame's gray output is its Y
+    /// plane, and a deblocked RGB or XYB frame's is filtered as gray. `None`
+    /// otherwise.
+    fn luma_decode(&self, model: color_model::ColorModel) -> Option<Self> {
+        use color_model::ColorModel;
+        let filtered = self.deblock_mode != DeblockMode::Off;
+        (model == ColorModel::YCbCr
+            || filtered && matches!(model, ColorModel::Rgb | ColorModel::Xyb))
+        .then(|| {
+            let mut config = self.clone();
+            config.output_format = Some(PixelFormat::Gray);
+            config
+        })
+    }
+
+    /// The one-shot decode whose image the buffered pixel route
+    /// ([`Self::decode_buffered_pixels`]) holds: whole, upright, 8-bit, with
+    /// no deblocking or colour correction. The reader crops it.
+    fn buffered_pixels_config(&self) -> Self {
+        let mut config = self.clone();
+        config.crop_region = None;
+        config.decode_transform = None;
+        config.auto_orient = false;
+        config.deblock_mode = DeblockMode::Off;
+        config.correct_color = None;
+        config.output_target = OutputTarget::Srgb8;
+        config
+    }
+
     /// MCU row height (max vertical sampling factor x 8) and colour model of
     /// the source, from a header-only probe. The MCU height resolves user crop
     /// regions on the scanline transform paths (the pre-transform sampling
@@ -1792,6 +1829,9 @@ impl DecodeConfig {
             pixels,
             color_model,
         );
+        if let Some(luma) = config_no_crop.luma_decode(color_model) {
+            reader.set_luma_decode(luma);
+        }
         self.apply_crop(&mut reader, vis_w, vis_h, mcu_height)?;
         Ok(reader)
     }
@@ -1993,9 +2033,8 @@ impl DecodeConfig {
         stop: &dyn Stop,
     ) -> Result<ScanlineReader<'a>> {
         let (_, color_model, _) = self.source_header(data, stop)?;
-        let result = self
-            .buffered_fallback_config(color_model)
-            .decode(data, stop)?;
+        let config = self.buffered_fallback_config(color_model);
+        let result = config.decode(data, stop)?;
         let (vis_w, vis_h, num_ch) = (
             result.width(),
             result.height(),
@@ -2004,7 +2043,7 @@ impl DecodeConfig {
         let pixels = result
             .into_pixels_u8()
             .ok_or_else(|| Error::internal("expected u8 pixels from deblock fallback"))?;
-        Ok(ScanlineReader::new_buffered(
+        let mut reader = ScanlineReader::new_buffered(
             data,
             vis_w,
             vis_h,
@@ -2012,7 +2051,11 @@ impl DecodeConfig {
             Subsampling::S444,
             pixels,
             color_model,
-        ))
+        );
+        if let Some(luma) = config.luma_decode(color_model) {
+            reader.set_luma_decode(luma);
+        }
+        Ok(reader)
     }
 
     /// Owned-data variant of deblock fallback.
@@ -2021,9 +2064,8 @@ impl DecodeConfig {
         data: alloc::vec::Vec<u8>,
     ) -> Result<ScanlineReader<'a>> {
         let (_, color_model, _) = self.source_header(&data, &enough::Unstoppable)?;
-        let result = self
-            .buffered_fallback_config(color_model)
-            .decode(&data, Unstoppable)?;
+        let config = self.buffered_fallback_config(color_model);
+        let result = config.decode(&data, Unstoppable)?;
         let (vis_w, vis_h, num_ch) = (
             result.width(),
             result.height(),
@@ -2032,7 +2074,7 @@ impl DecodeConfig {
         let pixels = result
             .into_pixels_u8()
             .ok_or_else(|| Error::internal("expected u8 pixels from deblock fallback"))?;
-        Ok(ScanlineReader::new_buffered_cow(
+        let mut reader = ScanlineReader::new_buffered_cow(
             alloc::borrow::Cow::Owned(data),
             vis_w,
             vis_h,
@@ -2040,7 +2082,11 @@ impl DecodeConfig {
             Subsampling::S444,
             pixels,
             color_model,
-        ))
+        );
+        if let Some(luma) = config.luma_decode(color_model) {
+            reader.set_luma_decode(luma);
+        }
+        Ok(reader)
     }
 
     /// Transform path for borrowed data.
@@ -2090,6 +2136,9 @@ impl DecodeConfig {
             pixels,
             color_model,
         );
+        if let Some(luma) = config_no_crop.luma_decode(color_model) {
+            reader.set_luma_decode(luma);
+        }
         // Crop is in output space (post-transform), resolve against visible dims
         self.apply_crop(&mut reader, vis_w, vis_h, mcu_height)?;
         Ok(reader)

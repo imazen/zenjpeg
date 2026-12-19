@@ -334,11 +334,18 @@ Two rules make that hold:
 
 ### Reads derived from RGB
 
-For RGB frames (and readers that hold decoded RGB: sampling shapes the strip
-does not serve, CMYK, XYB, transform and deblock fallbacks) the scanline reads
-that need luma or YCbCr compute it from the decoded R, G, B with one shared
-formula set, so every reader mode returns the same bits. (Progressive
-grayscale readers hold a one-byte gray buffer and return it directly.)
+For RGB, XYB, CMYK and YCCK frames the scanline reads that need luma or
+YCbCr compute it from the decoded R, G, B with one shared formula set, so every
+reader mode returns the same bits. Gray reads of CMYK and YCCK frames refuse
+instead, as `decode(Gray)`, jpegli and libjpeg-turbo do. (Progressive grayscale readers hold a
+one-byte gray buffer and return it directly.) Readers that hold decoded RGB
+(sampling shapes the strip does not serve, transform and deblock fallbacks)
+serve luma reads of a YCbCr frame from its Y plane, and of a deblocked frame
+from its gray output, decoded on the first luma read as `decode(Gray)` would:
+the luma of the RGB they hold is not those rows. Their `read_rows_ycbcr_f32`
+still converts the RGB. `tests/colorspace_paths.rs`
+`gray_output_agrees_on_every_frame_and_entry_point` checks every gray entry
+point against `decode(Gray)`.
 
 - `read_rows_gray8`: libjpeg-turbo's `rgb_gray_convert`,
   `(19595 R + 38470 G + 7471 B + 32768) >> 16`.
