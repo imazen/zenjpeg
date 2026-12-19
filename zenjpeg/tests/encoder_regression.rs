@@ -12,7 +12,10 @@
 use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
 use enough::Unstoppable;
 use zenjpeg::decoder::Decoder;
-use zenjpeg::encoder::{ChromaSubsampling, DownsamplingMethod, EncoderConfig, PixelLayout};
+use zenjpeg::encoder::{
+    ChromaSubsampling, DownsamplingMethod, EncoderConfig, OptimizationPreset, PixelLayout,
+    XybSubsampling,
+};
 
 // =============================================================================
 // Test image
@@ -112,37 +115,16 @@ fn test_dispatch_parity() {
                     None => {
                         reference = Some(jpeg);
                     }
-                    Some(ref_jpeg) => {
-                        if jpeg != *ref_jpeg {
-                            let size_diff =
-                                (jpeg.len() as i64 - ref_jpeg.len() as i64).unsigned_abs();
-                            // Small cross-tier divergence observed between AVX2 (v3)
-                            // and the scalar fallback — a few ULPs of FP intermediate
-                            // difference flip DCT coefficients near the zero-bias
-                            // threshold, which cascades to different Huffman output.
-                            // Source not localized yet; could be in magetypes, in
-                            // zenjpeg's own SIMD, or both. Baseline stays within a
-                            // handful of bytes; progressive Q90 hits ~41 on frymire
-                            // because AC-refinement tokenization amplifies each flip.
-                            if size_diff <= 64 {
-                                eprintln!(
-                                    "  (known parity gap at {perm}: {} vs {} bytes, size_diff={})",
-                                    jpeg.len(),
-                                    ref_jpeg.len(),
-                                    size_diff,
-                                );
-                            } else {
-                                panic!(
-                                    "{} Q{}: size mismatch at {perm} ({} vs {} bytes, diff={})",
-                                    config.name,
-                                    q,
-                                    jpeg.len(),
-                                    ref_jpeg.len(),
-                                    size_diff,
-                                );
-                            }
-                        }
-                    }
+                    Some(ref_jpeg) => assert!(
+                        jpeg == *ref_jpeg,
+                        "{} Q{}: output at {perm} differs from the first permutation \
+                         ({} vs {} bytes, first difference at byte {})",
+                        config.name,
+                        q,
+                        jpeg.len(),
+                        ref_jpeg.len(),
+                        first_difference(&jpeg, ref_jpeg),
+                    ),
                 }
             });
 
@@ -151,6 +133,200 @@ fn test_dispatch_parity() {
                 "{} Q{}: {} permutations, all identical ({} bytes)",
                 config.name, q, report.permutations_run, size
             );
+        }
+    }
+}
+
+/// Index of the first byte where two encodes differ (the shorter length if one is a prefix).
+fn first_difference(a: &[u8], b: &[u8]) -> usize {
+    a.iter()
+        .zip(b)
+        .position(|(x, y)| x != y)
+        .unwrap_or(a.len().min(b.len()))
+}
+
+/// Noise over a flat patch, the image that exposed the XYB trellis divergence.
+fn patterned_rgb(w: usize, h: usize) -> Vec<u8> {
+    let mut rgb = Vec::with_capacity(w * h * 3);
+    for y in 0..h {
+        for x in 0..w {
+            if x < w / 3 && y < h / 3 {
+                rgb.extend_from_slice(&[136, 144, 152]);
+            } else {
+                let hash = (((x as u32).wrapping_mul(31337) ^ (y as u32).wrapping_mul(7919))
+                    .wrapping_mul(2654435761)
+                    >> 24) as u8;
+                let r = ((x * 255 / w) as u8).saturating_add(hash & 0x3F);
+                let g = ((y * 255 / h) as u8).saturating_add((hash >> 2) & 0x3F);
+                let b = (((x + y) * 127 / (w + h)) as u8).saturating_add((hash >> 4) & 0x3F);
+                rgb.extend_from_slice(&[r, g, b]);
+            }
+        }
+    }
+    rgb
+}
+
+/// Every SIMD tier writes the same bytes for trellis, XYB and the other
+/// float-heavy configurations, on an odd-sized photo crop and a synthetic image.
+///
+/// The tiers once rounded differently: the generic forward DCT (scalar, NEON,
+/// WASM) multiplied and added where the x86 AVX2 DCT fuses, and `mul_add_relaxed`
+/// fused only where the hardware does. A few ULPs moved coefficients across
+/// quantization and trellis decisions.
+#[test]
+fn encodes_are_identical_on_every_simd_tier() {
+    let (full, fw, _) = load_frymire();
+    let (cw, ch) = (517usize, 389usize);
+    let crop: Vec<u8> = (0..ch)
+        .flat_map(|y| full[y * fw as usize * 3..][..cw * 3].iter().copied())
+        .collect();
+    let images = [
+        ("frymire 517x389", crop, cw as u32, ch as u32),
+        ("patterned 256x160", patterned_rgb(256, 160), 256, 160),
+    ];
+    let max = OptimizationPreset::HybridMaxCompression;
+    let configs = [
+        (
+            "ycbcr 4:2:0 hybrid max",
+            EncoderConfig::ycbcr(75.0, ChromaSubsampling::Quarter).optimization(max),
+        ),
+        (
+            "ycbcr 4:4:4 progressive q90",
+            EncoderConfig::ycbcr(90.0, ChromaSubsampling::None).progressive(true),
+        ),
+        (
+            "ycbcr 4:2:0 progressive q50",
+            EncoderConfig::ycbcr(50.0, ChromaSubsampling::Quarter).progressive(true),
+        ),
+        (
+            "xyb b-quarter",
+            EncoderConfig::xyb(75.0, XybSubsampling::BQuarter),
+        ),
+        (
+            "xyb full q90",
+            EncoderConfig::xyb(90.0, XybSubsampling::Full),
+        ),
+        (
+            "xyb b-quarter hybrid max",
+            EncoderConfig::xyb(75.0, XybSubsampling::BQuarter).optimization(max),
+        ),
+        ("grayscale", EncoderConfig::grayscale(75.0)),
+    ];
+    let to_layout = |rgb: &[u8], layout: PixelLayout| -> Vec<u8> {
+        match layout {
+            PixelLayout::Rgb8Srgb => rgb.to_vec(),
+            PixelLayout::Rgba8Srgb => rgb
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|p| [p[0], p[1], p[2], 255])
+                .collect(),
+            PixelLayout::Bgra8Srgb => rgb
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|p| [p[2], p[1], p[0], 255])
+                .collect(),
+            _ => unreachable!(),
+        }
+    };
+
+    for (image, rgb, w, h) in &images {
+        for (name, config) in &configs {
+            // The XYB converter has separate RGB, RGBA and BGRA kernels.
+            let layouts: &[PixelLayout] = if name.starts_with("xyb b-quarter") {
+                &[
+                    PixelLayout::Rgb8Srgb,
+                    PixelLayout::Rgba8Srgb,
+                    PixelLayout::Bgra8Srgb,
+                ]
+            } else {
+                &[PixelLayout::Rgb8Srgb]
+            };
+            for &layout in layouts {
+                let pixels = to_layout(rgb, layout);
+                let mut reference: Option<Vec<u8>> = None;
+                let _ = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
+                    let jpeg = config
+                        .encode_bytes(&pixels, *w, *h, layout)
+                        .unwrap_or_else(|e| panic!("{image}, {name}, {layout:?}: {e}"));
+                    match &reference {
+                        None => reference = Some(jpeg),
+                        Some(first) => assert!(
+                            jpeg == *first,
+                            "{image}, {name}, {layout:?}: output at {perm} differs from the \
+                             first permutation ({} vs {} bytes, first difference at byte {})",
+                            jpeg.len(),
+                            first.len(),
+                            first_difference(&jpeg, first),
+                        ),
+                    }
+                });
+            }
+        }
+    }
+}
+
+/// Small images whose last block row or column is partial encode the same way
+/// on every SIMD tier.
+///
+/// Adaptive quantization's x86 kernel reads the edge-replicated rows below the
+/// image, as jpegli does; the generic kernel (scalar, NEON, WASM) once skipped
+/// them and summed in a different order. Every row and column count from 1 to 16
+/// is covered, with detail in the last row and column so the padding rows carry
+/// horizontal differences.
+#[test]
+fn edge_blocks_encode_identically_on_every_simd_tier() {
+    let geometries: Vec<(u32, u32)> = (1..=16u32)
+        .map(|r| (r, (r * 7) % 16 + 1))
+        .chain([(33, 1), (31, 33), (129, 50)])
+        .collect();
+    let configs = [
+        (
+            "ycbcr 4:2:0 q40",
+            EncoderConfig::ycbcr(40.0, ChromaSubsampling::Quarter)
+                .optimization(OptimizationPreset::JpegliProgressive)
+                .progressive(false),
+        ),
+        (
+            "ycbcr 4:4:4 q40 progressive",
+            EncoderConfig::ycbcr(40.0, ChromaSubsampling::None)
+                .optimization(OptimizationPreset::JpegliProgressive),
+        ),
+        ("grayscale q40", EncoderConfig::grayscale(40.0)),
+    ];
+    for &(w, h) in &geometries {
+        let (wu, hu) = (w as usize, h as usize);
+        let rgb: Vec<u8> = (0..hu)
+            .flat_map(|y| {
+                (0..wu).flat_map(move |x| {
+                    let edge = x == wu - 1 || y == hu - 1;
+                    [
+                        (x * 43 + y * 71) as u8,
+                        (x * 79 + y * 19 + 37) as u8,
+                        if edge { 251 } else { 32 },
+                    ]
+                })
+            })
+            .collect();
+        for (name, config) in &configs {
+            let mut reference: Option<Vec<u8>> = None;
+            let _ = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
+                let jpeg = config
+                    .encode_bytes(&rgb, w, h, PixelLayout::Rgb8Srgb)
+                    .unwrap_or_else(|e| panic!("{w}x{h}, {name}: {e}"));
+                match &reference {
+                    None => reference = Some(jpeg),
+                    Some(first) => assert!(
+                        jpeg == *first,
+                        "{w}x{h}, {name}: output at {perm} differs from the first permutation \
+                         ({} vs {} bytes, first difference at byte {})",
+                        jpeg.len(),
+                        first.len(),
+                        first_difference(&jpeg, first),
+                    ),
+                }
+            });
         }
     }
 }
