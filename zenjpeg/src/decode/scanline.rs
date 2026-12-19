@@ -5841,6 +5841,77 @@ mod native_reader_contract_tests {
         }
     }
 
+    /// A 4:2:0 frame of `mcu_rows` MCU rows, 1024 MCUs in all, with a restart
+    /// marker per MCU row: wave-eligible apart from its segment count.
+    #[cfg(feature = "parallel")]
+    fn wave_frame(mcu_rows: usize) -> (Vec<u8>, usize, usize) {
+        let (width, height) = (16 * 1024 / mcu_rows, 16 * mcu_rows);
+        let pixels: Vec<u8> = (0..width * height * 3)
+            .map(|i| (i * 7 % 251) as u8)
+            .collect();
+        let jpeg = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
+            .progressive(false)
+            .restart_mcu_rows_exact(1)
+            .encode_bytes(&pixels, width as u32, height as u32, PixelLayout::Rgb8Srgb)
+            .unwrap();
+        (jpeg, width, height)
+    }
+
+    #[cfg(feature = "parallel")]
+    fn wave_reader(jpeg: &[u8], threads: usize) -> ScanlineReader<'_> {
+        DecodeConfig::new()
+            .num_threads(threads)
+            .chroma_upsampling(crate::decode::ChromaUpsampling::NearestNeighbor)
+            .scanline_reader(jpeg)
+            .unwrap()
+    }
+
+    /// Fewer than four restart segments are not worth a wave: such a frame
+    /// keeps the strip reader, with the same rows.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn wave_admission_needs_four_segments() {
+        for (mcu_rows, wave) in [(2, false), (4, true)] {
+            let (jpeg, width, height) = wave_frame(mcu_rows);
+            let mut reader = wave_reader(&jpeg, 2);
+            assert_eq!(reader.wave_state.is_some(), wave, "{mcu_rows} MCU rows");
+            let mut got = vec![0; width * 3 * height];
+            let mut want = got.clone();
+            reader
+                .read_rows_rgb8(ImgRefMut::new(&mut got, width * 3, height))
+                .unwrap();
+            wave_reader(&jpeg, 1)
+                .read_rows_rgb8(ImgRefMut::new(&mut want, width * 3, height))
+                .unwrap();
+            assert!(got == want, "{mcu_rows} MCU rows");
+        }
+    }
+
+    /// A plane read whose buffer outlasts the image returns the rows left,
+    /// then nothing, as the sequential reader does.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn wave_plane_reads_stop_at_the_last_row() {
+        let (jpeg, width, height) = wave_frame(8);
+        let read = |threads| {
+            let mut reader = wave_reader(&jpeg, threads);
+            assert_eq!(reader.is_wave_only(), threads != 1);
+            let mut rows = Vec::new();
+            for batch in [height - 5, 64, 64] {
+                let mut buf = vec![0; width * batch];
+                let n = reader
+                    .read_rows_gray8(ImgRefMut::new(&mut buf, width, batch))
+                    .unwrap();
+                rows.push(n);
+                rows.extend(buf[..n * width].iter().map(|&v| usize::from(v)));
+            }
+            rows
+        };
+        let wave = read(2);
+        assert_eq!(wave[0], height - 5);
+        assert!(wave == read(1));
+    }
+
     #[cfg(feature = "parallel")]
     #[test]
     fn native_admission_preserves_wave_reader() {
