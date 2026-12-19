@@ -283,10 +283,7 @@ impl BytesEncoder {
 
         // Pre-converted YCbCr is sized like RGB of its sample type; the
         // processor copies it instead of converting (`ycbcr_input`).
-        let pixel_format: PixelFormat = match layout {
-            PixelLayout::YCbCrF32 => PixelFormat::RgbF32,
-            other => other.into(),
-        };
+        let pixel_format: PixelFormat = layout.into();
         let subsampling = match config.color_mode {
             super::encoder_types::ColorMode::YCbCr { subsampling } => subsampling.into(),
             super::encoder_types::ColorMode::Xyb { .. } => crate::types::Subsampling::S444,

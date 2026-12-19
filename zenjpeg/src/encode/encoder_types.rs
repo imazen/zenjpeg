@@ -759,6 +759,14 @@ mod tests {
     fn test_pixel_layout_to_format_conversion() {
         // sRGB 8-bit → 8-bit format
         assert_eq!(PixelFormat::from(PixelLayout::Rgb8Srgb), PixelFormat::Rgb);
+        // Pre-converted YCbCr sizes like RGB of its sample type.
+        for layout in [PixelLayout::YCbCr8, PixelLayout::YCbCrF32] {
+            assert_eq!(
+                PixelFormat::from(layout).bytes_per_pixel(),
+                layout.bytes_per_pixel(),
+                "{layout:?}"
+            );
+        }
         assert_eq!(PixelFormat::from(PixelLayout::Bgr8Srgb), PixelFormat::Bgr);
         assert_eq!(PixelFormat::from(PixelLayout::Rgba8Srgb), PixelFormat::Rgba);
         assert_eq!(PixelFormat::from(PixelLayout::Rgbx8Srgb), PixelFormat::Rgba); // RGBX maps to RGBA
