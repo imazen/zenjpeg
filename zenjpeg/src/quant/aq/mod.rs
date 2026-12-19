@@ -398,7 +398,6 @@ pub fn compute_aq_strength_map_impl(
         y_quant_01,
         &padded,
         padded_w,
-        padded_h,
         width_blocks,
         height_blocks,
         &mut quant_field,

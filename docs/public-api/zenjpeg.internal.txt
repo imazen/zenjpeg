@@ -1744,8 +1744,8 @@ pub fn quant::aq::simd::fuzzy_erosion_simd(&[f32], usize, usize, usize, usize, &
 pub fn quant::aq::simd::mage_per_block_modulations_row(archmage::tokens::generated::x86::X64V3Token, &[f32], usize, usize, usize, &mut [f32], f32, f32)
 pub fn quant::aq::simd::mage_pre_erosion_row_padded(archmage::tokens::generated::x86::X64V3Token, &[f32], &[f32], &[f32], usize, &mut [f32])
 pub fn quant::aq::simd::mage_pre_erosion_row_padded_v4(&[f32], &[f32], &[f32], usize, &mut [f32])
-pub fn quant::aq::simd::per_block_modulations_row(&[f32], usize, usize, usize, usize, usize, &mut [f32], f32, f32)
-pub fn quant::aq::simd::per_block_modulations_simd(f32, &[f32], usize, usize, usize, usize, &mut [f32])
+pub fn quant::aq::simd::per_block_modulations_row(&[f32], usize, usize, usize, &mut [f32], f32, f32)
+pub fn quant::aq::simd::per_block_modulations_simd(f32, &[f32], usize, usize, usize, &mut [f32])
 pub fn quant::aq::simd::pre_erosion_row(&[f32], &[f32], &[f32], &mut [f32])
 pub fn quant::aq::simd::pre_erosion_row_padded(&[f32], &[f32], &[f32], usize, &mut [f32])
 pub fn quant::aq::streaming::StreamingAQ::finalize(self) -> encoder::Result<alloc::vec::Vec<f32>>

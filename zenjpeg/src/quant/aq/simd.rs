@@ -625,7 +625,6 @@ pub fn per_block_modulations_simd(
     y_quant_01: f32,
     input: &[f32],
     width: usize,
-    height: usize,
     block_w: usize,
     block_h: usize,
     aq_map: &mut [f32],
@@ -652,9 +651,7 @@ pub fn per_block_modulations_simd(
         let row_end = row_start + block_w;
         per_block_modulations_row(
             input,
-            width,  // stride
-            width,  // img_width (same as stride for non-streaming)
-            height, // img_height
+            width, // stride
             by,
             block_w,
             &mut aq_map[row_start..row_end],
@@ -670,10 +667,10 @@ pub fn per_block_modulations_simd(
 ///
 /// # Parameters
 /// - `input`: Input Y plane data
-/// - `stride`: Row stride in input buffer (may be padded for SIMD alignment)
-/// - `img_width`, `img_height`: unused. Each block reads all 8 rows and the
-///   column past it from `input`, so the caller pads the image to whole blocks
-///   plus one column by replicating its last row and column, as jpegli does.
+/// - `stride`: Row stride in input buffer, at least `block_w * 8 + 1`. Each
+///   block reads all 8 rows and the column past it, so the caller pads the
+///   image to whole blocks plus one column by replicating its last row and
+///   column, as jpegli does.
 /// - `by`: Block row index
 /// - `block_w`: Number of blocks in row
 /// - `aq_row`: Fuzzy erosion values in, AQ values out (one per block)
@@ -684,8 +681,6 @@ pub fn per_block_modulations_simd(
 pub fn per_block_modulations_row(
     input: &[f32],
     stride: usize,
-    img_width: usize,
-    img_height: usize,
     by: usize,
     block_w: usize,
     aq_row: &mut [f32],
@@ -693,7 +688,7 @@ pub fn per_block_modulations_row(
     add: f32,
 ) {
     incant!(per_block_modulations_row_impl(
-        input, stride, img_width, img_height, by, block_w, aq_row, mul, add
+        input, stride, by, block_w, aq_row, mul, add
     ));
 }
 
@@ -703,8 +698,6 @@ fn per_block_modulations_row_impl(
     token: Token,
     input: &[f32],
     stride: usize,
-    _img_width: usize,
-    _img_height: usize,
     by: usize,
     block_w: usize,
     aq_row: &mut [f32],
@@ -3755,8 +3748,6 @@ mod per_block_modulations_tier_tests {
                 archmage::ScalarToken,
                 &input,
                 stride,
-                block_w * 8,
-                valid_rows,
                 0,
                 block_w,
                 &mut scalar,
@@ -3768,8 +3759,6 @@ mod per_block_modulations_tier_tests {
                 v3,
                 &input,
                 stride,
-                block_w * 8,
-                valid_rows,
                 0,
                 block_w,
                 &mut generic_v3,
@@ -3807,8 +3796,6 @@ mod per_block_modulations_tier_tests {
             archmage::ScalarToken,
             &input,
             stride,
-            8,
-            8,
             0,
             1,
             &mut scalar,
