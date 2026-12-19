@@ -2196,13 +2196,14 @@ impl StripProcessor {
         let y_is_luma = !use_xyb;
         let cb_is_luma = use_xyb;
 
+        // Slower path: refinement after each luma block. The default path
+        // (boundary_rd == None) still hits the fast loop below with zero
+        // overhead. Builds without the feature have no refinement branch.
+        #[cfg(feature = "__boundary-rd")]
         if use_boundary_rd {
-            // Slower path: refinement after each luma block. The default path
-            // (boundary_rd == None) still hits the fast loop below with zero
-            // overhead.
-            #[cfg(feature = "__boundary-rd")]
             self.quantize_y_with_boundary_rd(buffer_idx, aq_strengths, store_dc_raw);
-        } else {
+        }
+        if !use_boundary_rd {
             let pending_y = &self.pending.y[buffer_idx];
             #[cfg(feature = "parallel")]
             let run_parallel_y = use_trellis && self.parallel && pending_y.len() >= 64;
