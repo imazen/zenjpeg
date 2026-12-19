@@ -1790,6 +1790,10 @@ pub struct JpegInfo {
     pub(crate) has_icc_profile: bool,
     /// Whether the ICC profile is an XYB profile
     pub(crate) is_xyb: bool,
+    /// Whether `PathPlan::strip()` admits this frame on `ScanlineReader`'s
+    /// strip/coefficient float reconstruction path.
+    #[cfg(feature = "zencodec")]
+    pub(crate) strip_capable: bool,
     /// ICC color profile (if embedded). Extracted during header parsing.
     pub(crate) icc_profile: Option<Vec<u8>>,
     /// EXIF metadata (raw bytes for external parsing). Extracted during header parsing.

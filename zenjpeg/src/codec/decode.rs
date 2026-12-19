@@ -532,13 +532,8 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
 
             let descriptor = decode_descriptor(preferred, &header)?;
 
-            // Deblocked F32 output filters component planes before upsampling in
-            // `DecodeConfig::decode()`, whereas `ScanlineReader` filters 8-bit
-            // RGB/gray rows. Route deblocked F32 streaming jobs through the same
-            // decode path so collected, pull, and push agree bit-for-bit and
-            // enforce identical memory and output limits.
             if descriptor.layout().sample() == zenpixels::SampleType::F32
-                && cfg.deblock_mode != crate::decode::DeblockMode::Off
+                && f32_needs_full_decode(&header, cfg.deblock_mode)
             {
                 use zencodec::decode::Decode as _;
                 let mcu_height = match header.subsampling {
@@ -756,12 +751,8 @@ impl JpegDecodeJob {
     }
 }
 
-/// Native streaming push_decoder using ScanlineReader.
-///
-/// Decodes MCU rows on the fly and pushes them into the sink, avoiding the
-/// full-image allocation that `helpers::copy_decode_to_sink` requires.
-/// Peak memory is reduced from full image size to one MCU-row strip
-/// (typically 8 or 16 rows × width × bytes-per-pixel).
+/// Push MCU rows directly to the sink when possible. Raw CMYK and some
+/// f32 requests need the full-frame reconstruction path.
 fn push_decoder_native<'a>(
     job: JpegDecodeJob,
     data: Cow<'a, [u8]>,
@@ -831,12 +822,8 @@ fn push_decoder_native<'a>(
     //   - The duplicate header parse inside `cfg.scanline_reader()`
     let descriptor = decode_descriptor(preferred, &header)?;
 
-    // Deblocked F32 output filters component planes before upsampling in
-    // `DecodeConfig::decode()`, whereas `ScanlineReader` filters 8-bit RGB/gray
-    // rows. Route deblocked F32 push jobs through the same full decode path so
-    // collected, pull, and push agree bit-for-bit and share identical limits.
     if descriptor.layout().sample() == SampleType::F32
-        && cfg.deblock_mode != crate::decode::DeblockMode::Off
+        && f32_needs_full_decode(&header, cfg.deblock_mode)
     {
         return push_decoder_via_full_decode(
             job,
@@ -1146,13 +1133,29 @@ fn push_decoder_direct<'a>(
     Ok(OutputInfo::full_decode(w, h, descriptor))
 }
 
+/// Keep f32 reconstruction on component planes when deblocking or when
+/// the scanline reader would buffer full-frame u8 pixels (XYB or unusual
+/// sampling). With filtering off, retain the existing strip, deep, lossless
+/// and four-component paths.
+fn f32_needs_full_decode(
+    header: &crate::decode::JpegInfo,
+    deblock_mode: crate::decode::DeblockMode,
+) -> bool {
+    if deblock_mode != crate::decode::DeblockMode::Off {
+        return true;
+    }
+    header.precision == 8
+        && header.mode != crate::types::JpegMode::Lossless
+        && matches!(header.num_components, 1 | 3)
+        && !header.strip_capable
+}
+
 /// Fallback push_decoder path delegating to full `Decode::decode()`.
 ///
 /// Used when `ScanlineReader` cannot produce the exact same output as
 /// one-shot `Decode::decode()`:
 /// - raw CMYK passthrough (4-component JPEGs with `CmykHandling::Passthrough`)
-/// - deblocked F32 output (where `Decode::decode()` filters f32 component
-///   planes before upsampling rather than 8-bit RGB/gray rows)
+/// - F32 requests identified by `f32_needs_full_decode`
 fn push_decoder_via_full_decode<'a>(
     job: JpegDecodeJob,
     data: Cow<'a, [u8]>,

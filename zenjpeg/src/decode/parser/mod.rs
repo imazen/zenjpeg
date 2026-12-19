@@ -1361,6 +1361,8 @@ impl<'a> JpegParser<'a> {
             subsampling,
             has_icc_profile: icc_profile.is_some(),
             is_xyb,
+            #[cfg(feature = "zencodec")]
+            strip_capable: self.plan().strip(),
             icc_profile,
             exif,
             xmp,

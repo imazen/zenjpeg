@@ -10,10 +10,8 @@ use crate::error::Error;
 
 /// Backing row source for [`JpegStreamingDecoder`].
 ///
-/// `Scanline` is kept inline rather than boxed to avoid an extra ~13 KiB heap
-/// allocation on every fast-path streaming decode (matching the pre-enum
-/// `JpegStreamingDecoder` layout); `Buffered` is only used for deblocked F32
-/// jobs, which already hold a full-frame `PixelBuf`.
+/// Keeping `Scanline` inline avoids a ~13 KiB heap allocation on each
+/// ordinary streaming decode. `Buffered` holds the f32 fallback output.
 #[allow(clippy::large_enum_variant)]
 pub(super) enum StreamingSource<'a> {
     Scanline(crate::decode::ScanlineReader<'a>),
@@ -33,18 +31,16 @@ impl<'a> StreamingSource<'a> {
 
 /// Streaming JPEG decoder implementing [`zencodec::decode::StreamingDecode`].
 ///
-/// For 8-bit, 16-bit, and non-deblocked F32 decodes, wraps zenjpeg's
-/// `ScanlineReader` to stream MCU-row batches (8 or 16 rows) via
-/// `next_batch()`.
+/// `next_batch()` normally reads from a `ScanlineReader` in batches of 8 or
+/// 16 rows. For `F32` output, two cases require full-frame reconstruction to
+/// match `decode()` and `push_decoder()` bit-for-bit:
 ///
-/// When a non-`Off` [`DeblockMode`](crate::decoder::DeblockMode) is combined
-/// with an `F32` pixel format, this decoder runs the full-frame f32
-/// component-plane deblocking decode up front (under the job's
-/// `max_memory_bytes` and `max_output_bytes` limits) and yields MCU-row views
-/// from that buffer so `decode()`, `streaming_decoder()`, and `push_decoder()`
-/// match bit-for-bit. To preserve bounded streaming memory with deblocking
-/// enabled, request an 8-bit descriptor with `Boundary4Tap`, `Auto`, or
-/// `AutoStreamable`.
+/// - Deblocking is enabled.
+/// - An 8-bit grayscale or color image would otherwise use buffered u8 rows
+///   (for example, XYB or 4:1:1 sampling).
+///
+/// In these cases the job's memory and output limits apply to the full
+/// decode, and `next_batch()` lends rows from that buffer.
 pub struct JpegStreamingDecoder<'a> {
     pub(super) source: StreamingSource<'a>,
     pub(super) info: ImageInfo,
