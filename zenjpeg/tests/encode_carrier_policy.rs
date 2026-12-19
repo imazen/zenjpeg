@@ -341,3 +341,41 @@ fn nothing_to_forbid_changes_nothing() {
         assert!(icc(&forbidden).is_none(), "rows {rows}");
     }
 }
+
+/// The carrier must describe the stored channels: a gray profile over RGB
+/// samples, or an RGB profile over gray samples, is refused before output.
+/// The gray profile is Display P3 with only its header colour space changed,
+/// so identification (which skips the header) still names it Display P3.
+#[test]
+fn a_carrier_for_other_channels_is_refused() {
+    let mut gray_header = DISPLAY_P3_V4.to_vec();
+    gray_header[16..20].copy_from_slice(b"GRAY");
+    assert_eq!(
+        IccColorSpace::from_icc(&gray_header),
+        Some(IccColorSpace::Gray)
+    );
+    for rows in [false, true] {
+        for (what, profile, descriptor) in [
+            (
+                "gray profile, RGB pixels",
+                &gray_header[..],
+                PixelFormat::RGB8_SRGB,
+            ),
+            (
+                "RGB profile, gray pixels",
+                DISPLAY_P3_V4,
+                PixelFormat::GRAY8_SRGB,
+            ),
+        ] {
+            let meta = Metadata::none().with_icc(profile.to_vec());
+            let error = encode_as(rows, &meta, None, descriptor, None)
+                .expect_err(&format!("{what}, rows {rows}"));
+            assert!(
+                error
+                    .to_string()
+                    .contains("does not describe the stored JPEG channels"),
+                "{what}, rows {rows}: {error}"
+            );
+        }
+    }
+}

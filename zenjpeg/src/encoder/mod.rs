@@ -160,7 +160,7 @@ pub use crate::encode::HuffmanSymbolFrequencies;
 pub use crate::encode::Stop;
 pub use crate::encode::byte_encoders::{BytesEncoder, Pixel, RgbEncoder, YCbCrPlanarEncoder};
 pub use crate::encode::encoder_config::EncoderConfig;
-#[cfg(feature = "boundary-rd")]
+#[cfg(feature = "__boundary-rd")]
 pub use crate::encode::encoder_config::{
     BoundaryRd, BoundaryRdConfig, NeighborScope, RetryPolicy, SeamPenalty,
 };

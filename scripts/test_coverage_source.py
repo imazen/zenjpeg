@@ -189,6 +189,61 @@ mod same_name {
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Changed branch outcomes: 0/0", result.stdout)
 
+    def test_out_of_line_module_inherits_its_declaration_cfg(self):
+        strip = self.root / "zenjpeg/src/strip"
+        (strip / "padding_tests").mkdir(parents=True)
+        (strip / "inventory").mkdir()
+        (strip / "mod.rs").write_text(
+            "mod convert;\n#[cfg(test)]\n// Witnesses.\nmod padding_tests;\n"
+            "#[cfg(not(test))]\nmod release;\nmod inventory;\n")
+        (strip / "inventory.rs").write_text("#[cfg(test)]\nmod tests;\n")
+        (strip / "padding_tests.rs").write_text("mod deep;\n")
+        body = "fn helper() {\n    let x = 1;\n}\n"
+        expected = {
+            "padding_tests.rs": True,
+            "padding_tests/deep.rs": True,
+            "inventory/tests.rs": True,
+            "convert.rs": False,
+            "release.rs": False,
+            "stray.rs": False,
+        }
+        for name, test_only in expected.items():
+            path = strip / name
+            if name != "padding_tests.rs":
+                path.write_text(body)
+            self.assertEqual(Source(path).test_line(1) is not None, test_only, name)
+
+    def test_wiring_lines_with_trailing_comments_have_no_obligations(self):
+        # A re-export's attributes may carry a trailing comment; the line is
+        # still wiring, and a file of nothing else has no instrumentation.
+        self.put_source(
+            "#[cfg(feature = \"x\")]\n"
+            "#[allow(unused_imports)] // re-export\n"
+            "pub use y::{A, B}; // also wiring\n"
+            "mod z; /* declared */\n")
+        source = Source(self.path)
+        self.assertEqual(list(source.production_lines([1, 2, 3, 4])), [])
+        source.require_body_mappings([], ())
+        # A trailing comment does not hide an executable line.
+        source = self.put_source("fn f() {\n    g(); // call\n}\n")
+        self.assertEqual(list(source.production_lines([2])), [2])
+
+    def test_lint_attributes_have_no_obligations(self):
+        # Lint levels, also under cfg_attr, generate no code: a file of
+        # declarations whose only change is one has no instrumentation.
+        source = self.put_source(
+            "#[cfg_attr(not(feature = \"x\"), allow(dead_code))]\n"
+            "#[allow(dead_code)] // kept\n"
+            "#[cfg_attr(test, expect(unused), warn(missing_docs))]\n"
+            "#[derive(Debug)]\n"
+            "#[cfg_attr(feature = \"x\", derive(Clone))]\n"
+            "#[cfg_attr(feature = \"x\", allow(dead_code), inline)]\n"
+            "pub struct S {\n"
+            "    pub a: u8,\n"
+            "}\n")
+        self.assertEqual(list(source.production_lines(range(1, 7))), [4, 5, 6])
+        source.require_body_mappings([], ())
+
     def test_unmapped_function_fails_even_with_other_coverage_in_the_same_file(self):
         original = "fn existing() {\n    if a() {}\n}\n"
         self.put_source(original)

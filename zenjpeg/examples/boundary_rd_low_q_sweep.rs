@@ -336,27 +336,23 @@ fn decode_jpeg_rgb(data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
 }
 
 fn metrics(orig: &[u8], recon: &[u8], w: usize, h: usize) -> (f64, f64) {
-    let orig_arr: Vec<[u8; 3]> = orig.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
-    let recon_arr: Vec<[u8; 3]> = recon.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+    let orig_arr: Vec<[u8; 3]> = orig.as_chunks::<3>().0.to_vec();
+    let recon_arr: Vec<[u8; 3]> = recon.as_chunks::<3>().0.to_vec();
     let o = ImgVec::new(orig_arr, w, h);
     let r = ImgVec::new(recon_arr, w, h);
     let ssim2 = fast_ssim2::compute_ssimulacra2(o.as_ref(), r.as_ref()).unwrap_or(0.0);
 
     let orig_rgb: Vec<RGB<u8>> = orig
-        .chunks_exact(3)
-        .map(|c| RGB {
-            r: c[0],
-            g: c[1],
-            b: c[2],
-        })
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|&[r, g, b]| RGB { r, g, b })
         .collect();
     let recon_rgb: Vec<RGB<u8>> = recon
-        .chunks_exact(3)
-        .map(|c| RGB {
-            r: c[0],
-            g: c[1],
-            b: c[2],
-        })
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|&[r, g, b]| RGB { r, g, b })
         .collect();
     let orig_img: ImgRef<'_, RGB<u8>> = ImgRef::new(&orig_rgb, w, h);
     let recon_img: ImgRef<'_, RGB<u8>> = ImgRef::new(&recon_rgb, w, h);

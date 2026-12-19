@@ -119,7 +119,7 @@ flowchart LR
     E --> F[S4 deringing<br/>deringing bool]
     F --> G[S5 DCT f32<br/>no knobs]
     G --> H[S6 quantize<br/>Quality ×6 units<br/>QuantTableConfig ×5<br/>chroma_distance_scale<br/>chroma_quality<br/>allow_16bit<br/>zero-bias auto]
-    H --> I[S7 coefficient opt<br/>trellis engine:<br/>standalone / hybrid<br/>boundary-rd feature]
+    H --> I[S7 coefficient opt<br/>trellis engine:<br/>standalone / hybrid<br/>__boundary-rd feature]
     I --> J[S8 entropy<br/>scan_mode ×4<br/>huffman ×4<br/>restart_mcu_rows<br/>tiny_file_mode]
     J --> K[S9 container<br/>metadata segments<br/>force_sof1 XYB<br/>DQT 8/16-bit]
     L[Closed loop: Quality::Zq<br/>feature target-zq<br/>max_passes ≤ 4] -.re-runs S3..S9.-> E
@@ -133,7 +133,7 @@ flowchart LR
 | S3 | `aq_enabled: bool`; `AqController` hook (unwired scaffold, strip/mod.rs:992) | true; None | encoder_config.rs:474 |
 | S4 | `deringing: bool` (uses DC quant value; only fires on saturated pixels) | true | encoder_config.rs:470 |
 | S6 | see §2–§4 | — | — |
-| S7 | see §5; plus `boundary_rd_mode` (feature `boundary-rd`: SeamPenalty{alpha 2.0, threshold 0.02, drift_gain 0, retry_beta 1.0}, RetryPolicy{shrink 0.5, max_retries 2}, NeighborScope) | Off | encoder_config.rs:501 |
+| S7 | see §5; plus `boundary_rd_mode` (feature `__boundary-rd`: SeamPenalty{alpha 2.0, threshold 0.02, drift_gain 0, retry_beta 1.0}, RetryPolicy{shrink 0.5, max_retries 2}, NeighborScope) | Off | encoder_config.rs:501 |
 | S8 | `scan_mode: ProgressiveScanMode{Baseline,Progressive,ProgressiveMozjpeg,ProgressiveSearch}`; `huffman: HuffmanStrategy{Optimize,Fixed,FixedAnnexK,Custom}`; `restart_mcu_rows: u16`; `force_restart_markers`; `tiny_file_mode{Auto,Off,Force}` | Progressive; Optimize; 4; false; Auto | encoder_config.rs:438–494 |
 | S9 | metadata segments (ICC/EXIF/XMP/MPF — non-RD); `allow_16bit_quant_tables`; `force_sof1` (auto for XYB) | —; false; auto | encoder_config.rs:477,483 |
 
@@ -315,7 +315,7 @@ is also a no-op apart from re-asserting Progressive.
 The CLAUDE.md note "AutoOptimize = HybMax-L14.5 (confirmed identical)" is
 consistent with this: HybMax-L14.5 *was* coupling-zero hybrid at λ14.5.
 
-### 5.4 boundary-rd (feature-gated, off by default)
+### 5.4 __boundary-rd (feature-gated, off by default)
 
 Independent post-quantization refinement, orthogonal to the trellis knot:
 `BoundaryRd::On(BoundaryRdConfig{seam: {alpha 2.0, threshold 0.02,
@@ -597,6 +597,6 @@ subsampling)` — all live, all documented, one override rule.
 | tables | 5 families × params + allow_16bit | chroma_quality (doc-hidden) | piecewise-v4, CMA-ES consts |
 | chroma | 4 subsampling + 2 xyb + downsampling(3) + chroma_distance_scale | — | HybridConfig.chroma_scale (inert at coupling 0) |
 | AQ | aq_enabled | AqController scaffold | — |
-| coeff-opt | TrellisConfig(6) + HybridConfig(11) + boundary-rd(8) | both setters doc-hidden | speed_mode (output-dead) |
+| coeff-opt | TrellisConfig(6) + HybridConfig(11) + __boundary-rd(8) | both setters doc-hidden | speed_mode (output-dead) |
 | scan/entropy | scan_mode(4), huffman(4), restart(2), tiny(3) | force_restart_markers | — |
 | pre/post | pre_blur, deringing | — | — |

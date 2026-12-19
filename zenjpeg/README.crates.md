@@ -111,13 +111,12 @@ set all limits in one value (and reuse them via the request builder), use
 | `extended-jpeg` | yes | Arithmetic, 12-bit DCT and predictive lossless decoding; disable defaults for the smaller core decoder |
 | `metadata` | yes | XMP container directories (`container::xmp`), gain-map and depth-map detection, and the `detect` encoder probe; disabling drops the XML parser from the binary (~185 KB code) — pixel decode, ICC extraction, MPF and EXIF orientation are unaffected |
 | `parallel` | no | Multi-threaded encode/decode via rayon |
-| `moxcms` | no | ICC color management (pure Rust), required for `.correct_color()` |
 | `ultrahdr` | no | Ultra HDR gain map encoding and decoding. Uses pure-Rust LCMS for base image ICC conversion. |
 | `zencodec` | no | Cross-codec pipelines. Uses pure-Rust LCMS for linear ICC encoding. |
 | `layout` | no | Lossless transforms + lossy decode→resize→encode pipeline |
 | `recompress` | no | JPEG→JPEG recompression to a target perceptual quality (see [Recompress](#recompress)). Core path; no heavy deps |
-| `recompress-expert` | no | Exposes `recompress::expert` internals (unstable, not semver-covered) |
-| `boundary-rd` | no | Opt-in block-boundary continuity refinement (off by default; output is byte-identical unless enabled) |
+
+Features prefixed `__` are internal (tests, research, unstable expert APIs) and not covered by semver.
 
 Ordinary 8-bit sequential/progressive Huffman JPEG and XYB decoding remain
 available without `extended-jpeg`. Applications already using
@@ -138,9 +137,6 @@ zenjpeg = "0.9"
 [dependencies]
 zenjpeg = { version = "0.9", features = ["parallel"] }
 
-# Color-managed decode (XYB, ICC profiles)
-[dependencies]
-zenjpeg = { version = "0.9", features = ["moxcms"] }
 ```
 
 ## Encoder
@@ -150,7 +146,7 @@ zenjpeg = { version = "0.9", features = ["moxcms"] }
 | Constructor | Use Case |
 |-------------|----------|
 | `EncoderConfig::ycbcr(q, sub)` | Standard JPEG (most compatible) |
-| `EncoderConfig::xyb(q, b_sub)` | XYB perceptual color (better quality, needs `moxcms` to decode) |
+| `EncoderConfig::xyb(q, b_sub)` | XYB perceptual color (better quality, zenjpeg decodes it to sRGB; other decoders need ICC support) |
 | `EncoderConfig::grayscale(q)` | Single-channel |
 | `EncoderConfig::rgb(q)` | No color transform — channels stored verbatim as R, G, B at 4:4:4 (Adobe APP14 transform=0). For channel-packed data (e.g. microscopy stains); larger files than YCbCr on photos |
 
@@ -336,7 +332,6 @@ where `Limits` is `zenjpeg::encoder::Limits` built via
 | `.dequant_bias(true)` | `false` | f32 IDCT + Laplacian bias for max reconstruction quality |
 | `.output_target(target)` | `Srgb8` | f32 output: `SrgbF32`, `LinearF32`, `SrgbF32Precise` |
 | `.output_format(fmt)` | `Rgb` | Pixel format: `Rgb`, `Rgba`, `Bgr`, `Bgra`, `Bgrx`, `Gray` |
-| `.correct_color(target)` | `None` | ICC color management (requires `moxcms` feature) |
 | `.auto_orient(bool)` | `true` | Apply EXIF orientation in DCT domain |
 | `.transform(t)` | none | Lossless rotation/flip during decode |
 | `.crop(region)` | none | Pixel-level crop (IDCT skipped outside region) |
@@ -418,18 +413,10 @@ All modes work with both `decode()` and `scanline_reader()`. When `scanline_read
 
 ### Color Management
 
-Requires the `moxcms` feature (pure Rust). Converts the embedded ICC profile to the target color space during decode.
-
-```rust
-use zenjpeg::decoder::{Decoder, TargetColorSpace};
-use zenjpeg::encoder::Unstoppable;
-
-let img = Decoder::new()
-    .correct_color(Some(TargetColorSpace::Srgb))
-    .decode(&jpeg_data, Unstoppable)?;
-```
-
-Default is `None` -- no color conversion. Pixels are returned in the JPEG's native color space.
+zenjpeg does no colour management. Decoders return pixels in the file's colour
+space alongside its embedded ICC profile; convert them with a CMS such as
+`zenpixels-convert` when you need another space. XYB JPEGs are the exception:
+their colour model is part of the codec, so they decode to sRGB.
 
 ### Lossless Transforms
 
@@ -744,7 +731,7 @@ and [mozjpeg](https://github.com/mozilla/mozjpeg)
 32 bytes and the decoder’s float scratch storage aligned to 4 bytes.
 `memchr` searches for JPEG markers in scan data and metadata.
 
-Pure Rust with zero C/FFI runtime dependencies. Core dependencies are Imazen's own safe SIMD/codec stack (`archmage`, `magetypes`, `safe_unaligned_simd`, `zenyuv`, `linear-srgb`, `garb`, `zenpixels`, `zencodec`, `zenmeta`, `enough`, `how-far`, `whereat`) plus minimal vetted Rust utilities (`aligned-vec`, `bytemuck`, `imgref`, `memchr`, `rgb`, `thiserror`, `tinyvec`). Optional features add `zenpixels-convert` with `lcms` (`zencodec`/`ultrahdr`), `zentone` (`ultrahdr`), `moxcms` (`moxcms`), `zenresize` (`layout`), and `rayon` (`parallel`).
+Pure Rust with zero C/FFI runtime dependencies. Core dependencies are Imazen's own safe SIMD/codec stack (`archmage`, `magetypes`, `safe_unaligned_simd`, `zenyuv`, `linear-srgb`, `garb`, `zenpixels`, `zencodec`, `zenmeta`, `enough`, `how-far`, `whereat`) plus minimal vetted Rust utilities (`aligned-vec`, `bytemuck`, `imgref`, `memchr`, `rgb`, `thiserror`, `tinyvec`). Optional features add `zenpixels-convert` with `lcms` (`zencodec`/`ultrahdr`), `zentone` (`ultrahdr`), `zenresize` (`layout`), and `rayon` (`parallel`).
 
 ## AI Disclosure
 

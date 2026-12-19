@@ -96,6 +96,11 @@ impl RowKernel {
         self.layout
     }
 
+    #[cfg(feature = "parallel")]
+    pub(crate) const fn matrix(self) -> PlaneMatrix {
+        self.matrix
+    }
+
     /// Whether the fused upsample+convert row kernels (`fused_h2v2_fancy_*`,
     /// `fused_h2v1_fancy_*`, `fused_h1v2_fancy_*`) serve this kernel, and if
     /// so whether each fused row then swaps R and B in place. They implement

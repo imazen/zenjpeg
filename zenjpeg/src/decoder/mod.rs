@@ -68,10 +68,10 @@ pub use crate::error::ErrorKind;
 pub use crate::decode::{
     ChromaUpsampling, Cmyk16, CoefficientComparison, ComponentCoefficients, CropRegion,
     DeblockMode, DecodeConfig, DecodePool, DecodeRequest, DecodeResult, DecodeWarning,
-    DecodedCoefficients, DecodedImage, DecodedImageF32, DecodedPixels, DecodedYCbCr, Decoder,
-    GainMapHandling, GainMapResult, IdctMethod, JbrdMetadata, JbrdScanInfo, JpegInfo,
-    OrientationHint, OutputTarget, OwnedDecodedPixels, ParallelStrategy, RowSlice, RowSliceF32,
-    ScanlineInfo, ScanlineReader, Strictness,
+    DecodedCoefficients, DecodedPixels, DecodedYCbCr, Decoder, GainMapHandling, GainMapResult,
+    IdctMethod, JbrdMetadata, JbrdScanInfo, JpegInfo, OrientationHint, OutputTarget,
+    OwnedDecodedPixels, ParallelStrategy, RowSlice, RowSliceF32, ScanlineInfo, ScanlineReader,
+    Strictness,
 };
 
 // === Metadata preservation types ===
@@ -92,9 +92,6 @@ pub use crate::types::{ColorSpace, Dimensions, JpegMode, Limits, PixelFormat, Su
 pub use crate::encode::encoder_types::PixelLayout;
 
 // === ICC profile support ===
-pub use crate::color::icc::TargetColorSpace;
 // `extract_icc_profile` only scans APP2 `ICC_PROFILE` markers and returns the raw
-// bytes — it does no color management, so it is NOT gated behind `moxcms`. Gating
-// it forced consumers that just need the source profile (e.g. transcoders) to pull
-// the whole CMS.
+// bytes; zenjpeg does no colour management.
 pub use crate::color::icc::extract_icc_profile;

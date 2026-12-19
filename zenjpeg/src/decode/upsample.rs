@@ -10,6 +10,7 @@ use archmage::{SimdToken, arcane};
 use safe_unaligned_simd::x86_64 as safe_simd;
 
 use archmage::prelude::*;
+use core::ops::Range;
 use magetypes::simd::generic::i32x8 as GenericI32x8;
 
 // Nearest-Neighbor Upsampling (Box Filter)
@@ -1344,17 +1345,17 @@ pub(crate) fn upsample_nearest_f32_stopped(
     in_height: usize,
     output: &mut [f32],
     out_width: usize,
-    out_height: usize,
+    out_rows: Range<usize>,
     scale_x: usize,
     scale_y: usize,
     stop: &dyn enough::Stop,
 ) -> crate::error::Result<()> {
-    for py in 0..out_height {
+    for py in out_rows.clone() {
         if py & 31 == 0 {
             stop.check()?;
         }
         let sy = (py / scale_y).min(in_height.saturating_sub(1));
-        let out_row = py * out_width;
+        let out_row = (py - out_rows.start) * out_width;
         let in_row = sy * in_width;
         for px in 0..out_width {
             let sx = (px / scale_x).min(in_width.saturating_sub(1));
@@ -1366,6 +1367,9 @@ pub(crate) fn upsample_nearest_f32_stopped(
 
 /// Cooperative-cancellation libjpeg-turbo compatible upsampling for f32 planes, writing into a pre-allocated buffer
 /// and checking `stop` every 32 rows.
+///
+/// Computes only the output rows in `out_rows`; `output` holds them from its
+/// first row. Each row equals that row of the whole upsampled plane.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn upsample_libjpeg_f32_into_stopped(
     input: &[f32],
@@ -1373,39 +1377,25 @@ pub(crate) fn upsample_libjpeg_f32_into_stopped(
     in_height: usize,
     output: &mut [f32],
     out_width: usize,
-    out_height: usize,
+    out_rows: Range<usize>,
     scale_x: usize,
     scale_y: usize,
     stop: &dyn enough::Stop,
 ) -> crate::error::Result<()> {
     match (scale_x, scale_y) {
         (2, 2) => upsample_h2v2_f32_libjpeg(
-            input, in_width, in_height, output, out_width, out_height, stop,
+            input, in_width, in_height, output, out_width, out_rows, stop,
         ),
         (2, 1) => upsample_h2v1_f32_libjpeg(
-            input, in_width, in_height, output, out_width, out_height, stop,
+            input, in_width, in_height, output, out_width, out_rows, stop,
         ),
         (1, 2) => upsample_h1v2_f32_libjpeg(
-            input, in_width, in_height, output, out_width, out_height, stop,
+            input, in_width, in_height, output, out_width, out_rows, stop,
         ),
-        (1, 1) => {
-            // No upsampling, just crop
-            for y in 0..out_height {
-                if y & 31 == 0 {
-                    stop.check()?;
-                }
-                let in_y = y.min(in_height.saturating_sub(1));
-                for x in 0..out_width {
-                    let in_x = x.min(in_width.saturating_sub(1));
-                    output[y * out_width + x] = input[in_y * in_width + in_x];
-                }
-            }
-            Ok(())
-        }
         _ => {
-            // Fall back to nearest-neighbor for unsupported ratios
+            // Nearest-neighbor for other ratios; at 1x1 it copies.
             upsample_nearest_f32_stopped(
-                input, in_width, in_height, output, out_width, out_height, scale_x, scale_y, stop,
+                input, in_width, in_height, output, out_width, out_rows, scale_x, scale_y, stop,
             )
         }
     }
@@ -1418,19 +1408,19 @@ fn upsample_h2v1_f32_libjpeg(
     in_height: usize,
     output: &mut [f32],
     out_width: usize,
-    out_height: usize,
+    out_rows: Range<usize>,
     stop: &dyn enough::Stop,
 ) -> crate::error::Result<()> {
     if in_width == 0 || in_height == 0 {
         return Ok(());
     }
 
-    for out_y in 0..out_height {
+    for out_y in out_rows.clone() {
         if out_y & 31 == 0 {
             stop.check()?;
         }
         let in_y = out_y.min(in_height.saturating_sub(1));
-        let out_row = out_y * out_width;
+        let out_row = (out_y - out_rows.start) * out_width;
         let in_row = in_y * in_width;
 
         if in_width == 1 {
@@ -1490,21 +1480,21 @@ fn upsample_h1v2_f32_libjpeg(
     in_height: usize,
     output: &mut [f32],
     out_width: usize,
-    out_height: usize,
+    out_rows: Range<usize>,
     stop: &dyn enough::Stop,
 ) -> crate::error::Result<()> {
     if in_width == 0 || in_height == 0 {
         return Ok(());
     }
 
-    for out_y in 0..out_height {
+    for out_y in out_rows.clone() {
         if out_y & 31 == 0 {
             stop.check()?;
         }
         let in_y = out_y / 2;
         let in_y_clamped = in_y.min(in_height.saturating_sub(1));
         let is_upper = out_y % 2 == 0;
-        let out_row = out_y * out_width;
+        let out_row = (out_y - out_rows.start) * out_width;
 
         let far_y = if is_upper {
             in_y_clamped.saturating_sub(1)
@@ -1532,14 +1522,14 @@ fn upsample_h2v2_f32_libjpeg(
     in_height: usize,
     output: &mut [f32],
     out_width: usize,
-    out_height: usize,
+    out_rows: Range<usize>,
     stop: &dyn enough::Stop,
 ) -> crate::error::Result<()> {
-    if in_width == 0 || in_height == 0 || out_width == 0 || out_height == 0 {
+    if in_width == 0 || in_height == 0 || out_width == 0 || out_rows.is_empty() {
         return Ok(());
     }
 
-    for out_y in 0..out_height {
+    for out_y in out_rows.clone() {
         if out_y & 31 == 0 {
             stop.check()?;
         }
@@ -1555,7 +1545,7 @@ fn upsample_h2v2_f32_libjpeg(
 
         let near_row = in_y_clamped * in_width;
         let far_row = far_y * in_width;
-        let out_row = out_y * out_width;
+        let out_row = (out_y - out_rows.start) * out_width;
 
         if in_width == 1 {
             let colsum = input[near_row] * 3.0 + input[far_row];
@@ -1612,6 +1602,34 @@ fn upsample_h2v2_f32_libjpeg(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An empty input plane, output width or row range writes nothing.
+    #[test]
+    fn h2v2_f32_empty_inputs_write_nothing() {
+        let input = [1.0f32; 4];
+        let stop = enough::Unstoppable;
+        for (in_w, in_h, out_w, rows) in [
+            (0, 2, 4, 0..4),
+            (2, 0, 4, 0..4),
+            (2, 2, 0, 0..4),
+            (2, 2, 4, 2..2),
+        ] {
+            let mut output = [-1.0f32; 16];
+            upsample_libjpeg_f32_into_stopped(
+                &input,
+                in_w,
+                in_h,
+                &mut output,
+                out_w,
+                rows,
+                2,
+                2,
+                &stop,
+            )
+            .unwrap();
+            assert_eq!(output, [-1.0; 16], "{in_w}x{in_h} -> {out_w}");
+        }
+    }
 
     #[test]
     fn h2v1_i16_nearest_basic() {

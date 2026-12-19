@@ -55,7 +55,6 @@ pub use sweep::{
 use imgref::{ImgRef, ImgVec};
 use rgb::{RGB8, RGBA8};
 use std::path::PathBuf;
-use zenjpeg::color::icc::TargetColorSpace;
 
 // ============================================================================
 // Path Helpers — resolve directories and tool binaries via env vars
@@ -1377,23 +1376,46 @@ pub fn decode_jpeg_to_rgb(data: &[u8]) -> Result<RgbImage, JpegDecodeError> {
     Ok(bytes_to_rgb(&pixels, width, height))
 }
 
-/// Decode a JPEG with ICC color profile support using zenjpeg decoder.
+/// Decode a JPEG with zenjpeg and convert an embedded RGB ICC profile to sRGB.
 ///
-/// This is required for XYB-encoded JPEGs which embed an ICC profile
-/// describing the XYB color space. Standard decoders that ignore ICC
-/// will produce garbage colors.
+/// XYB JPEGs decode to sRGB natively; other files keep their stored samples
+/// from zenjpeg, which does no colour management, and zenpixels-convert
+/// applies the profile here.
 pub fn decode_jpeg_with_icc(data: &[u8]) -> Result<RgbImage, JpegDecodeError> {
     use enough::Unstoppable;
-    let decoded = zenjpeg::decoder::Decoder::new()
-        .correct_color(Some(TargetColorSpace::Srgb))
-        .decode(data, Unstoppable)
-        .map_err(|e| JpegDecodeError::Decode(format!("{:?}", e)))?;
-
-    Ok(bytes_to_rgb(
-        decoded.pixels_u8().unwrap(),
-        decoded.width() as usize,
-        decoded.height() as usize,
-    ))
+    use std::sync::Arc;
+    use zenpixels::{AlphaMode, ColorSpace, PixelBuf, PixelFormat, RenderingIntent, SampleLayout};
+    use zenpixels_convert::{ConvertExt as _, ConvertPolicy, Lcms};
+    let error = |e: &dyn std::fmt::Display| JpegDecodeError::Decode(e.to_string());
+    let decoder = zenjpeg::decoder::Decoder::new();
+    let info = decoder.read_info(data).map_err(|e| error(&e))?;
+    let decoded = decoder.decode(data, Unstoppable).map_err(|e| error(&e))?;
+    let (width, height) = (decoded.width(), decoded.height());
+    let pixels = decoded.pixels_u8().unwrap();
+    let Some(icc) = info
+        .icc_profile()
+        .filter(|icc| !info.is_xyb() && icc.get(16..20) == Some(b"RGB "))
+    else {
+        return Ok(bytes_to_rgb(pixels, width as usize, height as usize));
+    };
+    let color = ColorSpace::icc(
+        Arc::from(icc),
+        3,
+        AlphaMode::None,
+        RenderingIntent::RelativeColorimetric,
+    );
+    let source = PixelFormat::new(SampleLayout::RGB8, color).map_err(|e| error(&e))?;
+    let stored =
+        PixelBuf::from_bytes(pixels.to_vec(), width, height, source).map_err(|e| error(&e))?;
+    let policy = ConvertPolicy::codec_fit().with_cms(Arc::new(Lcms));
+    let srgb = stored
+        .convert_to(&PixelFormat::RGB8_SRGB, &policy)
+        .map_err(|e| error(&e))?;
+    let mut out = Vec::with_capacity(pixels.len());
+    for y in 0..height {
+        out.extend_from_slice(srgb.row(y));
+    }
+    Ok(bytes_to_rgb(&out, width as usize, height as usize))
 }
 
 /// Error decoding a JPEG file.

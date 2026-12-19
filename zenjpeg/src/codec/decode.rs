@@ -211,36 +211,18 @@ impl zencodec::decode::DecoderConfig for JpegDecoderConfig {
         compute: &zencodec::estimate::ComputeEnvironment,
     ) -> zencodec::estimate::ResourceEstimate {
         use zencodec::estimate::{ResourceEstimate, ThreadingInformation};
-        // Mirror the codec's `estimate_encode_resources` shape, sourcing the
-        // peak (output buffer + MCU strips, plus full-frame coeff storage for
-        // progressive/subsampled) and wall time from `heuristics::estimate_decode`.
-        // Decode is serial by default (the `parallel` fast paths are opt-in via
-        // restart segments); report SERIAL and let `at_cores` scale time.
-        //
-        // `estimate_decode` keys the output-buffer size off a `PixelFormat`, so
-        // map the negotiated descriptor's bytes-per-pixel to the closest format.
-        let format = match image.pixel_format().layout().bytes_per_pixel() {
-            1 | 2 => PixelFormat::Gray,
-            4 | 8 => PixelFormat::Rgba,
-            _ => PixelFormat::Rgb,
-        };
-        let e = crate::heuristics::estimate_decode(image.width(), image.height(), format);
-        // The model counts one byte per sample. U16 exits hold one more byte per
-        // sample in their output buffer.
-        let wide_output = if image.pixel_format().layout().sample() == SampleType::U16 {
-            u64::from(image.width())
-                .saturating_mul(u64::from(image.height()))
-                .saturating_mul(image.pixel_format().layout().bytes_per_pixel() as u64 / 2)
-        } else {
-            0
-        };
-        ResourceEstimate::new(
-            e.peak_memory_bytes.saturating_add(wide_output),
-            e.time_ms as u64,
-        )
-        .with_peak_memory_bytes_max(e.peak_memory_bytes_max.saturating_add(wide_output))
-        .with_threading(ThreadingInformation::SERIAL)
-        .at_cores(compute.cores())
+        let layout = image.pixel_format().layout();
+        let e = crate::heuristics::decode_layout(
+            image.width(),
+            image.height(),
+            layout.bytes_per_pixel(),
+            layout.sample() == SampleType::F32,
+            false,
+        );
+        ResourceEstimate::new(e.peak_memory_bytes, e.time_ms as u64)
+            .with_peak_memory_bytes_max(e.peak_memory_bytes_max)
+            .with_threading(ThreadingInformation::SERIAL)
+            .at_cores(compute.cores())
     }
 
     fn job<'a>(self) -> Self::Job<'a> {
@@ -462,8 +444,7 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
         if let Some(stop) = &self.stop {
             stop.check().map_err(Error::from)?;
         }
-        let native_format =
-            decode_descriptor(&[], &info, self.config.inner.correct_color.as_ref())?;
+        let native_format = decode_descriptor(&[], &info)?;
         let mut w = info.dimensions.width;
         let mut h = info.dimensions.height;
 
@@ -542,8 +523,7 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
                 info = info.with_orientation(zencodec::Orientation::Identity);
             }
 
-            let descriptor =
-                decode_descriptor(preferred, &header, self.config.inner.correct_color.as_ref())?;
+            let descriptor = decode_descriptor(preferred, &header)?;
 
             let cfg = if descriptor.layout().sample() == zenpixels::SampleType::F32 {
                 cfg.output_target(crate::decode::OutputTarget::LinearF32)
@@ -630,9 +610,7 @@ impl JpegDecodeJob {
         self,
         preferred: &[ZenPixelFormat],
     ) -> Result<super::incremental::JpegIncrementalDecoder, At<CodecError>> {
-        let can_try_stream = self.config.inner.correct_color.is_none()
-            && !self.config.inner.force_f32_idct
-            && self.config.inner.crop_region.is_none()
+        let can_try_stream = self.config.inner.crop_region.is_none()
             && self.config.inner.decode_transform.is_none()
             && self.crop_hint.is_none()
             && !will_auto_orient(self.orientation)
@@ -771,16 +749,6 @@ fn push_decoder_native<'a>(
         .stop
         .as_ref()
         .map_or(&enough::Unstoppable as &dyn enough::Stop, |s| s);
-    if cfg!(feature = "moxcms")
-        && cfg.correct_color.is_some()
-        && job
-            .policy
-            .as_ref()
-            .is_some_and(|p| p.allow_icc == Some(false))
-    {
-        stop.check().map_err(Error::from)?;
-        return Err(Error::policy_rejected("push color correction requires ICC extraction").into());
-    }
     let header = match cfg.read_full_info_preserving(
         data_ref,
         &metadata_preserve(job.policy.as_ref()),
@@ -812,21 +780,7 @@ fn push_decoder_native<'a>(
     //   - ScanlineReader's `buffered_rgb` Vec allocation (~width*height*3 B)
     //   - The bulk memcpy from buffered_rgb into the sink (~3-4 ms at 4K)
     //   - The duplicate header parse inside `cfg.scanline_reader()`
-    let descriptor =
-        decode_descriptor(preferred, &header, job.config.inner.correct_color.as_ref())?;
-    // The direct buffer and scanline routes do not promise that a requested
-    // ICC transform was applied. Refuse before lending any output storage.
-    if cfg!(feature = "moxcms")
-        && cfg.correct_color.is_some()
-        && !header.is_xyb
-        && header.icc_profile.is_some()
-        && descriptor.layout().order().is_rgb_family()
-    {
-        return Err(Error::unsupported_feature(
-            "ICC conversion is unavailable for push JPEG decoding",
-        )
-        .into());
-    }
+    let descriptor = decode_descriptor(preferred, &header)?;
     let mut begun = false;
     if let Some(direct_format) = direct_path_pixel_format(&descriptor, header.num_components)
         && job.crop_hint.is_none()
@@ -851,7 +805,9 @@ fn push_decoder_native<'a>(
         begun = true;
     }
 
-    let cfg = if u16_uses_native_codes(&descriptor, header.precision) {
+    let cfg = if descriptor.layout().sample() == SampleType::F32 {
+        cfg.output_target(crate::decode::OutputTarget::LinearF32)
+    } else if u16_uses_native_codes(&descriptor, header.precision) {
         cfg.output_target(crate::decode::OutputTarget::Native16)
     } else {
         cfg
@@ -866,24 +822,10 @@ fn push_decoder_native<'a>(
 
     let width = reader.width() as usize;
     let height = reader.height() as usize;
-    let mut descriptor = descriptor;
     let mcu_height = reader.luma_rows_per_mcu();
 
     let ch_type = descriptor.layout().sample();
     let ch_layout = descriptor.layout().order();
-
-    // read_rows_rgba_f32 always outputs 4 channels, so if caller requested
-    // RGBF32 we must upgrade to RGBAF32 to match the actual output layout.
-    if ch_type == SampleType::F32 && ch_layout == ChannelOrder::Rgb {
-        descriptor = ZenPixelFormat::new(
-            zenpixels::SampleLayout::RGBAF32,
-            descriptor
-                .color()
-                .clone()
-                .with_alpha(zenpixels::AlphaMode::Straight),
-        )
-        .map_err(|error| Error::decode_error(alloc::format!("{error}")))?;
-    }
 
     let row_bytes = width * descriptor.layout().bytes_per_pixel();
     if !begun {
@@ -973,13 +915,11 @@ fn push_decoder_native<'a>(
                 reader.read_rows_gray_linear_f32(f_out)?
             }
             (SampleType::F32, ChannelOrder::Rgb | ChannelOrder::Rgba) => {
-                // read_rows_rgba_f32 always writes 4 f32 channels; descriptor
-                // was already upgraded to RGBAF32 above.
                 let float_slice: &mut [f32] = bytemuck::cast_slice_mut(dst_bytes);
                 let float_stride = dst_stride / 4;
                 let f_out =
                     ImgRefMut::new_stride(float_slice, row_bytes / 4, batch_max, float_stride);
-                reader.read_rows_rgba_f32(f_out)?
+                reader.read_rgb_float(f_out, ch_layout == ChannelOrder::Rgba)?
             }
             (SampleType::U16, ChannelOrder::Gray | ChannelOrder::Rgb | ChannelOrder::Rgba) => {
                 read_canonical_u16_rows(
@@ -1595,6 +1535,9 @@ impl<'a> JpegDecoder<'a> {
             let wants_f32 = selected.layout().sample() == SampleType::F32;
             if wants_f32 {
                 cfg = cfg.output_target(OutputTarget::LinearF32);
+                if selected.layout().order() == ChannelOrder::Gray {
+                    cfg = cfg.output_format(PixelFormat::Gray);
+                }
             }
 
             // Dimension and pixel limits (including explicit `max_pixels: Some(0)`).
@@ -1642,11 +1585,7 @@ impl<'a> JpegDecoder<'a> {
             // Hint the internal decoder to produce BGRA/RGBA/etc. directly in
             // the streaming path, eliminating the post-decode full-buffer swizzle.
             if !wants_f32 && !is_raw_cmyk {
-                let descriptor = decode_descriptor(
-                    preferred,
-                    &header,
-                    self.config.inner.correct_color.as_ref(),
-                )?;
+                let descriptor = decode_descriptor(preferred, &header)?;
                 if let Some(pf) = direct_path_pixel_format(&descriptor, header.num_components) {
                     cfg = cfg.output_format(pf);
                 }
@@ -1681,12 +1620,7 @@ impl<'a> JpegDecoder<'a> {
                         zenpixels::Transfer::Srgb
                     })
                     .map_err(|error| Error::icc_error(alloc::format!("{error}")))?;
-                super::info::decoded_pixel_spec(
-                    base,
-                    &info.source_color,
-                    header.is_xyb,
-                    self.config.inner.correct_color.as_ref(),
-                )
+                super::info::decoded_pixel_spec(base, &info.source_color, header.is_xyb)
             };
             let what = "JPEG output pixel buffer";
             let buffer_error = crate::color::icc::pixel_buffer_error(0, what);
@@ -1880,10 +1814,8 @@ impl JpegDecoder<'_> {
         // of one canonical reconstruction (byte-identical to `Preserve` plus
         // an external bake, the same construction as #149).
         let base_transform = cfg.compute_effective_transform_from_data(&self.data);
-        // Gain-map parameters describe the stored base color. Perform requested
-        // output gamut conversion only after applying the gain map.
+        // Gain-map parameters describe the stored base color.
         cfg = cfg.auto_orient(false);
-        cfg.correct_color = None;
         cfg.decode_transform = None;
         // apply_gainmap consumes RGBA8 SDR input.
         cfg = cfg.output_format(crate::types::PixelFormat::Rgba);
@@ -1951,24 +1883,10 @@ impl JpegDecoder<'_> {
             .preferred
             .iter()
             .any(|d| d.layout().sample() == zenpixels::SampleType::F16);
-        let target_primaries = self.config.inner.correct_color.map(|target| {
-            use crate::color::icc::TargetColorSpace;
-            match target {
-                TargetColorSpace::Srgb => zenpixels::Primaries::Bt709,
-                TargetColorSpace::DisplayP3 => zenpixels::Primaries::DisplayP3,
-                TargetColorSpace::Rec2020 => zenpixels::Primaries::Bt2020,
-            }
-        });
-        let output_primaries = target_primaries.unwrap_or(primaries);
-        let destination_format = if wants_f16 || output_primaries != primaries {
-            let base_fmt = if wants_f16 {
-                zenpixels::PixelFormat::RGBAF16_LINEAR
-            } else {
-                zenpixels::PixelFormat::RGBAF32_LINEAR
-            };
+        let destination_format = if wants_f16 {
             Some(
-                base_fmt
-                    .with_primaries(output_primaries)
+                zenpixels::PixelFormat::RGBAF16_LINEAR
+                    .with_primaries(primaries)
                     .map_err(|error| Error::icc_error(alloc::format!("{error}")))?
                     .with_diffuse_white(zenpixels::DiffuseWhite::BT2408),
             )

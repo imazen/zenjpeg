@@ -12,7 +12,10 @@ name = "zjpeg"
 path = "src/main.rs"
 
 [dependencies]
-zenjpeg = { path = "../zenjpeg", features = ["moxcms"] }
+zenjpeg = { path = "../zenjpeg" }
+# --apply-icc: zenjpeg does no colour management; the CLI converts decoded pixels.
+zenpixels = { workspace = true }
+zenpixels-convert = { workspace = true, features = ["cms-lcms"] }
 clap = { version = "4", features = ["derive", "env", "wrap_help"] }
 rayon = { workspace = true }
 indicatif = "0.18"

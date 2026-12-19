@@ -16,7 +16,7 @@ pub(in crate::decode) mod component_rows;
 mod fast_integer;
 mod markers;
 mod native_metadata;
-mod output;
+pub(super) mod output;
 pub(crate) mod output_helpers;
 #[cfg(feature = "extended-jpeg")]
 pub(in crate::decode) mod predictive;
@@ -163,6 +163,9 @@ pub(crate) struct ParsedScanData<'a> {
     /// Whether the first scan carries every component (see
     /// [`PathPlan::interleaved`]).
     pub interleaved: bool,
+    /// Recover from data errors (every level but Strict): accept a
+    /// misnumbered restart marker, zero-fill the blocks a cut scan lacks.
+    pub recover: bool,
 }
 
 impl<'a> ParsedScanData<'a> {
@@ -190,6 +193,7 @@ impl<'a> ParsedScanData<'a> {
             color_model: self.color_model,
             shape: self.shape,
             interleaved: self.interleaved,
+            recover: self.recover,
         }
     }
 }
@@ -303,9 +307,6 @@ pub(crate) struct JpegParser<'a> {
     /// bounded MCU strip scratch infallible. `Fallible` / `Infallible` force
     /// one path everywhere. See [`crate::foundation::alloc`].
     pub(super) alloc_pref: zencodec::resources::AllocPreference,
-
-    /// Force f32 IDCT path (set by dimension-swapping transforms for exact results).
-    pub(super) force_f32_idct: bool,
 
     /// Thread control: 0=auto, 1=force sequential.
     pub(super) num_threads: usize,
@@ -486,7 +487,6 @@ impl<'a> JpegParser<'a> {
             warnings: Vec::new(),
             arith_dc_cond: [(0, 1); crate::entropy::arithmetic::NUM_ARITH_TBLS], // Default L=0, U=1
             arith_ac_kx: [5; crate::entropy::arithmetic::NUM_ARITH_TBLS],        // Default Kx=5
-            force_f32_idct: false,
             jbrd_scans: None,
             jbrd_padding_bits: None,
         })
@@ -1483,6 +1483,7 @@ impl<'a> JpegParser<'a> {
             color_model: self.color_model,
             shape: self.shape,
             interleaved: self.interleaved,
+            recover: self.strictness.recovers_data_errors(),
         })
     }
 
@@ -1544,24 +1545,8 @@ impl<'a> JpegParser<'a> {
             let blocks_wide = mcu_cols * h_samp;
             let blocks_high = mcu_rows * v_samp;
 
-            // Flatten `Vec<[i16; 64]>` → `Vec<i16>`. This must allocate (safe
-            // Rust has no zero-copy reinterpret between the two layouts), so
-            // *take* each component's blocks rather than borrowing them: the
-            // source is freed as soon as it has been flattened, leaving the
-            // peak at "all destinations + one source" instead of "all
-            // destinations + all sources" (i.e. 2× coefficient memory).
-            // Measured (4096×4096 progressive scanline decode, peak RSS via
-            // VmHWM): 4:4:4 12.50 → 8.48 bytes/px, 4:2:0 6.29 → 5.26. Both now
-            // sit below the RGB buffered path they replaced (9.50 / 6.32).
-            // Exact-capacity so the flatten can't double-grow, and fallible
-            // because block counts come from untrusted input.
-            let src = core::mem::take(&mut self.coeffs[i]);
-            let mut coeffs: Vec<i16> =
-                try_with_capacity(src.len() * DCT_BLOCK_SIZE, "extract_coefficients")?;
-            for block in &src {
-                coeffs.extend_from_slice(block);
-            }
-            drop(src);
+            // Preserve zigzag order and transfer the allocation in place.
+            let coeffs = core::mem::take(&mut self.coeffs[i]).into_flattened();
 
             let original = self.components[i].quant_table_idx as usize;
             let table = self.component_quant[i].or(self.quant_tables[original]);

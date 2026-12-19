@@ -173,7 +173,7 @@ fn capture_rejects_late_installation() {
     assert!(encoder.capture_diagnostics().is_err());
 }
 
-#[cfg(feature = "boundary-rd")]
+#[cfg(feature = "__boundary-rd")]
 #[test]
 fn capture_matches_boundary_refinement() {
     use zenjpeg::encoder::{BoundaryRd, BoundaryRdConfig};

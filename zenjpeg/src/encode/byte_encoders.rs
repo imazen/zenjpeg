@@ -207,8 +207,8 @@ impl BytesEncoder {
 
         // Boundary-RD (#91 / PR #102, off by default). The public composable
         // config is resolved into the flat internal knob struct here. Only
-        // compiled when `--features boundary-rd` is enabled.
-        #[cfg(feature = "boundary-rd")]
+        // compiled when `--features __boundary-rd` is enabled.
+        #[cfg(feature = "__boundary-rd")]
         {
             builder = builder.boundary_rd_flat(config.resolve_boundary_rd());
         }
@@ -281,6 +281,8 @@ impl BytesEncoder {
         use crate::encode::streaming::StreamingEncoder as SE;
         use crate::types::PixelFormat;
 
+        // Pre-converted YCbCr is sized like RGB of its sample type; the
+        // processor copies it instead of converting (`ycbcr_input`).
         let pixel_format: PixelFormat = layout.into();
         let subsampling = match config.color_mode {
             super::encoder_types::ColorMode::YCbCr { subsampling } => subsampling.into(),
@@ -289,7 +291,9 @@ impl BytesEncoder {
             super::encoder_types::ColorMode::Rgb => crate::types::Subsampling::S444,
         };
 
-        let mut builder = SE::new(width, height).pixel_format(pixel_format);
+        let mut builder = SE::new(width, height)
+            .pixel_format(pixel_format)
+            .ycbcr_input(layout.is_ycbcr());
 
         if let super::encoder_types::ColorMode::Xyb { subsampling } = config.color_mode {
             builder = builder.use_xyb(true).xyb_subsampling(subsampling);
@@ -1484,8 +1488,14 @@ impl YCbCrPlanarEncoder {
         Self::validate_plane(planes.cr, cw, chroma_rows, planes.cr_stride)?;
         if phase != 0 {
             let first = (self.buffered_rows / vf) * cw;
-            if self.cb_buffer[first..first + cw] != planes.cb[..cw]
-                || self.cr_buffer[first..first + cw] != planes.cr[..cw]
+            // Equal values or identical bits: a re-supplied row holding NaN matches.
+            let same = |a: &[f32], b: &[f32]| {
+                a.iter()
+                    .zip(b)
+                    .all(|(x, y)| x == y || x.to_bits() == y.to_bits())
+            };
+            if !same(&self.cb_buffer[first..first + cw], &planes.cb[..cw])
+                || !same(&self.cr_buffer[first..first + cw], &planes.cr[..cw])
             {
                 return Err(Error::invalid_config(
                     "chroma row shared by adjacent pushes must match".into(),

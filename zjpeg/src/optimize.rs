@@ -2,14 +2,11 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use zenjpeg::deblock::{BoundaryStrength, filter_plane_boundary_4tap};
-use zenjpeg::decoder::{
-    DecodeConfig, OutputTarget, PreserveConfig, SegmentType, Subsampling, TargetColorSpace,
-};
+use zenjpeg::decoder::{DecodeConfig, OutputTarget, PreserveConfig, SegmentType, Subsampling};
 use zenjpeg::detect::content::{DeblockAction, classify_from_probe, recommend_deblock};
 use zenjpeg::detect::{self, QualityScale};
 use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout, Quality, XybSubsampling};
 
-use crate::IccTargetArg;
 use crate::OptimizeArgs;
 use crate::SubsamplingArg;
 use crate::batch::{self, BatchSummary, FileResult};
@@ -148,12 +145,20 @@ fn optimize_inner(
     let decode_to_f32 = need_deblock || args.xyb;
 
     let mut decoder = DecodeConfig::new().preserve(PreserveConfig::all());
-    if decode_to_f32 {
-        // LinearF32 for correct encoder input (encoder expects linear for f32 paths)
-        decoder = decoder.output_target(OutputTarget::LinearF32);
-    }
     // ICC profile: preserve by default. Only convert when --apply-icc is specified.
-    decoder = decoder.correct_color(args.apply_icc.map(|t| convert_icc_target(t)));
+    let source_icc = match args.apply_icc {
+        Some(crate::IccTargetArg::Srgb) => crate::icc::source_profile(&decoder, &data)?,
+        None => None,
+    };
+    if decode_to_f32 {
+        // The encoder's f32 paths expect linear light. With a profile to
+        // convert, decode encoded samples and let the conversion linearize.
+        decoder = decoder.output_target(if source_icc.is_some() {
+            OutputTarget::SrgbF32
+        } else {
+            OutputTarget::LinearF32
+        });
+    }
     // `DecodeConfig` auto-orients by default; without `--auto-orient` the
     // pixels must stay as stored (the EXIF tag is kept).
     decoder = decoder.auto_orient(args.auto_orient);
@@ -194,6 +199,9 @@ fn optimize_inner(
         let mut pixels_f32 = result
             .into_pixels_f32()
             .context("expected f32 decode output")?;
+        if let Some(icc) = &source_icc {
+            pixels_f32 = crate::icc::rgbf32_to_linear_srgb(&pixels_f32, width, height, icc)?;
+        }
 
         if need_deblock {
             apply_deblock(
@@ -210,7 +218,12 @@ fn optimize_inner(
             .encode_bytes(pixel_bytes, width, height, PixelLayout::RgbF32Linear)
             .map_err(|e| anyhow::anyhow!("encode failed: {e}"))?
     } else {
-        let pixels_u8 = result.pixels_u8().context("expected u8 decode output")?;
+        let mut pixels_u8 = result.pixels_u8().context("expected u8 decode output")?;
+        let converted;
+        if let Some(icc) = &source_icc {
+            converted = crate::icc::rgb8_to_srgb(pixels_u8, width, height, icc)?;
+            pixels_u8 = &converted;
+        }
         config
             .encode_bytes(pixels_u8, width, height, PixelLayout::Rgb8Srgb)
             .map_err(|e| anyhow::anyhow!("encode failed: {e}"))?
@@ -218,7 +231,9 @@ fn optimize_inner(
 
     let mask = crate::strip::StripMask {
         exif: args.strip_all || args.strip_exif,
-        icc: args.strip_all || args.strip_icc || args.apply_icc.is_some(),
+        // An XYB file's only profile is the encoder's XYB one, which decoders
+        // need to read its colours: it is part of the codec, not metadata.
+        icc: (args.strip_all || args.strip_icc || args.apply_icc.is_some()) && !args.xyb,
         xmp: args.strip_all || args.strip_xmp,
         gain_maps: args.strip_all || args.strip_gainmaps,
     };
@@ -315,14 +330,6 @@ fn convert_subsampling(sub: SubsamplingArg) -> ChromaSubsampling {
         SubsamplingArg::S444 => ChromaSubsampling::None,
         SubsamplingArg::S422 => ChromaSubsampling::HalfHorizontal,
         SubsamplingArg::S420 => ChromaSubsampling::Quarter,
-    }
-}
-
-fn convert_icc_target(target: IccTargetArg) -> TargetColorSpace {
-    match target {
-        IccTargetArg::Srgb => TargetColorSpace::Srgb,
-        IccTargetArg::P3 => TargetColorSpace::DisplayP3,
-        IccTargetArg::Rec2020 => TargetColorSpace::Rec2020,
     }
 }
 

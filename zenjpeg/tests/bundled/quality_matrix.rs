@@ -19,7 +19,6 @@
 
 use imgref::{Img, ImgVec};
 use std::path::{Path, PathBuf};
-use zenjpeg::color::icc::TargetColorSpace;
 use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout};
 
 // Re-use old types for FFI compatibility
@@ -536,10 +535,9 @@ fn decode_jpeg(data: &[u8]) -> Vec<u8> {
     }
 }
 
-/// Decode using zenjpeg with ICC profile support (required for XYB)
+/// Decode using zenjpeg (XYB decodes to sRGB natively)
 fn decode_jpeg_jpegli(data: &[u8]) -> Vec<u8> {
     zenjpeg::decoder::Decoder::new()
-        .correct_color(Some(TargetColorSpace::Srgb))
         .decode(data, enough::Unstoppable)
         .expect("jpegli decode failed")
         .into_pixels_u8()

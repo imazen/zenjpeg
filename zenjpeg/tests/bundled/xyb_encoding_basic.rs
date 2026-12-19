@@ -4,7 +4,6 @@
 use enough::Unstoppable;
 
 use zenjpeg::{
-    color::icc::TargetColorSpace,
     decoder::Decoder,
     encoder::{EncoderConfig, PixelLayout, XybSubsampling},
 };
@@ -87,7 +86,6 @@ fn test_xyb_output_quality() {
 
     // Decode and measure quality
     let decoded = Decoder::new()
-        .correct_color(Some(TargetColorSpace::Srgb))
         .decode(&jpeg, Unstoppable)
         .expect("decode failed");
 

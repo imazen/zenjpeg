@@ -21,7 +21,7 @@ use crate::types::EdgePaddingConfig;
 /// [`BoundaryRdConfig`] directly via `On(...)`.
 ///
 /// [issue #103]: https://github.com/imazen/zenjpeg/issues/103
-#[cfg(feature = "boundary-rd")]
+#[cfg(feature = "__boundary-rd")]
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub enum BoundaryRd {
@@ -69,7 +69,7 @@ pub enum BoundaryRd {
 ///
 /// Defaults are `0.0` / `1.0` — the adaptive gates are no-ops, keeping
 /// output bit-identical to the non-adaptive path.
-#[cfg(feature = "boundary-rd")]
+#[cfg(feature = "__boundary-rd")]
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct SeamPenalty {
@@ -91,7 +91,7 @@ pub struct SeamPenalty {
     retry_beta: f32,
 }
 
-#[cfg(feature = "boundary-rd")]
+#[cfg(feature = "__boundary-rd")]
 impl Default for SeamPenalty {
     fn default() -> Self {
         Self {
@@ -103,7 +103,7 @@ impl Default for SeamPenalty {
     }
 }
 
-#[cfg(feature = "boundary-rd")]
+#[cfg(feature = "__boundary-rd")]
 impl SeamPenalty {
     /// Construct a seam penalty with defaults.
     #[must_use]
@@ -182,7 +182,7 @@ impl SeamPenalty {
 /// of bytes/SSIM2 without regression on the other) triggered on a
 /// single image, far below the 70 % bar for keeping the knob. See
 /// `benchmarks/boundary_rd/zero_bias_targeted/` for the evidence.
-#[cfg(feature = "boundary-rd")]
+#[cfg(feature = "__boundary-rd")]
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct RetryPolicy {
@@ -196,7 +196,7 @@ pub struct RetryPolicy {
     max_retries: u8,
 }
 
-#[cfg(feature = "boundary-rd")]
+#[cfg(feature = "__boundary-rd")]
 impl Default for RetryPolicy {
     fn default() -> Self {
         Self {
@@ -206,7 +206,7 @@ impl Default for RetryPolicy {
     }
 }
 
-#[cfg(feature = "boundary-rd")]
+#[cfg(feature = "__boundary-rd")]
 impl RetryPolicy {
     /// Construct a retry policy with defaults.
     #[must_use]
@@ -247,7 +247,7 @@ impl RetryPolicy {
 /// adds the top-edge term and requires a per-column cache of the committed
 /// bottom-edge row from the iMCU above — one extra `blocks_w × 16 f32`
 /// buffer.
-#[cfg(feature = "boundary-rd")]
+#[cfg(feature = "__boundary-rd")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum NeighborScope {
@@ -259,7 +259,7 @@ pub enum NeighborScope {
     LeftAndAbove,
 }
 
-#[cfg(feature = "boundary-rd")]
+#[cfg(feature = "__boundary-rd")]
 impl NeighborScope {
     /// Whether this scope includes the above-neighbor term.
     #[must_use]
@@ -308,7 +308,7 @@ impl NeighborScope {
 /// `benchmarks/boundary_rd/low_q_full/per_class_per_q.csv`. Slight SSIM2
 /// cost (+0.17 to +0.20 pts BD-rate) at low Q is accepted in exchange for
 /// the larger BBS gain; at mid+high Q the tradeoff is strictly Pareto.
-#[cfg(feature = "boundary-rd")]
+#[cfg(feature = "__boundary-rd")]
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub struct BoundaryRdConfig {
@@ -317,7 +317,7 @@ pub struct BoundaryRdConfig {
     neighbors: NeighborScope,
 }
 
-#[cfg(feature = "boundary-rd")]
+#[cfg(feature = "__boundary-rd")]
 impl BoundaryRdConfig {
     /// Construct a config with all defaults (the currently-tuned
     /// best-we-know values — see [`BoundaryRdConfig::default`]).
@@ -505,10 +505,10 @@ pub struct EncoderConfig {
     pub(crate) explicit_huffman: bool,
     /// Boundary-continuity refinement mode (issue #91 / PR #102).
     ///
-    /// Only present when the crate is built with `--features boundary-rd`.
+    /// Only present when the crate is built with `--features __boundary-rd`.
     /// The default is [`BoundaryRd::Off`]; the feature-on default build is
     /// byte-identical to a feature-off build.
-    #[cfg(feature = "boundary-rd")]
+    #[cfg(feature = "__boundary-rd")]
     pub(crate) boundary_rd_mode: BoundaryRd,
 }
 
@@ -557,6 +557,8 @@ impl EncoderConfig {
     ///
     /// # Notes
     /// - Requires linear RGB input (f32 or u16 pixel formats)
+    /// - Keeps linear f32 samples above 1.0 up to 256; larger values,
+    ///   infinity included, encode as 256 so coefficients stay in range
     /// - Embeds an ICC profile for proper color reproduction
     /// - Not all decoders support XYB JPEGs correctly
     ///
@@ -720,7 +722,7 @@ impl EncoderConfig {
             record_history: Vec::new(),
             tiny_file_mode: TinyFileMode::Auto,
             explicit_huffman: false,
-            #[cfg(feature = "boundary-rd")]
+            #[cfg(feature = "__boundary-rd")]
             boundary_rd_mode: BoundaryRd::Off,
         }
     }
@@ -1654,12 +1656,12 @@ impl EncoderConfig {
         self.tiny_file_mode
     }
 
-    // === Boundary-RD (issue #91, feature = "boundary-rd") ===
+    // === Boundary-RD (issue #91, feature = "__boundary-rd") ===
 
     /// Enable or disable boundary-continuity refinement (issue #91).
     ///
     /// **Opt-in Cargo feature.** Only available when the crate is built
-    /// with `--features boundary-rd`. Without that feature, the whole
+    /// with `--features __boundary-rd`. Without that feature, the whole
     /// refinement code path (types, state, and hot-path dispatch) is
     /// compiled out; callers only see the `Off`-equivalent default.
     ///
@@ -1705,7 +1707,7 @@ impl EncoderConfig {
     /// This setting is a no-op when trellis quantization is active (the
     /// trellis code path has its own boundary-D-augment, which landed as
     /// a near-zero result in #91).
-    #[cfg(feature = "boundary-rd")]
+    #[cfg(feature = "__boundary-rd")]
     #[must_use]
     pub fn boundary_rd(mut self, mode: BoundaryRd) -> Self {
         self.boundary_rd_mode = mode;
@@ -1720,7 +1722,7 @@ impl EncoderConfig {
     /// This is the resolver at the public-API → internal-flat-state
     /// boundary: the composable public [`BoundaryRdConfig`] is unpacked
     /// here into the flat struct.
-    #[cfg(feature = "boundary-rd")]
+    #[cfg(feature = "__boundary-rd")]
     #[must_use]
     pub(crate) fn resolve_boundary_rd(&self) -> Option<super::strip::BoundaryRdFlat> {
         match self.boundary_rd_mode {
@@ -2837,13 +2839,13 @@ mod tests {
         }
         let hdr_bytes: &[u8] = bytemuck::cast_slice(&hdr);
 
-        // YCbCr Reinhard-tone-maps linear 2.5 -> 2.5/3.5 -> sRGB ~220;
+        // YCbCr clamps linear 2.5 to white;
         // XYB preserves > 1.0 luma (scaled_y * 255 > 255, triggering negative
         // deringing DC headroom) and must decode to white (>= 250), never wrap dark.
         for (cfg, min_luma) in [
             (
                 EncoderConfig::ycbcr(90, ChromaSubsampling::None).deringing(true),
-                215u8,
+                250u8,
             ),
             (
                 EncoderConfig::xyb(90, XybSubsampling::Full).deringing(true),

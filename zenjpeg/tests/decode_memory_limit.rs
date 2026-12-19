@@ -361,3 +361,105 @@ fn budget_accumulates_across_scans() {
         .expect_err("per-scan budgets must not reset");
     assert_memory_limited(&err, "accumulation");
 }
+
+#[test]
+fn float_budget_includes_planes_upsampling_and_output() {
+    use zenjpeg::decode::OutputTarget;
+    for frame in [Frame::Baseline, Frame::Progressive] {
+        let data = header_jpeg(frame, Scans::Interleaved, 1001, 999);
+        let config = Decoder::new().output_target(OutputTarget::LinearF32);
+        // 4:2:0 fits the coefficient table and a 12-byte RGB output here,
+        // but also retains padded component planes and two upsampled planes.
+        let result = config
+            .clone()
+            .max_memory(20_000_000)
+            .decode(&data, Unstoppable);
+        assert_memory_limited(&result.expect_err("must account for float planes"), "float");
+        let budget = config.estimate_memory_usage(1001, 999);
+        let image = config
+            .max_memory(budget as u64)
+            .decode(&data, Unstoppable)
+            .unwrap();
+        assert_eq!(image.into_pixels_f32().unwrap().len(), 1001 * 999 * 3);
+    }
+}
+
+#[test]
+fn decode_estimates_cover_the_requested_layout_without_wrapping() {
+    use zenjpeg::{
+        decode::{OutputTarget, PixelFormat},
+        heuristics::{estimate_decode, estimate_decode_streaming},
+    };
+    let area = 2049 * 1537;
+    for format in [
+        PixelFormat::Gray,
+        PixelFormat::Rgb,
+        PixelFormat::Rgba,
+        PixelFormat::Gray16,
+        PixelFormat::Rgb16,
+        PixelFormat::Rgba16,
+        PixelFormat::GrayF32,
+        PixelFormat::RgbF32,
+        PixelFormat::RgbaF32,
+    ] {
+        let est = estimate_decode(2049, 1537, format);
+        assert_eq!(est.output_bytes, area * format.bytes_per_pixel() as u64);
+        assert!(est.peak_memory_bytes_min >= est.output_bytes);
+        assert!(est.peak_memory_bytes >= est.peak_memory_bytes_min);
+        assert!(est.peak_memory_bytes_max >= est.peak_memory_bytes);
+    }
+    let scan = estimate_decode_streaming(2049, 1537);
+    let tall = estimate_decode_streaming(2049, 32767);
+    assert_eq!(scan.peak_memory_bytes, tall.peak_memory_bytes);
+    assert!(scan.peak_memory_bytes_max < tall.peak_memory_bytes_max);
+    assert_eq!(scan.output_bytes, area * 3);
+    for (format, target) in [
+        (PixelFormat::Rgb, OutputTarget::Srgb8),
+        (PixelFormat::Rgb16, OutputTarget::Native16),
+        (PixelFormat::RgbF32, OutputTarget::LinearF32),
+    ] {
+        assert_eq!(
+            Decoder::new()
+                .output_target(target)
+                .estimate_memory_usage(2049, 1537) as u64,
+            estimate_decode(2049, 1537, format).peak_memory_bytes_max
+        );
+    }
+    assert_eq!(
+        estimate_decode(u32::MAX, u32::MAX, PixelFormat::RgbaF32).output_bytes,
+        u64::MAX
+    );
+    assert_eq!(
+        estimate_decode_streaming(u32::MAX, u32::MAX).peak_memory_bytes_max,
+        u64::MAX
+    );
+    assert_eq!(
+        Decoder::new().estimate_memory_usage(u32::MAX, u32::MAX),
+        usize::MAX
+    );
+}
+
+#[cfg(feature = "zencodec")]
+#[test]
+fn adapter_estimates_respect_float_and_integer_widths() {
+    use zencodec::{
+        decode::DecoderConfig,
+        estimate::{ComputeEnvironment, ImageCharacteristics},
+    };
+    use zenpixels::PixelFormat as P;
+    let estimate = |p| {
+        DecoderConfig::estimate_decode_resources(
+            &zenjpeg::JpegDecoderConfig::new(),
+            &ImageCharacteristics::new(2049, 1537, p),
+            &ComputeEnvironment::conservative(),
+        )
+        .peak_memory_bytes_est()
+        .unwrap()
+    };
+    let pixels = 2049 * 1537;
+    assert!(estimate(P::RGBF32_LINEAR) >= pixels * 30);
+    assert!(estimate(P::RGBAF32_LINEAR) >= estimate(P::RGBF32_LINEAR) + pixels * 4);
+    assert!(estimate(P::GRAYF32_LINEAR) >= pixels * 4);
+    assert!(estimate(P::RGB16_SRGB) >= estimate(P::RGB8_SRGB) + pixels * 3);
+    assert!(estimate(P::RGBA8_SRGB) >= estimate(P::RGB8_SRGB) + pixels);
+}

@@ -271,7 +271,7 @@ mod tests {
     /// than against a derived f64 ground truth.
     #[cfg(any(
         target_arch = "x86_64",
-        all(target_arch = "wasm32", target_feature = "simd128", feature = "_dev")
+        all(target_arch = "wasm32", target_feature = "simd128", feature = "__dev")
     ))]
     const ALL_DISPATCH_MATRIX_RANGE: &[(Matrix, Range, &str)] = &[
         (Matrix::Bt601, Range::Full, "BT.601 Full"),
@@ -288,7 +288,7 @@ mod tests {
     /// 15-bit fixed-point integer math → any drift is a bug.
     #[cfg(any(
         target_arch = "x86_64",
-        all(target_arch = "wasm32", target_feature = "simd128", feature = "_dev")
+        all(target_arch = "wasm32", target_feature = "simd128", feature = "__dev")
     ))]
     #[test]
     fn yuv444_dispatch_parity() {
@@ -330,7 +330,7 @@ mod tests {
     /// the scalar tail + odd-row chroma path.
     #[cfg(any(
         target_arch = "x86_64",
-        all(target_arch = "wasm32", target_feature = "simd128", feature = "_dev")
+        all(target_arch = "wasm32", target_feature = "simd128", feature = "__dev")
     ))]
     #[test]
     fn yuv420_dispatch_parity() {

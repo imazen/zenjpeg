@@ -32,8 +32,6 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
 # Color management
-# Native color correction and XYB decoding use the optional moxcms feature.
-moxcms = { version = "0.9.2", features = ["options"] }
 
 # Image I/O (for testing)
 png = "0.18"
@@ -51,7 +49,7 @@ rayon = "1.10"
 
 # Color conversion (for benchmarking/comparison - faster than libyuv)
 yuv = { version = "0.8", features = ["professional_mode"] }
-zenyuv = { version = "0.2.0", path = "zenyuv" }
+zenyuv = { version = "0.3.0", path = "zenyuv" }
 # Testing
 proptest = "1.4"
 criterion = "0.8"
@@ -71,7 +69,7 @@ linear-srgb = "0.7.1"
 # Token-based safe SIMD intrinsics. Never add `testable_dispatch` here: every
 # member inherits workspace dependency features as a normal dependency, so it
 # would reach every downstream build and turn each archmage `summon()` there
-# into a cache read. Tests get it as a dev-dependency, tier benches via `_dev`.
+# into a cache read. Tests get it as a dev-dependency, tier benches via `__dev`.
 archmage = { version = "0.9.33", features = ["macros", "avx512"] }
 safe_unaligned_simd = { version = "0.2.5", features = ["avx512"] }
 magetypes = { version = "0.9.33", features = ["avx512"] }

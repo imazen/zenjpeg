@@ -1,5 +1,5 @@
 # zenyuv public API — doc(hidden) items and excluded-feature surface
-# excluded features: _dev
+# excluded features: __dev
 # (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
 # Encodings: crate-name prefix stripped; auto traits collapse to a
 # count + exceptions; trait impls collapse to one roster line per

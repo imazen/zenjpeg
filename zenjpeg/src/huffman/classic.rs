@@ -25,11 +25,14 @@
 //! See `crate::huffman::build_code_lengths()` for the jpegli-style implementation.
 
 use crate::error::{Error, Result};
+use alloc::collections::BinaryHeap;
+use core::cmp::Reverse;
 
 /// Maximum code length during tree construction (before limiting to 16).
 const MAX_CLEN: usize = 32;
 
-/// Sentinel value for merged frequencies.
+/// Trees whose frequency reaches this leave the merge selection (as in
+/// libjpeg, where it marked merged entries).
 const FREQ_MERGED: i64 = i64::MAX - 1;
 
 /// Generates optimal Huffman code lengths from symbol frequencies.
@@ -60,13 +63,11 @@ pub fn generate_code_lengths(freq: &mut [i64; 257]) -> Result<[u8; 256]> {
 
     // Collect indices of nonzero frequencies for efficient searching.
     let mut nz_index = [0usize; 257];
-    let mut nz_freq = [0i64; 257];
     let mut num_nz = 0;
 
     for i in 0..257 {
         if freq[i] > 0 {
             nz_index[num_nz] = i;
-            nz_freq[num_nz] = freq[i];
             num_nz += 1;
         }
     }
@@ -84,40 +85,26 @@ pub fn generate_code_lengths(freq: &mut [i64; 257]) -> Result<[u8; 256]> {
         return Ok(lengths);
     }
 
-    // Huffman's algorithm: repeatedly merge two smallest frequencies.
-    loop {
-        // Find two smallest nonzero frequencies.
-        let mut c1: i32 = -1;
-        let mut c2: i32 = -1;
-        let mut v1 = i64::MAX;
-        let mut v2 = i64::MAX;
-
-        for i in 0..num_nz {
-            let f = nz_freq[i];
-            if f < FREQ_MERGED && f <= v2 {
-                if f <= v1 {
-                    c2 = c1;
-                    v2 = v1;
-                    v1 = f;
-                    c1 = i as i32;
-                } else {
-                    v2 = f;
-                    c2 = i as i32;
-                }
-            }
-        }
-
-        // Done if we've merged everything into one tree.
-        if c2 < 0 {
-            break;
-        }
-
-        let c1 = c1 as usize;
-        let c2 = c2 as usize;
-
+    // Huffman's algorithm: repeatedly merge the two lowest-frequency trees.
+    // libjpeg's linear scan picks, among equal frequencies, the latest
+    // entries; a heap ordered by (frequency, latest entry first) pops the
+    // same pair. Merged totals at or above FREQ_MERGED leave the selection,
+    // as in the scan.
+    let mut heap = BinaryHeap::with_capacity(num_nz);
+    heap.extend(
+        (0..num_nz)
+            .map(|i| (freq[nz_index[i]], i))
+            .filter(|&(f, _)| f < FREQ_MERGED)
+            .map(|(f, i)| Reverse((f, Reverse(i)))),
+    );
+    while let (Some(Reverse((f1, Reverse(c1)))), Some(Reverse((f2, Reverse(c2))))) =
+        (heap.pop(), heap.pop())
+    {
         // Merge c2 into c1.
-        nz_freq[c1] = nz_freq[c1].saturating_add(nz_freq[c2]);
-        nz_freq[c2] = FREQ_MERGED;
+        let merged = f1.saturating_add(f2);
+        if merged < FREQ_MERGED {
+            heap.push(Reverse((merged, Reverse(c1))));
+        }
 
         // Increment codesize for everything in c1's tree.
         codesize[c1] += 1;
@@ -183,17 +170,18 @@ pub fn generate_code_lengths(freq: &mut [i64; 257]) -> Result<[u8; 256]> {
     let mut lengths = [0u8; 256];
 
     // Collect ALL symbols (including pseudo-symbol 256) with their original codesizes
-    // Pre-allocate to avoid reallocs (num_nz is the upper bound)
-    let mut all_symbols: Vec<(usize, usize)> = Vec::with_capacity(num_nz);
+    let mut all_symbols = [(0usize, 0usize); 257];
+    let mut n_symbols = 0;
     for i in 0..num_nz {
-        let orig_idx = nz_index[i];
         if codesize[i] > 0 {
-            all_symbols.push((orig_idx, codesize[i]));
+            all_symbols[n_symbols] = (nz_index[i], codesize[i]);
+            n_symbols += 1;
         }
     }
+    let all_symbols = &mut all_symbols[..n_symbols];
 
-    // Sort by codesize (shortest first), then by symbol index for stability
-    all_symbols.sort_by_key(|&(idx, cs)| (cs, idx));
+    // Sort by codesize (shortest first), then by symbol index (unique keys)
+    all_symbols.sort_unstable_by_key(|&(idx, cs)| (cs, idx));
 
     // Assign lengths according to the bits_with_pseudo[] distribution
     // Track what length symbol 256 gets assigned so we can exclude it
@@ -295,6 +283,58 @@ pub fn depths_to_bits_values(depths: &[u8]) -> ([u8; 16], Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CODE_LENGTHS_HASH: u64 = 0xc71f_bf47_f72b_fd5c;
+
+    /// FNV-1a hash of the code lengths of 3000 histograms, recorded from the
+    /// linear-scan merge before it used a heap: tie-heavy small counts,
+    /// skewed counts that need the 16-bit limit, and large counts.
+    #[test]
+    fn code_lengths_unchanged() {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut rng = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for round in 0..3000 {
+            let used = 1 + rng(256);
+            let mut freq = [0i64; 257];
+            for f in freq.iter_mut().take(256) {
+                if rng(256) < used {
+                    *f = match round % 3 {
+                        0 => 1 + rng(4) as i64,
+                        1 => 1i64 << rng(24),
+                        _ => 1 + rng(1 << 40) as i64,
+                    };
+                }
+            }
+            let lengths = generate_code_lengths(&mut freq).unwrap();
+            for &l in &lengths {
+                hash = (hash ^ u64::from(l)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        assert_eq!(hash, CODE_LENGTHS_HASH);
+    }
+
+    /// Merged totals that saturate at `FREQ_MERGED` leave the selection, as
+    /// in the linear scan. Expected lengths recorded from the scan version.
+    #[test]
+    fn saturated_merges_leave_selection() {
+        let h = i64::MAX / 2;
+        for (input, expected) in [
+            (&[h, h, h][..], [1, 1, 1, 0, 0]),
+            (&[h, h, h, 7, 7][..], [1, 1, 1, 2, 3]),
+            (&[i64::MAX, 3, 3][..], [0, 1, 2, 0, 0]),
+        ] {
+            let mut freq = [0i64; 257];
+            freq[..input.len()].copy_from_slice(input);
+            let lengths = generate_code_lengths(&mut freq).unwrap();
+            assert_eq!(lengths[..5], expected, "{input:?}");
+        }
+    }
 
     // =========================================================================
     // C++ Comparison Tests (moved from huffman_opt.rs)

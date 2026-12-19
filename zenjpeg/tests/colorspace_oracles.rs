@@ -27,14 +27,14 @@
 //! block boundary the last output row and column interpolate against whatever
 //! the encoder wrote into the block padding; libjpeg-turbo and zenjpeg
 //! replicate the last real chroma row and column instead. The two agree only
-//! where the padding repeats the last real chroma, and zenjpeg's encoder (fused
-//! 4:2:0 path) leaves the previous strip's chroma in the padding rows of a
-//! partial bottom MCU row (CLAUDE.md Known Bugs 6). On the progressive fixture
-//! that gives 22 at 1602x1300 against 1 at 1603x1301; the C1 review traced
-//! most of the 22 to the stale padding. With odd sizes the last output row and
-//! column take the upper/left phase, which reads only real chroma, so these
-//! fixtures check the colour model and the decoders, not the encoder's
-//! padding. The encoder fix comes with an even-size djpegli fixture.
+//! where the padding repeats the last real chroma. zenjpeg's encoder once left
+//! the previous strip's chroma in the padding rows of a partial bottom MCU row:
+//! on the progressive fixture that gave 22 at 1602x1300 against 1 at
+//! 1603x1301, and the C1 review traced most of the 22 to it. The encoder now
+//! replicates the last real row (`tests/strip_padding.rs`). With odd sizes the
+//! last output row and column take the upper/left phase, which reads only real
+//! chroma, so these fixtures check the colour model and the decoders, not the
+//! encoder's padding.
 
 #![cfg(feature = "__oracle-tests")]
 
