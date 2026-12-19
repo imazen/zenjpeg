@@ -39,6 +39,16 @@ impl<T: magetypes::simd::backends::F32x8Backend> MulAddTier for GenericF32x8<T> 
     }
 }
 
+impl<T: magetypes::simd::backends::F32x4Backend> MulAddTier for magetypes::simd::generic::f32x4<T> {
+    #[inline(always)]
+    fn mul_add_tier(self, b: Self, c: Self) -> Self {
+        #[cfg(feature = "__precise-fma")]
+        return self.mul_add_fused(b, c);
+        #[cfg(not(feature = "__precise-fma"))]
+        return self.mul_add_relaxed(b, c);
+    }
+}
+
 /// An 8x8 block stored as 8 rows of `[f32; 8]` for SIMD-native access.
 ///
 /// This layout means:
