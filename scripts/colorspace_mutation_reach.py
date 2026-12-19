@@ -134,13 +134,13 @@ FLOAT_ICC_PATTERNS = [
     # Decode: float targets, reconstruction and delivery.
     ('decode/mod.rs', 'crate::color::icc::srgb_to_linear_inplace(&mut pixels);',
      'crate::color::icc::srgb_to_linear_inplace(&mut pixels); pixels[0] += 0.25;', 'one-shot linear transfer'),
-    ('decode/parser/output.rs', 'dequantize_block_with_bias(&natural_coeffs, quant, biases)',
-     'dequantize_block(&natural_coeffs, quant)', 'Precise f32 drops its bias'),
+    ('decode/parser/output.rs', 'dequantize_block_with_bias(natural_coeffs, quant, biases)',
+     'dequantize_block(natural_coeffs, quant)', 'Precise f32 drops its bias'),
     ('decode/config.rs', 'matches!(self, Self::SrgbF32 | Self::LinearF32)', 'false', 'f32 targets clamp the IDCT'),
-    ('decode/scanline.rs', 'out[px * 4..px * 4 + 4].copy_from_slice(&[r, g, b, 1.0]);',
-     'out[px * 4..px * 4 + 4].copy_from_slice(&[r, g, b, 0.5]);', 'scanline RGBA f32 alpha'),
-    ('decode/image.rs', '(self.data[i] * 255.0).round().clamp(0.0, 255.0) as u8;',
-     '(self.data[i] * 254.0).round().clamp(0.0, 255.0) as u8;', 'DecodedImageF32::to_u8'),
+    ('decode/scanline.rs', '.copy_from_slice(&[r, g, b, 1.0][..channels]);',
+     '.copy_from_slice(&[r, g, b, 0.5][..channels]);', 'scanline RGBA f32 alpha'),
+    ('decode/scanline/float.rs', '*dst = [rgb[0], rgb[1], rgb[2], 1.0];',
+     '*dst = [rgb[0], rgb[1], rgb[2], 0.5];', 'float-row RGBA alpha'),
     ('codec/decode.rs', 'cfg = cfg.output_target(OutputTarget::LinearF32);',
      'cfg = cfg.output_target(OutputTarget::SrgbF32);', 'zencodec one-shot float transfer'),
     ('codec/decode.rs', 'cfg.output_target(crate::decode::OutputTarget::LinearF32)',
@@ -162,7 +162,7 @@ FLOAT_ICC_PATTERNS = [
      'let y = 4.0 + YCBCR_R_TO_Y.mul_add(r, YCBCR_G_TO_Y.mul_add(g, YCBCR_B_TO_Y * b));', 'encode scalar linear luma'),
     ('encode/linear_lut.rs', 'let x = if x > 1.0 { x / (1.0 + x) } else { x };',
      'let x = if x > 1.0 { 1.0 } else { x };', 'encode scalar above-white handling'),
-    # ICC: chunk assembly, writing, correction and labels.
+    # ICC: chunk assembly, writing and carrier checks.
     ('container/chunks.rs', 'for data in by_seq[1..=usize::from(count)].iter().flatten() {',
      'for data in by_seq[1..=usize::from(count)].iter().rev().flatten() {', 'ICC chunk order'),
     ('container/chunks.rs', 'return Err(Error::IccDuplicateChunk { sequence: chunk.0 });', '{}',
@@ -171,17 +171,11 @@ FLOAT_ICC_PATTERNS = [
      'legacy ICC chunk 0 of 1'),
     ('encode/serialize.rs', 'output.push((chunk_num + 1) as u8);', 'output.push(chunk_num as u8);',
      'ICC written chunk numbering'),
-    ('color/icc.rs', 'TargetColorSpace::Srgb => moxcms::ColorProfile::new_srgb(),',
-     'TargetColorSpace::Srgb => moxcms::ColorProfile::new_display_p3(),', 'correction sRGB target profile'),
-    ('decode/mod.rs', 'Ok(transformed) => pixels = transformed,', 'Ok(_transformed) => {}', 'one-shot ICC correction'),
-    ('codec/info.rs', 'Some(TargetColorSpace::DisplayP3) => Primaries::DisplayP3,',
-     'Some(TargetColorSpace::DisplayP3) => Primaries::Bt709,', 'corrected P3 label'),
-    ('codec/info.rs', '_ => Primaries::Bt709,', '_ => Primaries::DisplayP3,', 'corrected sRGB label'),
     ('codec/encode.rs', 'if IccColorSpace::from_icc(icc) != Some(expected) {', 'if false {',
      'encode carrier channel check'),
 ]
-FLOAT_ICC_FEATURES = ('parallel,moxcms,ultrahdr,zencodec,controlled-decode,inventory,__test-utils,'
-                      'boundary-rd,__expert')
+FLOAT_ICC_FEATURES = ('parallel,ultrahdr,zencodec,controlled-decode,inventory,__test-utils,'
+                      '__boundary-rd,__expert')
 # Fast, focused targets first: cargo stops at the first failing binary.
 FLOAT_ICC_TESTS = [
     'float_icc_paths', '--lib', 'decode_into_parity', 'decode_path_dispatch_parity', 'metadata_limits', 'row_planning',

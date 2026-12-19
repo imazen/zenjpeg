@@ -34,7 +34,7 @@ use crate::encode::config::{ComputedConfig, ProgressiveScan};
 use crate::encode::encoder_types::ScanStrategy;
 use crate::encode::layout::LayoutParams;
 use crate::encode::strip::StripProcessorOutput;
-use crate::encode::trellis::ac::jpeg_nbits;
+use crate::encode::trellis::ac::{AcRateLut, jpeg_nbits};
 use crate::encode::trellis::compat::{TrellisConfig, TrellisSpeedMode};
 use crate::encode::trellis::hybrid::StandardRateTables;
 use crate::encode::trellis::rate::RateTable;
@@ -43,6 +43,8 @@ use crate::foundation::consts::{DCT_BLOCK_SIZE, JPEG_NATURAL_ORDER, JPEG_ZIGZAG_
 use crate::huffman::optimize::{ContextConfig, FrequencyCounter, ProgressiveTokenBuffer};
 use crate::quant::QuantTable;
 use crate::types::{JpegMode, Subsampling};
+use archmage::prelude::*;
+use magetypes::simd::generic::f32x4 as GenericF32x4;
 
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -1650,6 +1652,7 @@ fn tokenize_and_price_scans(
         &context_config,
         config.restart_interval,
         use_parallel,
+        true,
     )?;
 
     let (context_map, num_dc_tables, tables, _ac_slot_ids) =
@@ -1713,7 +1716,7 @@ fn build_empirical_progressive_models(
     cr_blocks: &[[i16; DCT_BLOCK_SIZE]],
     is_color: bool,
     unseen_bits: u8,
-    use_parallel: bool,
+    #[cfg_attr(not(feature = "parallel"), allow(unused_variables))] use_parallel: bool,
 ) -> Result<(
     [ComponentProgModel; 3],
     [RateTable; 3],
@@ -1723,7 +1726,7 @@ fn build_empirical_progressive_models(
     let is_search =
         config.scan_strategy == ScanStrategy::Search && !config.use_xyb && !config.use_rgb;
 
-    let candidate_scripts: Vec<Vec<ProgressiveScan>> = if is_search {
+    let mut candidate_scripts: Vec<Vec<ProgressiveScan>> = if is_search {
         let interleave_dc_444 = is_color && matches!(config.subsampling, Subsampling::S444);
         let mut cands = crate::encode::scan_optimize::generate_candidate_scripts(
             y_blocks,
@@ -1748,45 +1751,38 @@ fn build_empirical_progressive_models(
         alloc::vec![config.get_progressive_scan_script(is_color)]
     };
 
+    // Price every candidate but keep only the cheapest one's tokens: holding
+    // all of them multiplied the search's peak memory by the candidate count.
+    // Ties go to the earlier script.
+    let price = |script: &Vec<ProgressiveScan>| {
+        tokenize_and_price_scans(config, script, y_blocks, cb_blocks, cr_blocks, is_color)
+    };
+    let cheaper = |a: (usize, PricedScans), b: (usize, PricedScans)| {
+        if (b.1.5, b.0) < (a.1.5, a.0) { b } else { a }
+    };
+    let mut best = None;
     #[cfg(feature = "parallel")]
-    let priced_all: Vec<Result<PricedScans>> = if use_parallel && candidate_scripts.len() > 1 {
-        candidate_scripts
+    if use_parallel && candidate_scripts.len() > 1 {
+        let priced = candidate_scripts
             .par_iter()
-            .map(|script| {
-                tokenize_and_price_scans(config, script, y_blocks, cb_blocks, cr_blocks, is_color)
-            })
-            .collect()
-    } else {
-        candidate_scripts
-            .iter()
-            .map(|script| {
-                tokenize_and_price_scans(config, script, y_blocks, cb_blocks, cr_blocks, is_color)
-            })
-            .collect()
-    };
-
-    #[cfg(not(feature = "parallel"))]
-    let priced_all: Vec<Result<PricedScans>> = {
-        let _ = use_parallel;
-        candidate_scripts
-            .iter()
-            .map(|script| {
-                tokenize_and_price_scans(config, script, y_blocks, cb_blocks, cr_blocks, is_color)
-            })
-            .collect()
-    };
-
-    let mut best_choice: Option<(Vec<ProgressiveScan>, PricedScans)> = None;
-    let mut best_bits = u64::MAX;
-    for (script, priced_res) in candidate_scripts.into_iter().zip(priced_all) {
-        let priced = priced_res?;
-        if priced.5 < best_bits {
-            best_bits = priced.5;
-            best_choice = Some((script, priced));
+            .enumerate()
+            .map(|(i, script)| price(script).map(|priced| (i, priced)))
+            .try_reduce_with(|a, b| Ok(cheaper(a, b)));
+        best = priced.transpose()?;
+    }
+    if best.is_none() {
+        for (i, script) in candidate_scripts.iter().enumerate() {
+            let priced = (i, price(script)?);
+            best = Some(match best {
+                Some(current) => cheaper(current, priced),
+                None => priced,
+            });
         }
     }
-    let (scans, (context_config, token_buffer, context_map, num_dc_tables, tables, _)) =
-        best_choice.ok_or_else(|| Error::internal("no progressive scan script candidates"))?;
+    let (index, priced) =
+        best.ok_or_else(|| Error::internal("no progressive scan script candidates"))?;
+    let scans = candidate_scripts.swap_remove(index);
+    let (context_config, token_buffer, context_map, num_dc_tables, tables, _) = priced;
 
     // DC rate tables per component
     let std_dc = RateTable::standard_luma_dc();
@@ -2003,6 +1999,7 @@ fn quantize_plane_sequential_trellis(
     use_parallel: bool,
 ) {
     let eob_len = ac_table.get_code_length(0x00).max(1) as f32;
+    let lut = AcRateLut::new(ac_table);
     let lambda_params = BlockLambdaParams::new(config, base_mode);
 
     let quant_one =
@@ -2024,7 +2021,7 @@ fn quantize_plane_sequential_trellis(
                 qvals_natural,
                 lambda_tbl,
                 lambda,
-                ac_table,
+                &lut,
                 config.speed_mode,
                 1,
                 63,
@@ -2053,33 +2050,65 @@ fn quantize_plane_sequential_trellis(
 
 /// Exact sequential/band Viterbi DP for zigzag positions `ss..=se` at `al == 0`.
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::needless_range_loop)]
 fn trellis_band_al0(
     src: &[i32; DCT_BLOCK_SIZE],
     quantized: &mut [i16; DCT_BLOCK_SIZE],
     qtable: &[u16; DCT_BLOCK_SIZE],
     lambda_tbl: &[f32; DCT_BLOCK_SIZE],
     lambda: f32,
-    ac_table: &RateTable,
+    lut: &AcRateLut,
     speed_mode: TrellisSpeedMode,
     ss: usize,
     se: usize,
     eob_allzero: f32,
     eob_trailing: f32,
 ) {
-    let mut accumulated_zero_dist = [0.0f32; DCT_BLOCK_SIZE];
-    let mut accumulated_cost = [f32::MAX; DCT_BLOCK_SIZE];
-    let mut eff_prev = [0.0f32; DCT_BLOCK_SIZE];
-    let mut run_start = [0usize; DCT_BLOCK_SIZE];
-    let mut active_prev = [0usize; DCT_BLOCK_SIZE];
+    incant!(trellis_band_al0_impl(
+        src,
+        quantized,
+        qtable,
+        lambda_tbl,
+        lambda,
+        lut,
+        speed_mode,
+        ss,
+        se,
+        eob_allzero,
+        eob_trailing
+    ));
+}
 
+/// Evaluates four predecessors per step, like the single-pass trellis in
+/// `ac.rs`. Each lane adds the cost terms in the scalar order, and ties
+/// resolve as in the scalar loop: latest predecessor, then first candidate.
+#[magetypes(v3, neon, wasm128, scalar)]
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn trellis_band_al0_impl(
+    token: Token,
+    src: &[i32; DCT_BLOCK_SIZE],
+    quantized: &mut [i16; DCT_BLOCK_SIZE],
+    qtable: &[u16; DCT_BLOCK_SIZE],
+    lambda_tbl: &[f32; DCT_BLOCK_SIZE],
+    lambda: f32,
+    lut: &AcRateLut,
+    speed_mode: TrellisSpeedMode,
+    ss: usize,
+    se: usize,
+    eob_allzero: f32,
+    eob_trailing: f32,
+) {
+    #[allow(non_camel_case_types)]
+    type f32x4 = GenericF32x4<Token>;
+
+    let mut qvals = [0u16; DCT_BLOCK_SIZE];
     let mut nonzero_count = 0i32;
     let mut last_nz = 0usize;
     for i in ss..=se {
         let z = JPEG_NATURAL_ORDER[i] as usize;
-        let x = src[z].abs();
-        let q = 8 * qtable[z] as i32;
-        if (x + q / 2) / q > 0 {
+        let q = 8 * u32::from(qtable[z]);
+        qvals[i] = ((src[z].unsigned_abs() + q / 2) / q).min(1023) as u16;
+        if qvals[i] > 0 {
             nonzero_count += 1;
             last_nz = i;
         }
@@ -2092,13 +2121,18 @@ fn trellis_band_al0(
     }
     let (max_lookback, max_candidates) = speed_mode.get_limits(nonzero_count);
     let anchor = ss - 1;
-    accumulated_zero_dist[anchor] = 0.0;
-    accumulated_cost[anchor] = 0.0;
-    eff_prev[anchor] = 0.0;
-    active_prev[0] = anchor;
-    let mut n_active = 1usize;
-
-    let zrl_size = ac_table.get_code_length(0xF0);
+    let mut accumulated_zero_dist = [0.0f32; DCT_BLOCK_SIZE];
+    let mut run_start = [0u8; DCT_BLOCK_SIZE];
+    // Predecessors (the anchor and every nonzero choice) as ascending slots:
+    // position, accumulated cost, and cost minus accumulated zero distortion.
+    // Padded by one vector; unused slots have position u8::MAX.
+    let mut slot_pos = [u8::MAX; DCT_BLOCK_SIZE + 4];
+    let mut slot_cost = [0.0f32; DCT_BLOCK_SIZE + 4];
+    let mut slot_eff = [0.0f32; DCT_BLOCK_SIZE + 4];
+    slot_pos[0] = anchor as u8;
+    let mut n_slots = 1usize;
+    let mut first_slot = 0usize;
+    let lane_offset = f32x4::from_array_t(token, [0.0, 16.0, 32.0, 48.0]);
 
     for i in ss..=last_nz {
         let z = JPEG_NATURAL_ORDER[i] as usize;
@@ -2111,78 +2145,96 @@ fn trellis_band_al0(
         let prev_zero_dist = accumulated_zero_dist[i - 1];
         accumulated_zero_dist[i] = zero_dist + prev_zero_dist;
 
-        let qval = ((x + q / 2) / q).min(1023);
+        let qval = i32::from(qvals[i]);
         if qval == 0 {
             quantized[z] = 0;
-            accumulated_cost[i] = f32::MAX;
-            run_start[i] = i - 1;
+            run_start[i] = (i - 1) as u8;
             continue;
         }
 
+        // Candidates 1, 3, 7, ..., and the rounded value.
         let num_candidates = (jpeg_nbits(qval as i16) as usize).min(max_candidates);
-        let mut candidates = [(0i32, 0u8, 0.0f32); 16];
-        for k in 0..num_candidates {
-            let candidate_val = if k < num_candidates - 1 {
+        let cand_val = |k: usize| {
+            if k + 1 < num_candidates {
                 (2 << k) - 1
             } else {
                 qval
-            };
-            let delta = candidate_val * q - x;
-            let dist = (delta as f32).powi(2) * w;
-            candidates[k] = (candidate_val, (k + 1) as u8, dist);
+            }
+        };
+        let mut cand_dist = [0.0f32; 10];
+        for k in 0..num_candidates {
+            let delta = cand_val(k) * q - x;
+            cand_dist[k] = (delta as f32).powi(2) * w;
         }
 
-        let mut best_cost = f32::MAX;
-        let mut best_q = 0i16;
-        let mut best_j = anchor;
         let j_start = i.saturating_sub(max_lookback).max(anchor);
-        for &j in active_prev[..n_active].iter().rev() {
-            if j < j_start {
-                break;
-            }
-            let zero_run = i - 1 - j;
-            let zrl_cost = if zero_run >= 16 {
-                if zrl_size == 0 {
-                    continue;
-                }
-                (zero_run / 16) * zrl_size as usize
-            } else {
-                0
-            };
-            let run_mod_16 = zero_run & 15;
-            let base_j = prev_zero_dist + eff_prev[j];
+        while first_slot < n_slots && (slot_pos[first_slot] as usize) < j_start {
+            first_slot += 1;
+        }
 
-            for k in 0..num_candidates {
-                let (candidate_val, candidate_bits, candidate_dist) = candidates[k];
-                let symbol = ((run_mod_16 as u8) << 4) | candidate_bits;
-                let code_size = ac_table.get_code_length(symbol);
-                if code_size == 0 {
-                    continue;
+        // `rev[k][rate_base + j]` is the rate after the zero run `i - 1 - j`.
+        let rate_base = DCT_BLOCK_SIZE - i;
+        let zd = f32x4::splat_t(token, prev_zero_dist);
+        // Lane l of the chunk at `a` holds slot `a + l`. Walking the chunks
+        // from the latest, each lane visits (slot, candidate) in the scalar
+        // order and keeps its first minimum, with index `slot * 16 + k`.
+        let mut best_v = f32x4::splat_t(token, f32::MAX);
+        let mut best_i = f32x4::zero_t(token);
+        if first_slot < n_slots {
+            let mut a = first_slot + ((n_slots - 1 - first_slot) & !3);
+            loop {
+                let base = zd + f32x4::from_slice_t(token, &slot_eff[a..]);
+                // Unused lanes (position u8::MAX) read index 0: rate +inf.
+                let idx: [usize; 4] = core::array::from_fn(|l| {
+                    let j = rate_base + slot_pos[a + l] as usize;
+                    if j < DCT_BLOCK_SIZE { j } else { 0 }
+                });
+                let ak = lane_offset + f32x4::splat_t(token, (a * 16) as f32);
+                for k in 0..num_candidates {
+                    let row = &lut.rev[k];
+                    // Plain indexing: LLVM may leave `array::map` uninlined.
+                    let r = [row[idx[0]], row[idx[1]], row[idx[2]], row[idx[3]]];
+                    let rate = f32x4::from_array_t(token, r);
+                    let cost = (rate + f32x4::splat_t(token, cand_dist[k])) + base;
+                    let lt = cost.simd_lt(best_v);
+                    best_v = f32x4::blend(lt, cost, best_v);
+                    best_i = f32x4::blend(lt, ak + f32x4::splat_t(token, k as f32), best_i);
                 }
-                let rate = code_size as usize + candidate_bits as usize + zrl_cost;
-                let cost = rate as f32 + candidate_dist + base_j;
-                if cost < best_cost {
-                    best_cost = cost;
-                    best_q = (candidate_val as i16) * sign;
-                    best_j = j;
+                if a == first_slot {
+                    break;
                 }
+                a -= 4;
             }
         }
-        quantized[z] = best_q;
-        accumulated_cost[i] = best_cost;
-        run_start[i] = best_j;
-        if best_q != 0 {
-            eff_prev[i] = best_cost - accumulated_zero_dist[i];
-            active_prev[n_active] = i;
-            n_active += 1;
+        // Lanes hold different slots: on equal cost the later slot wins.
+        let (costs, ids) = (best_v.to_array(), best_i.to_array());
+        let (mut best, mut best_id) = (f32::MAX, 0.0f32);
+        for l in 0..4 {
+            if costs[l] < best || (costs[l] == best && ids[l] > best_id) {
+                (best, best_id) = (costs[l], ids[l]);
+            }
+        }
+        let (best_slot, best_k) = (best_id as usize / 16, best_id as usize % 16);
+
+        if best < f32::MAX {
+            quantized[z] = (cand_val(best_k) as i16) * sign;
+            run_start[i] = slot_pos[best_slot];
+            slot_pos[n_slots] = i as u8;
+            slot_cost[n_slots] = best;
+            slot_eff[n_slots] = best - accumulated_zero_dist[i];
+            n_slots += 1;
+        } else {
+            quantized[z] = 0;
+            run_start[i] = anchor as u8;
         }
     }
 
     let mut best_cost = accumulated_zero_dist[last_nz] + eob_allzero;
     let mut last_idx = anchor;
-    for &i in &active_prev[1..n_active] {
+    for s in 1..n_slots {
+        let i = slot_pos[s] as usize;
         let tail_zero_dist = accumulated_zero_dist[last_nz] - accumulated_zero_dist[i];
-        let mut cost = accumulated_cost[i] + tail_zero_dist;
+        let mut cost = slot_cost[s] + tail_zero_dist;
         if i < se {
             cost += eob_trailing;
         }
@@ -2203,7 +2255,7 @@ fn trellis_band_al0(
             i -= 1;
         }
         if i >= ss {
-            last_idx = run_start[i];
+            last_idx = run_start[i] as usize;
             i -= 1;
         }
     }
@@ -2284,6 +2336,11 @@ fn quantize_plane_progressive_trellis(
         }
     }
     let has_sa = model.first_scans.iter().any(|s| s.al > 0) || !model.refine_scans.is_empty();
+    let luts: Vec<Option<AcRateLut>> = model
+        .first_scans
+        .iter()
+        .map(|s| (s.al == 0).then(|| AcRateLut::new(&s.table)))
+        .collect();
     let lambda_params = BlockLambdaParams::new(config, base_mode);
 
     let quant_one =
@@ -2339,15 +2396,15 @@ fn quantize_plane_progressive_trellis(
             };
 
             // Stage 1: All first-pass scans (disjoint bands covering 1..=63)
-            for first in &model.first_scans {
-                if first.al == 0 {
+            for (first, lut) in model.first_scans.iter().zip(&luts) {
+                if let Some(lut) = lut {
                     trellis_band_al0(
                         &src,
                         &mut natural,
                         qvals_natural,
                         lambda_tbl,
                         lambda,
-                        &first.table,
+                        lut,
                         config.speed_mode,
                         first.ss as usize,
                         first.se as usize,
@@ -2757,6 +2814,110 @@ mod tests {
         ChromaSubsampling, OptimizationPreset, PixelLayout, ProgressiveScanMode, XybSubsampling,
     };
 
+    /// FNV-1a hash of every output of `band_al0_matches_scalar_dp`, recorded
+    /// from the scalar `trellis_band_al0` before it was vectorized. Change it
+    /// only for an intended change of the trellis' decisions.
+    const BAND_AL0_OUTPUT_HASH: u64 = 0xcf8f_f000_d258_5b35;
+
+    /// Random and tie-prone blocks (dyadic steps, lambda and coefficients make
+    /// costs exact, so they tie across predecessors and candidates) over
+    /// bands, rate tables (one without ZRL and with missing codes), speed
+    /// limits and lambdas; the scalar tier must match the dispatched one.
+    #[test]
+    fn band_al0_matches_scalar_dp() {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut rng = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        let sparse = {
+            let mut values = vec![0x00u8];
+            values.extend((0..4u8).flat_map(|run| (1..=4u8).map(move |size| (run << 4) | size)));
+            let mut bits = [0u8; 16];
+            bits[4] = values.len() as u8;
+            RateTable::from_bits_values(&bits, &values)
+        };
+        let luts = [
+            RateTable::standard_luma_ac(),
+            RateTable::standard_chroma_ac(),
+            sparse,
+        ]
+        .map(|t| AcRateLut::new(&t));
+        let speeds = [
+            TrellisSpeedMode::Thorough,
+            TrellisSpeedMode::Adaptive,
+            TrellisSpeedMode::Level(3),
+            TrellisSpeedMode::Level(10),
+        ];
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for round in 0..3000 {
+            let tie_prone = round % 3 == 0;
+            let qtable: [u16; DCT_BLOCK_SIZE] = if tie_prone {
+                [[1u16, 2, 4][rng(3) as usize]; DCT_BLOCK_SIZE]
+            } else {
+                core::array::from_fn(|_| 1 + rng(120) as u16)
+            };
+            let lambda_tbl = build_lambda_tbl(&qtable, 0.0);
+            let lambda = if tie_prone {
+                (2.0f32).powi(-(rng(9) as i32))
+            } else {
+                1e-4 * (1 + rng(1000)) as f32
+            };
+            let density = rng(65);
+            let src: [i32; DCT_BLOCK_SIZE] = core::array::from_fn(|i| {
+                if i != 0 && rng(64) >= density {
+                    return 0;
+                }
+                let v = if tie_prone {
+                    (rng(33) as i32 - 16) * 4 * i32::from(qtable[0])
+                } else {
+                    rng(4096) as i32 / (1 + i as i32 / 8)
+                };
+                if rng(2) == 0 { v } else { -v }
+            });
+            let (ss, se) = [(1, 63), (1, 5), (6, 63), (3, 63), (1, 2)][rng(5) as usize];
+            let lut = &luts[rng(3) as usize];
+            let speed = speeds[rng(4) as usize];
+            let eob = (1 + rng(6)) as f32;
+            let stale: [i16; DCT_BLOCK_SIZE] = core::array::from_fn(|_| rng(5) as i16 - 2);
+            let (mut a, mut b) = (stale, stale);
+            trellis_band_al0(
+                &src,
+                &mut a,
+                &qtable,
+                &lambda_tbl,
+                lambda,
+                lut,
+                speed,
+                ss,
+                se,
+                eob,
+                eob * 0.5,
+            );
+            trellis_band_al0_impl_scalar(
+                archmage::ScalarToken,
+                &src,
+                &mut b,
+                &qtable,
+                &lambda_tbl,
+                lambda,
+                lut,
+                speed,
+                ss,
+                se,
+                eob,
+                eob * 0.5,
+            );
+            assert_eq!(a, b, "round {round}: scalar tier differs");
+            for byte in a.iter().flat_map(|v| v.to_le_bytes()) {
+                hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        assert_eq!(hash, BAND_AL0_OUTPUT_HASH);
+    }
+
     fn make_patterned_rgb(w: usize, h: usize) -> Vec<u8> {
         let mut rgb = Vec::with_capacity(w * h * 3);
         for y in 0..h {
@@ -2799,6 +2960,8 @@ mod tests {
 
     #[test]
     fn hybrid_presets_roundtrip_and_deterministic_parallel() {
+        // XYB bytes depend on the SIMD tier; other tests toggle dispatch.
+        let _guard = archmage::testing::lock_token_testing();
         let (w, h) = (256u32, 160u32);
         let rgb = make_patterned_rgb(w as usize, h as usize);
 

@@ -90,8 +90,8 @@ pub(super) fn source_color_from_header(
     sc
 }
 
-/// Whether reads for `descriptor` need the strip's planes (gray and f32
-/// reads of YCbCr frames), which the wave-only scanline reader does not keep.
+/// Whether reads for `descriptor` read the planes (gray and f32 reads of
+/// YCbCr frames), so a wave-parallel reader should start on its planar wave.
 pub(super) fn needs_plane_reads(descriptor: &PixelFormat) -> bool {
     use zenpixels::{ChannelOrder, SampleType};
     descriptor.layout().sample() == SampleType::F32
@@ -105,39 +105,22 @@ pub(super) fn needs_plane_reads(descriptor: &PixelFormat) -> bool {
 pub(super) fn decode_descriptor(
     preferred: &[PixelFormat],
     header: &crate::decode::JpegInfo,
-    correct_color: Option<&crate::color::icc::TargetColorSpace>,
 ) -> Result<PixelFormat, crate::error::Error> {
     let base = select_decode_descriptor(preferred, header.num_components, header.precision);
     let sc = source_color_from_header(header);
     // XYB inversion produces sRGB. Native float reconstruction returns linear values.
-    decoded_pixel_spec(base, &sc, header.is_xyb, correct_color)
+    decoded_pixel_spec(base, &sc, header.is_xyb)
 }
 
 pub(super) fn decoded_pixel_spec(
     base: PixelFormat,
     source: &zencodec::decode::SourceColor,
     xyb: bool,
-    corrected: Option<&crate::color::icc::TargetColorSpace>,
 ) -> Result<PixelFormat, crate::error::Error> {
-    use crate::color::icc::TargetColorSpace;
     use zenpixels::{Primaries, SampleType, Transfer};
 
     if xyb {
         return Ok(base);
-    }
-    if cfg!(feature = "moxcms")
-        && source.icc_profile.is_some()
-        && base.layout().order().is_rgb_family()
-        && corrected.is_some()
-    {
-        let primaries = match corrected {
-            Some(TargetColorSpace::DisplayP3) => Primaries::DisplayP3,
-            Some(TargetColorSpace::Rec2020) => Primaries::Bt2020,
-            _ => Primaries::Bt709,
-        };
-        return base
-            .with_primaries(primaries)
-            .map_err(|error| crate::error::Error::icc_error(alloc::format!("{error}")));
     }
     if base.layout().sample() == SampleType::F32 {
         let origin = source.authoritative_origin();

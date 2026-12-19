@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked -p zenjpeg --features __diagnostics,boundary-rd,parallel --test diagnostics_capture
+      - run: cargo test --locked -p zenjpeg --features __diagnostics,__boundary-rd,parallel --test diagnostics_capture
 
   capture-i686:
     runs-on: ubuntu-latest
@@ -38,7 +38,7 @@ jobs:
           key: diagnostics-i686
       - run: mkdir -p "$CODEC_CORPUS_CACHE"
       - run: cargo fetch --locked --target i686-unknown-linux-gnu
-      - run: cross test --locked -p zenjpeg --target i686-unknown-linux-gnu --features __diagnostics,boundary-rd,parallel --test diagnostics_capture
+      - run: cross test --locked -p zenjpeg --target i686-unknown-linux-gnu --features __diagnostics,__boundary-rd,parallel --test diagnostics_capture
 
   viewer:
     runs-on: ubuntu-latest

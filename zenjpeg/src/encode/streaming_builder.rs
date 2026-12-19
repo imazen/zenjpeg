@@ -41,6 +41,9 @@ pub(crate) struct StreamingEncoderBuilder {
     pub(crate) use_rgb: bool,
     /// Write only Y (see `ComputedConfig::gray_output`).
     pub(crate) gray_output: bool,
+    /// Rows hold interleaved Y, Cb, Cr (0-255, chroma centred on 128) in the
+    /// sample type of `pixel_format` (Rgb: u8, RgbF32: f32), stored as given.
+    pub(crate) ycbcr_input: bool,
     /// Enable mozjpeg-style overshoot deringing (on by default)
     pub(crate) deringing: bool,
     /// Enable adaptive quantization. On by default.
@@ -52,8 +55,8 @@ pub(crate) struct StreamingEncoderBuilder {
     /// path byte-identical to feature-disabled output. Populated from
     /// [`crate::encode::encoder_config::EncoderConfig::resolve_boundary_rd`].
     ///
-    /// Only present when the crate is built with `--features boundary-rd`.
-    #[cfg(feature = "boundary-rd")]
+    /// Only present when the crate is built with `--features __boundary-rd`.
+    #[cfg(feature = "__boundary-rd")]
     pub(crate) boundary_rd_flat: Option<super::strip::BoundaryRdFlat>,
     /// Allow 16-bit quantization tables (default: false)
     pub(crate) allow_16bit_quant_tables: bool,
@@ -97,13 +100,14 @@ impl StreamingEncoderBuilder {
             xyb_subsampling: super::encoder_types::XybSubsampling::BQuarter,
             use_rgb: false,
             gray_output: false,
+            ycbcr_input: false,
             deringing: true,
             aq_enabled: true,
             aq_mode: AqMode::default(),
             // Boundary-RD defaults to `None` (feature off). When the public
             // config sets `BoundaryRd::On`, the byte_encoders bridge fills
             // this in via `.with_boundary_rd_flat(Some(...))`.
-            #[cfg(feature = "boundary-rd")]
+            #[cfg(feature = "__boundary-rd")]
             boundary_rd_flat: None,
             allow_16bit_quant_tables: false,
             force_sof1: false,
@@ -245,6 +249,13 @@ impl StreamingEncoderBuilder {
         self
     }
 
+    /// Rows are pre-converted YCbCr (see the `ycbcr_input` field).
+    #[must_use]
+    pub(crate) fn ycbcr_input(mut self, enable: bool) -> Self {
+        self.ycbcr_input = enable;
+        self
+    }
+
     /// Write only the Y component whatever the input format.
     pub(crate) fn gray_output(mut self, enable: bool) -> Self {
         self.gray_output = enable;
@@ -286,8 +297,8 @@ impl StreamingEncoderBuilder {
     /// the feature-disabled encode. `Some(flat)` installs the supplied
     /// resolved knobs into the strip processor.
     ///
-    /// Only available when the crate is built with `--features boundary-rd`.
-    #[cfg(feature = "boundary-rd")]
+    /// Only available when the crate is built with `--features __boundary-rd`.
+    #[cfg(feature = "__boundary-rd")]
     #[must_use]
     pub(crate) fn boundary_rd_flat(mut self, flat: Option<super::strip::BoundaryRdFlat>) -> Self {
         self.boundary_rd_flat = flat;
@@ -373,6 +384,12 @@ impl StreamingEncoderBuilder {
                 self.width,
                 self.height,
                 "dimensions exceed JPEG's 16-bit fields",
+            ));
+        }
+
+        if self.ycbcr_input && (self.use_xyb || self.use_rgb) {
+            return Err(Error::invalid_config(
+                "pre-converted YCbCr input requires YCbCr color mode".into(),
             ));
         }
 

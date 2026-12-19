@@ -12,7 +12,7 @@ use rayon::prelude::*;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use zenjpeg::color::icc::{TargetColorSpace, apply_icc_transform, extract_icc_profile};
+use zenjpeg::color::icc::{extract_icc_profile, is_xyb_profile};
 use zensim::{RgbSlice, Zensim, ZensimProfile};
 
 fn corpus_dir() -> PathBuf {
@@ -86,17 +86,35 @@ fn decode_mozjpeg(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
 
 // ── sRGB normalization ───────────────────────────────────────────────────
 
-/// Apply ICC profile to convert pixels to sRGB. Returns pixels unchanged if no ICC.
+/// Apply an RGB ICC profile to convert pixels to sRGB with zenpixels-convert.
+/// Returns pixels unchanged with no profile, an XYB or non-RGB profile, or a
+/// profile the CMS cannot use.
 fn normalize_to_srgb(pixels: &[u8], width: u32, height: u32, icc: Option<&[u8]>) -> Vec<u8> {
-    match icc {
-        Some(profile) => apply_icc_transform(
-            pixels,
-            width as usize,
-            height as usize,
-            profile,
-            TargetColorSpace::Srgb,
-        )
-        .unwrap_or_else(|_| pixels.to_vec()),
+    use std::sync::Arc;
+    use zenpixels::{AlphaMode, ColorSpace, PixelBuf, PixelFormat, RenderingIntent, SampleLayout};
+    use zenpixels_convert::{ConvertExt as _, ConvertPolicy, Lcms};
+    let Some(profile) = icc.filter(|p| !is_xyb_profile(p) && p.get(16..20) == Some(b"RGB ")) else {
+        return pixels.to_vec();
+    };
+    let color = ColorSpace::icc(
+        Arc::from(profile),
+        3,
+        AlphaMode::None,
+        RenderingIntent::RelativeColorimetric,
+    );
+    let converted = PixelFormat::new(SampleLayout::RGB8, color)
+        .ok()
+        .and_then(|format| PixelBuf::from_bytes(pixels.to_vec(), width, height, format).ok())
+        .and_then(|stored| {
+            stored
+                .convert_to(
+                    &PixelFormat::RGB8_SRGB,
+                    &ConvertPolicy::codec_fit().with_cms(Arc::new(Lcms)),
+                )
+                .ok()
+        });
+    match converted {
+        Some(srgb) => (0..height).flat_map(|y| srgb.row(y).to_vec()).collect(),
         None => pixels.to_vec(),
     }
 }

@@ -1431,7 +1431,7 @@ impl JpegIncrementalDecoder {
                         .map_err(|e| native_step_error(e.into()))?;
                     }
                     self.format = Some(
-                        decode_descriptor(&self.preferred, &full, None)
+                        decode_descriptor(&self.preferred, &full)
                             .map_err(native_step_error_from)?,
                     );
                     self.info = Some(info);

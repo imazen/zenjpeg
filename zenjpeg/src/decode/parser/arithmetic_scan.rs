@@ -6,7 +6,6 @@ use crate::decode::config::DecodeWarning;
 use crate::entropy::ArithmeticDecoder;
 use crate::error::{Error, Result, ScanRead};
 use crate::foundation::alloc::{checked_size_2d, try_alloc_dct_blocks_pref, try_alloc_filled_pref};
-use crate::foundation::consts::DCT_BLOCK_SIZE;
 use enough::Stop;
 
 use super::JpegParser;
@@ -53,7 +52,7 @@ impl<'a> JpegParser<'a> {
                 // from the (untrusted) SOF dimensions — ~137 bytes per block.
                 // Charge the budget before allocating.
                 self.charge_memory(
-                    num_blocks.saturating_mul(DCT_BLOCK_SIZE * 2 + 1 + 8),
+                    num_blocks.saturating_mul(crate::heuristics::PROGRESSIVE_BLOCK_BYTES),
                     "DCT coefficient storage",
                 )?;
                 // Full-frame coefficient storage sized from the (untrusted) SOF
@@ -269,7 +268,7 @@ impl<'a> JpegParser<'a> {
                 // from the (untrusted) SOF dimensions — ~137 bytes per block.
                 // Charge the budget before allocating.
                 self.charge_memory(
-                    num_blocks.saturating_mul(DCT_BLOCK_SIZE * 2 + 1 + 8),
+                    num_blocks.saturating_mul(crate::heuristics::PROGRESSIVE_BLOCK_BYTES),
                     "DCT coefficient storage",
                 )?;
                 // Full-frame coefficient storage sized from the (untrusted) SOF

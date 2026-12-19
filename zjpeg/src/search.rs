@@ -11,7 +11,7 @@
 use anyhow::Result;
 use std::str::FromStr;
 
-use zenjpeg::decoder::{DecodeConfig, OutputTarget, PreserveConfig, TargetColorSpace};
+use zenjpeg::decoder::{DecodeConfig, OutputTarget, PreserveConfig};
 
 /// Quality target band as `MIN..MAX` (inclusive on both ends).
 ///
@@ -95,7 +95,6 @@ pub fn search_for_band<F>(
     metric: Metric,
     quality_range: (f32, f32),
     initial_quality: Option<f32>,
-    candidate_needs_cms: bool,
     attempts: u32,
     encode_at_q: F,
 ) -> Result<SearchResult>
@@ -109,7 +108,7 @@ where
         initial_quality,
         attempts,
         encode_at_q,
-        |jpeg| measure(jpeg, source_rgb, width, height, metric, candidate_needs_cms),
+        |jpeg| measure(jpeg, source_rgb, width, height, metric),
     )
 }
 
@@ -217,9 +216,8 @@ fn measure(
     width: u32,
     height: u32,
     metric: Metric,
-    apply_cms: bool,
 ) -> Result<f32> {
-    let decoded_rgb = decode_to_srgb8(jpeg_bytes, width, height, apply_cms)?;
+    let decoded_rgb = decode_to_srgb8(jpeg_bytes, width, height)?;
 
     match metric {
         Metric::Ssim2 => compute_ssim2(source_rgb, &decoded_rgb, width, height),
@@ -230,23 +228,15 @@ fn measure(
 /// Decode a JPEG byte stream back to tightly-packed RGB8 at the expected
 /// dimensions.
 ///
-/// `apply_cms` controls whether ICC color-management is applied:
-/// - `false` — direct YCbCr → sRGB decode. Correct for normal sRGB JPEGs;
-///   avoids CMS matrix rounding on content that doesn't need it.
-/// - `true` — apply the embedded ICC profile and convert to the sRGB
-///   target. Required for XYB-encoded JPEGs (whose raw samples are in
-///   XYB space, not sRGB). No-op for sRGB profiles in theory, but in
-///   practice adds a tiny rounding step — avoid when not needed.
-pub fn decode_to_srgb8(jpeg_bytes: &[u8], w: u32, h: u32, apply_cms: bool) -> Result<Vec<u8>> {
+/// Candidates are zenjpeg encodes of sRGB pixels (XYB decodes to sRGB
+/// natively), so no colour management applies.
+pub fn decode_to_srgb8(jpeg_bytes: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
     // `PreserveConfig::all()` is required for the decoder to extract the ICC
     // profile — without it, XYB auto-detection never fires and XYB-encoded
     // JPEGs come back as raw XYB samples.
-    let mut cfg = DecodeConfig::new()
+    let cfg = DecodeConfig::new()
         .preserve(PreserveConfig::all())
         .output_target(OutputTarget::Srgb8);
-    if apply_cms {
-        cfg = cfg.correct_color(Some(TargetColorSpace::Srgb));
-    }
 
     let result = cfg
         .decode(jpeg_bytes, enough::Unstoppable)
@@ -380,7 +370,6 @@ mod tests {
             Metric::Ssim2,
             (20.0, 90.0),
             None,
-            false,
             3,
             |_q| {
                 use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout, Quality};

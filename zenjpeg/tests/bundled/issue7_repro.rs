@@ -9,7 +9,6 @@
 //! Run: cargo test --release -p zenjpeg --test issue7_repro -- --nocapture
 
 use enough::Unstoppable;
-use zenjpeg::color::icc::TargetColorSpace;
 use zenjpeg::decode::{ChromaUpsampling, Decoder, IdctMethod};
 
 /// 4:2:0 JPEG from codec-corpus for triangle upsampling regression testing.
@@ -241,52 +240,6 @@ fn issue7_scanline_reader_path() {
         max_delta <= 3,
         "Scanline reader Triangle delta vs mozjpeg = {max_delta}, expected <= 3"
     );
-}
-
-/// Test with correct_color(Some(Srgb)) — explicit ICC color correction.
-/// This was the likely original cause: ICC transform being applied
-/// when both sides should be sRGB-to-sRGB (identity).
-#[test]
-fn issue7_with_icc_enabled() {
-    let jpeg = fetch_test_image();
-
-    let (mw, mh, moz_pixels) = decode_mozjpeg(&jpeg);
-
-    // Decode with correct_color(Some(Srgb)) — explicit ICC color correction
-    let result = Decoder::new()
-        .correct_color(Some(TargetColorSpace::Srgb))
-        .chroma_upsampling(ChromaUpsampling::Triangle)
-        .decode(&jpeg, Unstoppable)
-        .expect("decode failed");
-    let w = result.width();
-    let h = result.height();
-    let zen_pixels = result.into_pixels_u8().expect("u8 pixels");
-
-    assert_eq!((w, h), (mw, mh), "dimension mismatch");
-
-    compare_pixels(
-        "zen-compat-icc",
-        &zen_pixels,
-        "mozjpeg",
-        &moz_pixels,
-        mw,
-        mh,
-    );
-
-    let mut max_delta = 0i32;
-    for i in 0..zen_pixels.len().min(moz_pixels.len()) {
-        let d = (zen_pixels[i] as i32 - moz_pixels[i] as i32).abs();
-        max_delta = max_delta.max(d);
-    }
-
-    println!("\nTriangle + correct_color max delta vs mozjpeg: {max_delta}");
-    // With ICC enabled and sRGB profile, should still be small
-    // but if CMS is not compiled in, correct_color has no effect
-    if max_delta > 2 {
-        eprintln!(
-            "WARNING: correct_color(Srgb) produces delta={max_delta} — CMS transform may be the cause"
-        );
-    }
 }
 
 /// Test the coefficient/buffered decode path (force via output_target).

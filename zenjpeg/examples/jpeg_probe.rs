@@ -10,7 +10,7 @@
 //! the probe needs no PNG/image dependency.
 //!
 //! For the vCPU sweep, set `RAYON_NUM_THREADS=N` in the environment and build
-//! with `--features parallel,boundary-rd`: zenjpeg's strip DCT parallelises
+//! with `--features parallel,__boundary-rd`: zenjpeg's strip DCT parallelises
 //! over the GLOBAL rayon pool (the encoder has no per-call thread knob), so
 //! the env var is the thread control. The probe reads it only to LABEL the row
 //! (`threads=`); the est_* columns are `heuristics::estimate_encode` (thread-

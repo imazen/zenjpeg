@@ -3,7 +3,7 @@
 //!
 //! Entry point: [`recompress`]. Recompression uses the one-shot calibrated
 //! router. Measured IQA refinement is deferred to `to-revisit/zenanalyze`;
-//! results do not report a measured score. The `recompress-expert` feature
+//! results do not report a measured score. The `__recompress-expert` feature
 //! exposes the [`expert`] internals.
 //!
 //! Moved into the zenjpeg crate 2026-05-29 (was the standalone
@@ -31,8 +31,8 @@ pub use error::Error;
 
 /// Expert-only internals. Stability: NOT covered by semver — anything
 /// under this module can change between any two releases. Requires the
-/// `recompress-expert` feature.
-#[cfg(feature = "recompress-expert")]
+/// `__recompress-expert` feature.
+#[cfg(feature = "__recompress-expert")]
 pub mod expert {
     pub use crate::recompress::aq::{
         ActivityTier, build_aq_mask, build_aq_mask_busy, classify_block,

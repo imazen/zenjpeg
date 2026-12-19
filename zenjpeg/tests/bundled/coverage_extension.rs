@@ -6,7 +6,6 @@ use enough::Unstoppable;
 
 use crate::test_utils::{generate_gradient_d, generate_noise};
 use zenjpeg::{
-    color::icc::TargetColorSpace,
     decoder::{ChromaUpsampling, ColorSpace, Decoder, Dimensions, OutputTarget},
     encoder::{ChromaSubsampling, EncoderConfig, PixelLayout, Quality, XybSubsampling},
 };
@@ -392,8 +391,8 @@ mod decode_coverage {
         let config = EncoderConfig::xyb(90.0, XybSubsampling::BQuarter);
         let jpeg = encode_rgb(64, 64, &img.pixels, &config).expect("XYB encode failed");
 
-        // Decode with ICC application (requires cms feature)
-        let decoder = Decoder::new().correct_color(Some(TargetColorSpace::Srgb));
+        // XYB decodes to sRGB natively.
+        let decoder = Decoder::new();
 
         let decoded = decoder
             .decode(&jpeg, Unstoppable)

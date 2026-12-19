@@ -12,10 +12,15 @@
 //! identical histograms. This avoids redundant block-scanning passes when
 //! the same scan appears in multiple candidate scripts or in both the
 //! Phase 1 mixed-SA search and Phase 2 mozjpeg-style search.
+//!
+//! AC histograms are computed from per-block bitmasks (see [`Masks`]),
+//! visiting only the coefficients each scan codes.
 
 use alloc::collections::BTreeMap;
 
 use super::generate::TrialScan;
+use crate::error::Result;
+use crate::foundation::alloc::try_with_capacity;
 use crate::foundation::consts::DCT_BLOCK_SIZE;
 use crate::huffman::optimize::FrequencyCounter;
 use crate::huffman::optimize::cluster::cluster_histograms;
@@ -46,12 +51,61 @@ pub(crate) struct ScanHistogramCache<'a> {
     cr_blocks: &'a [[i16; DCT_BLOCK_SIZE]],
 }
 
+/// Levels the masks cover: `al` up to 3, the most the search uses.
+const MASK_LEVELS: usize = 4;
+
+/// `masks[a][b]` has bit `k` set iff `|blocks[b][k]| >> a != 0` (`k >= 1`).
+type Masks = [Vec<u64>; MASK_LEVELS];
+
+fn build_masks(blocks: &[[i16; DCT_BLOCK_SIZE]]) -> Result<Masks> {
+    let mut masks = Masks::default();
+    for m in &mut masks {
+        *m = try_with_capacity(blocks.len(), "scan search masks")?;
+    }
+    for b in blocks {
+        let mut bits = [0u64; MASK_LEVELS];
+        for k in 1..DCT_BLOCK_SIZE {
+            let a = b[k].unsigned_abs();
+            for (level, bits) in bits.iter_mut().enumerate() {
+                *bits |= u64::from(a >> level != 0) << k;
+            }
+        }
+        for (m, bits) in masks.iter_mut().zip(bits) {
+            m.push(bits);
+        }
+    }
+    Ok(masks)
+}
+
+/// Histogram of one scan key, from `blocks`' masks where they cover the key
+/// (identical to the per-coefficient estimators either way).
+fn compute_histogram(
+    key: ScanKey,
+    blocks: &[[i16; DCT_BLOCK_SIZE]],
+    masks: &Masks,
+) -> CachedHistogram {
+    let (_, ss, se, ah, al) = key;
+    if ss == 0 {
+        estimate_dc_scan_detailed(blocks)
+    } else if ah == 0 && (al as usize) < MASK_LEVELS {
+        ac_scan_masked(blocks, masks, ss, se, 0, al)
+    } else if ah == 0 {
+        estimate_ac_first_scan_detailed(blocks, ss, se, al)
+    } else if (ah as usize) < MASK_LEVELS {
+        // Refinement scans always have `al == ah - 1`.
+        ac_scan_masked(blocks, masks, ss, se, ah, al)
+    } else {
+        estimate_ac_refinement_scan_detailed(blocks, ss, se, ah, al)
+    }
+}
+
 impl<'a> ScanHistogramCache<'a> {
     /// Build a cache pre-populated with histograms for all unique scan keys
     /// that appear in the given trial scans and candidate scripts.
     ///
-    /// Scans all blocks exactly once per unique key. Additional keys requested
-    /// later via `get()` are computed on-demand and cached.
+    /// Reduces the blocks to bitmasks once, then computes each unique key's
+    /// histogram from them. Additional keys requested later via `get()` are
+    /// computed on-demand and cached.
     #[allow(clippy::too_many_arguments)]
     pub fn warm(
         trial_scans: &[TrialScan],
@@ -62,7 +116,7 @@ impl<'a> ScanHistogramCache<'a> {
         cr_blocks: &'a [[i16; DCT_BLOCK_SIZE]],
         num_components: u8,
         #[cfg(feature = "parallel")] use_parallel: bool,
-    ) -> Self {
+    ) -> Result<Self> {
         let mut keys = alloc::collections::BTreeSet::<ScanKey>::new();
 
         // Collect keys from Phase 2 trial scans
@@ -94,23 +148,17 @@ impl<'a> ScanHistogramCache<'a> {
             }
         }
 
-        let compute_key = |key: ScanKey| -> Option<(ScanKey, CachedHistogram)> {
-            let (comp, ss, se, ah, al) = key;
-            let blocks = match comp {
-                0 => y_blocks,
-                1 => cb_blocks,
-                2 => cr_blocks,
-                _ => return None,
-            };
+        let mut masks: [Masks; 3] = Default::default();
+        for (comp, blocks) in [y_blocks, cb_blocks, cr_blocks].into_iter().enumerate() {
+            if keys.iter().any(|k| k.0 as usize == comp && k.1 > 0) {
+                masks[comp] = build_masks(blocks)?;
+            }
+        }
 
-            let entry = if ss == 0 && se == 0 {
-                estimate_dc_scan_detailed(blocks)
-            } else if ah == 0 {
-                estimate_ac_first_scan_detailed(blocks, ss, se, al)
-            } else {
-                estimate_ac_refinement_scan_detailed(blocks, ss, se, ah, al)
-            };
-            Some((key, entry))
+        let compute_key = |key: ScanKey| -> Option<(ScanKey, CachedHistogram)> {
+            let comp = key.0 as usize;
+            let blocks = *[y_blocks, cb_blocks, cr_blocks].get(comp)?;
+            Some((key, compute_histogram(key, blocks, &masks[comp])))
         };
 
         // Compute histogram for each unique key (parallel across keys when enabled;
@@ -128,12 +176,12 @@ impl<'a> ScanHistogramCache<'a> {
         let cache: BTreeMap<ScanKey, CachedHistogram> =
             keys.into_iter().filter_map(compute_key).collect();
 
-        Self {
+        Ok(Self {
             cache,
             y_blocks,
             cb_blocks,
             cr_blocks,
-        }
+        })
     }
 
     /// Look up a cached histogram, computing on-demand if the key was not pre-warmed.
@@ -458,6 +506,9 @@ fn estimate_ac_refinement_scan(
     for block in blocks {
         let mut run = 0u8;
         let mut block_has_newly_sig = false;
+        let mut block_has_nonzero = false;
+        // A position (zero or established) follows the last newly significant one.
+        let mut tail = false;
 
         for k in ss..=se {
             let coeff = block[k];
@@ -468,16 +519,22 @@ fn estimate_ac_refinement_scan(
             // Check if this coefficient becomes non-zero in the current pass
             let cur_bit = (abs_coeff >> al) & 1;
 
-            if prev_nonzero {
-                // Already established: 1 refbit (not Huffman-coded)
-                total_refbits += 1;
-            } else if cur_bit != 0 {
-                // Newly significant: flush pending EOB run
-                if !block_has_newly_sig && eob_run > 0 {
+            // The tokenizer ends a pending EOB run at a block's first
+            // nonzero coefficient, established or newly significant.
+            if (prev_nonzero || cur_bit != 0) && !block_has_nonzero {
+                block_has_nonzero = true;
+                if eob_run > 0 {
                     eob_extra_bits += count_eob_run(&mut counter, eob_run);
                     eob_run = 0;
                 }
+            }
+            if prev_nonzero {
+                // Already established: 1 refbit (not Huffman-coded)
+                total_refbits += 1;
+                tail = true;
+            } else if cur_bit != 0 {
                 block_has_newly_sig = true;
+                tail = false;
 
                 while run >= 16 {
                     counter.count(0xF0); // ZRL
@@ -491,11 +548,13 @@ fn estimate_ac_refinement_scan(
             } else {
                 // Still zero
                 run += 1;
+                tail = true;
             }
         }
 
-        // EOB if no newly-significant coefficients, or trailing zeros after last one
-        if !block_has_newly_sig || run > 0 {
+        // EOB if no newly-significant coefficient, or anything after the last
+        // one: trailing zeros or correction bits.
+        if !block_has_newly_sig || tail {
             eob_run += 1;
             if eob_run >= 32767 {
                 eob_extra_bits += count_eob_run(&mut counter, eob_run);
@@ -746,6 +805,9 @@ fn estimate_ac_refinement_scan_detailed(
     for block in blocks {
         let mut run = 0u8;
         let mut block_has_newly_sig = false;
+        let mut block_has_nonzero = false;
+        // A position (zero or established) follows the last newly significant one.
+        let mut tail = false;
 
         for k in ss..=se {
             let coeff = block[k];
@@ -753,14 +815,19 @@ fn estimate_ac_refinement_scan_detailed(
             let prev_nonzero = (abs_coeff >> ah) > 0;
             let cur_bit = (abs_coeff >> al) & 1;
 
-            if prev_nonzero {
-                total_refbits += 1;
-            } else if cur_bit != 0 {
-                if !block_has_newly_sig && eob_run > 0 {
+            if (prev_nonzero || cur_bit != 0) && !block_has_nonzero {
+                block_has_nonzero = true;
+                if eob_run > 0 {
                     eob_extra_bits += count_eob_run(&mut counter, eob_run);
                     eob_run = 0;
                 }
+            }
+            if prev_nonzero {
+                total_refbits += 1;
+                tail = true;
+            } else if cur_bit != 0 {
                 block_has_newly_sig = true;
+                tail = false;
 
                 while run >= 16 {
                     counter.count(0xF0);
@@ -772,10 +839,11 @@ fn estimate_ac_refinement_scan_detailed(
                 run = 0;
             } else {
                 run += 1;
+                tail = true;
             }
         }
 
-        if !block_has_newly_sig || run > 0 {
+        if !block_has_newly_sig || tail {
             eob_run += 1;
             if eob_run >= 32767 {
                 eob_extra_bits += count_eob_run(&mut counter, eob_run);
@@ -789,6 +857,79 @@ fn estimate_ac_refinement_scan_detailed(
     }
 
     (counter, total_refbits + eob_extra_bits)
+}
+
+/// [`estimate_ac_first_scan_detailed`] (`ah == 0`) or
+/// [`estimate_ac_refinement_scan_detailed`] (`ah == al + 1`) from the masks,
+/// for `1 <= ss <= se <= 63` and `ah, al < MASK_LEVELS`.
+fn ac_scan_masked(
+    blocks: &[[i16; DCT_BLOCK_SIZE]],
+    masks: &Masks,
+    ss: u8,
+    se: u8,
+    ah: u8,
+    al: u8,
+) -> (FrequencyCounter, usize) {
+    let mut counter = FrequencyCounter::new();
+    let band = (u64::MAX >> (63 - se)) & (u64::MAX << ss);
+    let mut extra_bits = 0usize;
+    let mut eob_run = 0u32;
+
+    for (b, block) in blocks.iter().enumerate() {
+        let nonzero = masks[al as usize][b] & band;
+        // Coefficients that get a run/size symbol in this scan. In a
+        // refinement scan those already nonzero at `ah` only send a
+        // correction bit and do not count toward runs.
+        let mut coded = nonzero;
+        if ah > 0 {
+            let established = masks[ah as usize][b] & band;
+            extra_bits += established.count_ones() as usize;
+            coded &= !established;
+        }
+        // Zero at `al`: these make up the runs.
+        let mut zeros = band & !nonzero;
+        let any_coded = coded != 0;
+        // Band positions after the last coded coefficient: trailing zeros, or
+        // a refinement scan's correction bits.
+        let tail = band & (u64::MAX << (63 - coded.leading_zeros().min(63)) << 1);
+        // The tokenizer ends a pending EOB run at a block's first nonzero
+        // coefficient (coded, or established in a refinement scan).
+        if nonzero != 0 && eob_run > 0 {
+            extra_bits += count_eob_run(&mut counter, eob_run);
+            eob_run = 0;
+        }
+        while coded != 0 {
+            let k = coded.trailing_zeros();
+            let below = (1u64 << k) - 1;
+            let mut run = (zeros & below).count_ones();
+            zeros &= !below;
+            while run >= 16 {
+                counter.count(0xF0);
+                run -= 16;
+            }
+            // Value bits, or a refinement scan's sign bit.
+            let size = if ah == 0 {
+                ac_category(block[k as usize].unsigned_abs()) - al
+            } else {
+                1
+            };
+            counter.count(((run as u8) << 4) | size);
+            extra_bits += size as usize;
+            coded &= coded - 1;
+        }
+        // EOB if nothing was coded or anything follows the last coded one.
+        if !any_coded || tail != 0 {
+            eob_run += 1;
+            if eob_run >= 32767 {
+                extra_bits += count_eob_run(&mut counter, eob_run);
+                eob_run = 0;
+            }
+        }
+    }
+    if eob_run > 0 {
+        extra_bits += count_eob_run(&mut counter, eob_run);
+    }
+    (counter, extra_bits)
 }
 
 /// Count an EOB run into the frequency counter.
@@ -973,6 +1114,148 @@ mod tests {
             large_cost,
             small_cost
         );
+    }
+
+    /// The masked estimator matches the per-coefficient estimators on random
+    /// blocks plus saturated, isolated high-frequency and empty blocks (past
+    /// the 32767 EOB-run flush), and a block already nonzero at every `ah`.
+    #[test]
+    fn test_masked_matches_per_coefficient() {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut rng = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        let mut blocks: Vec<[i16; 64]> = (0..500)
+            .map(|_| {
+                let (density, scale) = (rng(65), [2, 9, 40, 300, 2048][rng(5) as usize]);
+                core::array::from_fn(|_| {
+                    if rng(64) < density {
+                        (rng(scale) as i16) * if rng(2) == 0 { 1 } else { -1 }
+                    } else {
+                        0
+                    }
+                })
+            })
+            .collect();
+        blocks.extend([[i16::MIN; 64], [i16::MAX; 64], [0; 64]]);
+        blocks.extend([1usize, 17, 33, 63].map(|k| core::array::from_fn(|i| 5 * (i == k) as i16)));
+        blocks.extend(core::iter::repeat_n([0i16; 64], 33_000));
+        blocks.push([8; 64]);
+
+        let masks = build_masks(&blocks).unwrap();
+        let flat = |r: (FrequencyCounter, usize)| {
+            (r.1, (0..=255).map(|s| r.0.get_count(s)).collect::<Vec<_>>())
+        };
+        // The masked estimator matches the per-coefficient ones wherever the
+        // masks cover a key, and `compute_histogram` matches them for every
+        // key, including `al` and `ah` = MASK_LEVELS, past what the masks cover.
+        for (ss, se) in [(1u8, 63u8), (1, 1), (1, 5), (9, 63), (63, 63), (13, 40)] {
+            for al in 0..=MASK_LEVELS as u8 {
+                let ah = al + 1;
+                let first = flat(estimate_ac_first_scan_detailed(&blocks, ss, se, al));
+                let refine = flat(estimate_ac_refinement_scan_detailed(
+                    &blocks, ss, se, ah, al,
+                ));
+                let key = format!("({ss}, {se}, al {al})");
+                if (al as usize) < MASK_LEVELS {
+                    let masked = ac_scan_masked(&blocks, &masks, ss, se, 0, al);
+                    assert_eq!(flat(masked), first, "masked first scan {key}");
+                }
+                if (ah as usize) < MASK_LEVELS {
+                    let masked = ac_scan_masked(&blocks, &masks, ss, se, ah, al);
+                    assert_eq!(flat(masked), refine, "masked refinement {key}");
+                }
+                let routed = compute_histogram((0, ss, se, 0, al), &blocks, &masks);
+                assert_eq!(flat(routed), first, "first scan {key}");
+                let routed = compute_histogram((0, ss, se, ah, al), &blocks, &masks);
+                assert_eq!(flat(routed), refine, "refinement {key}");
+            }
+        }
+    }
+
+    /// Refinement-scan estimates count exactly the symbols and extra bits the
+    /// encoder's tokenizer emits: blocks holding only established
+    /// coefficients end a pending EOB run, and a block whose last newly
+    /// significant coefficient is followed only by correction bits still ends
+    /// with EOB.
+    #[test]
+    fn refinement_estimate_matches_the_tokenizer() {
+        use crate::huffman::optimize::ProgressiveTokenBuffer;
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut rng = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        let mut blocks: Vec<[i16; 64]> = (0..2000)
+            .map(|_| {
+                let (density, scale) = (rng(65), [2, 4, 9, 40, 300][rng(5) as usize]);
+                core::array::from_fn(|_| {
+                    if rng(64) < density {
+                        (rng(scale) as i16) * if rng(2) == 0 { 1 } else { -1 }
+                    } else {
+                        0
+                    }
+                })
+            })
+            .collect();
+        // Only established coefficients; a newly significant one followed only
+        // by established ones; a lone newly significant one at the band end.
+        blocks.extend([
+            [6i16; 64],
+            core::array::from_fn(|i| if i == 1 { 1 } else { 7 }),
+        ]);
+        blocks.extend([core::array::from_fn(|i| (i == 63) as i16)]);
+        blocks.extend(core::iter::repeat_n([0i16; 64], 33_000));
+        blocks.push([3; 64]);
+        let masks = build_masks(&blocks).unwrap();
+        let flat = |r: (FrequencyCounter, usize)| {
+            (r.1, (0..=255).map(|s| r.0.get_count(s)).collect::<Vec<_>>())
+        };
+        for (ss, se) in [(1u8, 63u8), (1, 1), (1, 5), (9, 63), (63, 63), (13, 40)] {
+            for ah in 1..=MASK_LEVELS as u8 {
+                let al = ah - 1;
+                let mut tokens = ProgressiveTokenBuffer::new(1, 2);
+                tokens
+                    .tokenize_ac_refinement_scan(&blocks, 1, ss, se, ah, al, 0)
+                    .unwrap();
+                let info = tokens.scan_info.last().unwrap();
+                let signs = info
+                    .ref_tokens
+                    .iter()
+                    .filter(|t| t.symbol & 0x0F != 0)
+                    .count();
+                let eob_bits: usize = info
+                    .ref_tokens
+                    .iter()
+                    .filter(|t| t.symbol & 0x0F == 0 && t.symbol != 0xF0)
+                    .map(|t| (t.symbol >> 4) as usize)
+                    .sum();
+                let counter = tokens.counter(1).unwrap();
+                let tokenized = (
+                    info.refbits.len() + signs + eob_bits,
+                    (0..=255).map(|s| counter.get_count(s)).collect::<Vec<_>>(),
+                );
+                let key = format!("({ss}, {se}, ah {ah})");
+                let detailed = estimate_ac_refinement_scan_detailed(&blocks, ss, se, ah, al);
+                assert_eq!(flat(detailed), tokenized, "per-coefficient {key}");
+                let (counter, extra) =
+                    estimate_ac_refinement_scan_detailed(&blocks, ss, se, ah, al);
+                assert_eq!(
+                    estimate_ac_refinement_scan(&blocks, ss, se, ah, al),
+                    counter.estimate_encoding_cost() as usize + extra,
+                    "plain {key}"
+                );
+                if (ah as usize) < MASK_LEVELS {
+                    let masked = ac_scan_masked(&blocks, &masks, ss, se, ah, al);
+                    assert_eq!(flat(masked), tokenized, "masked {key}");
+                }
+            }
+        }
     }
 
     #[test]

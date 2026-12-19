@@ -375,29 +375,20 @@ fn admitted_storage_is_released_on_native_error_refusal_and_unwind() {
 }
 
 #[test]
-fn implicit_conversion_and_crop_are_refused_before_input() {
-    let mut corrected = JpegDecoderConfig::new();
-    *corrected.inner_mut() = corrected
-        .inner()
-        .clone()
-        .correct_color(Some(zenjpeg::decoder::TargetColorSpace::Srgb));
-    for job in [
-        corrected.job(),
-        JpegDecoderConfig::new()
-            .job()
-            .with_crop_hint(zenpixels::PixelRect::new(0, 0, 3, 3)),
-    ] {
-        let storage = budget();
-        let error = match job.dyn_controlled_decoder(&[], storage.clone()) {
-            Ok(_) => panic!("unqualified route"),
-            Err(e) => e,
-        };
-        assert_eq!(
-            zencodec::find_cause::<ControlError>(&*error),
-            Some(&ControlError::NotControlled)
-        );
-        assert_eq!(storage.reserved_bytes(), 0);
-    }
+fn crop_is_refused_before_input() {
+    let job = JpegDecoderConfig::new()
+        .job()
+        .with_crop_hint(zenpixels::PixelRect::new(0, 0, 3, 3));
+    let storage = budget();
+    let error = match job.dyn_controlled_decoder(&[], storage.clone()) {
+        Ok(_) => panic!("unqualified route"),
+        Err(e) => e,
+    };
+    assert_eq!(
+        zencodec::find_cause::<ControlError>(&*error),
+        Some(&ControlError::NotControlled)
+    );
+    assert_eq!(storage.reserved_bytes(), 0);
 }
 
 #[test]
@@ -868,9 +859,13 @@ fn linear_grayscale_streaming_rows_match_native_samples() {
             )
             .unwrap()
             .into_vec();
-        let mut native = zenjpeg::decode::DecodeConfig::new()
-            .scanline_reader(&bytes)
-            .unwrap();
+        // Match the requested precision. The default Srgb8 reader deliberately
+        // linearizes rounded bytes, covered separately in colorspace_paths.
+        let config = zenjpeg::decode::DecodeConfig::new()
+            .output_format(zenjpeg::decode::PixelFormat::Gray)
+            .output_target(zenjpeg::decode::OutputTarget::LinearF32);
+        let full = config.decode(&bytes, enough::Unstoppable).unwrap();
+        let mut native = config.scanline_reader(&bytes).unwrap();
         let mut expected = vec![0.0f32; (WIDTH * HEIGHT) as usize];
         assert_eq!(
             native
@@ -881,6 +876,10 @@ fn linear_grayscale_streaming_rows_match_native_samples() {
                 ))
                 .unwrap(),
             HEIGHT as usize
+        );
+        assert_eq!(
+            bytemuck::cast_slice::<f32, u8>(&expected),
+            bytemuck::cast_slice::<f32, u8>(full.pixels_f32().unwrap())
         );
         let mut reader = JpegDecoderConfig::new()
             .job()

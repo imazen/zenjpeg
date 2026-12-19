@@ -26,7 +26,7 @@
 #![cfg(feature = "__expert")]
 
 use super::encoder_config::EncoderConfig;
-#[cfg(feature = "boundary-rd")]
+#[cfg(feature = "__boundary-rd")]
 use super::encoder_config::{BoundaryRd, BoundaryRdConfig};
 use super::encoder_types::{
     ChromaSubsampling, DownsamplingMethod, HuffmanStrategy, OptimizationPreset,
@@ -160,9 +160,9 @@ pub struct InternalParams {
     pub allow_16bit_quant_tables: Option<bool>,
 
     /// Boundary-continuity refinement (`#91` / PR `#102`). Requires
-    /// the `boundary-rd` cargo feature; without it this field has no
+    /// the `__boundary-rd` cargo feature; without it this field has no
     /// effect.
-    #[cfg(feature = "boundary-rd")]
+    #[cfg(feature = "__boundary-rd")]
     pub boundary_rd: Option<BoundaryRdConfig>,
 
     /// Trellis quantization configuration. Set
@@ -236,7 +236,7 @@ impl EncoderConfig {
     /// 7. `allow_16bit_quant_tables`
     /// 8. `auto_optimize`
     /// 9. `trellis`
-    /// 10. `boundary_rd` (boundary-rd feature)
+    /// 10. `boundary_rd` (__boundary-rd feature)
     /// 11. `chroma_distance_scale`, `chroma_quality`
     /// 12. `deringing`, `aq_enabled`, `pre_blur`, `tiny_file_mode`,
     ///     `restart_mcu_rows`, `force_restart_markers`,
@@ -293,7 +293,7 @@ impl EncoderConfig {
         if let Some(t) = params.trellis {
             self = self.trellis(t);
         }
-        #[cfg(feature = "boundary-rd")]
+        #[cfg(feature = "__boundary-rd")]
         if let Some(brd) = params.boundary_rd {
             self = self.boundary_rd(BoundaryRd::On(brd));
         }

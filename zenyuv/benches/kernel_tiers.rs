@@ -9,7 +9,7 @@
 //! NEON is BASELINE on aarch64, so the "scalar" arm is autovectorized too:
 //! ~1.00x means LLVM already matched it, BELOW 1.00 is a bug.
 //!
-//! Run: `cargo bench -p zenyuv --bench kernel_tiers`
+//! Run: `cargo bench -p zenyuv --bench kernel_tiers --features __dev`
 
 use zenbench::prelude::*;
 

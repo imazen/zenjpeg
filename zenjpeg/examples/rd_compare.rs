@@ -562,20 +562,16 @@ fn compute_distortions(
 ) -> BTreeMap<MetricKind, f64> {
     let mut out = BTreeMap::new();
     let orig_rgb_vec: Vec<RGB<u8>> = orig
-        .chunks_exact(3)
-        .map(|c| RGB {
-            r: c[0],
-            g: c[1],
-            b: c[2],
-        })
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|&[r, g, b]| RGB { r, g, b })
         .collect();
     let recon_rgb_vec: Vec<RGB<u8>> = recon
-        .chunks_exact(3)
-        .map(|c| RGB {
-            r: c[0],
-            g: c[1],
-            b: c[2],
-        })
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|&[r, g, b]| RGB { r, g, b })
         .collect();
     let orig_img: ImgRef<'_, RGB<u8>> = ImgRef::new(&orig_rgb_vec, w, h);
     let recon_img: ImgRef<'_, RGB<u8>> = ImgRef::new(&recon_rgb_vec, w, h);

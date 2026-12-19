@@ -93,3 +93,6 @@ benchmarks/zq_pareto_*.tsv
 /zenjpeg-diagnostics-viewer/web/playwright-report/
 /zenjpeg-diagnostics-viewer/web/test-results/
 /zenjpeg-diagnostics-viewer/wasm/target/
+
+# Python bytecode from scripts/ (coverage gates)
+__pycache__/

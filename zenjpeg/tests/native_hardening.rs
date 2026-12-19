@@ -196,6 +196,13 @@ fn native_output_formats_and_precision_options() {
                     || (format == PixelFormat::Cmyk && target.is_linear())
                 {
                     assert!(result.is_err());
+                // CMYK and YCCK have no gray output, as jpegli and libjpeg-turbo.
+                } else if n == 4 && matches!(format, PixelFormat::Gray | PixelFormat::GrayF32) {
+                    let err = result.map(|_| ()).unwrap_err();
+                    assert!(
+                        err.to_string().contains("unsupported color conversion"),
+                        "n={n}, target={target:?}, format={format:?}: {err}"
+                    );
                 } else {
                     let result = result.unwrap_or_else(|e| {
                         panic!("n={n}, target={target:?}, format={format:?}: {e}")
@@ -289,8 +296,18 @@ fn native_row_formats_report_and_check_buffers() {
                     );
                     reader.read_rows_gray16(ImgRefMut::new(&mut row, w, h + 1))
                 }
+            };
+            // Gray reads (gray8, gray_f32, gray_linear_f32, gray16) refuse CMYK
+            // and YCCK, as decode(Gray) does.
+            if n == 4 && matches!(method, 3 | 5 | 6 | 9) {
+                let err = rows.unwrap_err();
+                assert!(
+                    err.to_string().contains("unsupported color conversion"),
+                    "method {method}: {err}"
+                );
+                continue;
             }
-            .unwrap();
+            let rows = rows.unwrap();
             assert_eq!(rows, h);
             assert_eq!(pulse.rows.load(Ordering::Relaxed), h as u64);
             assert!(reader.is_finished());
@@ -337,7 +354,7 @@ fn malformed_native_headers_are_bounded() {
 
 #[test]
 fn native_component_options_never_silently_drop_processing() {
-    use zenjpeg::decoder::{DeblockMode, TargetColorSpace};
+    use zenjpeg::decoder::DeblockMode;
     for name in [
         "05-p8-c2-sof30-mode0-s1",
         "15-p8-c4-sof30-mode0-s1",
@@ -353,18 +370,12 @@ fn native_component_options_never_silently_drop_processing() {
                 .output_target(OutputTarget::Native16)
                 .deblock(DeblockMode::Boundary4Tap),
             Decoder::new().output_target(OutputTarget::SrgbF32Precise),
-            Decoder::new()
-                .output_target(OutputTarget::Native16)
-                .correct_color(Some(TargetColorSpace::Srgb)),
-            Decoder::new()
-                .output_target(OutputTarget::SrgbF32)
-                .correct_color(Some(TargetColorSpace::Srgb)),
         ]
         .into_iter()
         .enumerate()
         {
             // Ordinary 8-bit CMYK float output keeps its existing buffered route.
-            if name.starts_with("15-") && matches!(index, 1 | 3) {
+            if name.starts_with("15-") && index == 1 {
                 continue;
             }
             assert!(config.scanline_reader(&data).is_err(), "{name}");
@@ -715,20 +726,44 @@ fn wave_pulse_reports_pixel_and_planar_rows() {
         ));
         assert_eq!(stopped.rows.load(Ordering::Relaxed), 0);
     }
+    // A component read moves the wave reader to its planar wave. It and the
+    // RGB rows after it equal the strip reader's, and each row is reported
+    // once.
+    let mut strip = config
+        .clone()
+        .num_threads(1)
+        .scanline_reader(&data)
+        .unwrap();
     let mut components = vec![[0u16; 3]; w];
-    assert!(
+    let mut expected_components = components.clone();
+    assert_eq!(
         reader
             .read_rows_components16(ImgRefMut::new(&mut components, w, 1))
-            .is_err()
+            .unwrap(),
+        1
     );
-    let mut row = vec![0u8; w * 3];
-    for _ in 0..h {
+    assert_eq!(
+        strip
+            .read_rows_components16(ImgRefMut::new(&mut expected_components, w, 1))
+            .unwrap(),
+        1
+    );
+    assert_eq!(components, expected_components);
+    let (mut row, mut expected_row) = (vec![0u8; w * 3], vec![0u8; w * 3]);
+    for y in 1..h {
         assert_eq!(
             reader
                 .read_rows_rgb8(ImgRefMut::new(&mut row, w * 3, 1))
                 .unwrap(),
             1
         );
+        assert_eq!(
+            strip
+                .read_rows_rgb8(ImgRefMut::new(&mut expected_row, w * 3, 1))
+                .unwrap(),
+            1
+        );
+        assert_eq!(row, expected_row, "row {y}");
     }
     assert_eq!(pulse.rows.load(Ordering::Relaxed), h as u64);
     let pulse = TestPulse::new(u64::MAX);
@@ -913,4 +948,35 @@ fn crop_skipping_preserves_every_timeout_and_pixels() {
             ErrorKind::Cancelled(enough::StopReason::TimedOut)
         ));
     }
+}
+
+#[test]
+fn linear_rows_report_delivery_and_stop_after_interrupted_entropy() {
+    let data = include_bytes!("../fuzz/seeds/native/10-p8-c3-sof30-mode0-s1.jpg");
+    let cfg = Decoder::new().output_target(OutputTarget::LinearF32);
+    let pulse = TestPulse::new(u64::MAX);
+    let mut reader = cfg.scanline_reader_with_pulse(data, Some(&pulse)).unwrap();
+    let w = reader.width() as usize * 4;
+    let mut row = vec![0.; w];
+    reader
+        .read_rows_rgba_f32(ImgRefMut::new(&mut row, w, 1))
+        .unwrap();
+    assert_eq!(pulse.rows.load(Ordering::Relaxed), 1);
+    let deadline = TestPulse::new(pulse.checks.load(Ordering::Relaxed) - 1);
+    let mut reader = cfg
+        .scanline_reader_with_pulse(data, Some(&deadline))
+        .unwrap();
+    assert!(
+        reader
+            .read_rows_rgba_f32(ImgRefMut::new(&mut row, w, 1))
+            .is_err()
+    );
+    assert_eq!(deadline.rows.load(Ordering::Relaxed), 0);
+    deadline.checks.store(0, Ordering::Relaxed);
+    assert!(
+        reader
+            .read_rows_rgba_f32(ImgRefMut::new(&mut row, w, 1))
+            .is_err()
+    );
+    assert_eq!(reader.current_row(), 0);
 }

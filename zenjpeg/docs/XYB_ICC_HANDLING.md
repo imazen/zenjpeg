@@ -3,7 +3,12 @@
 This document explains how zenjpeg's XYB-encoded JPEGs work end to end:
 how the encoder embeds the XYB ICC profile, what's actually stored in the
 8-bit JPEG channels, and how the decoder produces correct sRGB output
-both with and without an explicit color-management call.
+without a CMS.
+
+> **2026-12:** zenjpeg no longer performs colour management: the `moxcms`
+> feature and `correct_color` were removed. Decoders return the file's
+> colour space and ICC profile; XYB decodes to sRGB natively. Sections that
+> mention `correct_color` or moxcms record the earlier design.
 
 ## Why XYB JPEGs need an ICC profile
 
@@ -27,7 +32,7 @@ SIMD-optimized inverse-XYB → sRGB transform
 `color/xyb.rs`). This SIMD kernel handles the full inverse pipeline
 (unscale → cube → inverse opsin → sRGB OETF) with no external CMS
 dependency, so XYB JPEGs decode to correct sRGB pixels **without
-requiring the `moxcms` feature**.
+requiring a CMS**.
 
 ## The encoder side
 
@@ -145,41 +150,23 @@ The kernel pipeline, per 8 lanes:
 Dispatched via `#[magetypes(v3, neon, wasm128, scalar)]` — AVX2+FMA on
 x86_64, NEON on aarch64, SIMD128 on WASM, scalar elsewhere.
 
-Because the output is sRGB, `correct_color(Some(target))` on an XYB
-source is skipped (applying the embedded XYB ICC here would double-
-transform — the ICC describes scaled-XYB → sRGB, but pixels are
-already sRGB). For non-sRGB targets on XYB sources, the correct
-pipeline is sRGB → target as a separate step (future work — see TODO).
+So for XYB, default decode (`Decoder::new().decode(...)`) returns correct
+sRGB. A caller who wants Display P3 or Rec.2020 converts those sRGB pixels
+with a CMS (for example zenpixels-convert); the embedded XYB ICC must not be
+applied to them, since it describes scaled-XYB → sRGB and the pixels are
+already sRGB.
 
-So for XYB:
-- **Default decode** (`Decoder::new().decode(...)`): correct sRGB.
-- **`correct_color(Some(Srgb))`**: no-op; result is byte-identical to
-  default decode (verified by `xyb_decode_byte_equal_with_and_without_correct_color`).
-- **`correct_color(Some(DisplayP3))`** / **`Rec2020`**: currently
-  produces sRGB (not P3/Rec.2020). TODO: wire an sRGB → target step
-  for this case.
+For non-XYB JPEGs with an embedded ICC (e.g. Display P3 photos), zenjpeg
+returns the stored samples and the profile; the caller converts them.
 
-For non-XYB JPEGs with an embedded ICC (e.g. Display P3 photos),
-`correct_color(Some(Srgb))` retains its normal opt-in behavior.
-
-### Without the `moxcms` feature
-
-XYB JPEGs decode to correct sRGB with or without `moxcms` — the in-decoder
-SIMD kernel carries the entire inverse transform. Verified on every
-(BQuarter|Full) × (progressive|baseline) × (Q50|85|95) combination by
-the `xyb_decode_correct_without_moxcms` test.
-
-For decoding to non-sRGB target color spaces (Display P3, Rec.2020) on
-XYB sources, the sRGB → target step is not yet implemented. Enable
-`moxcms` for ICC-based workflows on non-XYB sources or use the
-pre-SIMD-kernel behavior (revert c5f2... on a dev branch).
+Verified on every (BQuarter|Full) × (progressive|baseline) × (Q50|85|95)
+combination by the `xyb_decode_correct_without_a_cms` test.
 
 ### Comparison with other decoders
 
 | Decoder | Behavior on XYB JPEG |
 |---------|---------------------|
 | **zenjpeg (default)** | Detects XYB ICC, runs inverse-XYB → sRGB internally via SIMD, returns correct sRGB pixels. Works in all feature configurations, including `--no-default-features`. |
-| **zenjpeg + correct_color(Srgb)** | Byte-identical to default — `correct_color(Srgb)` is a no-op when the source is XYB (pixels are already sRGB after the SIMD kernel). |
 | **cjpegli reference (libjxl)** | Same as zenjpeg — detects XYB and runs its own inverse transform |
 | **mozjpeg / libjpeg-turbo (no CMS)** | Reads scaled-XYB as raw RGB → wrong colors (looks washed/blue-shifted) |
 | **mozjpeg + ICC-aware host** | Host applies the embedded XYB ICC profile → correct sRGB |
@@ -211,9 +198,8 @@ relationships, not absolute color values.
 | `xyb_roundtrip_matrix_pixel_correctness` | Boxed sweep: every (BQuarter\|Full) × (progressive\|baseline) × (Q15\|50\|85\|95) combo passes the quadrant test |
 | `xyb_encoder_embeds_xyb_icc_profile` | Every XYB encode has the canonical XYB ICC in its APP2 segments |
 | `xyb_decoder_detects_xyb_color_space` | `is_xyb_profile` correctly flags every encoded XYB JPEG |
-| `xyb_decode_produces_srgb_without_correct_color_call` | Default decode (no `correct_color`) produces correct sRGB — the inverse XYB transform runs internally |
-| `xyb_decode_correct_without_moxcms` | 4-quadrant correctness across every (subsampling, scan, quality) combo through the default decode path. With `--no-default-features --features "trellis decoder"` this verifies the SIMD kernel carries the full load. |
-| `xyb_decode_byte_equal_with_and_without_correct_color` | `correct_color(Some(Srgb))` is byte-identical to default decode on an XYB source — guards against ICC double-transform regressions. |
+| `xyb_decode_produces_srgb_without_a_cms` | Default decode produces correct sRGB — the inverse XYB transform runs internally |
+| `xyb_decode_correct_without_a_cms` | 4-quadrant correctness across every (subsampling, scan, quality) combo through the default decode path. |
 | `xyb_sequential_uses_sof1` | Baseline XYB writes SOF1, never SOF0 (XYB DC categories can exceed baseline limit) |
 | `xyb_allows_baseline_quant` | `force_baseline()` and `allow_16bit_quant_tables()` are accepted on XYB and don't break SOF1 emission |
 | `simd_xyb_to_srgb_u8_matches_scalar` (lib test) | SIMD kernel matches scalar reference within 1 ULP across a 64-sample sweep. Runs on `cargo test --lib` under any feature config. |
@@ -232,16 +218,9 @@ Lives alongside the encode-side `srgb_to_scaled_xyb_planes_simd` family
 
 Coverage:
 - Every subsampling × scan × quality combination round-trips correctly
-  in both `--features moxcms` and `--no-default-features --features
-  "trellis decoder"` builds (see `tests/bundled/xyb_roundtrip.rs`).
+  (see `tests/bundled/xyb_roundtrip.rs`).
 - Library-level kernel vs scalar parity tests in `color::xyb::tests`
   that run on `cargo test --lib` regardless of feature flags.
-
-Remaining:
-- `correct_color(Some(DisplayP3))` / `Rec2020` on XYB sources produces
-  sRGB instead of the requested target. The post-kernel step needs
-  either a moxcms sRGB-source transform or a native sRGB → target kernel
-  in zenpixels-convert. Tracked alongside option 2 below.
 
 ### Option 2: register the XYB ICC as a built-in profile in zenpixels-convert
 
@@ -276,12 +255,6 @@ XYB decoding. Migrate to Option 2 if/when zenpixels-convert grows a
 
 ## Open issues / known limitations
 
-- **`correct_color(Some(non_srgb))` on XYB sources** currently produces
-  sRGB instead of the requested target color space. The SIMD kernel
-  already converts XYB to sRGB, so the missing piece is an sRGB → target
-  step. For now the XYB ICC apply is skipped entirely to avoid double-
-  transform; this behaviour is verified by
-  `xyb_decode_byte_equal_with_and_without_correct_color`.
 - **XYB color loss at saturated primaries**: empirically (see
   `examples/xyb_color_loss.rs`) the worst-case round-trip ΔE is ~21
   even at Q100 XYB Full. Compare to YCbCr 4:4:4 Q100 which achieves

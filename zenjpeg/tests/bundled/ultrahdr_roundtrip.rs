@@ -380,13 +380,8 @@ fn test_standalone_grayscale_encode_decode() {
     }
 }
 
-/// Test that UltraHdrReader correctly detects UltraHDR files.
-///
-/// This test currently FAILS because UltraHdrReader's `extract_gainmap_early()`
-/// does not find the gain map in this valid UltraHDR file, even though:
-/// - The file has correct XMP with hdrgm:Version, hdrgm:GainMapMax, etc.
-/// - The file has correct MPF marker with secondary image (type=Undefined=gainmap)
-/// - The native `ultrahdr_rs::Decoder` correctly detects it as UltraHDR
+/// Regression for UltraHdrReader missing the gain map in a valid file that
+/// `ultrahdr_rs::Decoder` detected (XMP hdrgm fields plus an MPF secondary).
 ///
 /// Verifies that both ultrahdr_rs::Decoder and zenjpeg's UltraHdrReader
 /// correctly detect and parse UltraHDR JPEGs with gain map metadata in
@@ -1258,67 +1253,6 @@ fn codec_hdr_policy_agrees_with_inventory() {
             .unwrap();
         assert_eq!(scan.disposition(), Disposition::Skipped);
     }
-}
-
-#[cfg(feature = "zencodec")]
-#[test]
-fn codec_hdr_color_conversion_follows_gainmap_application() {
-    use zencodec::decode::{Decode, DecodeJob, DecoderConfig};
-    use zenjpeg::color::icc::TargetColorSpace;
-    let jpeg =
-        zenjpeg::ultrahdr::encode_ultrahdr_luma(&create_test_hdr_in(UhdrColorGamut::DisplayP3))
-            .unwrap();
-    let native = zenjpeg::ultrahdr::decode_ultrahdr_hdr(
-        &jpeg,
-        4.0,
-        zenjpeg::ultrahdr::HdrOutputFormat::LinearFloat,
-    )
-    .unwrap();
-    let mut config = zenjpeg::JpegDecoderConfig::new();
-    *config.inner_mut() = config
-        .inner()
-        .clone()
-        .correct_color(Some(TargetColorSpace::Srgb));
-    let got = config
-        .job()
-        .with_orientation(zencodec::OrientationHint::Preserve)
-        .with_gain_map_render(zencodec::gainmap::GainMapRender::ReconstructHdr {
-            target_headroom: Some(4.0),
-        })
-        .decoder(std::borrow::Cow::Borrowed(&jpeg), &[])
-        .unwrap()
-        .decode()
-        .unwrap();
-    let descriptor = native
-        .format()
-        .clone()
-        .with_primaries(UhdrColorGamut::Bt709)
-        .unwrap();
-    let mut expected =
-        zenpixels::PixelBuf::new(native.width(), native.height(), descriptor.clone()).unwrap();
-    let converter = zenpixels_convert::RowPlan::build(
-        native.format().clone(),
-        descriptor.clone(),
-        &zenpixels_convert::ConvertPolicy::default()
-            .with_gamut(zenpixels_convert::GamutPolicy::PreserveExtended),
-        None,
-    )
-    .unwrap();
-    for row in 0..native.height() {
-        converter
-            .convert_row_at(
-                row,
-                native.as_view().row(row),
-                expected.as_view_mut().row_mut(row),
-                native.width(),
-            )
-            .unwrap();
-    }
-    assert_eq!(got.pixels().format(), &descriptor);
-    assert_eq!(
-        got.pixels().as_strided().unwrap().0,
-        expected.as_strided().unwrap().0
-    );
 }
 
 #[cfg(all(feature = "zencodec", feature = "inventory"))]

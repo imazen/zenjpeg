@@ -116,7 +116,7 @@ jobs:
         run: python3 scripts/check-analysis-dependencies.py
 
       - name: Test (all user features)
-        run: cargo test -p zenjpeg --release --features "parallel,moxcms,ultrahdr,zencodec,controlled-decode,inventory,extended-metadata,metadata-rewrite,layout" --lib --tests
+        run: cargo test -p zenjpeg --release --features "parallel,ultrahdr,zencodec,controlled-decode,inventory,extended-metadata,metadata-rewrite,layout" --lib --tests
       - name: Shared contracts without inventory
         run: cargo test -p zenjpeg --features zencodec,metadata-rewrite --test shared_contracts
       # Consumers build zenjpeg unoptimized in their debug/test profiles and
@@ -146,15 +146,15 @@ jobs:
         run: cargo test -p zenjpeg --release --no-default-features --test extended_jpeg_feature
 
       - name: Test (__expert + all user features)
-        run: cargo test -p zenjpeg --release --features "parallel,moxcms,ultrahdr,zencodec,controlled-decode,boundary-rd,__expert" --lib --tests
+        run: cargo test -p zenjpeg --release --features "parallel,ultrahdr,zencodec,controlled-decode,__boundary-rd,__expert" --lib --tests
       # `recompress` is opt-in, so no other step runs its tests; a stale
       # fixture went unnoticed until a workspace-wide run (the 16-bit DQT
       # source stopped needing 16-bit tables after 544a1c48).
       - name: Test (recompress)
         run: |
-          cargo test -p zenjpeg --release --features recompress-expert,metadata-rewrite --test encode_record
-          cargo test -p zenjpeg --release --features recompress-expert --test recompress_api
-          cargo test -p zenjpeg --release --features recompress-expert --lib recompress::
+          cargo test -p zenjpeg --release --features __recompress-expert,metadata-rewrite --test encode_record
+          cargo test -p zenjpeg --release --features __recompress-expert --test recompress_api
+          cargo test -p zenjpeg --release --features __recompress-expert --lib recompress::
 
 
   i686:
@@ -262,6 +262,42 @@ jobs:
         env:
           RUSTFLAGS: "-C target-feature=+simd128"
         run: cargo build --release -p zenjpeg --target wasm32-wasip1 --example wasm_bench --no-default-features
+
+      # The builds above only compile the SIMD128 kernels; these run them.
+      - name: Install wasmtime
+        shell: bash
+        run: |
+          curl https://wasmtime.dev/install.sh -sSf | bash
+          echo "$HOME/.wasmtime/bin" >> $GITHUB_PATH
+
+      - name: Test zenyuv SIMD128 against scalar
+        env:
+          RUSTFLAGS: "-C target-feature=+simd128"
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
+        run: cargo test --release -p zenyuv --lib --target wasm32-wasip1 --features __dev -- dispatch_parity
+
+      # Native lib tests get __test-utils and __precise-fma from a native-only
+      # dev-dependency. The simd128 and scalar jobs round multiply-adds once in
+      # software (__precise-fma) so tiers match; the relaxed job runs as shipped.
+      # Without relaxed-simd, linear-srgb rounds multiply-adds separately on WASM;
+      # precise-portable (tests only) makes it fuse like native and zenjpeg's kernels.
+      - name: Test zenjpeg lib (SIMD128)
+        env:
+          RUSTFLAGS: "-C target-feature=+simd128"
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
+        run: cargo test --release -p zenjpeg --lib --target wasm32-wasip1 --features __test-utils,__precise-fma,linear-srgb/precise-portable
+
+      # Relaxed madd fuses where the engine can, without precise-portable.
+      - name: Test zenjpeg lib (relaxed SIMD)
+        env:
+          RUSTFLAGS: "-C target-feature=+simd128,+relaxed-simd"
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: "wasmtime -W relaxed-simd=y"
+        run: cargo test --release -p zenjpeg --lib --target wasm32-wasip1 --features __test-utils
+
+      - name: Test zenjpeg lib (scalar)
+        env:
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
+        run: cargo test --release -p zenjpeg --lib --target wasm32-wasip1 --features __test-utils,__precise-fma,linear-srgb/precise-portable
 
   cpp-parity:
     name: C++ Parity (${{ matrix.os }})
@@ -371,10 +407,10 @@ jobs:
           cmake --build build --target cjpegli djpegli --config Release --parallel
 
       - name: Build (includes C++ jpegli compilation)
-        run: cargo build -p zenjpeg --release --tests --features "parallel,moxcms,ultrahdr,zencodec,controlled-decode,__ffi-tests,__test-utils"
+        run: cargo build -p zenjpeg --release --tests --features "parallel,ultrahdr,zencodec,controlled-decode,__ffi-tests,__test-utils"
 
       - name: Test (all features + C++ FFI parity)
-        run: cargo test -p zenjpeg --release --lib --tests --features "parallel,moxcms,ultrahdr,zencodec,controlled-decode,__ffi-tests,__test-utils"
+        run: cargo test -p zenjpeg --release --lib --tests --features "parallel,ultrahdr,zencodec,controlled-decode,__ffi-tests,__test-utils"
 
       - name: Upload failing JPEGs
         if: failure()
@@ -422,7 +458,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Clippy (all features)
-        run: cargo clippy -p zenjpeg --lib --tests --benches --features "parallel,moxcms,ultrahdr,zencodec,controlled-decode,__test-utils,__oracle-tests" -- -D warnings
+        run: cargo clippy -p zenjpeg --lib --tests --benches --features "parallel,ultrahdr,zencodec,controlled-decode,__test-utils,__oracle-tests" -- -D warnings
 
       - name: Clippy (default features)
         run: cargo clippy -p zenjpeg --lib --tests --benches -- -D warnings
@@ -438,20 +474,20 @@ jobs:
       # Build-only check of the examples (#199): no test job builds them
       # (`--lib --tests`), so an example could rot against API changes with
       # nothing turning red. Examples gated on features this job cannot
-      # enable (__ffi-tests, recompress-expert, ...) are skipped
+      # enable (__ffi-tests, __recompress-expert, ...) are skipped
       # by their `required-features`.
       - name: Check examples (all user features)
-        run: cargo check -p zenjpeg --examples --features "parallel,moxcms,ultrahdr,zencodec,controlled-decode,inventory,extended-metadata,metadata-rewrite,__test-utils"
+        run: cargo check -p zenjpeg --examples --features "parallel,ultrahdr,zencodec,controlled-decode,inventory,extended-metadata,metadata-rewrite,__test-utils"
 
       - name: Check examples (default features)
         run: cargo check -p zenjpeg --examples
 
-      - name: Clippy (__expert + boundary-rd)
-        run: cargo clippy -p zenjpeg --lib --tests --features "parallel,moxcms,ultrahdr,zencodec,controlled-decode,__test-utils,boundary-rd,__expert" -- -D warnings
+      - name: Clippy (__expert + __boundary-rd)
+        run: cargo clippy -p zenjpeg --lib --tests --features "parallel,ultrahdr,zencodec,controlled-decode,__test-utils,__boundary-rd,__expert" -- -D warnings
 
       # `recompress` is opt-in (`default = []`), so no other job compiles the
       # module; lint it on its own (#143). Deliberately WITHOUT
-      # `recompress-expert`: the expert re-export would mask dead code in the
+      # `__recompress-expert`: the expert re-export would mask dead code in the
       # plain-`recompress` configuration, which is the one users get.
       - name: Clippy (recompress)
         run: cargo clippy -p zenjpeg --lib --tests --features recompress -- -D warnings

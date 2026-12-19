@@ -95,7 +95,7 @@ pub(crate) fn trellis_quantize_block_with_max_dc(
 /// `j`. Index 0 (a run of 63 zeros) never occurs and stays +inf. Rates are
 /// small integers, so they are exact in f32.
 pub(crate) struct AcRateLut {
-    rev: [[f32; DCT_BLOCK_SIZE]; 10],
+    pub(crate) rev: [[f32; DCT_BLOCK_SIZE]; 10],
     eob: f32,
 }
 
