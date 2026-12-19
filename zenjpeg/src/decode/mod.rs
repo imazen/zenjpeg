@@ -675,6 +675,11 @@ impl DecodeConfig {
     ///
     /// The crop is applied in output space (after `auto_orient` / `transform`).
     ///
+    /// A [`scanline_reader`](Self::scanline_reader) stops reading the scan
+    /// after the crop's last row, so it reports only the data errors above
+    /// that row, even under [`Strictness::Strict`]; [`decode`](Self::decode)
+    /// reads the whole file.
+    ///
     /// # Example
     /// ```ignore
     /// use zenjpeg::decode::{Decoder, CropRegion};
@@ -1917,8 +1922,20 @@ impl DecodeConfig {
         if rst_result.markers.is_empty() {
             return Ok(None);
         }
+        // Under Strict the strip reader refuses a misnumbered marker, or a
+        // scan no marker ends, at the row that shows it; leave those to it.
+        if !self.strictness.recovers_data_errors()
+            && (rst_scan::misnumbered(&rst_result.markers) != 0
+                || rst_result.entropy_end == entropy_data.len())
+        {
+            return Ok(None);
+        }
 
-        let (seg_starts, seg_ends) = compute_segments(&rst_result.markers, rst_result.entropy_end);
+        let (seg_starts, seg_ends) = compute_segments(
+            &rst_result.markers,
+            rst_result.entropy_end,
+            entropy_data.len(),
+        );
         let num_segments = seg_starts.len();
 
         // A scan cut short before its last restart marker has fewer segments

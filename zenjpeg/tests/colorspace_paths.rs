@@ -3613,6 +3613,23 @@ fn gray_frames_use_libjpeg_idct_on_every_path() {
     f.finish("gray IDCT method");
 }
 
+#[cfg(feature = "parallel")]
+#[test]
+fn two_restart_intervals_keep_strip_gray_rows() {
+    // 32 x 32 MCUs meet the wave size threshold, but two segments need the strip.
+    let jpeg = EncoderConfig::ycbcr(85, ChromaSubsampling::Quarter)
+        .progressive(false)
+        .restart_mcu_rows_exact(16)
+        .encode_bytes(&noise_image(512, 512, 340), 512, 512, PixelLayout::Rgb8Srgb)
+        .expect("encode");
+    assert_eq!(jpeg.windows(2).filter(|w| *w == [0xff, 0xd0]).count(), 1);
+    let rows = |threads| {
+        let dec = decoder(ChromaUpsampling::NearestNeighbor, threads);
+        scanline_gray8(&dec, &jpeg)
+    };
+    assert_eq!(rows(2), rows(1));
+}
+
 /// Wave-only readers report the frame's subsampling (they reported 4:2:0
 /// for 4:2:2 frames).
 #[test]

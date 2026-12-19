@@ -18,6 +18,8 @@ pub(in crate::decode) struct PredictiveReader {
     precision: u8,
     current_row: usize,
     height: usize,
+    /// Accept a misnumbered restart marker (every level but Strict).
+    permissive_rst: bool,
 }
 
 struct Scan {
@@ -143,6 +145,7 @@ impl JpegParser<'_> {
             precision: self.precision,
             current_row: 0,
             height: self.height as usize,
+            permissive_rst: self.strictness.recovers_data_errors(),
         })
     }
 }
@@ -157,6 +160,7 @@ impl PredictiveReader {
         }
         for scan in &mut self.scans {
             let mut decoder = EntropyDecoder::new(&data[scan.start..scan.end]);
+            decoder.set_permissive_rst(self.permissive_rst);
             for (i, table) in scan.tables.iter().enumerate() {
                 if let Some(table) = table {
                     decoder.set_dc_table(i, table);

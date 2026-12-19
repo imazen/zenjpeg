@@ -884,6 +884,20 @@ entries accumulate here.
 4. **Fixed partial bottom chroma padding** in c4ca511e. The fused and gamma
    paths have independent witnesses in `encode/strip/padding_tests.rs`.
 
+5. **A marker that ends a restart interval early decodes the rest of the interval
+   from zero bits (found 2026-12-19, pre-existing).** `BitReader::refill` zero-extends
+   at any marker, so a cut file with EOI appended, or a segment missing bytes, turns
+   the blocks still owed into whatever the all-zero code decodes to; libjpeg-turbo
+   leaves them zero (grey). Repro: `decode_truncation` fixture `baseline-420-dri-large`
+   (632x472, DRI 200) cut at 17661 plus `FF D9`: MCU rows 5-10 dark instead of grey.
+   Also, `resync_to_restart` scans past non-RST markers (EOI, a gain map's RSTs) up to
+   4096 bytes; libjpeg-turbo leaves such a marker unread. Fixing the first makes
+   padding-block rewinds fire on cuts, changes files whose encoder omitted padding
+   blocks (TruncatedScan, a Strict error) and needs the Strict wave refusal of
+   `truncation_mcu` back (`SegmentWarnings::refuse_under_strict`; the "empty segment"
+   case in `truncated_scans_follow_strictness_on_every_path` catches it). The marker
+   test `marker_still_zero_extends_and_is_not_starvation` pins the current behavior.
+
 ### Fixed / Resolved Bugs (historical reference)
 
 - **Gamma-aware input formats (2026-09-15):** preserve linear f32/u16 precision and BGR channel order; see [reproduction and validation](docs/TUNING_HISTORY.md#gamma-aware-input-formats-2026-09-15).
@@ -1049,9 +1063,10 @@ trellis only). CMA-ES scaling modifies quant table generation and is described a
     errors in Strict mode, warns with `ExtraneousBytesSkipped` in Balanced/Lenient.
   - ~~**DHT symbol count vs remaining length**~~: FIXED (commit d88c3ad7). Explicit
     `num_values <= 256` check before allocation, preventing OOM on malicious input.
-  - **Restart marker resync**: no recovery strategy when the wrong RST marker appears.
-    libjpeg-turbo has a 3-action resync (discard/scan forward/leave unread). zenjpeg
-    should at minimum handle the "RST off by 1-2" case gracefully in Balanced/Lenient.
+  - ~~**Restart marker resync**~~: FIXED (2026-12-19). Misnumbered RST markers decode
+    with `RestartMarkerResync` at every level but Strict, on every path
+    (`restart_strictness_parity_tests` in `decode/scanline.rs`). A non-RST marker
+    inside the scan still differs from libjpeg-turbo: see Known Bug 5.
   - **Tables-only streams (EOI before SOS)**: currently fatal. Consider supporting in
     Balanced mode (return empty image or header-only result) like libjpeg-turbo does.
 

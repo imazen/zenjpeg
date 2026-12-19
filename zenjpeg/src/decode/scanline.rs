@@ -125,8 +125,10 @@ pub struct ScanlineReader<'a> {
     restart_interval: u16,
     mcu_count: u32,
     next_restart_num: u8,
-    #[cfg(feature = "zencodec")]
-    incremental_permissive_rst: bool,
+    /// Recover from data errors as the one-shot decoder does at every level
+    /// but Strict: accept a misnumbered restart marker, zero-fill the blocks
+    /// a cut scan lacks.
+    recover: bool,
 
     // Reusable buffers for zero-copy decode
     coeffs_buf: [i16; DCT_BLOCK_SIZE],
@@ -286,6 +288,7 @@ impl<'a> ScanlineReader<'a> {
             color_model,
             shape: _,
             interleaved: _,
+            recover,
         } = scan;
 
         let mut strip = StripProcessor::new(
@@ -349,8 +352,7 @@ impl<'a> ScanlineReader<'a> {
             restart_interval,
             mcu_count: 0,
             next_restart_num: 0,
-            #[cfg(feature = "zencodec")]
-            incremental_permissive_rst: false,
+            recover,
             coeffs_buf: [0i16; DCT_BLOCK_SIZE],
             prev_coeff_counts: [64; 4],
             color_model,
@@ -505,8 +507,7 @@ impl<'a> ScanlineReader<'a> {
             restart_interval: 0,
             mcu_count: 0,
             next_restart_num: 0,
-            #[cfg(feature = "zencodec")]
-            incremental_permissive_rst: false,
+            recover: false,
             coeffs_buf: [0i16; DCT_BLOCK_SIZE],
             prev_coeff_counts: [64; 4],
             color_model,
@@ -624,8 +625,7 @@ impl<'a> ScanlineReader<'a> {
             restart_interval: 0,
             mcu_count: 0,
             next_restart_num: 0,
-            #[cfg(feature = "zencodec")]
-            incremental_permissive_rst: false,
+            recover: false,
             coeffs_buf: [0i16; DCT_BLOCK_SIZE],
             prev_coeff_counts: [64; 4],
             color_model,
@@ -962,8 +962,7 @@ impl<'a> ScanlineReader<'a> {
             restart_interval: 0,
             mcu_count: 0,
             next_restart_num: 0,
-            #[cfg(feature = "zencodec")]
-            incremental_permissive_rst: false,
+            recover: false,
             coeffs_buf: [0i16; DCT_BLOCK_SIZE],
             prev_coeff_counts: [64; 4],
             color_model: wave_state.color_model,
@@ -1258,6 +1257,7 @@ impl<'a> ScanlineReader<'a> {
 
         let scan_data = &self.data[self.scan_data_start..];
         let mut decoder = EntropyDecoder::new(scan_data);
+        decoder.set_permissive_rst(self.recover);
 
         // Set up Huffman tables
         for comp_idx in 0..self.num_components as usize {
@@ -1314,6 +1314,7 @@ impl<'a> ScanlineReader<'a> {
                                         self.prev_coeff_counts[comp_idx].max(c);
                                 }
                                 ScanRead::EndOfScan | ScanRead::Truncated => {
+                                    self.missing_block()?;
                                     self.prev_coeff_counts[comp_idx] = 64;
                                 }
                             }
@@ -1398,6 +1399,7 @@ impl<'a> ScanlineReader<'a> {
         // Always create decoder from the full scan data slice
         let scan_data = &self.data[self.scan_data_start..];
         let mut decoder = EntropyDecoder::new(scan_data);
+        decoder.set_permissive_rst(self.recover);
 
         // Set up Huffman tables first (before restoring state)
         for comp_idx in 0..self.num_components as usize {
@@ -1457,6 +1459,7 @@ impl<'a> ScanlineReader<'a> {
                         )? {
                             ScanRead::Value(c) => c,
                             ScanRead::EndOfScan | ScanRead::Truncated => {
+                                self.missing_block()?;
                                 // Emit the documented zero block. `continue`
                                 // skipped the IDCT and served whatever the
                                 // previous MCU row had left in the strip (#92).
@@ -1485,6 +1488,7 @@ impl<'a> ScanlineReader<'a> {
 
             self.mcu_count += 1;
         }
+        self.check_scan_end(&scan_data[decoder.position()..])?;
 
         // Save full state for next MCU row (includes bit buffer position)
         self.decoder_state = Some(decoder.save_state());
@@ -1512,7 +1516,7 @@ impl<'a> ScanlineReader<'a> {
     /// Apply configured restart-number recovery to the incremental slice reader.
     #[cfg(feature = "zencodec")]
     pub(crate) fn set_incremental_restart_recovery(&mut self, recover: bool) {
-        self.incremental_permissive_rst = recover;
+        self.recover = recover;
     }
 
     /// Attempt to decode one MCU row from an incremental scan slice.
@@ -1543,7 +1547,7 @@ impl<'a> ScanlineReader<'a> {
         let saved_restart_num = self.next_restart_num;
 
         let mut decoder = EntropyDecoder::new(scan_slice);
-        decoder.set_permissive_rst(self.incremental_permissive_rst);
+        decoder.set_permissive_rst(self.recover);
 
         // Set up Huffman tables first (before restoring state)
         for comp_idx in 0..self.num_components as usize {
@@ -1927,6 +1931,36 @@ impl<'a> ScanlineReader<'a> {
         self.strip.has_next_context = true;
     }
 
+    /// A block the scan ends before: zero-filled at recovering levels, as the
+    /// one-shot decoder does; Strict refuses the file there.
+    fn missing_block(&self) -> Result<()> {
+        if self.recover {
+            Ok(())
+        } else {
+            Err(Error::invalid_jpeg_data("scan data truncated"))
+        }
+    }
+
+    /// After the last MCU row, Strict requires a marker (EOI, or the next
+    /// segment) after the scan's padding bits, as the one-shot decoder's
+    /// marker read does. `rest` is the scan data the entropy decoder has not
+    /// loaded; it stops at a marker, so only padding bytes precede one. Only
+    /// the last row searches it: a search per row would read the rest of the
+    /// scan once per MCU row.
+    fn check_scan_end(&self, rest: &[u8]) -> Result<()> {
+        if self.recover || !self.is_last_mcu_row() {
+            return Ok(());
+        }
+        let marker = rest
+            .windows(2)
+            .any(|w| w[0] == 0xFF && !matches!(w[1], 0x00 | 0xFF));
+        if marker {
+            Ok(())
+        } else {
+            Err(Error::truncated_data("marker data"))
+        }
+    }
+
     /// Returns true if this is the last MCU row of the image.
     fn is_last_mcu_row(&self) -> bool {
         let mcu_height = self.strip.mcu_height;
@@ -2044,6 +2078,7 @@ impl<'a> ScanlineReader<'a> {
     ) -> Result<()> {
         let scan_data = &self.data[self.scan_data_start..];
         let mut decoder = EntropyDecoder::new(scan_data);
+        decoder.set_permissive_rst(self.recover);
 
         for comp_idx in 0..self.num_components as usize {
             let (dc_idx, ac_idx) = self.table_mapping[comp_idx];
@@ -2094,6 +2129,7 @@ impl<'a> ScanlineReader<'a> {
                         )? {
                             ScanRead::Value(c) => c,
                             ScanRead::EndOfScan | ScanRead::Truncated => {
+                                self.missing_block()?;
                                 // Emit the documented zero block. `continue`
                                 // skipped the IDCT and served whatever the
                                 // previous MCU row had left in the strip (#92).
@@ -2121,6 +2157,7 @@ impl<'a> ScanlineReader<'a> {
 
             self.mcu_count += 1;
         }
+        self.check_scan_end(&scan_data[decoder.position()..])?;
 
         self.decoder_state = Some(decoder.save_state());
         Ok(())
@@ -6494,5 +6531,366 @@ mod native_planar_geometry_tests {
                 reason: "native planar geometry"
             }
         ));
+    }
+}
+
+#[cfg(test)]
+mod restart_strictness_parity_tests {
+    use crate::decode::{ChromaUpsampling, DecodeConfig, Strictness};
+    use crate::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout, ProgressiveScanMode};
+    use enough::Unstoppable;
+    use imgref::ImgRefMut;
+
+    const W: usize = 256;
+    const H: usize = 1024;
+
+    /// 4:2:0 noise, a restart marker after every MCU row: 1024 MCUs and 64
+    /// segments, enough for the wave reader.
+    fn frame() -> Vec<u8> {
+        let mut state = 0x2545_f491u32;
+        let rgb: Vec<u8> = (0..W * H * 3)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as u8
+            })
+            .collect();
+        EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+            .progressive(ProgressiveScanMode::Baseline)
+            .restart_mcu_rows_exact(1)
+            .encode_bytes(&rgb, W as u32, H as u32, PixelLayout::Rgb8Srgb)
+            .unwrap()
+    }
+
+    /// Renumbers every restart marker after the scan header to RST0 and
+    /// returns how many it rewrote.
+    fn all_rst0(jpeg: &mut [u8]) -> usize {
+        let sos = jpeg.windows(2).position(|w| w == [0xFF, 0xDA]).unwrap();
+        let scan = sos + 2 + usize::from(u16::from_be_bytes([jpeg[sos + 2], jpeg[sos + 3]]));
+        let mut n = 0;
+        for i in scan..jpeg.len() - 1 {
+            if jpeg[i] == 0xFF && (0xD0..=0xD7).contains(&jpeg[i + 1]) {
+                jpeg[i + 1] = 0xD0;
+                n += 1;
+            }
+        }
+        n
+    }
+
+    fn config(strictness: Strictness, threads: usize) -> DecodeConfig {
+        DecodeConfig::new()
+            .strictness(strictness)
+            .num_threads(threads)
+            .chroma_upsampling(ChromaUpsampling::NearestNeighbor)
+    }
+
+    fn one_shot(jpeg: &[u8], strictness: Strictness, threads: usize) -> Result<Vec<u8>, String> {
+        config(strictness, threads)
+            .decode(jpeg, Unstoppable)
+            .map(|r| r.into_pixels_u8().unwrap())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Reads every row; `wave` says which reader the configuration must
+    /// build, when it matters.
+    fn streamed(
+        jpeg: &[u8],
+        strictness: Strictness,
+        threads: usize,
+        wave: Option<bool>,
+    ) -> Result<Vec<u8>, String> {
+        let mut reader = config(strictness, threads)
+            .scanline_reader(jpeg)
+            .map_err(|e| e.to_string())?;
+        #[cfg(feature = "parallel")]
+        if let Some(wave) = wave {
+            assert_eq!(
+                reader.wave_state.is_some(),
+                wave,
+                "{strictness:?}, {threads} threads"
+            );
+        }
+        #[cfg(not(feature = "parallel"))]
+        let _ = wave;
+        let mut out = vec![0; W * H * 3];
+        let n = reader
+            .read_rows_rgb8(ImgRefMut::new(&mut out, W * 3, H))
+            .map_err(|e| e.to_string())?;
+        assert_eq!(n, H);
+        Ok(out)
+    }
+
+    const LEVELS: [Strictness; 4] = [
+        Strictness::Strict,
+        Strictness::Balanced,
+        Strictness::Lenient,
+        Strictness::Permissive,
+    ];
+
+    /// Markers 0, 8, .., 56 of the 63 already read RST0.
+    const RESYNCS: usize = H / 16 - 1 - (H / 16 - 1).div_ceil(8);
+
+    #[test]
+    fn misnumbered_restart_markers_follow_strictness_on_every_path() {
+        let clean = frame();
+        let mut jpeg = clean.clone();
+        assert_eq!(all_rst0(&mut jpeg), H / 16 - 1);
+        let reference = one_shot(&clean, Strictness::Strict, 1).unwrap();
+        let mut wrong = Vec::new();
+        for strictness in LEVELS {
+            #[cfg_attr(not(feature = "parallel"), allow(unused_mut))]
+            let mut results = vec![
+                ("one-shot", one_shot(&jpeg, strictness, 1)),
+                ("strip", streamed(&jpeg, strictness, 1, Some(false))),
+            ];
+            #[cfg(feature = "parallel")]
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(2)
+                .build()
+                .unwrap()
+                .install(|| {
+                    results.push(("fused", one_shot(&jpeg, strictness, 0)));
+                    // Strict leaves misnumbered files to the strip reader.
+                    let wave = strictness != Strictness::Strict;
+                    results.push(("wave", streamed(&jpeg, strictness, 0, Some(wave))));
+                });
+            for (path, result) in results {
+                let outcome = match (strictness, result) {
+                    (Strictness::Strict, Err(e))
+                        if e.contains("restart marker sequence mismatch") =>
+                    {
+                        continue;
+                    }
+                    (Strictness::Strict, Err(e)) => format!("refused with another error: {e}"),
+                    (Strictness::Strict, Ok(_)) => "accepted".into(),
+                    (_, Ok(pixels)) if pixels == reference => continue,
+                    (_, Ok(_)) => "decoded different pixels".into(),
+                    (_, Err(e)) => format!("refused: {e}"),
+                };
+                wrong.push(format!("{path} {strictness:?}: {outcome}"));
+            }
+            // One-shot decodes report the accepted markers on every path.
+            let warned = |threads| {
+                config(strictness, threads)
+                    .decode(&jpeg, Unstoppable)
+                    .is_ok_and(|r| {
+                        r.warnings().iter().any(|w| {
+                            matches!(w, crate::decode::DecodeWarning::RestartMarkerResync { count }
+                                if *count as usize == RESYNCS)
+                        })
+                    })
+            };
+            if strictness != Strictness::Strict && !warned(1) {
+                wrong.push(format!("one-shot {strictness:?}: no resync warning"));
+            }
+            #[cfg(feature = "parallel")]
+            if strictness != Strictness::Strict
+                && !rayon::ThreadPoolBuilder::new()
+                    .num_threads(2)
+                    .build()
+                    .unwrap()
+                    .install(|| warned(0))
+            {
+                wrong.push(format!("fused {strictness:?}: no resync warning"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn truncated_scans_follow_strictness_on_every_path() {
+        let clean = frame();
+        let mut wrong = Vec::new();
+        let cut = clean.len() * 3 / 5;
+        let mut cut_eoi = clean[..cut].to_vec();
+        cut_eoi.extend_from_slice(&[0xFF, 0xD9]);
+        // 64 bytes gone from inside one segment, every marker kept.
+        let mut short = clean.clone();
+        let at = (cut..)
+            .find(|&i| clean[i - 1] != 0xFF && clean[i + 64] != 0x00)
+            .unwrap();
+        short.drain(at..at + 64);
+        let count = |j: &[u8]| j.windows(2).filter(|w| w[0] == 0xFF && w[1] != 0).count();
+        assert_eq!(count(&short), count(&clean));
+        // One segment's data gone: two restart markers back to back.
+        let rst = |i: usize| clean[i] == 0xFF && (0xD0..=0xD7).contains(&clean[i + 1]);
+        let first = (cut..).find(|&i| rst(i)).unwrap() + 2;
+        let next = (first..).find(|&i| rst(i)).unwrap();
+        let mut empty = clean.clone();
+        empty.drain(first..next);
+        // Cut inside the scan, with and without an EOI after the cut, and
+        // after the scan (no EOI).
+        for (name, jpeg) in [
+            ("cut", &clean[..cut]),
+            ("cut+EOI", &cut_eoi[..]),
+            ("short segment", &short[..]),
+            ("empty segment", &empty[..]),
+            ("no EOI", &clean[..clean.len() - 2]),
+        ] {
+            for strictness in LEVELS {
+                let reference = one_shot(jpeg, strictness, 1);
+                #[cfg_attr(not(feature = "parallel"), allow(unused_mut))]
+                let mut results = vec![("strip", streamed(jpeg, strictness, 1, Some(false)))];
+                #[cfg(feature = "parallel")]
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(2)
+                    .build()
+                    .unwrap()
+                    .install(|| {
+                        results.push(("fused", one_shot(jpeg, strictness, 0)));
+                        results.push(("wave", streamed(jpeg, strictness, 0, None)));
+                    });
+                // A crop below the cut that ends above the last row: the
+                // reader skips the rows above it and never reaches the end.
+                let crop = crate::decode::CropRegion::pixels(0, 896, W as u32, 64);
+                let cropped = |jpeg: &[u8]| -> Result<Vec<u8>, String> {
+                    let mut reader = config(strictness, 1)
+                        .crop(crop)
+                        .scanline_reader(jpeg)
+                        .map_err(|e| e.to_string())?;
+                    let mut out = vec![0; W * 64 * 3];
+                    reader
+                        .read_rows_rgb8(ImgRefMut::new(&mut out, W * 3, 64))
+                        .map_err(|e| e.to_string())?;
+                    Ok(out)
+                };
+                let whole = config(strictness, 1)
+                    .crop(crop)
+                    .decode(jpeg, Unstoppable)
+                    .map(|r| r.into_pixels_u8().unwrap())
+                    .map_err(|e| e.to_string());
+                // The reader stops at the crop's last row; the missing EOI
+                // lies below it (`DecodeConfig::crop`).
+                let unread = name == "no EOI" && strictness == Strictness::Strict;
+                if !unread && cropped(jpeg).map_err(|_| ()) != whole.clone().map_err(|_| ()) {
+                    wrong.push(format!(
+                        "{name} cropped strip {strictness:?}: one-shot {:?}",
+                        whole.map(|_| "pixels")
+                    ));
+                }
+                for (path, result) in results {
+                    let same = match (&reference, &result) {
+                        (Ok(a), Ok(b)) => a == b,
+                        // A refusal, not a reader that lost its rows.
+                        (Err(_), Err(e)) => !e.contains("internal error"),
+                        _ => false,
+                    };
+                    if !same {
+                        wrong.push(format!(
+                            "{name} {path} {strictness:?}: one-shot {:?}, {path} {:?}",
+                            reference.as_ref().map(|_| "pixels"),
+                            result.as_ref().map(|_| "pixels"),
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[cfg(feature = "extended-jpeg")]
+    fn segment(jpeg: &mut Vec<u8>, marker: u8, payload: &[u8]) {
+        jpeg.extend_from_slice(&[0xFF, marker]);
+        jpeg.extend_from_slice(&(payload.len() as u16 + 2).to_be_bytes());
+        jpeg.extend_from_slice(payload);
+    }
+
+    /// A 16x32 8-bit frame of `n` components, each symbol the one-bit code
+    /// `0` (difference category zero; AC end-of-block), a restart marker
+    /// after every MCU row. `rst` numbers the k-th marker.
+    #[cfg(feature = "extended-jpeg")]
+    fn restart_fixture(lossless: bool, n: u8, rst: impl Fn(usize) -> u8) -> Vec<u8> {
+        let (w, h) = (16usize, 32usize);
+        let mut jpeg = vec![0xFF, 0xD8];
+        let mut frame = vec![8, 0, h as u8, 0, w as u8, n];
+        for c in 0..n {
+            frame.extend_from_slice(&[10 + c, 0x11, 0]);
+        }
+        segment(&mut jpeg, if lossless { 0xC3 } else { 0xC1 }, &frame);
+        let mut table = vec![0, 1];
+        table.extend_from_slice(&[0; 15]);
+        table.push(0);
+        segment(&mut jpeg, 0xC4, &table);
+        if !lossless {
+            table[0] = 0x10;
+            segment(&mut jpeg, 0xC4, &table);
+            let mut quant = vec![0];
+            quant.extend_from_slice(&[1; 64]);
+            segment(&mut jpeg, 0xDB, &quant);
+        }
+        // One MCU row per interval: a pixel per MCU lossless, a block per
+        // component per MCU otherwise.
+        let (mcus, rows, bits_per_mcu) = if lossless {
+            (w, h, usize::from(n))
+        } else {
+            (w / 8, h / 8, 2 * usize::from(n))
+        };
+        segment(&mut jpeg, 0xDD, &(mcus as u16).to_be_bytes());
+        let mut scan = vec![n];
+        for c in 0..n {
+            scan.extend_from_slice(&[10 + c, 0]);
+        }
+        scan.extend_from_slice(if lossless { &[1, 0, 0] } else { &[0, 63, 0] });
+        segment(&mut jpeg, 0xDA, &scan);
+        let bits = mcus * bits_per_mcu;
+        for row in 0..rows {
+            if row > 0 {
+                jpeg.extend_from_slice(&[0xFF, 0xD0 + rst(row - 1)]);
+            }
+            jpeg.resize(jpeg.len() + bits.div_ceil(8), 0);
+            if bits % 8 != 0 {
+                *jpeg.last_mut().unwrap() = (1 << (8 - bits % 8)) - 1;
+            }
+        }
+        jpeg.extend_from_slice(&[0xFF, 0xD9]);
+        jpeg
+    }
+
+    #[cfg(feature = "extended-jpeg")]
+    #[test]
+    fn misnumbered_restart_markers_follow_strictness_on_component_and_lossless_readers() {
+        use crate::decode::OutputTarget;
+        let mut wrong = Vec::new();
+        for (lossless, n) in [(false, 2u8), (true, 1), (true, 2)] {
+            let read = |jpeg: &[u8], strictness| -> Result<Vec<u16>, String> {
+                let config = DecodeConfig::new()
+                    .strictness(strictness)
+                    .output_target(OutputTarget::Native16);
+                let mut reader = config.scanline_reader(jpeg).map_err(|e| e.to_string())?;
+                let mut out = vec![0u16; 16 * 32 * usize::from(n)];
+                let rows = if n == 1 {
+                    reader.read_rows_gray16(ImgRefMut::new(&mut out, 16, 32))
+                } else {
+                    let (pairs, _) = out.as_chunks_mut::<2>();
+                    reader.read_rows_components16(ImgRefMut::new(pairs, 16, 32))
+                }
+                .map_err(|e| e.to_string())?;
+                assert_eq!(rows, 32);
+                Ok(out)
+            };
+            let reference = read(
+                &restart_fixture(lossless, n, |k| (k & 7) as u8),
+                Strictness::Strict,
+            )
+            .unwrap();
+            let jpeg = restart_fixture(lossless, n, |_| 0);
+            for strictness in LEVELS {
+                let outcome = match (strictness, read(&jpeg, strictness)) {
+                    (Strictness::Strict, Err(e))
+                        if e.contains("restart marker sequence mismatch") =>
+                    {
+                        continue;
+                    }
+                    (Strictness::Strict, Err(e)) => format!("refused with another error: {e}"),
+                    (Strictness::Strict, Ok(_)) => "accepted".into(),
+                    (_, Ok(samples)) if samples == reference => continue,
+                    (_, Ok(_)) => "decoded different samples".into(),
+                    (_, Err(e)) => format!("refused: {e}"),
+                };
+                wrong.push(format!(
+                    "lossless={lossless} n={n} {strictness:?}: {outcome}"
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }
