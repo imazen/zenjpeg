@@ -481,9 +481,11 @@ mod tests {
     // Property tests: parse(generate(x)) == x (modulo canonicalization)
     // -----------------------------------------------------------------------
 
+    #[cfg(not(target_arch = "wasm32"))] // proptest is a native-only dev-dependency.
     use proptest::prelude::*;
 
     #[cfg(feature = "metadata")]
+    #[cfg(not(target_arch = "wasm32"))] // proptest is a native-only dev-dependency.
     fn arb_item_semantic() -> impl Strategy<Value = ItemSemantic> {
         prop_oneof![
             Just(ItemSemantic::Primary),
@@ -498,6 +500,7 @@ mod tests {
     }
 
     #[cfg(feature = "metadata")]
+    #[cfg(not(target_arch = "wasm32"))] // proptest is a native-only dev-dependency.
     fn arb_container_item() -> impl Strategy<Value = ContainerItem> {
         (
             arb_item_semantic(),
@@ -518,6 +521,7 @@ mod tests {
             })
     }
 
+    #[cfg(not(target_arch = "wasm32"))] // proptest is a native-only dev-dependency.
     proptest! {
         /// Full field-preserving roundtrip:
         /// `generate_container_directory` → `parse_container_items`

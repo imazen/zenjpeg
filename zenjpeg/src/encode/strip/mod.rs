@@ -553,6 +553,9 @@ pub struct StripProcessor {
     /// (component 1, matching C++ jpegli's `y_channel` for `JCS_RGB`),
     /// and deringing is skipped (luma-calibrated preprocessor).
     pub(super) use_rgb: bool,
+    /// Rows are interleaved YCbCr, copied instead of converted
+    /// (`StreamingEncoderBuilder::ycbcr_input`).
+    pub(super) ycbcr_input: bool,
 
     // === Reusable strip buffers (f32) ===
     //
@@ -853,6 +856,7 @@ impl StripProcessor {
             pixel_format,
             chroma_downsampling,
             use_rgb,
+            ycbcr_input: false,
 
             // Strip buffers (sized for PADDED width for edge handling parity)
             y_strip: try_alloc_zeroed_f32_tracked(
@@ -1308,6 +1312,11 @@ impl StripProcessor {
         self.deringing = enable;
     }
 
+    /// Copy interleaved YCbCr rows instead of converting RGB.
+    pub(crate) fn set_ycbcr_input(&mut self, enable: bool) {
+        self.ycbcr_input = enable;
+    }
+
     /// Configure boundary-continuity refinement (issue #91 / PR #102).
     ///
     /// `None` (the default) skips the refinement pass entirely; the default
@@ -1495,6 +1504,11 @@ impl StripProcessor {
             // transform, no downsample stage (always 4:4:4).
             self.convert_strip_to_rgb_passthrough(rgb_strip, actual_strip_height)?;
             return Ok(true);
+        }
+
+        if self.ycbcr_input {
+            self.copy_interleaved_ycbcr(rgb_strip, actual_strip_height);
+            return Ok(false);
         }
 
         // YCbCr mode: choose optimal path based on subsampling
@@ -3230,6 +3244,8 @@ mod tests {
     #[cfg(feature = "parallel")]
     #[test]
     fn parallel_progressive_omits_dri_and_matches_sequential_trellis_exact() {
+        // XYB bytes depend on the SIMD tier; other tests toggle dispatch.
+        let _guard = archmage::testing::lock_token_testing();
         use crate::encode::trellis::TrellisConfig;
         use crate::encode::{
             ChromaSubsampling, EncoderConfig, ParallelEncoding, PixelLayout, XybSubsampling,

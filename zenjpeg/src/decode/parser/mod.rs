@@ -16,7 +16,7 @@ pub(in crate::decode) mod component_rows;
 mod fast_integer;
 mod markers;
 mod native_metadata;
-mod output;
+pub(super) mod output;
 pub(crate) mod output_helpers;
 #[cfg(feature = "extended-jpeg")]
 pub(in crate::decode) mod predictive;

@@ -141,23 +141,10 @@ impl zencodec::decode::StreamingDecode for JpegStreamingDecoder<'_> {
                     self.reader.read_rows_gray_linear_f32(f_out)?
                 }
                 (SampleType::F32, ChannelOrder::Rgb | ChannelOrder::Rgba) => {
-                    // read_rows_rgba_f32 always writes 4 channels
-                    let channels = 4;
-                    let float_count = width * channels * batch_rows;
-                    let float_bytes = float_count * 4;
-                    self.row_buf.resize(float_bytes, 0);
-                    let float_slice: &mut [f32] = bytemuck::cast_slice_mut(&mut self.row_buf);
-                    let f_out = ImgRefMut::new(float_slice, width * channels, batch_rows);
-                    let count = self.reader.read_rows_rgba_f32(f_out)?;
-                    if ch_layout == ChannelOrder::Rgb {
-                        // Compact RGBA to RGB in the same allocation, across all
-                        // returned rows. Publishing it as RGB without compaction
-                        // would expose alpha as the next pixel's red component.
-                        for pixel in 0..width * count {
-                            float_slice.copy_within(pixel * 4..pixel * 4 + 3, pixel * 3);
-                        }
-                    }
-                    count
+                    let samples = bytemuck::cast_slice_mut(&mut self.row_buf);
+                    let out = ImgRefMut::new(samples, row_bytes / 4, batch_rows);
+                    self.reader
+                        .read_rgb_float(out, ch_layout == ChannelOrder::Rgba)?
                 }
                 (SampleType::U16, ChannelOrder::Gray | ChannelOrder::Rgb | ChannelOrder::Rgba) => {
                     super::decode::read_canonical_u16_rows(

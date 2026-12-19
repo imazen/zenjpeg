@@ -584,32 +584,7 @@ fn test_reader_hdr_mode_full_memory() {
         .ultrahdr_reader(&jpeg, config)
         .expect("Reader creation failed");
 
-    // Check UltraHDR detection
-    if !reader.is_ultrahdr() {
-        // Known bug: UltraHdrReader may not detect gain maps in some files.
-        // Skip the HDR-specific assertions but still verify basic functionality.
-        eprintln!(
-            "WARNING: UltraHdrReader.is_ultrahdr() returned false. \
-             This is a known detection bug. Skipping HDR-specific checks."
-        );
-
-        // Even without HDR detection, SDR fallback should work
-        let width = reader.dimensions().width as usize;
-        let hdr_row_size = width * 4;
-        let mut hdr_buf = vec![0.0f32; hdr_row_size];
-
-        let mut total_rows = 0;
-        while !reader.is_finished() {
-            let rows = reader
-                .read_rows(1, None, Some(&mut hdr_buf), None)
-                .expect("HDR read rows failed");
-            total_rows += rows;
-        }
-        assert_eq!(total_rows, reader.dimensions().height as usize);
-        return;
-    }
-
-    // If detection works, verify HDR output
+    assert!(reader.is_ultrahdr(), "the reader must detect the gain map");
     assert!(reader.metadata().is_some(), "Should have metadata");
 
     let width = reader.dimensions().width as usize;
@@ -658,13 +633,7 @@ fn test_reader_hdr_mode_streaming_memory() {
         .ultrahdr_reader(&jpeg, config)
         .expect("Reader creation failed");
 
-    if !reader.is_ultrahdr() {
-        eprintln!(
-            "WARNING: UltraHdrReader.is_ultrahdr() returned false (known detection bug). \
-             Skipping streaming HDR checks."
-        );
-        return;
-    }
+    assert!(reader.is_ultrahdr(), "the reader must detect the gain map");
 
     let width = reader.dimensions().width as usize;
     let height = reader.dimensions().height as usize;
@@ -694,13 +663,7 @@ fn test_reader_sdr_and_hdr_mode() {
         .ultrahdr_reader(&jpeg, config)
         .expect("Reader creation failed");
 
-    if !reader.is_ultrahdr() {
-        eprintln!(
-            "WARNING: UltraHdrReader.is_ultrahdr() returned false (known detection bug). \
-             Skipping SdrAndHdr checks."
-        );
-        return;
-    }
+    assert!(reader.is_ultrahdr(), "the reader must detect the gain map");
 
     let width = reader.dimensions().width as usize;
     let height = reader.dimensions().height as usize;
@@ -760,19 +723,16 @@ fn test_reader_sdr_and_gainmap_mode() {
         "Should read all rows in SdrAndGainMap mode"
     );
 
-    // The gain map JPEG should be available via gainmap_jpeg() (zero-copy)
+    // The gain map JPEG is available via gainmap_jpeg() (zero-copy)
     // or take_gainmap_data() (owned copy).
-    // Note: Due to the known detection bug, gainmap_jpeg() may return None.
-    if reader.is_ultrahdr() {
-        if let Some(gm_jpeg) = reader.gainmap_jpeg() {
-            assert!(gm_jpeg.len() > 100, "Gain map JPEG should be non-trivial");
-            assert_eq!(
-                &gm_jpeg[0..2],
-                &[0xFF, 0xD8],
-                "Gain map should start with SOI"
-            );
-        }
-    }
+    assert!(reader.is_ultrahdr(), "the reader must detect the gain map");
+    let gm_jpeg = reader.gainmap_jpeg().expect("gain map JPEG");
+    assert!(gm_jpeg.len() > 100, "Gain map JPEG should be non-trivial");
+    assert_eq!(
+        &gm_jpeg[0..2],
+        &[0xFF, 0xD8],
+        "Gain map should start with SOI"
+    );
 }
 
 // ---------------------------------------------------------------------------

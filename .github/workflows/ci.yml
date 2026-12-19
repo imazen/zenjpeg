@@ -263,6 +263,42 @@ jobs:
           RUSTFLAGS: "-C target-feature=+simd128"
         run: cargo build --release -p zenjpeg --target wasm32-wasip1 --example wasm_bench --no-default-features
 
+      # The builds above only compile the SIMD128 kernels; these run them.
+      - name: Install wasmtime
+        shell: bash
+        run: |
+          curl https://wasmtime.dev/install.sh -sSf | bash
+          echo "$HOME/.wasmtime/bin" >> $GITHUB_PATH
+
+      - name: Test zenyuv SIMD128 against scalar
+        env:
+          RUSTFLAGS: "-C target-feature=+simd128"
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
+        run: cargo test --release -p zenyuv --lib --target wasm32-wasip1 --features _dev -- dispatch_parity
+
+      # Native lib tests get __test-utils, moxcms and __precise-fma from a native-only
+      # dev-dependency. The simd128 and scalar jobs round multiply-adds once in
+      # software (__precise-fma) so tiers match; the relaxed job runs as shipped.
+      # Without relaxed-simd, linear-srgb rounds multiply-adds separately on WASM;
+      # precise-portable (tests only) makes it fuse like native and zenjpeg's kernels.
+      - name: Test zenjpeg lib (SIMD128)
+        env:
+          RUSTFLAGS: "-C target-feature=+simd128"
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
+        run: cargo test --release -p zenjpeg --lib --target wasm32-wasip1 --features __test-utils,moxcms,__precise-fma,linear-srgb/precise-portable
+
+      # Relaxed madd fuses where the engine can, without precise-portable.
+      - name: Test zenjpeg lib (relaxed SIMD)
+        env:
+          RUSTFLAGS: "-C target-feature=+simd128,+relaxed-simd"
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: "wasmtime -W relaxed-simd=y"
+        run: cargo test --release -p zenjpeg --lib --target wasm32-wasip1 --features __test-utils,moxcms
+
+      - name: Test zenjpeg lib (scalar)
+        env:
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
+        run: cargo test --release -p zenjpeg --lib --target wasm32-wasip1 --features __test-utils,moxcms,__precise-fma,linear-srgb/precise-portable
+
   cpp-parity:
     name: C++ Parity (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

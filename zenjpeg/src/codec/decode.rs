@@ -833,7 +833,9 @@ fn push_decoder_native<'a>(
         begun = true;
     }
 
-    let cfg = if u16_uses_native_codes(&descriptor, header.precision) {
+    let cfg = if descriptor.layout().sample() == SampleType::F32 {
+        cfg.output_target(crate::decode::OutputTarget::LinearF32)
+    } else if u16_uses_native_codes(&descriptor, header.precision) {
         cfg.output_target(crate::decode::OutputTarget::Native16)
     } else {
         cfg
@@ -848,24 +850,10 @@ fn push_decoder_native<'a>(
 
     let width = reader.width() as usize;
     let height = reader.height() as usize;
-    let mut descriptor = descriptor;
     let mcu_height = reader.luma_rows_per_mcu();
 
     let ch_type = descriptor.layout().sample();
     let ch_layout = descriptor.layout().order();
-
-    // read_rows_rgba_f32 always outputs 4 channels, so if caller requested
-    // RGBF32 we must upgrade to RGBAF32 to match the actual output layout.
-    if ch_type == SampleType::F32 && ch_layout == ChannelOrder::Rgb {
-        descriptor = ZenPixelFormat::new(
-            zenpixels::SampleLayout::RGBAF32,
-            descriptor
-                .color()
-                .clone()
-                .with_alpha(zenpixels::AlphaMode::Straight),
-        )
-        .map_err(|error| Error::decode_error(alloc::format!("{error}")))?;
-    }
 
     let row_bytes = width * descriptor.layout().bytes_per_pixel();
     if !begun {
@@ -955,13 +943,11 @@ fn push_decoder_native<'a>(
                 reader.read_rows_gray_linear_f32(f_out)?
             }
             (SampleType::F32, ChannelOrder::Rgb | ChannelOrder::Rgba) => {
-                // read_rows_rgba_f32 always writes 4 f32 channels; descriptor
-                // was already upgraded to RGBAF32 above.
                 let float_slice: &mut [f32] = bytemuck::cast_slice_mut(dst_bytes);
                 let float_stride = dst_stride / 4;
                 let f_out =
                     ImgRefMut::new_stride(float_slice, row_bytes / 4, batch_max, float_stride);
-                reader.read_rows_rgba_f32(f_out)?
+                reader.read_rgb_float(f_out, ch_layout == ChannelOrder::Rgba)?
             }
             (SampleType::U16, ChannelOrder::Gray | ChannelOrder::Rgb | ChannelOrder::Rgba) => {
                 read_canonical_u16_rows(
@@ -1577,6 +1563,9 @@ impl<'a> JpegDecoder<'a> {
             let wants_f32 = selected.layout().sample() == SampleType::F32;
             if wants_f32 {
                 cfg = cfg.output_target(OutputTarget::LinearF32);
+                if selected.layout().order() == ChannelOrder::Gray {
+                    cfg = cfg.output_format(PixelFormat::Gray);
+                }
             }
 
             // Dimension and pixel limits (including explicit `max_pixels: Some(0)`).

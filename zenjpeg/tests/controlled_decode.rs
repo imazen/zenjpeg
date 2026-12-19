@@ -868,9 +868,13 @@ fn linear_grayscale_streaming_rows_match_native_samples() {
             )
             .unwrap()
             .into_vec();
-        let mut native = zenjpeg::decode::DecodeConfig::new()
-            .scanline_reader(&bytes)
-            .unwrap();
+        // Match the requested precision. The default Srgb8 reader deliberately
+        // linearizes rounded bytes, covered separately in colorspace_paths.
+        let config = zenjpeg::decode::DecodeConfig::new()
+            .output_format(zenjpeg::decode::PixelFormat::Gray)
+            .output_target(zenjpeg::decode::OutputTarget::LinearF32);
+        let full = config.decode(&bytes, enough::Unstoppable).unwrap();
+        let mut native = config.scanline_reader(&bytes).unwrap();
         let mut expected = vec![0.0f32; (WIDTH * HEIGHT) as usize];
         assert_eq!(
             native
@@ -881,6 +885,10 @@ fn linear_grayscale_streaming_rows_match_native_samples() {
                 ))
                 .unwrap(),
             HEIGHT as usize
+        );
+        assert_eq!(
+            bytemuck::cast_slice::<f32, u8>(&expected),
+            bytemuck::cast_slice::<f32, u8>(full.pixels_f32().unwrap())
         );
         let mut reader = JpegDecoderConfig::new()
             .job()
