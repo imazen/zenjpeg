@@ -96,6 +96,8 @@ pub struct ProgressiveTokenBuffer {
     pub num_contexts: usize,
     /// DC predictors per component (for tokenization)
     dc_pred: Vec<i16>,
+    /// Count DC and first-scan AC symbols without storing their tokens.
+    count_only: bool,
 }
 
 impl ProgressiveTokenBuffer {
@@ -118,6 +120,16 @@ impl ProgressiveTokenBuffer {
             counters: vec![FrequencyCounter::new(); num_contexts],
             num_contexts,
             dc_pred: vec![0; num_components],
+            count_only: false,
+        }
+    }
+
+    /// A buffer that counts DC and first-scan AC symbols without storing
+    /// their tokens, for pricing a scan script that will not be emitted.
+    pub(crate) fn counting(num_components: usize, num_scans: usize) -> Self {
+        Self {
+            count_only: true,
+            ..Self::new(num_components, num_scans)
         }
     }
 
@@ -175,7 +187,9 @@ impl ProgressiveTokenBuffer {
         if (token.context as usize) < self.counters.len() {
             self.counters[token.context as usize].count(token.symbol);
         }
-        self.tokens.push(token);
+        if !self.count_only {
+            self.tokens.push(token);
+        }
     }
 
     /// Adds a refinement token to the current scan.

@@ -1392,6 +1392,22 @@ dominates instruction-count savings.
 **Conclusion:** Callgrind instruction count can be misleading when branch prediction matters.
 Branchless is correct for this hot path despite higher instruction count.
 
+### Joining Refinement EOB Runs Across Established-Only Blocks (2026-12-17)
+
+**Attempted:** Let `tokenize_ac_refinement_scan` carry a pending EOB run across blocks
+that hold only established coefficients, buffering their correction bits, as libjpeg's
+`encode_mcu_AC_refine` and jpegli's `TokenizeACRefinementScan` do. zenjpeg ends the run
+at any block with a nonzero coefficient in the band.
+
+**Results:** Lossless restructuring stayed lossless (144 of 144 files, restart intervals
+included) but saved only 0.001-0.017%. In the encoder the trellis RDO prices EOBs from the
+token counts (`progressive_rdo::estimate_eob_costs`), so the change also moved sizes by up
+to 0.17% either way and changed pixels in search configurations, which would mean
+relocking hashes.
+
+**Conclusion:** Not worth it. The estimators now count exactly what the current tokenizer
+emits instead (`refinement_estimate_matches_the_tokenizer`).
+
 ### Decoder Zero-Copy Architecture (2026-01-22) - IMPLEMENTED
 
 **Problem:** Original decoder returned `([i16; 64], u8)` by value, copying 128 bytes per block.

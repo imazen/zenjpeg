@@ -557,6 +557,8 @@ impl EncoderConfig {
     ///
     /// # Notes
     /// - Requires linear RGB input (f32 or u16 pixel formats)
+    /// - Keeps linear f32 samples above 1.0 up to 256; larger values,
+    ///   infinity included, encode as 256 so coefficients stay in range
     /// - Embeds an ICC profile for proper color reproduction
     /// - Not all decoders support XYB JPEGs correctly
     ///
@@ -2837,13 +2839,13 @@ mod tests {
         }
         let hdr_bytes: &[u8] = bytemuck::cast_slice(&hdr);
 
-        // YCbCr Reinhard-tone-maps linear 2.5 -> 2.5/3.5 -> sRGB ~220;
+        // YCbCr clamps linear 2.5 to white;
         // XYB preserves > 1.0 luma (scaled_y * 255 > 255, triggering negative
         // deringing DC headroom) and must decode to white (>= 250), never wrap dark.
         for (cfg, min_luma) in [
             (
                 EncoderConfig::ycbcr(90, ChromaSubsampling::None).deringing(true),
-                215u8,
+                250u8,
             ),
             (
                 EncoderConfig::xyb(90, XybSubsampling::Full).deringing(true),

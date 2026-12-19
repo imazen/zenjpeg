@@ -307,8 +307,8 @@ fn test_f32_decode_recovers_sub_sample_precision() {
 
 #[test]
 fn test_to_u16_conversion_preserves_precision() {
-    // Verify that DecodedImageF32::to_u16() properly scales to 16-bit
-    // and preserves the 10+ bit precision from the decoder.
+    // Verify that scaling f32 output to 16 bits preserves the 10+ bit
+    // precision from the decoder.
 
     let width = 64;
     let height = 64;
@@ -325,7 +325,6 @@ fn test_to_u16_conversion_preserves_precision() {
         .expect("f32 decode failed");
 
     // Convert to u16
-    // TODO: to_u16 migration - DecodeResult doesn't have to_u16(), inline the conversion
     let data_u16: Vec<u16> = decoded_f32
         .pixels_f32()
         .unwrap()
