@@ -220,7 +220,7 @@ pub(crate) struct JpegParser<'a> {
     /// Lazily resolve category-16 tables preceding SOF, once per parser.
     pub(super) lossless_tables: Option<bool>,
     pub(crate) num_components: u8,
-    pub(super) mode: JpegMode,
+    pub(crate) mode: JpegMode,
 
     // Component info
     pub(super) components: [Component; MAX_COMPONENTS],

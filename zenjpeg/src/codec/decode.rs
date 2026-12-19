@@ -451,7 +451,7 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
         if let Some(stop) = &self.stop {
             stop.check().map_err(Error::from)?;
         }
-        let native_format = decode_descriptor(&[], &info)?;
+        let native_format = decode_descriptor(&[], &info, self.config.cmyk_handling)?;
         let mut w = info.dimensions.width;
         let mut h = info.dimensions.height;
 
@@ -530,10 +530,12 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
                 info = info.with_orientation(zencodec::Orientation::Identity);
             }
 
-            let descriptor = decode_descriptor(preferred, &header)?;
+            let raw_cmyk = is_raw_cmyk(self.config.cmyk_handling, header.num_components);
+            let descriptor = decode_descriptor(preferred, &header, self.config.cmyk_handling)?;
 
-            if descriptor.layout().sample() == zenpixels::SampleType::F32
-                && f32_needs_full_decode(&header, cfg.deblock_mode)
+            if raw_cmyk
+                || (descriptor.layout().sample() == zenpixels::SampleType::F32
+                    && f32_needs_full_decode(&header, cfg.deblock_mode))
             {
                 use zencodec::decode::Decode as _;
                 let mcu_height = match header.subsampling {
@@ -800,13 +802,13 @@ fn push_decoder_native<'a>(
 
     // Raw CMYK output for 4-component JPEGs: the streaming ScanlineReader has
     // no raw-CMYK output path, so fall back to the buffered Decode::decode()
-    // path (which honors CmykHandling::Passthrough via PixelFormat::Cmyk)
-    // and hand the full frame to the sink in one strip.
-    if matches!(job.config.cmyk_handling, CmykHandling::Passthrough) && header.num_components == 4 {
+    // path (which honors CmykHandling::Passthrough via PixelFormat::Cmyk,
+    // including explicit CMYK8 narrowing on deep frames).
+    if is_raw_cmyk(job.config.cmyk_handling, header.num_components) {
         return push_decoder_via_full_decode(
             job,
             data,
-            &[],
+            preferred,
             sink,
             lossless_to_orientation(transform),
         );
@@ -820,7 +822,7 @@ fn push_decoder_native<'a>(
     //   - ScanlineReader's `buffered_rgb` Vec allocation (~width*height*3 B)
     //   - The bulk memcpy from buffered_rgb into the sink (~3-4 ms at 4K)
     //   - The duplicate header parse inside `cfg.scanline_reader()`
-    let descriptor = decode_descriptor(preferred, &header)?;
+    let descriptor = decode_descriptor(preferred, &header, job.config.cmyk_handling)?;
 
     if descriptor.layout().sample() == SampleType::F32
         && f32_needs_full_decode(&header, cfg.deblock_mode)
@@ -1134,9 +1136,9 @@ fn push_decoder_direct<'a>(
 }
 
 /// Keep f32 reconstruction on component planes when deblocking or when
-/// the scanline reader would buffer full-frame u8 pixels (XYB or unusual
-/// sampling). With filtering off, retain the existing strip, deep, lossless
-/// and four-component paths.
+/// the scanline reader would buffer full-frame u8 pixels (XYB, 4-component
+/// CMYK/YCCK, or unusual sampling). With filtering off, retain the existing
+/// strip, deep, and lossless paths.
 fn f32_needs_full_decode(
     header: &crate::decode::JpegInfo,
     deblock_mode: crate::decode::DeblockMode,
@@ -1146,7 +1148,6 @@ fn f32_needs_full_decode(
     }
     header.precision == 8
         && header.mode != crate::types::JpegMode::Lossless
-        && matches!(header.num_components, 1 | 3)
         && !header.strip_capable
 }
 
@@ -1309,7 +1310,11 @@ pub(super) fn build_decode_config(
 }
 
 /// A decode exit for a preference, if this frame shape has one.
-fn supported_exit(desc: &ZenPixelFormat, is_gray: bool) -> Option<ZenPixelFormat> {
+fn supported_exit(
+    desc: &ZenPixelFormat,
+    is_gray: bool,
+    allow_f32_rgb: bool,
+) -> Option<ZenPixelFormat> {
     Some(
         match (is_gray, desc.layout().sample(), desc.layout().order()) {
             (true, SampleType::U8, ChannelOrder::Gray) => ZenPixelFormat::GRAY8_SRGB,
@@ -1322,28 +1327,66 @@ fn supported_exit(desc: &ZenPixelFormat, is_gray: bool) -> Option<ZenPixelFormat
             (false, SampleType::U8, ChannelOrder::Bgra) => ZenPixelFormat::BGRA8_SRGB,
             (false, SampleType::U16, ChannelOrder::Rgb) => ZenPixelFormat::RGB16_SRGB,
             (false, SampleType::U16, ChannelOrder::Rgba) => ZenPixelFormat::RGBA16_SRGB,
-            (false, SampleType::F32, ChannelOrder::Rgb) => ZenPixelFormat::RGBF32_LINEAR,
-            (false, SampleType::F32, ChannelOrder::Rgba) => ZenPixelFormat::RGBAF32_LINEAR,
+            (false, SampleType::F32, ChannelOrder::Rgb) if allow_f32_rgb => {
+                ZenPixelFormat::RGBF32_LINEAR
+            }
+            (false, SampleType::F32, ChannelOrder::Rgba) if allow_f32_rgb => {
+                ZenPixelFormat::RGBAF32_LINEAR
+            }
             _ => return None,
         },
     )
 }
 
+/// Whether this frame emits raw inverted CMYK inks rather than RGB/gray.
+pub(super) fn is_raw_cmyk(cmyk_handling: CmykHandling, num_components: u8) -> bool {
+    matches!(cmyk_handling, CmykHandling::Passthrough) && num_components == 4
+}
+
 /// Select the appropriate pixel descriptor for decode output.
 ///
-/// The first supported preference wins. A frame above eight bits first looks for
-/// a preference that holds its samples, so a list offering U16 or F32 anywhere
-/// doesn't narrow; a list offering only U8 asked for U8. Without a supported
-/// preference the frame's own depth decides, so it leaves as canonical U16.
+/// For 4-component frames under [`CmykHandling::Passthrough`], raw inverted
+/// CMYK is always preserved regardless of RGB preferences: 8-bit frames emit
+/// `CMYK8_INVERTED`, while frames above 8 bits emit normalized F32 inverted
+/// CMYK unless the caller explicitly narrows to `CMYK8_INVERTED` without
+/// offering F32 CMYK.
+///
+/// Otherwise, the first supported preference wins (skipping float RGB(A) on
+/// 8-bit non-lossless 4-component frames where float CMYK→RGB is unsupported).
+/// A frame above eight bits first looks for a preference that holds its
+/// samples, so a list offering U16 or F32 anywhere doesn't narrow; a list
+/// offering only U8 asked for U8. Without a supported preference the frame's
+/// own depth decides (`RGB8` / `GRAY8` for 8-bit, `RGB16` / `GRAY16` above 8
+/// bits).
 pub(super) fn select_decode_descriptor(
     preferred: &[ZenPixelFormat],
     num_components: u8,
     precision: u8,
+    mode: crate::types::JpegMode,
+    cmyk_handling: CmykHandling,
 ) -> ZenPixelFormat {
+    if is_raw_cmyk(cmyk_handling, num_components) {
+        let cmyk_f32 = zenpixels::SampleLayout::new(SampleType::F32, ChannelOrder::CmykInverted);
+        let wants_cmyk8 = preferred
+            .iter()
+            .any(|d| d.layout() == zenpixels::SampleLayout::CMYK8_INVERTED);
+        let offers_cmyk_f32 = preferred.iter().any(|d| d.layout() == cmyk_f32);
+        let layout = if precision > 8 && !(wants_cmyk8 && !offers_cmyk_f32) {
+            cmyk_f32
+        } else {
+            zenpixels::SampleLayout::CMYK8_INVERTED
+        };
+        return zencodec::helpers::codec_spec(layout);
+    }
+
     let is_gray = num_components == 1;
+    // 8-bit DCT 4-component frames lack float CMYK→RGB rendering; deep and
+    // lossless frames convert via native integer rows and keep F32 RGB(A).
+    let allow_f32_rgb =
+        !(num_components == 4 && precision == 8 && mode != crate::types::JpegMode::Lossless);
     let mut exits = preferred
         .iter()
-        .filter_map(|desc| supported_exit(desc, is_gray));
+        .filter_map(|desc| supported_exit(desc, is_gray, allow_f32_rgb));
     if precision > 8
         && let Some(deep) = exits
             .clone()
@@ -1602,12 +1645,23 @@ impl<'a> JpegDecoder<'a> {
             // Previously three separate read_info() calls.
             let header = read_job_info(&cfg, &data, self.policy.as_ref())?;
 
-            // Choose precision from the first supported preference, just like
-            // layout selection. A later float alternative must not override U8.
-            let selected =
-                select_decode_descriptor(preferred, header.num_components, header.precision);
-            let wants_f32 = selected.layout().sample() == SampleType::F32;
-            if wants_f32 {
+            // Passthrough CMYK handling and preference selection.
+            let is_raw_cmyk = is_raw_cmyk(self.config.cmyk_handling, header.num_components);
+            let selected = select_decode_descriptor(
+                preferred,
+                header.num_components,
+                header.precision,
+                header.mode,
+                self.config.cmyk_handling,
+            );
+            let raw_cmyk_f32 = is_raw_cmyk && selected.layout().sample() == SampleType::F32;
+            let wants_f32 = !is_raw_cmyk && selected.layout().sample() == SampleType::F32;
+            if is_raw_cmyk {
+                cfg = cfg.output_format(PixelFormat::Cmyk);
+                if raw_cmyk_f32 {
+                    cfg = cfg.output_target(OutputTarget::SrgbF32);
+                }
+            } else if wants_f32 {
                 cfg = cfg.output_target(OutputTarget::LinearF32);
                 if selected.layout().order() == ChannelOrder::Gray {
                     cfg = cfg.output_format(PixelFormat::Gray);
@@ -1622,27 +1676,6 @@ impl<'a> JpegDecoder<'a> {
                 .map_err(Error::from)?;
 
             check_progressive_policy(&header, self.policy.as_ref())?;
-
-            // Passthrough CMYK handling
-            let is_raw_cmyk = if matches!(self.config.cmyk_handling, CmykHandling::Passthrough)
-                && header.num_components == 4
-            {
-                cfg = cfg.output_format(PixelFormat::Cmyk);
-                true
-            } else {
-                false
-            };
-            // CMYK has no U16 descriptor. A deeper frame leaves as normalized F32,
-            // which holds every code, unless the caller explicitly requested inverted CMYK8.
-            let raw_cmyk_f32 = is_raw_cmyk
-                && header.precision > 8
-                && !wants_f32
-                && !preferred
-                    .iter()
-                    .any(|d| d.layout() == zenpixels::SampleLayout::CMYK8_INVERTED);
-            if raw_cmyk_f32 {
-                cfg = cfg.output_target(OutputTarget::SrgbF32);
-            }
 
             let wants_u16 = !is_raw_cmyk && selected.layout().sample() == SampleType::U16;
             if wants_u16 {
@@ -1659,7 +1692,7 @@ impl<'a> JpegDecoder<'a> {
             // Hint the internal decoder to produce BGRA/RGBA/etc. directly in
             // the streaming path, eliminating the post-decode full-buffer swizzle.
             if !wants_f32 && !is_raw_cmyk {
-                let descriptor = decode_descriptor(preferred, &header)?;
+                let descriptor = decode_descriptor(preferred, &header, self.config.cmyk_handling)?;
                 if let Some(pf) = direct_path_pixel_format(&descriptor, header.num_components) {
                     cfg = cfg.output_format(pf);
                 }
@@ -1724,7 +1757,7 @@ impl<'a> JpegDecoder<'a> {
                     zenpixels::SampleLayout::RGBAF32
                 };
                 PixelBuf::from_samples(samples, w, h, describe(layout)?).map_err(buffer_error)?
-            } else if raw_cmyk_f32 || is_raw_cmyk {
+            } else if is_raw_cmyk {
                 let sample = if raw_cmyk_f32 {
                     SampleType::F32
                 } else {
