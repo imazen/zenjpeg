@@ -336,7 +336,7 @@ impl DecodeConfig {
     /// | `Off` | no-op | no-op (zero overhead) |
     /// | `Boundary4Tap` | 8-bit: RGB/gray rows; f32: component planes | RGB/gray rows (streaming) |
     /// | `Knusperli` | DCT-domain | fallback to `decode()` internally |
-    /// | `Auto` | f32: Knusperli at low Q; 8-bit: `Boundary4Tap` | `Boundary4Tap` (streaming) |
+    /// | `Auto` | `Boundary4Tap` on every output | `Boundary4Tap` (streaming) |
     ///
     /// 8-bit `Boundary4Tap` (and `Auto`) rows are identical from both paths,
     /// cropped or not. `Knusperli` works in `scanline_reader()` by
@@ -1987,7 +1987,7 @@ impl DecodeConfig {
     ///
     /// Does a full coefficient decode + transform, then creates a reader
     /// that streams pixels from the transformed coefficients.
-    /// Fallback for deblock modes that need coefficient access (Knusperli, Auto at low Q).
+    /// Knusperli needs access to the full set of coefficients.
     /// Runs full `decode()` then wraps the result in a buffered `ScanlineReader`.
     fn scanline_reader_deblock_fallback<'a>(
         &self,
@@ -2585,8 +2585,7 @@ impl DecodeConfig {
             )?;
 
             // Apply boundary 4-tap deblock as post-processing on interleaved u8 data.
-            // This handles Boundary4Tap, Auto (resolved to Boundary4Tap in streaming),
-            // and AutoStreamable modes. The filter operates per-channel at 8-pixel block
+            // The filter operates per-channel at 8-pixel block
             // boundaries in the RGB domain, using luma DC quant for filter strength.
             if matches!(
                 self.deblock_mode,

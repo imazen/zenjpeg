@@ -785,9 +785,12 @@ fn push_decoder_native<'a>(
     if let Some(direct_format) = direct_path_pixel_format(&descriptor, header.num_components)
         && job.crop_hint.is_none()
         && transform == crate::lossless::LosslessTransform::None
+        // Direct writes bypass the reader's RGB/gray boundary filter.
         && !matches!(
             cfg.deblock_mode,
-            crate::decode::DeblockMode::Knusperli | crate::decode::DeblockMode::Auto
+            crate::decode::DeblockMode::Knusperli
+                | crate::decode::DeblockMode::Auto
+                | crate::decode::DeblockMode::Boundary4Tap
         )
         && cfg.output_target == crate::decode::OutputTarget::Srgb8
         // Progressive/arithmetic need coefficient storage — the direct path

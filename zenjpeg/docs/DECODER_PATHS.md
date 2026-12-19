@@ -57,7 +57,7 @@ let mut reader = Decoder::new()
 | `Off` | — | 0% | yes |
 | `Boundary4Tap` | All Q levels | 13-30% (8-bit) | yes |
 | `Knusperli` | Q5-Q30 | 20-40% | fallback to buffered |
-| `Auto` | Picks best | varies | 8-bit: yes (`Boundary4Tap`) |
+| `Auto` | Same as `Boundary4Tap` | 13-30% (8-bit) | yes |
 | `AutoStreamable` | All Q levels | 13-30% (8-bit) | always streaming |
 
 8-bit `Boundary4Tap` filters RGB or gray rows after colour conversion, so

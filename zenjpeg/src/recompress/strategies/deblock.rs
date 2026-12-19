@@ -1,11 +1,7 @@
-//! Deblock strategy: content-aware deblock + re-encode.
+//! Decode with the 4-tap boundary filter and re-encode.
 //!
 //! Identical to the [`super::tuned`] strategy except for the decode-side
-//! [`DeblockMode::Auto`] setting, which lets zenjpeg's content
-//! classifier choose Knusperli (DCT-domain, low source quality) or the
-//! 4-tap boundary filter (mid/high source quality) on a per-image
-//! basis. Same encoder config as Tuned (`auto_optimize(true)`, matched
-//! chroma subsampling, progressive). One pixel-domain generation pass.
+//! [`DeblockMode::Auto`] setting, which applies [`DeblockMode::Boundary4Tap`].
 //!
 //! When to pick Deblock vs Tuned (router decision): Deblock projects
 //! a small zensim-A lift over Tuned at low source quality (estimated
@@ -34,7 +30,7 @@ pub fn run_deblock(
 ) -> Result<StrategyOutcome, Error> {
     crate::recompress::metadata::check_single_image(jpeg_bytes)?;
 
-    // 1. Decode with content-aware deblocking enabled.
+    // 1. Decode with boundary filtering enabled.
     let decode_cfg = DecodeConfig::new()
         .output_target(OutputTarget::Srgb8)
         .deblock(DeblockMode::Auto);

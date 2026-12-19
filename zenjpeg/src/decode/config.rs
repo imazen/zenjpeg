@@ -245,12 +245,9 @@ impl IdctMethod {
 /// | Mode | Description | Best for |
 /// |------|-------------|----------|
 /// | `Off` | No deblocking (default) | Fastest, pixel-exact decode |
-/// | `Auto` | Strategy from the quantizer | General use |
+/// | `Auto` | Same as `Boundary4Tap` on every output | General use |
 /// | `Boundary4Tap` | H.264-style pixel-domain filter | All quality levels |
 /// | `Knusperli` | DCT-domain boundary correction | Low quality (Q5-Q30) |
-///
-/// `Auto` picks a strategy from the luma DC quantizer and the output type, as
-/// [`Auto`](Self::Auto) describes; it does not inspect the image content.
 ///
 /// # Performance and decode paths
 ///
@@ -275,14 +272,8 @@ pub enum DeblockMode {
     /// No deblocking (default). Fastest, pixel-exact decode output.
     #[default]
     Off,
-    /// Auto-detect: pick the best deblocking strategy based on quality level.
-    ///
-    /// [`decode()`](super::DecodeConfig::decode) to f32 uses Knusperli
-    /// (DCT-domain correction) when DC quant ≥ 27 (roughly Q5–Q50) and
-    /// Boundary4Tap otherwise. 8-bit output and every
-    /// [`scanline_reader()`](super::DecodeConfig::scanline_reader) read use
-    /// Boundary4Tap, so both paths return the same 8-bit rows and the scanline
-    /// reader streams.
+    /// Equivalent to [`Boundary4Tap`](Self::Boundary4Tap) on every output.
+    /// Request [`Knusperli`](Self::Knusperli) explicitly for DCT-domain correction.
     Auto,
     /// Like [`Auto`](Self::Auto), but only picks strategies that work in streaming
     /// mode. Never falls back to coefficient-based decoding.
