@@ -39,6 +39,8 @@ impl<T: magetypes::simd::backends::F32x8Backend> MulAddTier for GenericF32x8<T> 
     }
 }
 
+// Only the aarch64 linear-input kernels run 4 lanes at a time.
+#[cfg(target_arch = "aarch64")]
 impl<T: magetypes::simd::backends::F32x4Backend> MulAddTier for magetypes::simd::generic::f32x4<T> {
     #[inline(always)]
     fn mul_add_tier(self, b: Self, c: Self) -> Self {

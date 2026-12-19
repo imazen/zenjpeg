@@ -11,6 +11,7 @@ use crate::foundation::consts::{
     YCBCR_B_TO_CB, YCBCR_B_TO_CR, YCBCR_B_TO_Y, YCBCR_G_TO_CB, YCBCR_G_TO_CR, YCBCR_G_TO_Y,
     YCBCR_R_TO_CB, YCBCR_R_TO_CR, YCBCR_R_TO_Y,
 };
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 use crate::foundation::simd_types::MulAddTier;
 #[cfg(target_arch = "x86_64")]
 use archmage::SimdToken;
