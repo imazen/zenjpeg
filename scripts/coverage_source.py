@@ -18,6 +18,7 @@ TRIVIA = {"line_comment", "block_comment"}
 SCOPES = {"source_file", "declaration_list", "block"}
 STATEMENTS = {"expression_statement", "let_declaration", "macro_invocation"}
 DECLARATIONS = {"use_declaration", "extern_crate_declaration"}
+LINT_LEVELS = {b"allow", b"warn", b"deny", b"forbid", b"expect"}
 
 
 def wiring(node):
@@ -40,6 +41,25 @@ HOST_ARCH = {
     "i686": b'"x86"',
     "i386": b'"x86"',
 }.get(platform.machine().lower())
+
+
+def lint_only(item):
+    """True for an attribute that only sets lint levels, directly or through
+    `cfg_attr`: it generates no code, so it has nothing to instrument."""
+    attribute = next((node for node in item.named_children if node.type == "attribute"), None)
+    if attribute is None or not attribute.named_children:
+        return False
+    name = attribute.named_children[0].text
+    if name in LINT_LEVELS:
+        return True
+    tree = attribute.child_by_field_name("arguments")
+    if name != b"cfg_attr" or tree is None:
+        return False
+    applied = arguments(tree)[1:]
+    return bool(applied) and all(
+        len(group) == 2 and group[0].text in LINT_LEVELS and group[1].type == "token_tree"
+        for group in applied
+    )
 
 
 def arguments(tree):
@@ -324,7 +344,9 @@ class Source:
             # A source with only comments or import/module wiring may have no
             # coverage mapping at all. This does not remove any LLVM counters.
             while node is not None:
-                declaration = wiring(node)
+                declaration = wiring(node) or (
+                    node.type == "attribute_item" and not node.has_error and lint_only(node)
+                )
                 if not declaration and node.type == "attribute_item":
                     sib = node.next_named_sibling
                     while sib is not None and sib.type in (TRIVIA | {"attribute_item"}):

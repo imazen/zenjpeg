@@ -628,8 +628,7 @@ impl JpegDecodeJob {
         self,
         preferred: &[ZenPixelFormat],
     ) -> Result<super::incremental::JpegIncrementalDecoder, At<CodecError>> {
-        let can_try_stream = !self.config.inner.force_f32_idct
-            && self.config.inner.crop_region.is_none()
+        let can_try_stream = self.config.inner.crop_region.is_none()
             && self.config.inner.decode_transform.is_none()
             && self.crop_hint.is_none()
             && !will_auto_orient(self.orientation)

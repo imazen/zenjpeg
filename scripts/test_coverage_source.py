@@ -228,6 +228,22 @@ mod same_name {
         source = self.put_source("fn f() {\n    g(); // call\n}\n")
         self.assertEqual(list(source.production_lines([2])), [2])
 
+    def test_lint_attributes_have_no_obligations(self):
+        # Lint levels, also under cfg_attr, generate no code: a file of
+        # declarations whose only change is one has no instrumentation.
+        source = self.put_source(
+            "#[cfg_attr(not(feature = \"x\"), allow(dead_code))]\n"
+            "#[allow(dead_code)] // kept\n"
+            "#[cfg_attr(test, expect(unused), warn(missing_docs))]\n"
+            "#[derive(Debug)]\n"
+            "#[cfg_attr(feature = \"x\", derive(Clone))]\n"
+            "#[cfg_attr(feature = \"x\", allow(dead_code), inline)]\n"
+            "pub struct S {\n"
+            "    pub a: u8,\n"
+            "}\n")
+        self.assertEqual(list(source.production_lines(range(1, 7))), [4, 5, 6])
+        source.require_body_mappings([], ())
+
     def test_unmapped_function_fails_even_with_other_coverage_in_the_same_file(self):
         original = "fn existing() {\n    if a() {}\n}\n"
         self.put_source(original)

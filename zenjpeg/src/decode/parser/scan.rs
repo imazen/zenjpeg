@@ -740,11 +740,6 @@ impl<'a> JpegParser<'a> {
         if scan_components.len() != self.num_components as usize {
             return false;
         }
-        // f32 IDCT required (dimension-swapping transforms need symmetric IDCT) —
-        // streaming path uses integer IDCT only, so fall back to buffered path.
-        if self.force_f32_idct {
-            return false;
-        }
         // The colour model and sampling shape decide the rest (decided at
         // SOF; see `PathPlan::mcu_kernel`): grayscale 1x1 and 4:4:4 / 4:2:2 /
         // 4:2:0 YCbCr or RGB with 1x1 chroma, plus 4:4:0 through the fancy

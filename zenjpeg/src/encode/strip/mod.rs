@@ -2202,8 +2202,6 @@ impl StripProcessor {
             // overhead.
             #[cfg(feature = "__boundary-rd")]
             self.quantize_y_with_boundary_rd(buffer_idx, aq_strengths, store_dc_raw);
-            #[cfg(not(feature = "__boundary-rd"))]
-            unreachable!("use_boundary_rd is always false without the __boundary-rd feature");
         } else {
             let pending_y = &self.pending.y[buffer_idx];
             #[cfg(feature = "parallel")]

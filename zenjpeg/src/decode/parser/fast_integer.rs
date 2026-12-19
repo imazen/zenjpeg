@@ -97,7 +97,7 @@ impl<'a> JpegParser<'a> {
         format: PixelFormat,
         chroma_upsampling: ChromaUpsampling,
     ) -> Result<Option<FastIntegerPlan<'_>>> {
-        if self.force_f32_idct || self.coeffs.len() < 3 {
+        if self.coeffs.len() < 3 {
             return Ok(None);
         }
         let Some(layout) = Layout8::from_pixel_format(format) else {

@@ -66,7 +66,6 @@ pub(super) fn start(
         || job.gain_map_render != zencodec::gainmap::GainMapRender::BaseOnly
         || job.config.inner.crop_region.is_some()
         || job.config.inner.decode_transform.is_some()
-        || job.config.inner.force_f32_idct
         || job.config.inner.output_target != crate::decode::OutputTarget::Srgb8
         || job.config.inner.gain_map != crate::decode::GainMapHandling::Discard
         || (will_auto_orient(job.orientation) && !job.config.inner.auto_orient)
@@ -238,7 +237,6 @@ mod tests {
             |j| {
                 j.config.inner.decode_transform = Some(crate::lossless::LosslessTransform::Rotate90)
             },
-            |j| j.config.inner.force_f32_idct = true,
             |j| j.config.inner.output_target = crate::decode::OutputTarget::Native16,
             |j| j.config.inner.gain_map = crate::decode::GainMapHandling::PreserveRaw,
             |j| {

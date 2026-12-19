@@ -304,9 +304,6 @@ pub(crate) struct JpegParser<'a> {
     /// one path everywhere. See [`crate::foundation::alloc`].
     pub(super) alloc_pref: zencodec::resources::AllocPreference,
 
-    /// Force f32 IDCT path (set by dimension-swapping transforms for exact results).
-    pub(super) force_f32_idct: bool,
-
     /// Thread control: 0=auto, 1=force sequential.
     pub(super) num_threads: usize,
 
@@ -486,7 +483,6 @@ impl<'a> JpegParser<'a> {
             warnings: Vec::new(),
             arith_dc_cond: [(0, 1); crate::entropy::arithmetic::NUM_ARITH_TBLS], // Default L=0, U=1
             arith_ac_kx: [5; crate::entropy::arithmetic::NUM_ARITH_TBLS],        // Default Kx=5
-            force_f32_idct: false,
             jbrd_scans: None,
             jbrd_padding_bits: None,
         })

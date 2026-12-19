@@ -1102,9 +1102,6 @@ pub struct DecodeConfig {
     ///
     /// Default: `None`.
     pub(crate) decode_transform: Option<LosslessTransform>,
-    /// Force f32 IDCT for symmetric rounding (used internally by dimension-swapping
-    /// transforms, also available for testing).
-    pub(crate) force_f32_idct: bool,
     /// Crop region to decode (skip IDCT for MCU rows outside the crop).
     pub(crate) crop_region: Option<CropRegion>,
     /// Thread control for parallel decode paths.
@@ -1182,7 +1179,6 @@ impl Default for DecodeConfig {
             strictness: Strictness::default(),
             auto_orient: true,
             decode_transform: None,
-            force_f32_idct: false,
             crop_region: None,
             num_threads: 0,
             parallel_strategy: ParallelStrategy::default(),
