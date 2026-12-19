@@ -428,9 +428,13 @@ pub enum PixelLayout {
     GrayF32Linear,
 
     // === Pre-converted YCbCr (skip RGB->YCbCr conversion) ===
-    /// YCbCr interleaved, 3 bytes/pixel, u8
+    /// YCbCr interleaved, 3 bytes/pixel, u8: JPEG's full-range BT.601
+    /// samples (Y 0-255, Cb and Cr centred on 128), stored without
+    /// conversion. Requires YCbCr color mode.
     YCbCr8,
-    /// YCbCr interleaved, 12 bytes/pixel, f32
+    /// YCbCr interleaved, 12 bytes/pixel, f32, in the same 0-255 range as
+    /// `YCbCr8`. Samples are clamped to 0..=255.5 (Cb and Cr of 8-bit RGB
+    /// reach 255.5), and NaN reads as 0.
     YCbCrF32,
 }
 
@@ -523,7 +527,9 @@ impl PixelLayout {
 /// Planar YCbCr data for a strip of rows.
 ///
 /// Each stride counts f32 samples. Supply full-range BT.601 JPEG code values
-/// with 128 subtracted from Y, Cb and Cr (nominally −128 to 127).
+/// with 128 subtracted from Y, Cb and Cr (nominally −128 to 127). Samples
+/// are clamped to −128..=127.5, the range conversion of 8-bit RGB produces,
+/// and NaN reads as −128.
 #[derive(Clone, Copy, Debug)]
 pub struct YCbCrPlanes<'a> {
     pub y: &'a [f32],
@@ -753,6 +759,14 @@ mod tests {
     fn test_pixel_layout_to_format_conversion() {
         // sRGB 8-bit → 8-bit format
         assert_eq!(PixelFormat::from(PixelLayout::Rgb8Srgb), PixelFormat::Rgb);
+        // Pre-converted YCbCr sizes like RGB of its sample type.
+        for layout in [PixelLayout::YCbCr8, PixelLayout::YCbCrF32] {
+            assert_eq!(
+                PixelFormat::from(layout).bytes_per_pixel(),
+                layout.bytes_per_pixel(),
+                "{layout:?}"
+            );
+        }
         assert_eq!(PixelFormat::from(PixelLayout::Bgr8Srgb), PixelFormat::Bgr);
         assert_eq!(PixelFormat::from(PixelLayout::Rgba8Srgb), PixelFormat::Rgba);
         assert_eq!(PixelFormat::from(PixelLayout::Rgbx8Srgb), PixelFormat::Rgba); // RGBX maps to RGBA
