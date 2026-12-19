@@ -1133,12 +1133,12 @@ pub struct DecodeConfig {
     /// See [`crate::foundation::alloc`].
     pub(crate) alloc_pref: zencodec::resources::AllocPreference,
 
-    /// Whether a scanline reader may take the wave-only route (`parallel`,
-    /// nearest-neighbour 4:2:2 / 4:2:0, MCU-row DRI), which keeps decoded RGB
-    /// rows only and so cannot serve luma or f32 reads of a YCbCr frame.
-    /// Internal callers that know they will make such reads clear it
-    /// ([`DecodeConfig::for_plane_reads`]). Always `true` through the public API.
-    pub(crate) wave_only_reader: bool,
+    /// Whether a wave-parallel scanline reader (`parallel`, nearest-neighbour
+    /// 4:2:2 / 4:2:0, MCU-row DRI) starts on its planar wave rather than RGB
+    /// rows. Internal callers that will read luma, f32 or YCbCr set it
+    /// ([`DecodeConfig::for_plane_reads`]); otherwise the reader moves to the
+    /// planes on the first such read. Always `false` through the public API.
+    pub(crate) wave_planes: bool,
 }
 
 impl core::fmt::Debug for DecodeConfig {
@@ -1161,7 +1161,7 @@ impl core::fmt::Debug for DecodeConfig {
             .field("idct_method", &self.idct_method)
             .field("deblock_mode", &self.deblock_mode)
             .field("alloc_pref", &self.alloc_pref)
-            .field("wave_only_reader", &self.wave_only_reader)
+            .field("wave_planes", &self.wave_planes)
             .finish()
     }
 }
@@ -1187,7 +1187,7 @@ impl Default for DecodeConfig {
             idct_method: None,
             deblock_mode: DeblockMode::default(),
             alloc_pref: zencodec::resources::AllocPreference::CodecDefault,
-            wave_only_reader: true,
+            wave_planes: false,
         }
     }
 }

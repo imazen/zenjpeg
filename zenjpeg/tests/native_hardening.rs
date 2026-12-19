@@ -732,20 +732,44 @@ fn wave_pulse_reports_pixel_and_planar_rows() {
         ));
         assert_eq!(stopped.rows.load(Ordering::Relaxed), 0);
     }
+    // A component read moves the wave reader to its planar wave. It and the
+    // RGB rows after it equal the strip reader's, and each row is reported
+    // once.
+    let mut strip = config
+        .clone()
+        .num_threads(1)
+        .scanline_reader(&data)
+        .unwrap();
     let mut components = vec![[0u16; 3]; w];
-    assert!(
+    let mut expected_components = components.clone();
+    assert_eq!(
         reader
             .read_rows_components16(ImgRefMut::new(&mut components, w, 1))
-            .is_err()
+            .unwrap(),
+        1
     );
-    let mut row = vec![0u8; w * 3];
-    for _ in 0..h {
+    assert_eq!(
+        strip
+            .read_rows_components16(ImgRefMut::new(&mut expected_components, w, 1))
+            .unwrap(),
+        1
+    );
+    assert_eq!(components, expected_components);
+    let (mut row, mut expected_row) = (vec![0u8; w * 3], vec![0u8; w * 3]);
+    for y in 1..h {
         assert_eq!(
             reader
                 .read_rows_rgb8(ImgRefMut::new(&mut row, w * 3, 1))
                 .unwrap(),
             1
         );
+        assert_eq!(
+            strip
+                .read_rows_rgb8(ImgRefMut::new(&mut expected_row, w * 3, 1))
+                .unwrap(),
+            1
+        );
+        assert_eq!(row, expected_row, "row {y}");
     }
     assert_eq!(pulse.rows.load(Ordering::Relaxed), h as u64);
     let pulse = TestPulse::new(u64::MAX);

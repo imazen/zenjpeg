@@ -242,12 +242,11 @@ impl DecodeConfig {
     }
 
     /// This configuration for a scanline reader whose caller will read luma
-    /// (gray8, gray f32) or f32 RGB: the wave-only route keeps decoded RGB
-    /// rows only and refuses those reads on YCbCr frames, so it is skipped.
-    /// The planar wave state (native i16 reads) is unaffected.
+    /// (gray8, gray f32) or f32 RGB: a wave-parallel reader starts on its
+    /// planar wave instead of decoding RGB rows it would not serve.
     pub(crate) fn for_plane_reads(&self) -> Self {
         let mut config = self.clone();
-        config.wave_only_reader = false;
+        config.wave_planes = true;
         config
     }
 
@@ -937,15 +936,14 @@ impl DecodeConfig {
     /// automatically for files with restart markers on MCU-row boundaries and
     /// at least 1024 MCUs, under the default [`OutputTarget::Srgb8`] and
     /// [`DeblockMode::Off`]: restart segments are decoded in parallel via
-    /// rayon into a reusable wave buffer with a 6 MB memory budget. With
-    /// nearest-neighbour 4:2:2 or 4:2:0 upsampling the reader then holds
-    /// decoded RGB rows, so on YCbCr frames `read_rows_gray8`,
-    /// `read_rows_gray_f32`, `read_rows_gray_linear_f32`,
-    /// `read_rows_ycbcr_f32` and `read_rows_rgba_f32` return
-    /// [`ErrorKind::UnsupportedFeature`](crate::decoder::ErrorKind::UnsupportedFeature)
-    /// (every RGB-family read and `read_rows_ycbcr_native_i16` are served).
-    /// Use [`num_threads(1)`](Self::num_threads) to force sequential decode,
-    /// which serves every read.
+    /// rayon into a reusable wave buffer of about 6 MB. A frame whose single
+    /// restart segment exceeds that, or whose wave exceeds
+    /// [`max_memory`](Self::max_memory), keeps the sequential reader. With
+    /// nearest-neighbour 4:2:2 or 4:2:0 upsampling the reader holds decoded
+    /// RGB rows until a read needs planes (gray, YCbCr or float reads), then
+    /// decodes the rest of the frame as planes; every read is served, with
+    /// the rows the sequential reader returns. Use
+    /// [`num_threads(1)`](Self::num_threads) to force sequential decode.
     ///
     /// # Example
     /// ```ignore
@@ -1164,7 +1162,7 @@ impl DecodeConfig {
     ///
     /// `Cow::Borrowed` delegates to [`scanline_reader`](Self::scanline_reader).
     /// Owned readers route like borrowed ones, including the wave-parallel
-    /// reader and its refused reads described there.
+    /// reader described there.
     pub fn scanline_reader_cow<'a>(
         &self,
         data: alloc::borrow::Cow<'a, [u8]>,
@@ -1657,8 +1655,11 @@ impl DecodeConfig {
                 if let Some((wave_state, is_wave_only)) = wave_info {
                     if is_wave_only {
                         // Wave-only: create reader from wave state with owned data
-                        let mut reader =
-                            ScanlineReader::new_wave_parallel_cow(Cow::Owned(vec), wave_state);
+                        let mut reader = ScanlineReader::new_wave_parallel_cow(
+                            Cow::Owned(vec),
+                            wave_state,
+                            self.wave_planes,
+                        );
                         self.apply_crop(&mut reader, width, height, mcu_height)?;
                         return Ok(reader);
                     } else {
@@ -1869,8 +1870,7 @@ impl DecodeConfig {
         let Some(layout) = plan.mcu_kernel() else {
             return Ok(None);
         };
-        let is_wave_only = self.wave_only_reader
-            && matches!(self.chroma_upsampling, ChromaUpsampling::NearestNeighbor)
+        let is_wave_only = matches!(self.chroma_upsampling, ChromaUpsampling::NearestNeighbor)
             && matches!(
                 layout,
                 color_model::ChromaLayout::H2V1 | color_model::ChromaLayout::H2V2
@@ -1921,7 +1921,10 @@ impl DecodeConfig {
         let (seg_starts, seg_ends) = compute_segments(&rst_result.markers, rst_result.entropy_end);
         let num_segments = seg_starts.len();
 
-        if num_segments < 4 {
+        // A scan cut short before its last restart marker has fewer segments
+        // than the frame has intervals. The wave has no rows past them; the
+        // strip reader pads or refuses them as the strictness says.
+        if num_segments < 4 || num_segments < total_mcus.div_ceil(ri) {
             return Ok(None);
         }
 
@@ -1944,20 +1947,21 @@ impl DecodeConfig {
         let mcu_cols_wave = (width + mcu_w - 1) / mcu_w;
         let mcu_rows_per_ri = ri / mcu_cols_wave;
         let pixel_rows_per_seg = mcu_rows_per_ri * mcu_h;
-        let seg_rgb_bytes = pixel_rows_per_seg * width * 3;
-
-        // Cap wave_buf at ~6 MB to reduce peak memory vs full-buffer decode.
-        const WAVE_BUF_TARGET_BYTES: usize = 6 * 1024 * 1024;
-        let max_wave_by_mem = WAVE_BUF_TARGET_BYTES
-            .checked_div(seg_rgb_bytes)
-            .map(|n| n.max(1))
-            .unwrap_or(num_segments);
-
-        // 2x oversubscription for load balancing, capped by memory budget
-        let wave_size = (num_threads * 2)
-            .max(4)
-            .min(num_segments)
-            .min(max_wave_by_mem);
+        // A segment is held as RGB bytes or as i16 planes (switching frees
+        // the RGB), so the larger of the two sizes the wave.
+        let seg_plane_bytes = 2
+            * (0..num_comps)
+                .map(|c| {
+                    let rows = pixel_rows_per_seg * scan_data.v_samp[c] as usize / max_v;
+                    rows * mcu_cols_wave * scan_data.h_samp[c] as usize * 8
+                })
+                .sum::<usize>();
+        let seg_bytes = (pixel_rows_per_seg * width * 3).max(seg_plane_bytes);
+        let Some(wave_size) =
+            wave_size_within(seg_bytes, num_threads, num_segments, self.max_memory)
+        else {
+            return Ok(None);
+        };
 
         let wave_state = WaveParallelState::new(
             scan_data,
@@ -1997,7 +2001,8 @@ impl DecodeConfig {
 
         if is_wave_only {
             // Wave-only reader: both RGB and planar served from wave decode
-            let mut reader = ScanlineReader::new_wave_parallel(scan_data.data, wave_state);
+            let mut reader =
+                ScanlineReader::new_wave_parallel(scan_data.data, wave_state, self.wave_planes);
             self.apply_crop(&mut reader, width, height, mcu_height)?;
             Ok(Some(WaveResult::WaveOnly(reader)))
         } else {
@@ -3021,8 +3026,7 @@ impl DecodeConfig {
             }
         }
 
-        // Gray reads need the luma plane, which the wave-only reader does not
-        // keep for YCbCr frames.
+        // Gray reads of YCbCr frames read the luma plane.
         let mut reader = if format == PixelFormat::Gray {
             self.for_plane_reads().scanline_reader_stopped(data, stop)?
         } else {
@@ -3122,7 +3126,7 @@ impl DecodeConfig {
             }
         };
 
-        // f32 reads of YCbCr frames need the strip's planes.
+        // f32 reads of YCbCr frames read the planes.
         let mut reader = self.for_plane_reads().scanline_reader_stopped(data, stop)?;
         let info = reader.info();
         let width = reader.width() as usize;
@@ -3688,9 +3692,44 @@ fn finalize_extras(
     Some(extras)
 }
 
+/// Restart segments per wave: twice the threads (at least four) for load
+/// balance, within a ~6 MB buffer. `None` keeps the strip reader: one segment
+/// alone exceeds that buffer, or the wave exceeds a nonzero `max_memory`.
+#[cfg(feature = "parallel")]
+fn wave_size_within(
+    seg_bytes: usize,
+    num_threads: usize,
+    num_segments: usize,
+    max_memory: u64,
+) -> Option<usize> {
+    const WAVE_BUF_TARGET_BYTES: usize = 6 * 1024 * 1024;
+    let size = (num_threads * 2)
+        .max(4)
+        .min(num_segments)
+        .min(WAVE_BUF_TARGET_BYTES / seg_bytes.max(1));
+    let held = size as u64 * seg_bytes as u64;
+    (size > 0 && (max_memory == 0 || held <= max_memory)).then_some(size)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One segment over the ~6 MB wave buffer, or a wave over a nonzero
+    /// `max_memory`, keeps the strip reader.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn wave_size_within_budgets() {
+        const MB6: usize = 6 * 1024 * 1024;
+        assert_eq!(wave_size_within(1000, 8, 64, 0), Some(16));
+        assert_eq!(wave_size_within(1000, 1, 64, 0), Some(4));
+        assert_eq!(wave_size_within(1000, 8, 5, 0), Some(5));
+        assert_eq!(wave_size_within(MB6 / 3, 8, 64, 0), Some(3));
+        assert_eq!(wave_size_within(MB6, 8, 64, 0), Some(1));
+        assert_eq!(wave_size_within(MB6 + 1, 8, 64, 0), None);
+        assert_eq!(wave_size_within(1000, 8, 64, 16_000), Some(16));
+        assert_eq!(wave_size_within(1000, 8, 64, 15_999), None);
+    }
     use crate::encode::{ChromaSubsampling, EncoderConfig, PixelLayout};
     use enough::Unstoppable;
 

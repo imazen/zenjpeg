@@ -40,6 +40,8 @@ use crate::deblock::BoundaryStrength;
 use crate::deblock::boundary::Taps;
 use crate::entropy::{EntropyDecoder, EntropyDecoderState};
 use crate::error::{Error, Result, ScanRead};
+#[cfg(feature = "parallel")]
+use crate::foundation::alloc::try_alloc_vec;
 use crate::foundation::consts::{DCT_BLOCK_SIZE, MAX_COMPONENTS};
 use crate::types::{ColorSpace, Dimensions, Subsampling};
 use imgref::ImgRefMut;
@@ -186,6 +188,15 @@ pub struct ScanlineReader<'a> {
     wave_planar_chroma_rows: usize,
     #[cfg(feature = "parallel")]
     wave_planar_next_seg: usize,
+    /// Wave-only reader serving rows from the planar wave (`wave_y` /
+    /// `wave_cb` / `wave_cr`, chroma upsampled per row into
+    /// `wave_chroma_row`) instead of the RGB wave: what luma, f32 and
+    /// component reads of a YCbCr frame need. Set on the first such read, or
+    /// at construction for callers that will make them.
+    #[cfg(feature = "parallel")]
+    wave_planes: bool,
+    #[cfg(feature = "parallel")]
+    wave_chroma_row: Vec<i16>,
 
     // Pool guard for adaptive threading. When Some, the pool slot is held
     // for the lifetime of this reader and released on drop.
@@ -377,6 +388,10 @@ impl<'a> ScanlineReader<'a> {
             wave_planar_chroma_rows: 0,
             #[cfg(feature = "parallel")]
             wave_planar_next_seg: 0,
+            #[cfg(feature = "parallel")]
+            wave_planes: false,
+            #[cfg(feature = "parallel")]
+            wave_chroma_row: Vec::new(),
             pool_guard: None,
             deblock_strength,
             deblocked: None,
@@ -529,6 +544,10 @@ impl<'a> ScanlineReader<'a> {
             wave_planar_chroma_rows: 0,
             #[cfg(feature = "parallel")]
             wave_planar_next_seg: 0,
+            #[cfg(feature = "parallel")]
+            wave_planes: false,
+            #[cfg(feature = "parallel")]
+            wave_chroma_row: Vec::new(),
             pool_guard: None,
             deblock_strength,
             deblocked: None,
@@ -644,6 +663,10 @@ impl<'a> ScanlineReader<'a> {
             wave_planar_chroma_rows: 0,
             #[cfg(feature = "parallel")]
             wave_planar_next_seg: 0,
+            #[cfg(feature = "parallel")]
+            wave_planes: false,
+            #[cfg(feature = "parallel")]
+            wave_chroma_row: Vec::new(),
             pool_guard: None,
             deblock_strength: None,
             deblocked: None,
@@ -765,10 +788,14 @@ impl<'a> ScanlineReader<'a> {
         if output.width() < width {
             return Err(Error::invalid_buffer_size(width, output.width()));
         }
-        if self.buffered_rgb.is_some() || self.buffered_native.is_some() || self.is_wave_only() {
+        if self.buffered_rgb.is_some() || self.buffered_native.is_some() {
             return Err(Error::unsupported_feature(
                 "reader holds converted pixels, not source components",
             ));
+        }
+        #[cfg(feature = "parallel")]
+        if self.is_wave_only() {
+            self.wave_to_planes();
         }
         let (rows, stride) = (output.height(), output.stride());
         let max = ((1u32 << self.precision) - 1) as i32;
@@ -845,7 +872,7 @@ impl<'a> ScanlineReader<'a> {
         if output.width() < width {
             return Err(Error::invalid_buffer_size(width, output.width()));
         }
-        self.check_plane_read("read_rows_gray16 needs the luma plane (use num_threads(1))")?;
+        self.plane_rows();
         let (rows, stride) = (output.height(), output.stride());
         let (precision, matrix) = (self.precision, self.planes);
         let buf = output.buf_mut();
@@ -875,16 +902,19 @@ impl<'a> ScanlineReader<'a> {
     pub(super) fn new_wave_parallel(
         data: &'a [u8],
         wave_state: super::fused_parallel::WaveParallelState,
+        planes: bool,
     ) -> Self {
-        Self::new_wave_parallel_cow(Cow::Borrowed(data), wave_state)
+        Self::new_wave_parallel_cow(Cow::Borrowed(data), wave_state, planes)
     }
 
     /// Like [`new_wave_parallel`](Self::new_wave_parallel), but accepts a `Cow`
     /// for the raw JPEG data. When `Cow::Owned`, the reader owns the data.
+    /// `planes` starts the reader on the planar wave, without an RGB wave.
     #[cfg(feature = "parallel")]
     pub(super) fn new_wave_parallel_cow(
         data: Cow<'a, [u8]>,
         wave_state: super::fused_parallel::WaveParallelState,
+        planes: bool,
     ) -> Self {
         let width = wave_state.width as u32;
         let height = wave_state.height as u32;
@@ -892,7 +922,11 @@ impl<'a> ScanlineReader<'a> {
         let rgb_row_bytes = wave_state.width * 3;
         let seg_rgb_bytes = wave_state.pixel_rows_per_seg * rgb_row_bytes;
         let wave_buf_size = wave_state.wave_size * seg_rgb_bytes;
-        let wave_buf = vec![0u8; wave_buf_size];
+        let wave_buf = if planes {
+            Vec::new()
+        } else {
+            vec![0u8; wave_buf_size]
+        };
 
         Self {
             component_ids: frame_component_ids(&data),
@@ -933,7 +967,8 @@ impl<'a> ScanlineReader<'a> {
             coeffs_buf: [0i16; DCT_BLOCK_SIZE],
             prev_coeff_counts: [64; 4],
             color_model: wave_state.color_model,
-            planes: PlaneMatrix::Identity,
+            // Plane rows (`wave_planes`) convert as the strip reader's do.
+            planes: wave_state.kernel.matrix(),
             stored_coeffs: None,
             float: None,
             float_orientation: zenpixels::Orientation::Identity,
@@ -962,6 +997,10 @@ impl<'a> ScanlineReader<'a> {
             wave_planar_chroma_rows: 0,
             #[cfg(feature = "parallel")]
             wave_planar_next_seg: 0,
+            #[cfg(feature = "parallel")]
+            wave_planes: planes,
+            #[cfg(feature = "parallel")]
+            wave_chroma_row: Vec::new(),
             pool_guard: None,
             deblock_strength: None,
             deblocked: None,
@@ -2269,8 +2308,12 @@ impl<'a> ScanlineReader<'a> {
             return Ok(n);
         }
 
-        // Wave-parallel reader: decoded RGB rows, one wave of restart
-        // segments at a time.
+        // Wave-parallel reader: one wave of restart segments at a time, as
+        // decoded RGB rows or, for reads that need them, as planes.
+        #[cfg(feature = "parallel")]
+        if self.wave_planes {
+            return self.read_wave_plane_rows(max_rows, cols, crop_y, emit);
+        }
         #[cfg(feature = "parallel")]
         if self.is_wave_only() {
             let row_bytes = self.width as usize * 3;
@@ -2532,25 +2575,115 @@ impl<'a> ScanlineReader<'a> {
         Ok(())
     }
 
-    /// Whether this is a wave-parallel reader serving decoded RGB rows.
+    /// Whether this is a wave-parallel reader (RGB rows or planes), not a
+    /// strip reader with an attached planar wave.
+    #[cfg(feature = "parallel")]
     #[inline]
     fn is_wave_only(&self) -> bool {
+        self.wave_state.is_some() && (self.wave_planes || !self.wave_buf.is_empty())
+    }
+
+    /// Reads whose YCbCr meaning is the Y/Cb/Cr planes (gray, YCbCr, f32):
+    /// a wave-parallel reader of a YCbCr frame moves from its RGB rows to the
+    /// planar wave (for an RGB frame these reads are defined from the RGB
+    /// values it already serves).
+    fn plane_rows(&mut self) {
         #[cfg(feature = "parallel")]
-        {
-            self.wave_state.is_some() && !self.wave_buf.is_empty()
-        }
-        #[cfg(not(feature = "parallel"))]
-        {
-            false
+        if self.is_wave_only() && self.color_model == ColorModel::YCbCr {
+            self.wave_to_planes();
         }
     }
 
-    /// Reads whose YCbCr meaning is the Y/Cb/Cr planes (gray, YCbCr): the
-    /// wave-parallel reader holds only RGB rows, so it cannot serve them for
-    /// a YCbCr frame (for an RGB frame they are defined from the RGB values).
-    fn check_plane_read(&self, what: &'static str) -> Result<()> {
-        if self.is_wave_only() && self.color_model == ColorModel::YCbCr {
-            return Err(Error::unsupported_feature(what));
+    /// Serve the rest of a wave-parallel reader's rows from the planar wave,
+    /// releasing the RGB wave.
+    #[cfg(feature = "parallel")]
+    fn wave_to_planes(&mut self) {
+        if !self.wave_planes {
+            self.wave_planes = true;
+            self.wave_buf = Vec::new();
+        }
+    }
+
+    /// Wave-parallel rows from the planar wave. The wave-only route serves
+    /// only nearest-neighbour 4:2:2 and 4:2:0, so chroma is upsampled as the
+    /// strip's `upsample_h2v{1,2}_i16_nearest_strided` does it, from the same
+    /// IDCT samples: every read equals the strip reader's (`num_threads(1)`).
+    #[cfg(feature = "parallel")]
+    fn read_wave_plane_rows(
+        &mut self,
+        max_rows: usize,
+        cols: core::ops::Range<usize>,
+        crop_y: usize,
+        mut emit: impl FnMut(usize, RowSrc<'_>),
+    ) -> Result<usize> {
+        let out_height = self.height() as usize;
+        if max_rows == 0 || self.current_row >= out_height {
+            return Ok(0);
+        }
+        self.ensure_wave_planes()?;
+        let state = self.wave_state.as_ref().unwrap();
+        let (width, rows_per_seg) = (state.width, state.pixel_rows_per_seg);
+        let chroma_width = state.chroma_width();
+        let max_h = state.comp_h_samps.iter().copied().max().unwrap_or(1);
+        let h_ratio = max_h / state.comp_h_samps[1].max(1);
+        let v_ratio = state.max_v_samp / state.comp_v_samps[1].max(1);
+        // The route serves 2x horizontal chroma only: shift, not divide, per pixel.
+        let h_shift = h_ratio.trailing_zeros();
+        debug_assert_eq!(h_ratio, 1 << h_shift);
+        let out_width = cols.len();
+        if self.wave_chroma_row.len() < 2 * out_width {
+            self.wave_chroma_row = try_alloc_vec(2 * out_width, "wave chroma row")?;
+        }
+        let mut n = 0;
+        while n < max_rows && self.current_row < out_height {
+            self.stop.check()?;
+            let image_row = crop_y + self.current_row;
+            let first = self.wave_planar_first_luma_row;
+            if !(first..first + self.wave_planar_luma_rows).contains(&image_row) {
+                self.wave_planar_next_seg = image_row / rows_per_seg;
+                self.decode_next_wave_planar()?;
+                let first = self.wave_planar_first_luma_row;
+                if !(first..first + self.wave_planar_luma_rows).contains(&image_row) {
+                    return Err(Error::internal("wave decode ended before the last row"));
+                }
+            }
+            let y_row = (image_row - self.wave_planar_first_luma_row) * width;
+            let c_row = (image_row / v_ratio - self.wave_planar_first_chroma_row)
+                .min(self.wave_planar_chroma_rows - 1)
+                * chroma_width;
+            let (cb, cr) = (
+                &self.wave_cb[c_row..c_row + chroma_width],
+                &self.wave_cr[c_row..c_row + chroma_width],
+            );
+            let (cb_up, cr_up) = self.wave_chroma_row[..2 * out_width].split_at_mut(out_width);
+            for ((x, b), r) in cols.clone().zip(cb_up.iter_mut()).zip(cr_up.iter_mut()) {
+                let cx = (x >> h_shift).min(chroma_width - 1);
+                (*b, *r) = (cb[cx], cr[cx]);
+            }
+            let y = &self.wave_y[y_row + cols.start..y_row + cols.end];
+            emit(n, RowSrc::Planes(y, cb_up, cr_up));
+            n += 1;
+            self.current_row += 1;
+            if let Some(progress) = self.progress {
+                progress.advance(1);
+            }
+        }
+        Ok(n)
+    }
+
+    /// Allocate the planar wave buffers (one wave of segments) on first use.
+    #[cfg(feature = "parallel")]
+    fn ensure_wave_planes(&mut self) -> Result<()> {
+        if !self.wave_y.is_empty() {
+            return Ok(());
+        }
+        let state = self.wave_state.as_ref().unwrap();
+        let luma = state.wave_size * state.pixel_rows_per_seg * state.width;
+        let chroma = state.wave_size * state.chroma_rows_per_seg() * state.chroma_width();
+        self.wave_y = try_alloc_vec(luma, "wave luma plane")?;
+        if chroma > 0 {
+            self.wave_cb = try_alloc_vec(chroma, "wave chroma plane")?;
+            self.wave_cr = try_alloc_vec(chroma, "wave chroma plane")?;
         }
         Ok(())
     }
@@ -2563,10 +2696,7 @@ impl<'a> ScanlineReader<'a> {
             return Err(Error::invalid_buffer_size(row_bytes, output.width()));
         }
         if layout == Layout8::Gray {
-            self.check_plane_read(
-                "read_rows_gray8 needs the luma plane, which the wave-parallel reader \
-                 does not keep for YCbCr frames (use num_threads(1))",
-            )?;
+            self.plane_rows();
         }
         let planes = self.planes;
         let kernel = RowKernel::new(self.planes, layout);
@@ -2651,12 +2781,6 @@ impl<'a> ScanlineReader<'a> {
     /// [`UnsupportedFeature`](crate::decoder::ErrorKind::UnsupportedFeature),
     /// as `decode()` does: their luma would need an unmanaged CMYK to RGB step.
     ///
-    /// On a wave-parallel reader of a YCbCr frame (`parallel`, nearest-neighbour
-    /// 4:2:2 / 4:2:0, MCU-row restart markers, >= 1024 MCUs; see
-    /// [`Decoder::scanline_reader`](crate::decoder::Decoder::scanline_reader))
-    /// this returns [`UnsupportedFeature`](crate::decoder::ErrorKind::UnsupportedFeature):
-    /// that reader holds RGB rows, not the planes. Use `num_threads(1)`.
-    ///
     /// Returns the number of rows actually written (may be less than requested
     /// if end of image is reached).
     pub fn read_rows_gray8(&mut self, output: ImgRefMut<'_, u8>) -> Result<usize> {
@@ -2678,12 +2802,6 @@ impl<'a> ScanlineReader<'a> {
     /// decoded RGB) integer samples are linearized through the exact 8-bit
     /// sRGB table; YCbCr frames convert to RGB in f32 first.
     ///
-    /// On a wave-parallel reader of a YCbCr frame (`parallel`, nearest-neighbour
-    /// 4:2:2 / 4:2:0, MCU-row restart markers, >= 1024 MCUs; see
-    /// [`Decoder::scanline_reader`](crate::decoder::Decoder::scanline_reader))
-    /// this returns [`UnsupportedFeature`](crate::decoder::ErrorKind::UnsupportedFeature):
-    /// that reader holds RGB rows, not the planes. Use `num_threads(1)`.
-    ///
     /// Returns the number of rows actually written.
     pub fn read_rows_rgba_f32(&mut self, output: ImgRefMut<'_, f32>) -> Result<usize> {
         self.read_rgb_float(output, true)
@@ -2699,15 +2817,11 @@ impl<'a> ScanlineReader<'a> {
         if output.width() < row_len {
             return Err(Error::invalid_buffer_size(row_len, output.width()));
         }
-        // YCbCr frames convert their planes in f32; the wave-only reader holds
-        // 8-bit RGB rows, so it would answer differently from num_threads(1).
         if self.use_float_rows(false) {
             return self.read_float_rows(output, channels, false);
         }
-        self.check_plane_read(
-            "read_rows_rgba_f32 converts YCbCr planes in f32, which the wave-parallel \
-             reader does not keep (use num_threads(1))",
-        )?;
+        // YCbCr frames convert their planes in f32, not rounded RGB rows.
+        self.plane_rows();
         let planes = self.planes;
         let (max_rows, stride) = (output.height(), output.stride());
         let buf = output.buf_mut();
@@ -2801,12 +2915,6 @@ impl<'a> ScanlineReader<'a> {
     /// orientation and deblock fallbacks), convert R, G, B with the BT.601 matrix; for the
     /// latter that is a re-derivation from rounded RGB.
     ///
-    /// On a wave-parallel reader of a YCbCr frame (`parallel`, nearest-neighbour
-    /// 4:2:2 / 4:2:0, MCU-row restart markers, >= 1024 MCUs; see
-    /// [`Decoder::scanline_reader`](crate::decoder::Decoder::scanline_reader))
-    /// this returns [`UnsupportedFeature`](crate::decoder::ErrorKind::UnsupportedFeature):
-    /// that reader holds RGB rows, not the planes. Use `num_threads(1)`.
-    ///
     /// For native-resolution chroma output (no upsampling), use
     /// [`read_rows_ycbcr_native_i16()`](Self::read_rows_ycbcr_native_i16) instead.
     pub fn read_rows_ycbcr_f32(
@@ -2832,10 +2940,7 @@ impl<'a> ScanlineReader<'a> {
             return Err(Error::invalid_buffer_size(out_width, shortest));
         }
         let max_rows = max_rows.min(capacity);
-        self.check_plane_read(
-            "read_rows_ycbcr_f32 needs the Y/Cb/Cr planes, which the wave-parallel reader \
-             does not keep for YCbCr frames (use num_threads(1))",
-        )?;
+        self.plane_rows();
         let planes = self.planes;
         let precision = self.precision;
         self.read_rows_with(max_rows, false, |i, row| {
@@ -2961,12 +3066,6 @@ impl<'a> ScanlineReader<'a> {
     /// (`SrgbF32` or `SrgbF32Precise`) bit for bit; keep to this read once
     /// reconstruction has started.
     ///
-    /// On a wave-parallel reader of a YCbCr frame (`parallel`, nearest-neighbour
-    /// 4:2:2 / 4:2:0, MCU-row restart markers, >= 1024 MCUs; see
-    /// [`Decoder::scanline_reader`](crate::decoder::Decoder::scanline_reader))
-    /// this returns [`UnsupportedFeature`](crate::decoder::ErrorKind::UnsupportedFeature):
-    /// that reader holds RGB rows, not the planes. Use `num_threads(1)`.
-    ///
     /// Returns the number of rows actually written.
     pub fn read_rows_gray_f32(&mut self, mut output: ImgRefMut<'_, f32>) -> Result<usize> {
         let out_width = self.width() as usize;
@@ -2976,10 +3075,7 @@ impl<'a> ScanlineReader<'a> {
         if self.use_float_rows(true) {
             return self.read_float_rows(output, 1, true);
         }
-        self.check_plane_read(
-            "read_rows_gray_f32 needs the luma plane, which the wave-parallel reader \
-             does not keep for YCbCr frames (use num_threads(1))",
-        )?;
+        self.plane_rows();
         let planes = self.planes;
         let (max_rows, stride) = (output.height(), output.stride());
         let buf = output.buf_mut();
@@ -3040,12 +3136,6 @@ impl<'a> ScanlineReader<'a> {
     /// precision bit for bit; keep to this read once reconstruction has
     /// started.
     ///
-    /// On a wave-parallel reader of a YCbCr frame (`parallel`, nearest-neighbour
-    /// 4:2:2 / 4:2:0, MCU-row restart markers, >= 1024 MCUs; see
-    /// [`Decoder::scanline_reader`](crate::decoder::Decoder::scanline_reader))
-    /// this returns [`UnsupportedFeature`](crate::decoder::ErrorKind::UnsupportedFeature):
-    /// that reader holds RGB rows, not the planes. Use `num_threads(1)`.
-    ///
     /// Returns the number of rows actually written.
     pub fn read_rows_gray_linear_f32(&mut self, mut output: ImgRefMut<'_, f32>) -> Result<usize> {
         let out_width = self.width() as usize;
@@ -3055,10 +3145,7 @@ impl<'a> ScanlineReader<'a> {
         if self.use_float_rows(true) {
             return self.read_float_rows(output, 1, false);
         }
-        self.check_plane_read(
-            "read_rows_gray_linear_f32 needs the luma plane, which the wave-parallel \
-             reader does not keep for YCbCr frames (use num_threads(1))",
-        )?;
+        self.plane_rows();
         let planes = self.planes;
         let (max_rows, stride) = (output.height(), output.stride());
         let buf = output.buf_mut();
@@ -3146,8 +3233,13 @@ impl<'a> ScanlineReader<'a> {
         c_stride: usize,
         max_mcu_rows: usize,
     ) -> Result<(usize, usize)> {
+        if max_mcu_rows == 0 || self.current_row >= self.height as usize {
+            return Ok((0, 0));
+        }
+        self.ensure_wave_planes()?;
         let state = self.wave_state.as_ref().unwrap();
         let luma_width = state.width;
+        let rows_per_seg = state.pixel_rows_per_seg;
         let chroma_width = state.chroma_width();
         let luma_rows_per_mcu = state.mcu_pixel_height;
         let chroma_rows_per_mcu = if chroma_width > 0 {
@@ -3155,8 +3247,6 @@ impl<'a> ScanlineReader<'a> {
         } else {
             0
         };
-        let luma_rows_per_seg = state.pixel_rows_per_seg;
-        let chroma_rows_per_seg = state.chroma_rows_per_seg();
         let out_height = state.height;
         let chroma_height = if chroma_width > 0 {
             (state.height + state.max_v_samp - 1) / state.max_v_samp
@@ -3165,20 +3255,11 @@ impl<'a> ScanlineReader<'a> {
         };
         let total_mcu_rows = (out_height + luma_rows_per_mcu - 1) / luma_rows_per_mcu;
 
-        // Lazy allocate wave planar buffers
-        if self.wave_y.is_empty() {
-            let ws = state.wave_size;
-            let y_seg_samples = luma_rows_per_seg * luma_width;
-            let c_seg_samples = chroma_rows_per_seg * chroma_width;
-            self.wave_y = vec![0i16; ws * y_seg_samples];
-            if chroma_width > 0 {
-                self.wave_cb = vec![0i16; ws * c_seg_samples];
-                self.wave_cr = vec![0i16; ws * c_seg_samples];
-            }
-        }
-
         let mut total_luma_rows = 0usize;
         let mut total_chroma_rows = 0usize;
+        // Row reads move only `current_row`. Serve the MCU row holding it, as
+        // the strip reader does, decoding its wave if another one is held.
+        self.current_mcu_row = self.current_row / luma_rows_per_mcu;
 
         for _ in 0..max_mcu_rows {
             self.stop.check()?;
@@ -3189,9 +3270,14 @@ impl<'a> ScanlineReader<'a> {
             let luma_row_abs = self.current_mcu_row * luma_rows_per_mcu;
             let chroma_row_abs = self.current_mcu_row * chroma_rows_per_mcu;
 
-            // Decode next wave if current MCU row is beyond what we have
-            if luma_row_abs >= self.wave_planar_first_luma_row + self.wave_planar_luma_rows {
+            let first = self.wave_planar_first_luma_row;
+            if !(first..first + self.wave_planar_luma_rows).contains(&luma_row_abs) {
+                self.wave_planar_next_seg = luma_row_abs / rows_per_seg;
                 self.decode_next_wave_planar()?;
+                let first = self.wave_planar_first_luma_row;
+                if !(first..first + self.wave_planar_luma_rows).contains(&luma_row_abs) {
+                    return Err(Error::internal("wave decode ended before the last row"));
+                }
             }
 
             // Luma rows for this MCU
@@ -3230,10 +3316,13 @@ impl<'a> ScanlineReader<'a> {
 
             total_luma_rows += luma_rows_this;
             total_chroma_rows += chroma_rows_this;
-            self.current_row += luma_rows_this;
+            // The next row read starts after this MCU row, even when a row
+            // read left the cursor inside it.
+            let end = luma_row_abs + luma_rows_this;
             if let Some(progress) = self.progress {
-                progress.advance(luma_rows_this as u64);
+                progress.advance((end - self.current_row) as u64);
             }
+            self.current_row = end;
             self.current_mcu_row += 1;
         }
 
@@ -3600,11 +3689,13 @@ impl<'a> ScanlineReader<'a> {
             total_luma_rows += luma_rows_this;
             total_chroma_rows += chroma_rows_this;
 
-            // Advance to next MCU row
-            self.current_row += luma_rows_this;
+            // The next row read starts after this MCU row, even when a row
+            // read left the cursor inside it.
+            let end = self.current_mcu_row * luma_rows_per_mcu + luma_rows_this;
             if let Some(progress) = self.progress {
-                progress.advance(luma_rows_this as u64);
+                progress.advance((end - self.current_row) as u64);
             }
+            self.current_row = end;
             self.advance_mcu_row();
         }
 
@@ -5693,6 +5784,379 @@ mod native_reader_contract_tests {
             1
         );
         assert_eq!(actual, expected);
+    }
+
+    /// Route proof for `colorspace_paths`' wave comparisons: which readers are
+    /// wave-parallel, that an RGB read keeps the RGB wave, that a plane read
+    /// moves a YCbCr frame to the planar wave and releases the RGB rows, and
+    /// that plane-read callers (`for_plane_reads`) start on the planar wave.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn wave_route_and_plane_mode() {
+        use crate::decode::{ChromaUpsampling, DeblockMode};
+        let (width, height) = (512, 512);
+        let pixels: Vec<u8> = (0..width * height * 3)
+            .map(|i| (i * 37 % 251) as u8)
+            .collect();
+        for sub in [
+            ChromaSubsampling::Quarter,
+            ChromaSubsampling::HalfHorizontal,
+        ] {
+            let jpeg = EncoderConfig::ycbcr(90.0, sub)
+                .progressive(false)
+                .restart_mcu_rows_exact(1)
+                .encode_bytes(&pixels, width as u32, height as u32, PixelLayout::Rgb8Srgb)
+                .unwrap();
+            for (target, deblock) in [
+                (OutputTarget::Srgb8, DeblockMode::Off),
+                (OutputTarget::SrgbF32, DeblockMode::Off),
+                (OutputTarget::Srgb8, DeblockMode::Boundary4Tap),
+            ] {
+                for ups in [
+                    ChromaUpsampling::NearestNeighbor,
+                    ChromaUpsampling::Triangle,
+                ] {
+                    let config = DecodeConfig::new()
+                        .num_threads(2)
+                        .chroma_upsampling(ups)
+                        .output_target(target)
+                        .deblock(deblock);
+                    let label = format!("{sub:?} {target:?} {deblock:?} {ups:?}");
+                    let wave = ups == ChromaUpsampling::NearestNeighbor
+                        && target == OutputTarget::Srgb8
+                        && deblock == DeblockMode::Off;
+                    let mut reader = config.scanline_reader(&jpeg).unwrap();
+                    assert_eq!(reader.is_wave_only(), wave, "{label}");
+                    let mut rgb = vec![0; width * 3];
+                    reader
+                        .read_rows_rgb8(ImgRefMut::new(&mut rgb, width * 3, 1))
+                        .unwrap();
+                    assert!(!reader.wave_planes, "{label}: an RGB read keeps RGB rows");
+                    // A filtering reader delivers gray or colour rows, not both.
+                    if reader.deblock_strength.is_some() {
+                        reader = config.scanline_reader(&jpeg).unwrap();
+                    }
+                    let mut gray = vec![0; width];
+                    reader
+                        .read_rows_gray8(ImgRefMut::new(&mut gray, width, 1))
+                        .unwrap();
+                    assert_eq!(reader.wave_planes, wave, "{label}");
+                    assert_eq!(reader.is_wave_only(), wave, "{label}");
+                    if wave {
+                        assert!(reader.wave_buf.is_empty(), "{label}: RGB wave kept");
+                    }
+                    let planes = config.for_plane_reads().scanline_reader(&jpeg).unwrap();
+                    assert_eq!(planes.is_wave_only(), wave, "{label}");
+                    assert_eq!(planes.wave_planes, wave, "{label}");
+                    assert!(planes.wave_buf.is_empty(), "{label}");
+                }
+            }
+        }
+    }
+
+    /// Wave readers refuse rows their wave state does not hold instead of
+    /// indexing past it. Admission keeps truncated scans off the route
+    /// (`colorspace_paths` checks them against `num_threads(1)`), so this
+    /// drops the last segment by hand.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn wave_readers_refuse_rows_past_their_segments() {
+        let (width, height) = (512, 512);
+        let jpeg = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
+            .progressive(false)
+            .restart_mcu_rows_exact(1)
+            .encode_bytes(
+                &vec![128; width * height * 3],
+                width as u32,
+                height as u32,
+                PixelLayout::Rgb8Srgb,
+            )
+            .unwrap();
+        for read in ["gray", "rgb", "native"] {
+            let mut reader = DecodeConfig::new()
+                .num_threads(2)
+                .chroma_upsampling(crate::decode::ChromaUpsampling::NearestNeighbor)
+                .scanline_reader(&jpeg)
+                .unwrap();
+            assert!(reader.is_wave_only());
+            reader.wave_state.as_mut().unwrap().num_segments -= 1;
+            let err = match read {
+                "gray" => {
+                    let mut buf = vec![0; width * height];
+                    reader
+                        .read_rows_gray8(ImgRefMut::new(&mut buf, width, height))
+                        .map(drop)
+                }
+                "rgb" => {
+                    let mut buf = vec![0; width * 3 * height];
+                    reader
+                        .read_rows_rgb8(ImgRefMut::new(&mut buf, width * 3, height))
+                        .map(drop)
+                }
+                _ => {
+                    let (mut y, cw) = (vec![0i16; width * height], width / 2);
+                    let (mut cb, mut cr) =
+                        (vec![0i16; cw * height / 2], vec![0i16; cw * height / 2]);
+                    reader
+                        .read_rows_ycbcr_native_i16(
+                            &mut y,
+                            width,
+                            &mut cb,
+                            &mut cr,
+                            cw,
+                            height / 16,
+                        )
+                        .map(drop)
+                }
+            }
+            .unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("wave decode ended before the last row"),
+                "{read}: {err}"
+            );
+        }
+    }
+
+    /// A 4:2:0 frame of `mcu_rows` MCU rows, 1024 MCUs in all, with a restart
+    /// marker per MCU row: wave-eligible apart from its segment count.
+    #[cfg(feature = "parallel")]
+    fn wave_frame(mcu_rows: usize) -> (Vec<u8>, usize, usize) {
+        let (width, height) = (16 * 1024 / mcu_rows, 16 * mcu_rows);
+        let pixels: Vec<u8> = (0..width * height * 3)
+            .map(|i| (i * 7 % 251) as u8)
+            .collect();
+        let jpeg = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
+            .progressive(false)
+            .restart_mcu_rows_exact(1)
+            .encode_bytes(&pixels, width as u32, height as u32, PixelLayout::Rgb8Srgb)
+            .unwrap();
+        (jpeg, width, height)
+    }
+
+    #[cfg(feature = "parallel")]
+    fn wave_reader(jpeg: &[u8], threads: usize) -> ScanlineReader<'_> {
+        DecodeConfig::new()
+            .num_threads(threads)
+            .chroma_upsampling(crate::decode::ChromaUpsampling::NearestNeighbor)
+            .scanline_reader(jpeg)
+            .unwrap()
+    }
+
+    /// Fewer than four restart segments are not worth a wave: such a frame
+    /// keeps the strip reader, with the same rows.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn wave_admission_needs_four_segments() {
+        for (mcu_rows, wave) in [(2, false), (4, true)] {
+            let (jpeg, width, height) = wave_frame(mcu_rows);
+            let mut reader = wave_reader(&jpeg, 2);
+            assert_eq!(reader.wave_state.is_some(), wave, "{mcu_rows} MCU rows");
+            let mut got = vec![0; width * 3 * height];
+            let mut want = got.clone();
+            reader
+                .read_rows_rgb8(ImgRefMut::new(&mut got, width * 3, height))
+                .unwrap();
+            wave_reader(&jpeg, 1)
+                .read_rows_rgb8(ImgRefMut::new(&mut want, width * 3, height))
+                .unwrap();
+            assert!(got == want, "{mcu_rows} MCU rows");
+        }
+    }
+
+    /// A plane read whose buffer outlasts the image returns the rows left,
+    /// then nothing, as the sequential reader does.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn wave_plane_reads_stop_at_the_last_row() {
+        let (jpeg, width, height) = wave_frame(8);
+        let read = |threads| {
+            let mut reader = wave_reader(&jpeg, threads);
+            assert_eq!(reader.is_wave_only(), threads != 1);
+            let mut rows = Vec::new();
+            for batch in [height - 5, 64, 64] {
+                let mut buf = vec![0; width * batch];
+                let n = reader
+                    .read_rows_gray8(ImgRefMut::new(&mut buf, width, batch))
+                    .unwrap();
+                rows.push(n);
+                rows.extend(buf[..n * width].iter().map(|&v| usize::from(v)));
+            }
+            rows
+        };
+        let wave = read(2);
+        assert_eq!(wave[0], height - 5);
+        assert!(wave == read(1));
+    }
+
+    /// Native i16 planes follow any row read from the MCU row holding the
+    /// next row, decoding that row's wave when another is held, and row reads
+    /// resume after the last MCU row served. Two threads make four-segment
+    /// waves, so every prefix past row 63 changes wave. The rows read add up
+    /// to the frame: before, a native read from row 63 left the strip reader
+    /// returning rows 96..1008 for a cursor at 111.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn wave_native_reads_follow_row_reads() {
+        let (jpeg, width, height) = wave_frame(64);
+        let two = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        let (cw, mcus) = (width / 2, 3);
+        let read = |mut reader: ScanlineReader<'_>, gray: bool, prefix: usize| {
+            let bpp = if gray { 1 } else { 3 };
+            let mut out = Vec::new();
+            let rows = |reader: &mut ScanlineReader<'_>, n: usize, out: &mut Vec<i32>| {
+                let mut buf = vec![0u8; width * bpp * n];
+                let img = ImgRefMut::new(&mut buf, width * bpp, n);
+                let got = if gray {
+                    reader.read_rows_gray8(img)
+                } else {
+                    reader.read_rows_rgb8(img)
+                }
+                .unwrap();
+                out.push(got as i32);
+                out.extend(buf[..got * width * bpp].iter().map(|&v| i32::from(v)));
+            };
+            rows(&mut reader, prefix, &mut out);
+            let mut y = vec![0i16; width * 16 * mcus];
+            let (mut cb, mut cr) = (vec![0i16; cw * 8 * mcus], vec![0i16; cw * 8 * mcus]);
+            let (ly, lc) = reader
+                .read_rows_ycbcr_native_i16(&mut y, width, &mut cb, &mut cr, cw, mcus)
+                .unwrap();
+            out.extend([ly as i32, lc as i32]);
+            let planes = y[..ly * width]
+                .iter()
+                .chain(&cb[..lc * cw])
+                .chain(&cr[..lc * cw]);
+            out.extend(planes.map(|&v| i32::from(v)));
+            rows(&mut reader, height, &mut out);
+            out
+        };
+        // Progress reports the rows the cursor moves, so it totals the frame.
+        #[derive(Default)]
+        struct Meter(core::sync::atomic::AtomicU64);
+        impl how_far::Report for Meter {
+            fn advance(&self, n: u64) {
+                self.0.fetch_add(n, core::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        for gray in [false, true] {
+            for prefix in [0, 63, 64, 65, 769] {
+                let meters = [Meter::default(), Meter::default()];
+                let mut wave = two.install(|| wave_reader(&jpeg, 0));
+                assert_eq!(wave.wave_state.as_ref().unwrap().wave_size, 4);
+                wave.progress = Some(&meters[0]);
+                let mut strip = wave_reader(&jpeg, 1);
+                strip.progress = Some(&meters[1]);
+                let want = read(strip, gray, prefix);
+                let served = prefix / 16 * 16 + 48;
+                let bpp = if gray { 1 } else { 3 };
+                let rest = 1 + prefix * width * bpp + 2 + 48 * width + 2 * 24 * cw;
+                assert_eq!(want[0] as usize, prefix);
+                assert_eq!(want[rest] as usize, height - served, "{prefix} rows first");
+                assert!(
+                    read(wave, gray, prefix) == want,
+                    "gray {gray}, {prefix} rows first"
+                );
+                for meter in &meters {
+                    assert_eq!(
+                        meter.0.load(core::sync::atomic::Ordering::Relaxed),
+                        height as u64
+                    );
+                }
+            }
+        }
+    }
+
+    /// Plane reads that return no rows, empty or past the end, allocate no
+    /// wave planes.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn wave_empty_plane_reads_allocate_nothing() {
+        let (jpeg, width, height) = wave_frame(8);
+        let (mut y, mut cb, mut cr) = (
+            vec![0i16; width * 16],
+            vec![0; width * 4],
+            vec![0; width * 4],
+        );
+        let mut fresh = wave_reader(&jpeg, 2);
+        let mut none: Vec<u8> = Vec::new();
+        let empty = fresh.read_rows_gray8(ImgRefMut::new(&mut none, width, 0));
+        assert_eq!(empty.unwrap(), 0);
+        let native =
+            fresh.read_rows_ycbcr_native_i16(&mut y, width, &mut cb, &mut cr, width / 2, 0);
+        assert_eq!(native.unwrap(), (0, 0));
+        assert_eq!((fresh.wave_y.len(), fresh.wave_cb.len()), (0, 0));
+
+        let mut done = wave_reader(&jpeg, 2);
+        let mut all = vec![0; width * 3 * height];
+        let n = done.read_rows_rgb8(ImgRefMut::new(&mut all, width * 3, height));
+        assert_eq!(n.unwrap(), height);
+        let mut row = vec![0; width];
+        assert_eq!(
+            done.read_rows_gray8(ImgRefMut::new(&mut row, width, 1))
+                .unwrap(),
+            0
+        );
+        let native = done.read_rows_ycbcr_native_i16(&mut y, width, &mut cb, &mut cr, width / 2, 1);
+        assert_eq!(native.unwrap(), (0, 0));
+        assert_eq!((done.wave_y.len(), done.wave_cb.len()), (0, 0));
+    }
+
+    /// A wave that would exceed `max_memory` keeps the strip reader, which
+    /// returns the same rows; a budget that holds the wave admits it. A
+    /// segment is sized by the larger of its RGB rows and its i16 planes:
+    /// 3 bytes a pixel both ways at 4:2:0, but 4 for 4:2:2 planes, so a 4:2:2
+    /// budget that holds only the RGB wave refuses.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn wave_admission_respects_max_memory() {
+        let two = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        // 1024 MCUs 256 px wide, one restart segment per MCU row; two threads
+        // make four-segment waves.
+        for (sub, mcu_rows, plane_px) in [
+            (ChromaSubsampling::Quarter, 16, 3),
+            (ChromaSubsampling::HalfHorizontal, 8, 4),
+        ] {
+            let (width, height) = (256, 64 * mcu_rows);
+            let pixels: Vec<u8> = (0..width * height * 3)
+                .map(|i| (i * 7 % 251) as u8)
+                .collect();
+            let jpeg = EncoderConfig::ycbcr(90.0, sub)
+                .progressive(false)
+                .restart_mcu_rows_exact(1)
+                .encode_bytes(&pixels, width as u32, height as u32, PixelLayout::Rgb8Srgb)
+                .unwrap();
+            let held = 4 * (mcu_rows * width) as u64 * plane_px;
+            let rows = |budget: u64, threads: usize| {
+                let mut reader = two.install(|| {
+                    DecodeConfig::new()
+                        .num_threads(threads)
+                        .max_memory(budget)
+                        .chroma_upsampling(crate::decode::ChromaUpsampling::NearestNeighbor)
+                        .scanline_reader(&jpeg)
+                        .unwrap()
+                });
+                let wave = reader.wave_state.is_some();
+                let mut out = vec![0; width * 3 * height];
+                reader
+                    .read_rows_rgb8(ImgRefMut::new(&mut out, width * 3, height))
+                    .unwrap();
+                (wave, out)
+            };
+            let (_, want) = rows(0, 1);
+            let rgb_held = 4 * (mcu_rows * width) as u64 * 3;
+            for (budget, wave) in [(rgb_held.min(held - 1), false), (held, true)] {
+                let (got_wave, got) = rows(budget, 0);
+                assert_eq!(got_wave, wave, "{sub:?}, budget {budget}");
+                assert!(got == want, "{sub:?}, budget {budget}");
+            }
+        }
     }
 
     #[cfg(feature = "parallel")]
