@@ -7,6 +7,16 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 ## [Unreleased]
 
+- Fixed float-target scanline readers (`OutputTarget::*F32*`) on several entry points:
+  - `read_rows_components16` on a rotated reader panicked on valid files; it now returns `UnsupportedFeature`, as the integer reader does.
+  - `read_rows_components16`, `read_rows_cmyk16` and `read_rows_ycbcr_native_i16` after float rows silently skipped rows; they now refuse the switch, as the other reads do.
+  - Rotated readers reported component IDs `[0, 0, 0]`.
+  - `Strictness::Strict` float rows accepted a scan with no marker after it.
+  - `LinearF32Precise` and `SrgbF32Precise` rows depended on the thread count: the wave-parallel route rounded them through 8-bit rows.
+  - A float batch could return `Ok` after cancellation was requested between its rows.
+- `max_memory` now covers the bias history of rotated Precise rows and the RGB image behind float gray output of RGB and XYB frames. `estimate_decode`'s upper bound for float formats includes that image.
+- A wave-parallel reader's first `read_rows_ycbcr_native_i16` releases its RGB rows instead of holding both. A failed wave plane allocation no longer leaves a partial set behind for a retry to index.
+
 - Fixed `scanline_reader()` with `DeblockMode::Boundary4Tap` (or `Auto` / `AutoStreamable`) returning different pixels from `decode()`. Streaming readers filtered each component before upsampling and moved only one side of each MCU-row boundary; buffered readers (CMYK, XYB, 4:1:1 and other shapes) and `Auto` gray reads at low quality were not filtered as `decode()` filters them. Every reader now filters RGB or gray rows after conversion, as `decode()` does, so 8-bit rows are identical from both paths, cropped or not.
   - `Auto` no longer makes `scanline_reader()` buffer the whole image at low quality; 8-bit `Auto` is `Boundary4Tap` on both paths.
   - Under an active filter, raw component reads (`read_rows_components16`, `read_rows_cmyk16`) return `UnsupportedFeature`, and `read_rows_ycbcr_native_i16` returns the unfiltered planes.

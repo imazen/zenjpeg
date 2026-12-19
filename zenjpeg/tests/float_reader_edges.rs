@@ -1,0 +1,387 @@
+//! Float-target scanline readers through every entry point: identity,
+//! component reads, strict end markers, cancellation and thread count.
+use enough::{Stop, StopReason, Unstoppable};
+use imgref::ImgRefMut;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use zenjpeg::decoder::{DeblockMode, DecodeConfig, Decoder, ErrorKind, OutputTarget, Strictness};
+use zenjpeg::encoder::{ChromaSubsampling as Sub, EncoderConfig, PixelLayout};
+use zenjpeg::lossless::LosslessTransform as Transform;
+
+/// Baseline YCbCr with a different luminance in every 8-row band, so a
+/// skipped or repeated band is visible in any read.
+fn banded(w: u32, h: u32, sub: Sub, restart_mcu_rows: u16) -> Vec<u8> {
+    let mut pixels = Vec::with_capacity((w * h * 3) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let base = 20 + (y / 8 % 8) as u8 * 25;
+            let n = ((x * 7 + y * 13) % 11) as u8;
+            pixels.extend_from_slice(&[base + n, base, base + 2 * n]);
+        }
+    }
+    let mut encoder = EncoderConfig::ycbcr(90.0, sub)
+        .progressive(false)
+        .restart_mcu_rows(restart_mcu_rows)
+        .encode_from_bytes(w, h, PixelLayout::Rgb8Srgb)
+        .unwrap();
+    encoder.push_packed(&pixels, Unstoppable).unwrap();
+    encoder.finish().unwrap()
+}
+
+fn float(transform: Transform) -> DecodeConfig {
+    Decoder::new()
+        .transform(transform)
+        .deblock(DeblockMode::Off)
+        .output_target(OutputTarget::LinearF32)
+}
+
+/// Frame component identifiers, read from SOF.
+fn sof_ids(jpeg: &[u8]) -> Vec<u8> {
+    let at = jpeg.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
+    let count = jpeg[at + 9] as usize;
+    (0..count).map(|i| jpeg[at + 10 + 3 * i]).collect()
+}
+
+#[test]
+fn oriented_float_readers_report_frame_component_ids() {
+    let jpeg = banded(16, 32, Sub::None, 0);
+    let ids = sof_ids(&jpeg);
+    assert_eq!(ids.len(), 3);
+    for transform in [Transform::None, Transform::Rotate90] {
+        let borrowed = float(transform).scanline_reader(&jpeg).unwrap();
+        assert_eq!(borrowed.component_ids(), ids, "{transform:?}");
+        let owned = float(transform)
+            .scanline_reader_cow(jpeg.clone().into())
+            .unwrap();
+        assert_eq!(owned.component_ids(), ids, "{transform:?} owned");
+    }
+}
+
+/// Raw component rows from a float-target reader are the integer reader's.
+#[test]
+fn component_reads_of_float_target_readers_match_integer_readers() {
+    let jpeg = banded(16, 32, Sub::None, 0);
+    for transform in [Transform::None, Transform::Rotate90] {
+        let mut integer = float(transform)
+            .output_target(OutputTarget::Srgb8)
+            .scanline_reader(&jpeg)
+            .unwrap();
+        let w = integer.width() as usize;
+        let h = integer.height() as usize;
+        let mut want = vec![[0u16; 3]; w * h];
+        let rows = integer.read_rows_components16::<3>(ImgRefMut::new(&mut want, w, h));
+        let mut reader = float(transform).scanline_reader(&jpeg).unwrap();
+        let mut got = vec![[0u16; 3]; w * h];
+        let read = reader.read_rows_components16::<3>(ImgRefMut::new(&mut got, w, h));
+        match (rows, read) {
+            (Ok(a), Ok(b)) => {
+                assert_eq!((a, b), (h, h), "{transform:?}");
+                assert_eq!(want, got, "{transform:?}");
+            }
+            (Err(_), Err(_)) => {}
+            (a, b) => panic!("{transform:?}: integer {a:?}, float target {b:?}"),
+        }
+    }
+}
+
+/// After a float row, every other read refuses rather than resuming the
+/// entropy decoder past the float reader's lookahead.
+#[test]
+fn reads_after_float_rows_refuse_to_switch() {
+    let jpeg = banded(32, 64, Sub::None, 0);
+    let mut reader = float(Transform::None).scanline_reader(&jpeg).unwrap();
+    let w = reader.width() as usize;
+    let mut rgba = vec![0f32; w * 4];
+    assert_eq!(
+        reader
+            .read_rows_rgba_f32(ImgRefMut::new(&mut rgba, w * 4, 1))
+            .unwrap(),
+        1
+    );
+    let mut components = vec![[0u16; 3]; w];
+    assert!(
+        reader
+            .read_rows_components16::<3>(ImgRefMut::new(&mut components, w, 1))
+            .is_err()
+    );
+    let mut rgb16 = vec![rgb::RGB::<u16>::default(); w];
+    assert!(
+        reader
+            .read_rows_rgb16(ImgRefMut::new(&mut rgb16, w, 1))
+            .is_err()
+    );
+    let mut gray16 = vec![0u16; w];
+    assert!(
+        reader
+            .read_rows_gray16(ImgRefMut::new(&mut gray16, w, 1))
+            .is_err()
+    );
+    let (mut y, mut cb, mut cr) = (vec![0f32; w], vec![0f32; w], vec![0f32; w]);
+    assert!(
+        reader
+            .read_rows_ycbcr_f32(&mut y, &mut cb, &mut cr, w, 1)
+            .is_err()
+    );
+}
+
+/// Strict reads of a scan cut where EOI belongs fail on the last row,
+/// float or integer.
+#[test]
+fn strict_float_rows_require_the_end_marker() {
+    let jpeg = banded(32, 48, Sub::Quarter, 0);
+    assert_eq!(&jpeg[jpeg.len() - 2..], [0xFF, 0xD9]);
+    let cut = &jpeg[..jpeg.len() - 2];
+    let strict = float(Transform::None)
+        .strictness(Strictness::Strict)
+        .num_threads(1);
+    let mut integer = strict
+        .clone()
+        .output_target(OutputTarget::Srgb8)
+        .scanline_reader(cut)
+        .unwrap();
+    let (w, h) = (integer.width() as usize, integer.height() as usize);
+    let mut bytes = vec![0u8; w * 3 * h];
+    assert!(
+        integer
+            .read_rows_rgb8(ImgRefMut::new(&mut bytes, w * 3, h))
+            .is_err()
+    );
+    let mut reader = strict.scanline_reader(cut).unwrap();
+    let mut rgba = vec![0f32; w * 4 * h];
+    assert!(
+        reader
+            .read_rows_rgba_f32(ImgRefMut::new(&mut rgba, w * 4, h))
+            .is_err(),
+        "float rows accepted a scan with no end marker"
+    );
+    // The complete file reads.
+    let mut reader = float(Transform::None)
+        .strictness(Strictness::Strict)
+        .num_threads(1)
+        .scanline_reader(&jpeg)
+        .unwrap();
+    assert_eq!(
+        reader
+            .read_rows_rgba_f32(ImgRefMut::new(&mut rgba, w * 4, h))
+            .unwrap(),
+        h
+    );
+}
+
+/// Counts checks; reports cancellation from check `fire` on. With `arm`
+/// set, the first progress report cancels.
+struct CountingStop {
+    checks: AtomicUsize,
+    fire: AtomicUsize,
+    arm: AtomicBool,
+}
+impl CountingStop {
+    fn new() -> Self {
+        Self {
+            checks: AtomicUsize::new(0),
+            fire: AtomicUsize::new(usize::MAX),
+            arm: AtomicBool::new(false),
+        }
+    }
+}
+impl Stop for CountingStop {
+    fn check(&self) -> Result<(), StopReason> {
+        let n = self.checks.fetch_add(1, Ordering::SeqCst) + 1;
+        if n >= self.fire.load(Ordering::SeqCst) {
+            Err(StopReason::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+}
+impl how_far::Report for CountingStop {
+    fn advance(&self, _: u64) {
+        if self.arm.load(Ordering::SeqCst) {
+            self.fire.store(0, Ordering::SeqCst);
+        }
+    }
+}
+impl how_far::Pulse for CountingStop {
+    fn split(
+        &self,
+        _: how_far::Execution,
+        _: &[how_far::PhaseSpec<'_>],
+    ) -> Result<Vec<how_far::Child<'_>>, how_far::PlanError> {
+        Err(how_far::PlanError::Unsupported)
+    }
+}
+
+/// A reader cancelled after construction stops at its first read, without
+/// first decoding the whole image for an integer read of a float target.
+#[test]
+fn cancelled_oriented_float_readers_stop_before_integer_fallback() {
+    let jpeg = banded(256, 256, Sub::Quarter, 0);
+    let pulse = CountingStop::new();
+    let mut reader = float(Transform::Rotate90)
+        .scanline_reader_with_pulse(&jpeg, Some(&pulse))
+        .unwrap();
+    pulse
+        .fire
+        .store(pulse.checks.load(Ordering::SeqCst) + 1, Ordering::SeqCst);
+    let after_construction = pulse.checks.load(Ordering::SeqCst);
+    let w = reader.width() as usize;
+    let mut bytes = vec![0u8; w * 3];
+    let err = reader
+        .read_rows_rgb8(ImgRefMut::new(&mut bytes, w * 3, 1))
+        .unwrap_err();
+    assert!(matches!(err.kind(), ErrorKind::Cancelled(_)), "{err:?}");
+    assert_eq!(
+        pulse.checks.load(Ordering::SeqCst),
+        after_construction + 1,
+        "the read did work after a cancelled check"
+    );
+}
+
+/// Like integer reads, float reads check the stop before each row they emit:
+/// a cancellation reported from a row's progress ends the batch.
+#[test]
+fn float_batches_stop_between_rows() {
+    let jpeg = banded(32, 16, Sub::Quarter, 0);
+    for float_rows in [false, true] {
+        let pulse = CountingStop::new();
+        let cfg = if float_rows {
+            float(Transform::None)
+        } else {
+            float(Transform::None).output_target(OutputTarget::Srgb8)
+        };
+        let mut reader = cfg.scanline_reader_with_pulse(&jpeg, Some(&pulse)).unwrap();
+        let (w, h) = (reader.width() as usize, reader.height() as usize);
+        pulse.arm.store(true, Ordering::SeqCst);
+        let read = if float_rows {
+            let mut rgba = vec![0f32; w * 4 * h];
+            reader.read_rows_rgba_f32(ImgRefMut::new(&mut rgba, w * 4, h))
+        } else {
+            let mut bytes = vec![0u8; w * 3 * h];
+            reader.read_rows_rgb8(ImgRefMut::new(&mut bytes, w * 3, h))
+        };
+        assert!(read.is_err(), "float_rows={float_rows}: {read:?}");
+    }
+}
+
+/// The smallest `max_memory` that admits `run`.
+fn least_budget(mut run: impl FnMut(u64) -> bool) -> u64 {
+    let (mut lo, mut hi) = (1u64, 1u64 << 31);
+    assert!(run(hi));
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if run(mid) { hi = mid } else { lo = mid + 1 }
+    }
+    lo
+}
+
+/// Rotated Precise rows charge the whole-image bias history beside the
+/// coefficients: 512 MCU rows keep 129 checkpoints of 768 bytes.
+#[test]
+fn rotated_precise_rows_charge_their_bias_history() {
+    let mut pixels = Vec::new();
+    for i in 0..8 * 4096u32 {
+        pixels.push((i.wrapping_mul(2_654_435_761) >> 24) as u8);
+    }
+    let mut encoder = EncoderConfig::ycbcr(85.0, Sub::None)
+        .progressive(true)
+        .encode_from_bytes(8, 4096, PixelLayout::Gray8Srgb)
+        .unwrap();
+    encoder.push_packed(&pixels, Unstoppable).unwrap();
+    let jpeg = encoder.finish().unwrap();
+    let budget = least_budget(|max| {
+        let Ok(mut reader) = float(Transform::Rotate90)
+            .output_target(OutputTarget::LinearF32Precise)
+            .max_memory(max)
+            .scanline_reader(&jpeg)
+        else {
+            return false;
+        };
+        let w = reader.width() as usize;
+        let mut gray = vec![0f32; w];
+        reader
+            .read_rows_gray_f32(ImgRefMut::new(&mut gray, w, 1))
+            .is_ok()
+    });
+    let coefficients = 512 * 128;
+    let checkpoints = 129 * 768;
+    assert!(budget >= coefficients + checkpoints, "admitted at {budget}");
+}
+
+/// Float gray of an RGB-coded frame charges its RGB intermediate: the source
+/// planes, the RGB image and the gray output coexist.
+#[test]
+fn float_gray_of_rgb_frames_charges_the_rgb_image() {
+    use jpeg_writer::{Comp, Segment, Spec, app14, dc_block};
+    let (w, h) = (256usize, 256usize);
+    let jpeg = jpeg_writer::write(&Spec {
+        width: w as u32,
+        height: h as u32,
+        comps: b"RGB".iter().map(|&id| Comp { id, h: 1, v: 1 }).collect(),
+        block: &|c, x, y| {
+            let mut block = dc_block(32 + (c * 68 + x + y) as u8);
+            block[2] = -5;
+            block
+        },
+        restart_interval: 0,
+        quant: 8,
+        segments: vec![Segment::PreFrame(app14(0))],
+    });
+    let decode = |max| {
+        Decoder::new()
+            .deblock(DeblockMode::Off)
+            .output_target(OutputTarget::SrgbF32)
+            .output_format(zenjpeg::decoder::PixelFormat::Gray)
+            .max_memory(max)
+            .decode(&jpeg, Unstoppable)
+            .is_ok()
+    };
+    let budget = least_budget(decode) as usize;
+    let live = w * h * 4 * (3 + 3 + 1);
+    assert!(budget >= live, "admitted at {budget}, buffers {live}");
+    let estimate = zenjpeg::heuristics::estimate_decode(
+        w as u32,
+        h as u32,
+        zenjpeg::decoder::PixelFormat::GrayF32,
+    );
+    assert!(estimate.peak_memory_bytes_max >= budget as u64);
+}
+
+#[allow(dead_code)]
+#[path = "support/jpeg_writer.rs"]
+mod jpeg_writer;
+
+/// Precise float rows do not depend on the thread count.
+#[cfg(feature = "parallel")]
+#[test]
+fn precise_float_rows_are_independent_of_threads() {
+    let jpeg = banded(512, 512, Sub::Quarter, 1);
+    let read = |threads: usize| {
+        let mut reader = Decoder::new()
+            .deblock(DeblockMode::Off)
+            .chroma_upsampling(zenjpeg::decoder::ChromaUpsampling::NearestNeighbor)
+            .output_target(OutputTarget::LinearF32Precise)
+            .num_threads(threads)
+            .scanline_reader(&jpeg)
+            .unwrap();
+        let (w, h) = (reader.width() as usize, reader.height() as usize);
+        let mut rgba = vec![0f32; w * 4 * h];
+        let mut done = 0;
+        while done < h {
+            done += reader
+                .read_rows_rgba_f32(ImgRefMut::new(&mut rgba[done * w * 4..], w * 4, h - done))
+                .unwrap();
+        }
+        rgba
+    };
+    let one = read(1);
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap();
+    let auto = pool.install(|| read(0));
+    assert!(
+        one.iter()
+            .zip(&auto)
+            .all(|(a, b)| a.to_bits() == b.to_bits()),
+        "Precise rows differ between one thread and automatic threading"
+    );
+}

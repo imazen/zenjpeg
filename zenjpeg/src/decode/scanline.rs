@@ -779,6 +779,7 @@ impl<'a> ScanlineReader<'a> {
         &mut self,
         mut output: ImgRefMut<'_, [u16; N]>,
     ) -> Result<usize> {
+        self.leave_float_rows()?;
         let width = self.width() as usize;
         if N != self.num_components as usize {
             return Err(Error::unsupported_feature(
@@ -811,6 +812,7 @@ impl<'a> ScanlineReader<'a> {
     /// YCCK is converted to CMYK with the libjpeg matrix; no ICC conversion is done.
     /// Stride is measured in CMYK pixels.
     pub fn read_rows_cmyk16(&mut self, mut output: ImgRefMut<'_, Cmyk16>) -> Result<usize> {
+        self.leave_float_rows()?;
         if !matches!(self.color_model, ColorModel::Cmyk | ColorModel::Ycck)
             || (self.predictive.is_none()
                 && self.component_rows.is_none()
@@ -2207,6 +2209,34 @@ impl<'a> ScanlineReader<'a> {
         self.luma_decode = Some(Box::new(config));
     }
 
+    /// Attach the JPEG a reader built from decoded coefficients reads from.
+    pub(super) fn attach_data(&mut self, data: Cow<'a, [u8]>) {
+        self.component_ids = frame_component_ids(&data);
+        self.data = data;
+    }
+
+    /// Every read other than the float row reads starts here. Float rows read
+    /// ahead of the row cursor, so once one is read the others refuse. A
+    /// reader that reconstructs float rows in another orientation becomes
+    /// the ordinary post-IDCT transform reader on its first other read.
+    fn leave_float_rows(&mut self) -> Result<()> {
+        self.stop.check()?;
+        if self.float.is_some() {
+            return Err(Error::invalid_state("cannot switch from float rows"));
+        }
+        if let Some(config) = self.integer_fallback.take() {
+            self.stored_coeffs = None;
+            let mut reader = match core::mem::replace(&mut self.data, Cow::Borrowed(&[])) {
+                Cow::Borrowed(data) => config.scanline_reader_stopped(data, self.stop)?,
+                owned => config.scanline_reader_cow(owned)?,
+            };
+            reader.stop = self.stop;
+            reader.progress = self.progress;
+            *self = reader;
+        }
+        Ok(())
+    }
+
     /// Drive one `read_rows_*` call: for each of up to `max_rows` output
     /// rows, hand `emit(i, row)` that row's source, already cropped to the
     /// output columns. Every read method is this loop plus one conversion,
@@ -2221,19 +2251,7 @@ impl<'a> ScanlineReader<'a> {
         gray: bool,
         emit: impl FnMut(usize, RowSrc<'_>),
     ) -> Result<usize> {
-        if self.float.is_some() {
-            return Err(Error::invalid_state("cannot switch from float rows"));
-        }
-        // A caller may select an integer read even with a float target. Use
-        // the ordinary post-IDCT transform for that first read.
-        if let Some(config) = self.integer_fallback.take() {
-            self.stored_coeffs = None;
-            let data = core::mem::replace(&mut self.data, Cow::Borrowed(&[]));
-            let mut reader = config.scanline_reader_cow(data)?;
-            reader.stop = self.stop;
-            reader.progress = self.progress;
-            *self = reader;
-        }
+        self.leave_float_rows()?;
         if self.native_output {
             return Err(Error::invalid_state(
                 "native planar mode requires native strip reads",
@@ -2256,7 +2274,7 @@ impl<'a> ScanlineReader<'a> {
         kind: RowKind,
         mut emit: impl FnMut(usize, RowSrc<'_>),
     ) -> Result<usize> {
-        self.stop.check()?;
+        self.leave_float_rows()?;
         let raw = kind == RowKind::Components;
         if !raw && self.color_model == ColorModel::Unknown {
             return Err(Error::unsupported_feature(
@@ -2717,11 +2735,14 @@ impl<'a> ScanlineReader<'a> {
         let state = self.wave_state.as_ref().unwrap();
         let luma = state.wave_size * state.pixel_rows_per_seg * state.width;
         let chroma = state.wave_size * state.chroma_rows_per_seg() * state.chroma_width();
-        self.wave_y = try_alloc_vec(luma, "wave luma plane")?;
+        // All or nothing: a nonempty luma plane marks the planes allocated.
+        let y = try_alloc_vec(luma, "wave luma plane")?;
         if chroma > 0 {
-            self.wave_cb = try_alloc_vec(chroma, "wave chroma plane")?;
+            let cb = try_alloc_vec(chroma, "wave chroma plane")?;
             self.wave_cr = try_alloc_vec(chroma, "wave chroma plane")?;
+            self.wave_cb = cb;
         }
+        self.wave_y = y;
         Ok(())
     }
 
@@ -3426,7 +3447,7 @@ impl<'a> ScanlineReader<'a> {
         c_stride: usize,
         max_mcu_rows: usize,
     ) -> Result<(usize, usize)> {
-        self.stop.check()?;
+        self.leave_float_rows()?;
         match self.color_model {
             ColorModel::Rgb => {
                 return Err(Error::unsupported_feature(
@@ -3469,9 +3490,12 @@ impl<'a> ScanlineReader<'a> {
             ));
         }
 
-        // Wave-parallel mode
+        // Wave-parallel mode. The planes replace a wave-only reader's RGB wave.
         #[cfg(feature = "parallel")]
         if self.wave_state.is_some() {
+            if self.is_wave_only() {
+                self.wave_to_planes();
+            }
             return self.read_rows_planar_i16_wave(y, y_stride, cb, cr, c_stride, max_mcu_rows);
         }
 
@@ -5886,6 +5910,27 @@ mod native_reader_contract_tests {
                     assert_eq!(planes.is_wave_only(), wave, "{label}");
                     assert_eq!(planes.wave_planes, wave, "{label}");
                     assert!(planes.wave_buf.is_empty(), "{label}");
+                    // Native planes replace a wave-only reader's RGB wave.
+                    let mut native = config.scanline_reader(&jpeg).unwrap();
+                    let (cw, lr) = (native.chroma_width() as usize, native.luma_rows_per_mcu());
+                    let cr_rows = native.chroma_rows_per_mcu();
+                    let mut y = vec![0i16; (width + 16) * lr];
+                    let mut cb = vec![0i16; (cw + 16) * cr_rows];
+                    let mut cr = cb.clone();
+                    native
+                        .read_rows_ycbcr_native_i16(
+                            &mut y,
+                            width + 16,
+                            &mut cb,
+                            &mut cr,
+                            cw + 16,
+                            1,
+                        )
+                        .unwrap();
+                    assert!(
+                        native.wave_buf.is_empty(),
+                        "{label}: RGB wave kept beside planes"
+                    );
                 }
             }
         }

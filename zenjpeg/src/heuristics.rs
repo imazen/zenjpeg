@@ -428,8 +428,15 @@ pub(crate) fn decode_layout(
         } else {
             output_bytes.saturating_add(strips)
         };
-        // A format conversion or orientation pass can overlap two outputs.
-        (min, buffered, buffered.saturating_add(output_bytes))
+        // A format conversion or orientation pass can overlap two outputs;
+        // float gray from RGB or XYB frames converts through a whole RGB
+        // f32 image.
+        let overlap = if float {
+            output_bytes.max(pixels.saturating_mul(3 * 4))
+        } else {
+            output_bytes
+        };
+        (min, buffered, buffered.saturating_add(overlap))
     };
     let ms = |rate| (pixels as f64 / (rate * 1000.0)) as f32;
     DecodeEstimate {
