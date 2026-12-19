@@ -274,7 +274,7 @@ jobs:
         env:
           RUSTFLAGS: "-C target-feature=+simd128"
           CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
-        run: cargo test --release -p zenyuv --lib --target wasm32-wasip1 --features _dev -- dispatch_parity
+        run: cargo test --release -p zenyuv --lib --target wasm32-wasip1 --features __dev -- dispatch_parity
 
       # Native lib tests get __test-utils and moxcms from a native-only dev-dependency.
       # Without relaxed-simd, linear-srgb rounds multiply-adds separately on WASM;
