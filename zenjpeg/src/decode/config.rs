@@ -246,23 +246,20 @@ impl IdctMethod {
 /// | Mode | Description | Best for |
 /// |------|-------------|----------|
 /// | `Off` | No deblocking (default) | Fastest, pixel-exact decode |
-/// | `Auto` | Content-aware strategy selection | General use |
+/// | `Auto` | Strategy from the quantizer | General use |
 /// | `Boundary4Tap` | H.264-style pixel-domain filter | All quality levels |
 /// | `Knusperli` | DCT-domain boundary correction | Low quality (Q5-Q30) |
 ///
-/// `Auto` analyzes the JPEG's quantization tables and content characteristics
-/// (photo vs screenshot, encoder family, and quality level) to pick the
-/// optimal deblocking strategy. Screenshots are skipped at Q10+ because
-/// deblocking harms synthetic content.
+/// `Auto` picks a strategy from the luma DC quantizer and the output type, as
+/// [`Auto`](Self::Auto) describes; it does not inspect the image content.
 ///
 /// # Performance and decode paths
 ///
-/// Boundary 4-tap adds ~5-15% decode time and works in streaming mode.
-/// Knusperli adds ~20-40% and forces the buffered coefficient decode path
-/// (no streaming) since it needs raw DCT coefficients. `Auto` and
-/// `AutoStreamable` stay streaming when they select Boundary4Tap; `Auto`
-/// falls back to buffered only when it selects Knusperli (DC quant >= 27,
-/// roughly Q5-Q50).
+/// Boundary 4-tap filters 8-bit output rows as they are converted, so it
+/// works in streaming mode; at 2048x1360 4:2:0 it adds about 1.3 ms, 13-30%
+/// of a sequential 8-bit decode. Knusperli adds ~20-40% and forces the
+/// buffered coefficient decode path (no streaming) since it needs raw DCT
+/// coefficients. `Auto` and `AutoStreamable` stream on 8-bit output.
 ///
 /// # Example
 ///
@@ -281,14 +278,12 @@ pub enum DeblockMode {
     Off,
     /// Auto-detect: pick the best deblocking strategy based on quality level.
     ///
-    /// Uses Knusperli (DCT-domain correction) when DC quant ≥ 27 (roughly
-    /// Q5–Q50), Boundary4Tap otherwise.
-    ///
-    /// When used with [`scanline_reader()`](super::DecodeConfig::scanline_reader)
-    /// and the image needs Knusperli, the scanline reader transparently falls
-    /// back to coefficient-based decoding (same as [`decode()`](super::DecodeConfig::decode))
-    /// to produce correct deblocked output. This means `Auto` produces consistent
-    /// output regardless of which decode path you use.
+    /// [`decode()`](super::DecodeConfig::decode) to f32 uses Knusperli
+    /// (DCT-domain correction) when DC quant ≥ 27 (roughly Q5–Q50) and
+    /// Boundary4Tap otherwise. 8-bit output and every
+    /// [`scanline_reader()`](super::DecodeConfig::scanline_reader) read use
+    /// Boundary4Tap, so both paths return the same 8-bit rows and the scanline
+    /// reader streams.
     Auto,
     /// Like [`Auto`](Self::Auto), but only picks strategies that work in streaming
     /// mode. Never falls back to coefficient-based decoding.
@@ -298,8 +293,14 @@ pub enum DeblockMode {
     AutoStreamable,
     /// Always apply H.264-style 4-tap boundary filter.
     ///
-    /// Operates in the pixel domain at 8x8 block boundaries. Effective across
-    /// all quality levels with moderate cost (~5-15% decode time).
+    /// Operates in the pixel domain at the 8x8 block boundaries of the full
+    /// image, using the luma DC quantizer for strength. 8-bit output is
+    /// filtered after colour conversion, on the RGB (or gray) rows, and
+    /// [`decode()`](super::DecodeConfig::decode) and
+    /// [`scanline_reader()`](super::DecodeConfig::scanline_reader) return the
+    /// same rows, cropped or not. f32 output filters each component plane
+    /// before upsampling instead. Effective across all quality levels; see
+    /// [`DeblockMode`] for its cost.
     Boundary4Tap,
     /// Always apply Knusperli DCT-domain correction.
     ///

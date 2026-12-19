@@ -37,6 +37,7 @@ use crate::color::planes::{
 };
 use crate::color::ycbcr_to_rgb_f32;
 use crate::deblock::BoundaryStrength;
+use crate::deblock::boundary::Taps;
 use crate::entropy::{EntropyDecoder, EntropyDecoderState};
 use crate::error::{Error, Result, ScanRead};
 use crate::foundation::consts::{DCT_BLOCK_SIZE, MAX_COMPONENTS};
@@ -185,21 +186,18 @@ pub struct ScanlineReader<'a> {
     // for the lifetime of this reader and released on drop.
     pub(super) pool_guard: Option<PoolGuard<'a>>,
 
-    // Boundary 4-tap deblocking state.
-    // When deblock_mode is Off, all deblock fields are inert (None / empty)
-    // and no deblock code runs — zero overhead.
+    /// Boundary 4-tap deblocking: the luma DC strength when the filter
+    /// changes this image; None otherwise, and no deblock code runs. Rows are
+    /// filtered after conversion, as one-shot decoding filters its output.
+    deblock_strength: Option<Taps>,
+    /// Converted, filtered rows around the next one to deliver. Created by
+    /// the first strip read under `deblock_strength`.
+    deblocked: Option<Box<DeblockRows>>,
+    /// The requested deblocking. Float rows reconstruct only when it is
+    /// `Off`: one-shot float decoding filters its planes under any other
+    /// mode, even where `deblock_strength` is None because 8-bit output
+    /// would not change.
     deblock_mode: DeblockMode,
-    /// Per-component boundary strength, computed once from DC quant tables.
-    /// None when deblock_mode is Off.
-    deblock_strength: Option<[BoundaryStrength; 3]>,
-    /// Last 2 rows of each i16 plane from the previous MCU row, for
-    /// horizontal boundary filtering at MCU row junctions.
-    /// Layout: [y_row_minus2, y_row_minus1, cb_row_minus2, cb_row_minus1,
-    ///          cr_row_minus2, cr_row_minus1], each `strip_stride` i16 values.
-    /// Empty when deblock_mode is Off.
-    deblock_prev_rows: Vec<i16>,
-    /// Whether `deblock_prev_rows` contains valid data from a previous MCU row.
-    deblock_has_prev: bool,
 }
 
 /// CMYK channel values in the JPEG sample range, without ICC conversion.
@@ -293,44 +291,13 @@ impl<'a> ScanlineReader<'a> {
             }
         }
 
-        // Resolve deblock mode: Auto/AutoStreamable select Boundary4Tap in streaming.
-        // (Knusperli requires coefficients, not available here — but Auto with Knusperli
-        // is caught earlier and routed through the coefficient fallback path.)
-        let effective_deblock = match deblock_mode {
-            DeblockMode::Auto | DeblockMode::AutoStreamable => DeblockMode::Boundary4Tap,
-            other => other,
-        };
-
-        // Compute per-component boundary strength from DC quant values.
-        // Only allocate deblock buffers when actually filtering.
-        let active = effective_deblock == DeblockMode::Boundary4Tap;
-        let deblock_strength = if active {
-            let mut strengths = [BoundaryStrength::from_dc_quant(1); 3];
-            for i in 0..num_components.min(3) as usize {
-                if let Some(ref qt) = quant_tables[quant_indices[i]] {
-                    strengths[i] = BoundaryStrength::from_dc_quant(qt[0]);
-                }
-            }
-            Some(strengths)
-        } else {
-            None
-        };
-
-        // Allocate prev-row buffer for horizontal boundary filtering.
-        // Layout: [Y_row-2, Y_row-1, Cb_row-2, Cb_row-1, Cr_row-2, Cr_row-1]
-        // Y rows use strip_stride, Cb/Cr use chroma_strip_stride.
-        let deblock_prev_rows = if active {
-            let ys = strip.strip_stride;
-            let cs = strip.chroma_strip_stride;
-            let total = if num_components == 1 {
-                2 * ys
-            } else {
-                2 * ys + 2 * cs + 2 * cs
-            };
-            alloc::vec![0i16; total]
-        } else {
-            Vec::new()
-        };
+        // Knusperli needs coefficients; its requests never reach this reader.
+        let deblock_strength = boundary_strength(
+            deblock_mode,
+            quant_tables[quant_indices[0]].as_ref(),
+            width,
+            height,
+        );
 
         Ok(Self {
             component_ids: frame_component_ids(&data_cow),
@@ -404,10 +371,9 @@ impl<'a> ScanlineReader<'a> {
             #[cfg(feature = "parallel")]
             wave_planar_next_seg: 0,
             pool_guard: None,
-            deblock_mode: effective_deblock,
             deblock_strength,
-            deblock_prev_rows,
-            deblock_has_prev: false,
+            deblocked: None,
+            deblock_mode,
         })
     }
 
@@ -476,35 +442,12 @@ impl<'a> ScanlineReader<'a> {
             }
         }
 
-        // Deblock setup — identical to the streaming constructor.
-        let effective_deblock = match deblock_mode {
-            DeblockMode::Auto | DeblockMode::AutoStreamable => DeblockMode::Boundary4Tap,
-            other => other,
-        };
-        let active = effective_deblock == DeblockMode::Boundary4Tap;
-        let deblock_strength = if active {
-            let mut strengths = [BoundaryStrength::from_dc_quant(1); 3];
-            for i in 0..num_components.min(3) as usize {
-                if let Some(ref qt) = quant_tables[quant_indices[i]] {
-                    strengths[i] = BoundaryStrength::from_dc_quant(qt[0]);
-                }
-            }
-            Some(strengths)
-        } else {
-            None
-        };
-        let deblock_prev_rows = if active {
-            let ys = strip.strip_stride;
-            let cs = strip.chroma_strip_stride;
-            let total = if num_components == 1 {
-                2 * ys
-            } else {
-                2 * ys + 2 * cs + 2 * cs
-            };
-            alloc::vec![0i16; total]
-        } else {
-            Vec::new()
-        };
+        let deblock_strength = boundary_strength(
+            deblock_mode,
+            quant_tables[quant_indices[0]].as_ref(),
+            width,
+            height,
+        );
 
         Ok(Self {
             component_ids: frame_component_ids(&data),
@@ -578,10 +521,9 @@ impl<'a> ScanlineReader<'a> {
             #[cfg(feature = "parallel")]
             wave_planar_next_seg: 0,
             pool_guard: None,
-            deblock_mode: effective_deblock,
             deblock_strength,
-            deblock_prev_rows,
-            deblock_has_prev: false,
+            deblocked: None,
+            deblock_mode,
         })
     }
 
@@ -692,10 +634,9 @@ impl<'a> ScanlineReader<'a> {
             #[cfg(feature = "parallel")]
             wave_planar_next_seg: 0,
             pool_guard: None,
-            deblock_mode: DeblockMode::Off,
             deblock_strength: None,
-            deblock_prev_rows: Vec::new(),
-            deblock_has_prev: false,
+            deblocked: None,
+            deblock_mode: DeblockMode::Off,
         }
     }
 
@@ -785,6 +726,12 @@ impl<'a> ScanlineReader<'a> {
         reader
     }
 
+    /// Filters this buffered reader's rows under `Boundary4Tap` (`taps` from
+    /// [`boundary_strength`]): its pixels were decoded unfiltered.
+    pub(super) fn set_deblock(&mut self, taps: Option<Taps>) {
+        self.deblock_strength = taps;
+    }
+
     /// Component identifiers in frame order. Raw component pixels use this order.
     pub fn component_ids(&self) -> &[u8] {
         &self.component_ids[..self.num_components as usize]
@@ -815,7 +762,7 @@ impl<'a> ScanlineReader<'a> {
         let (rows, stride) = (output.height(), output.stride());
         let max = ((1u32 << self.precision) - 1) as i32;
         let buf = output.buf_mut();
-        self.read_component_rows_with(rows, true, |i, row| {
+        self.read_component_rows_with(rows, RowKind::Components, |i, row| {
             for x in 0..width {
                 buf[i * stride + x] = row.components16(x, max);
             }
@@ -843,7 +790,7 @@ impl<'a> ScanlineReader<'a> {
         let precision = self.precision;
         let max = ((1u32 << precision) - 1) as u16;
         let buf = output.buf_mut();
-        self.read_component_rows_with(rows, true, |i, row| {
+        self.read_component_rows_with(rows, RowKind::Components, |i, row| {
             let RowSrc::Native(p, 4, model) = row else {
                 unreachable!()
             };
@@ -869,7 +816,7 @@ impl<'a> ScanlineReader<'a> {
         let (rows, stride) = (output.height(), output.stride());
         let (precision, matrix) = (self.precision, self.planes);
         let buf = output.buf_mut();
-        self.read_rows_with(rows, |i, row| {
+        self.read_rows_with(rows, false, |i, row| {
             for x in 0..width {
                 let [r, g, b] = row.rgb16(x, precision, matrix);
                 buf[i * stride + x] = rgb::RGB::new(r, g, b);
@@ -889,7 +836,7 @@ impl<'a> ScanlineReader<'a> {
         let (rows, stride) = (output.height(), output.stride());
         let (precision, matrix) = (self.precision, self.planes);
         let buf = output.buf_mut();
-        self.read_rows_with(rows, |i, row| {
+        self.read_rows_with(rows, true, |i, row| {
             for x in 0..width {
                 buf[i * stride + x] = row.gray16(x, precision, matrix);
             }
@@ -1001,10 +948,9 @@ impl<'a> ScanlineReader<'a> {
             #[cfg(feature = "parallel")]
             wave_planar_next_seg: 0,
             pool_guard: None,
-            deblock_mode: DeblockMode::Off,
             deblock_strength: None,
-            deblock_prev_rows: Vec::new(),
-            deblock_has_prev: false,
+            deblocked: None,
+            deblock_mode: DeblockMode::Off,
         }
     }
 
@@ -1499,12 +1445,6 @@ impl<'a> ScanlineReader<'a> {
                 self.current_mcu_row,
             );
 
-            // Apply boundary 4-tap deblock BEFORE upsampling so each component
-            // is filtered at native resolution (matching the coefficient path).
-            if self.deblock_mode == DeblockMode::Boundary4Tap {
-                self.apply_boundary_deblock();
-            }
-
             if !self.native_output {
                 self.strip.upsample_chroma();
             }
@@ -1677,10 +1617,6 @@ impl<'a> ScanlineReader<'a> {
                 self.current_mcu_row,
             );
 
-            if self.deblock_mode == DeblockMode::Boundary4Tap {
-                self.apply_boundary_deblock();
-            }
-
             if !self.native_output {
                 self.strip.upsample_chroma();
             }
@@ -1741,111 +1677,6 @@ impl<'a> ScanlineReader<'a> {
             self.incremental_halo_pending = false;
         }
         result
-    }
-
-    /// Apply boundary 4-tap deblocking to the current MCU row's strip planes.
-    ///
-    /// Filters each component plane at native resolution:
-    /// - Y: `strip_stride × mcu_height`, boundaries at 8px
-    /// - Cb/Cr: `chroma_strip_stride × chroma_strip_height`, boundaries at 8px
-    ///
-    /// Vertical boundaries (within row) and intra-MCU horizontal boundaries are
-    /// filtered using the current strip data. The inter-MCU horizontal boundary
-    /// (junction with previous MCU row) uses `deblock_prev_rows`.
-    fn apply_boundary_deblock(&mut self) {
-        let strengths = match self.deblock_strength {
-            Some(s) => s,
-            None => return,
-        };
-
-        let mcu_row = self.current_mcu_row;
-        let is_grayscale = self.num_components == 1;
-
-        // --- Filter Y plane ---
-        {
-            let w = self.strip.strip_width;
-            let stride = self.strip.strip_stride;
-            let h = self.strip.mcu_height;
-            let strength = strengths[0];
-
-            // Vertical boundaries within this MCU row
-            filter_strip_vertical_i16(&mut self.strip.y_strip, w, stride, h, &strength);
-
-            // Intra-MCU horizontal boundaries (at row 8 for 16-row MCUs)
-            filter_strip_horizontal_i16(&mut self.strip.y_strip, w, stride, h, &strength);
-
-            // Inter-MCU horizontal boundary with previous MCU row
-            if self.deblock_has_prev && mcu_row > 0 {
-                filter_inter_mcu_horizontal_i16(
-                    &self.deblock_prev_rows,
-                    0, // Y prev rows at offset 0
-                    stride,
-                    &mut self.strip.y_strip,
-                    stride,
-                    w,
-                    &strength,
-                );
-            }
-
-            // Save last 2 rows of Y for next MCU row's inter-MCU boundary
-            if h >= 2 {
-                let src_row_m2 = (h - 2) * stride;
-                let src_row_m1 = (h - 1) * stride;
-                self.deblock_prev_rows[..stride]
-                    .copy_from_slice(&self.strip.y_strip[src_row_m2..src_row_m2 + stride]);
-                self.deblock_prev_rows[stride..2 * stride]
-                    .copy_from_slice(&self.strip.y_strip[src_row_m1..src_row_m1 + stride]);
-            }
-        }
-
-        // --- Filter Cb/Cr planes ---
-        if !is_grayscale {
-            let cw = self.strip.chroma_strip_width;
-            let cs = self.strip.chroma_strip_stride;
-            let ch = self.strip.chroma_strip_height;
-            let ys = self.strip.strip_stride;
-
-            for (comp_idx, plane) in [&mut self.strip.cb_strip, &mut self.strip.cr_strip]
-                .into_iter()
-                .enumerate()
-            {
-                let strength = strengths[comp_idx + 1];
-
-                // Vertical boundaries
-                filter_strip_vertical_i16(plane, cw, cs, ch, &strength);
-
-                // Intra-MCU horizontal boundaries
-                filter_strip_horizontal_i16(plane, cw, cs, ch, &strength);
-
-                // Inter-MCU horizontal boundary
-                // Cb at offset 2*ys, Cr at offset 2*ys + 2*cs
-                if self.deblock_has_prev && mcu_row > 0 {
-                    let prev_offset = 2 * ys + comp_idx * 2 * cs;
-                    filter_inter_mcu_horizontal_i16(
-                        &self.deblock_prev_rows,
-                        prev_offset,
-                        cs,
-                        plane,
-                        cs,
-                        cw,
-                        &strength,
-                    );
-                }
-
-                // Save last 2 chroma rows
-                if ch >= 2 {
-                    let src_row_m2 = (ch - 2) * cs;
-                    let src_row_m1 = (ch - 1) * cs;
-                    let dst_offset = 2 * ys + comp_idx * 2 * cs;
-                    self.deblock_prev_rows[dst_offset..dst_offset + cs]
-                        .copy_from_slice(&plane[src_row_m2..src_row_m2 + cs]);
-                    self.deblock_prev_rows[dst_offset + cs..dst_offset + 2 * cs]
-                        .copy_from_slice(&plane[src_row_m1..src_row_m1 + cs]);
-                }
-            }
-        }
-
-        self.deblock_has_prev = true;
     }
 
     /// Decode an MCU row from pre-stored coefficients (no entropy decoding).
@@ -1921,12 +1752,6 @@ impl<'a> ScanlineReader<'a> {
             self.height as usize,
             self.current_mcu_row,
         );
-
-        // Apply boundary 4-tap deblock BEFORE upsampling so each component
-        // is filtered at native resolution (matching the streaming path).
-        if self.deblock_mode == DeblockMode::Boundary4Tap {
-            self.apply_boundary_deblock();
-        }
 
         // Upsample chroma if needed
         self.strip.upsample_chroma();
@@ -2123,13 +1948,6 @@ impl<'a> ScanlineReader<'a> {
             self.current_mcu_row,
         );
 
-        // Apply boundary 4-tap deblock on the preloaded next MCU row BEFORE
-        // computing the deferred bottom chroma or upsampling the next MCU row,
-        // because advance_mcu_row will mark this preloaded row as already decoded.
-        if self.deblock_mode == DeblockMode::Boundary4Tap {
-            self.apply_boundary_deblock();
-        }
-
         // 4. Now cb_strip[0] has the first chroma row of the next MCU.
         //    prev_cb_row still has the last chroma row of the previous MCU.
         //    Compute the corrected bottom chroma.
@@ -2297,9 +2115,13 @@ impl<'a> ScanlineReader<'a> {
     /// output columns. Every read method is this loop plus one conversion,
     /// so the reader modes (streaming, coefficient, buffered, wave) serve
     /// every method the same way.
+    ///
+    /// `gray` reads derive from the luma: under `Boundary4Tap` their rows are
+    /// filtered as gray, as one-shot gray output is.
     fn read_rows_with(
         &mut self,
         max_rows: usize,
+        gray: bool,
         emit: impl FnMut(usize, RowSrc<'_>),
     ) -> Result<usize> {
         if self.float.is_some() {
@@ -2320,15 +2142,17 @@ impl<'a> ScanlineReader<'a> {
                 "native planar mode requires native strip reads",
             ));
         }
-        self.read_component_rows_with(max_rows, false, emit)
+        let kind = if gray { RowKind::Gray } else { RowKind::Rgb };
+        self.read_component_rows_with(max_rows, kind, emit)
     }
 
     fn read_component_rows_with(
         &mut self,
         max_rows: usize,
-        raw: bool,
+        kind: RowKind,
         mut emit: impl FnMut(usize, RowSrc<'_>),
     ) -> Result<usize> {
+        let raw = kind == RowKind::Components;
         self.stop.check()?;
         if !raw && self.color_model == ColorModel::Unknown {
             return Err(Error::unsupported_feature(
@@ -2341,6 +2165,10 @@ impl<'a> ScanlineReader<'a> {
         let crop_y = self.crop.map_or(0, |c| c.y as usize);
         let cols = crop_x..crop_x + out_width;
         let mut n = 0;
+
+        if let Some(taps) = self.deblock_strength {
+            return self.read_deblocked_rows(max_rows, kind, taps, emit);
+        }
 
         if let Some(samples) = &self.buffered_native {
             let channels = self.num_components as usize;
@@ -2493,6 +2321,146 @@ impl<'a> ScanlineReader<'a> {
         Ok(n)
     }
 
+    /// Strip rows under `Boundary4Tap`, as one-shot decoding outputs them:
+    /// 8-bit RGB (gray for gray reads and frames), filtered on the 8 x 8
+    /// grid of the full image. Every read derives from these rows.
+    fn read_deblocked_rows(
+        &mut self,
+        max_rows: usize,
+        kind: RowKind,
+        taps: Taps,
+        mut emit: impl FnMut(usize, RowSrc<'_>),
+    ) -> Result<usize> {
+        if kind == RowKind::Components {
+            return Err(Error::unsupported_feature(
+                "Boundary4Tap filters converted RGB or gray rows, not source components",
+            ));
+        }
+        let channels = if kind == RowKind::Gray || self.num_components == 1 {
+            1
+        } else {
+            3
+        };
+        let mut rows = match self.deblocked.take() {
+            Some(rows) => rows,
+            None if self.current_row == 0 => self.start_deblocked_rows(channels)?,
+            None => {
+                return Err(Error::invalid_state(
+                    "deblocked rows cannot resume after an error or a native read",
+                ));
+            }
+        };
+        if rows.channels != channels {
+            self.deblocked = Some(rows);
+            return Err(Error::invalid_state(
+                "cannot switch deblocked rows between gray and colour reads",
+            ));
+        }
+        let (out_width, out_height) = (self.width() as usize, self.height() as usize);
+        let crop_x = self.crop.map_or(0, |c| c.x as usize) * channels;
+        let crop_y = self.crop.map_or(0, |c| c.y as usize);
+        let height = self.height as usize;
+        let mut n = 0;
+        while n < max_rows && self.current_row < out_height {
+            self.stop.check()?;
+            let y = crop_y + self.current_row;
+            // The edges at y and y + 1 move row y; the lower one reads row y + 2.
+            while rows.produced < (y + 3).min(height) {
+                self.produce_deblocked_row(&mut rows, &taps)?;
+            }
+            let row = &rows.row(y)[crop_x..crop_x + out_width * channels];
+            emit(
+                n,
+                if channels == 1 {
+                    RowSrc::Gray8(row)
+                } else {
+                    RowSrc::Rgb8(row)
+                },
+            );
+            n += 1;
+            self.current_row += 1;
+            if let Some(progress) = self.progress {
+                progress.advance(1);
+            }
+        }
+        self.deblocked = Some(rows);
+        Ok(n)
+    }
+
+    /// Starts conversion two rows above the first row to deliver: a crop
+    /// also decodes the strips around it that its edges read. Buffered
+    /// readers hold the whole unfiltered image.
+    fn start_deblocked_rows(&mut self, channels: usize) -> Result<Box<DeblockRows>> {
+        let (width, height) = (self.width as usize, self.height as usize);
+        let first = self.crop.map_or(0, |c| (c.y as usize).saturating_sub(2));
+        // Only strip readers and `set_deblock`'s buffered readers filter.
+        if self.buffered_rgb.is_none() {
+            let mcu_height = self.strip.mcu_height;
+            if let Some(crop) = self.crop {
+                let end = ((crop.y + crop.height) as usize + 2).min(height);
+                self.crop = Some(ResolvedCrop {
+                    mcu_row_start: first / mcu_height,
+                    mcu_row_end: end.div_ceil(mcu_height),
+                    ..crop
+                });
+            }
+            self.ensure_crop_initialized()?;
+            self.row_in_mcu = first % mcu_height;
+        }
+        Ok(Box::new(DeblockRows {
+            rows: crate::foundation::alloc::try_alloc_zeroed(
+                8 * width * channels,
+                "deblocked rows",
+            )?,
+            row_bytes: width * channels,
+            channels,
+            produced: first,
+        }))
+    }
+
+    /// Converts and filters the next image row into `rows`.
+    fn produce_deblocked_row(&mut self, rows: &mut DeblockRows, taps: &Taps) -> Result<()> {
+        let width = self.width as usize;
+        let (y, channels) = (rows.produced, rows.channels);
+        let layout = if channels == 1 {
+            Layout8::Gray
+        } else {
+            Layout8::Rgb
+        };
+        let out = rows.row_mut(y);
+        if let Some(buffer) = &self.buffered_rgb {
+            // `set_deblock` readers hold the whole image (`new_buffered`).
+            let bpp = if self.num_components == 1 { 1 } else { 3 };
+            let src = &buffer[y * width * bpp..(y + 1) * width * bpp];
+            if bpp == 1 {
+                gray8_row(src, layout, out);
+            } else {
+                rgb8_row(src, layout, out);
+            }
+        } else {
+            self.ensure_row_ready()?;
+            let kernel = RowKernel::new(self.planes, layout);
+            if self.num_components == 1 {
+                kernel.row(self.strip.y_row(self.row_in_mcu, width), &[], &[], out);
+            } else {
+                let (c0, c1, c2) = self.strip.row_planes(self.row_in_mcu, width);
+                kernel.row(c0, c1, c2, out);
+            }
+            self.row_in_mcu += 1;
+            if self.row_in_mcu >= self.strip.mcu_height {
+                self.advance_mcu_row();
+            }
+        }
+        crate::deblock::boundary::filter_row_vertical_u8(rows.row_mut(y), width, channels, taps);
+        rows.produced += 1;
+        // Row y completes the edge above row y - 1.
+        let edge = y.wrapping_sub(1);
+        if edge >= 8 && edge % 8 == 0 && edge < self.height as usize / 8 * 8 {
+            rows.filter_edge(taps);
+        }
+        Ok(())
+    }
+
     /// Whether this is a wave-parallel reader serving decoded RGB rows.
     #[inline]
     fn is_wave_only(&self) -> bool {
@@ -2536,7 +2504,7 @@ impl<'a> ScanlineReader<'a> {
         // needs `row_bytes`, not a full stride.
         let buf = output.buf_mut();
         let precision = self.precision;
-        self.read_rows_with(max_rows, |i, row| {
+        self.read_rows_with(max_rows, layout == Layout8::Gray, |i, row| {
             let out = &mut buf[i * stride..i * stride + row_bytes];
             match row {
                 RowSrc::Native(..) => row.write_native_u8(precision, planes, layout, out),
@@ -2666,7 +2634,7 @@ impl<'a> ScanlineReader<'a> {
         let (max_rows, stride) = (output.height(), output.stride());
         let buf = output.buf_mut();
         let precision = self.precision;
-        self.read_rows_with(max_rows, |i, row| {
+        self.read_rows_with(max_rows, false, |i, row| {
             let out = &mut buf[i * stride..i * stride + row_len];
             let mut put = |px: usize, r: f32, g: f32, b: f32| {
                 out[px * channels..(px + 1) * channels]
@@ -2792,7 +2760,7 @@ impl<'a> ScanlineReader<'a> {
         )?;
         let planes = self.planes;
         let precision = self.precision;
-        self.read_rows_with(max_rows, |i, row| {
+        self.read_rows_with(max_rows, false, |i, row| {
             let o = i * stride;
             let (y, cb, cr) = (
                 &mut y_plane[o..o + out_width],
@@ -2935,7 +2903,7 @@ impl<'a> ScanlineReader<'a> {
         let (max_rows, stride) = (output.height(), output.stride());
         let buf = output.buf_mut();
         let precision = self.precision;
-        self.read_rows_with(max_rows, |i, row| {
+        self.read_rows_with(max_rows, true, |i, row| {
             let out = &mut buf[i * stride..i * stride + out_width];
             match row {
                 RowSrc::Native(..) => {
@@ -3011,7 +2979,7 @@ impl<'a> ScanlineReader<'a> {
         let (max_rows, stride) = (output.height(), output.stride());
         let buf = output.buf_mut();
         let precision = self.precision;
-        self.read_rows_with(max_rows, |i, row| {
+        self.read_rows_with(max_rows, true, |i, row| {
             let out = &mut buf[i * stride..i * stride + out_width];
             // 8-bit gray and Y samples use the table; other gray samples are
             // fractional, so the row is linearized after the gray is formed.
@@ -3285,6 +3253,11 @@ impl<'a> ScanlineReader<'a> {
                 "read_rows_ycbcr_native_i16 does not support crop",
             ));
         }
+        if self.deblocked.is_some() {
+            return Err(Error::invalid_state(
+                "read_rows_ycbcr_native_i16 cannot follow deblocked pixel reads",
+            ));
+        }
 
         // Wave-parallel mode
         #[cfg(feature = "parallel")]
@@ -3309,6 +3282,7 @@ impl<'a> ScanlineReader<'a> {
             || self.predictive.is_some()
             || self.component_rows.is_some()
             || self.stored_coeffs.is_some()
+            || self.deblocked.is_some()
         {
             return Err(Error::unsupported_feature(
                 "native strip requires sequential 8-bit YCbCr/Gray without transform",
@@ -3581,6 +3555,70 @@ fn lin_i16(v: i16) -> f32 {
     srgb_to_linear(u8c(v))
 }
 
+/// What a `read_*` call derives its rows from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowKind {
+    /// RGB, or any read but gray of a colour frame.
+    Rgb,
+    /// Luma: gray reads.
+    Gray,
+    /// Source components without colour conversion.
+    Components,
+}
+
+/// Strip rows under `Boundary4Tap`, filtered as one-shot decoding filters its
+/// whole output (`deblock::boundary`): converted to 8-bit RGB or gray,
+/// vertical edges filtered as each row arrives and each horizontal edge once
+/// the row below it does. Image row `y` sits in slot `y % 8`; conversion runs
+/// at most three rows ahead of delivery.
+struct DeblockRows {
+    rows: Vec<u8>,
+    row_bytes: usize,
+    channels: usize,
+    /// Image rows converted so far.
+    produced: usize,
+}
+
+impl DeblockRows {
+    fn row(&self, y: usize) -> &[u8] {
+        let start = y % 8 * self.row_bytes;
+        &self.rows[start..start + self.row_bytes]
+    }
+
+    fn row_mut(&mut self, y: usize) -> &mut [u8] {
+        let start = y % 8 * self.row_bytes;
+        &mut self.rows[start..start + self.row_bytes]
+    }
+
+    /// Filters the edge at a multiple of 8, whose rows sit in slots 6, 7, 0
+    /// and 1.
+    fn filter_edge(&mut self, taps: &Taps) {
+        let bytes = self.row_bytes;
+        let (below, above) = self.rows.split_at_mut(2 * bytes);
+        let (q0, q1) = below.split_at_mut(bytes);
+        let (p1, p0) = above[4 * bytes..].split_at_mut(bytes);
+        crate::deblock::boundary::filter_rows_horizontal_u8(p1, p0, q0, q1, taps);
+    }
+}
+
+/// `Boundary4Tap`'s strength for a reader of a `width` x `height` image, as
+/// one-shot 8-bit decoding derives it (luma DC step; `Auto` and
+/// `AutoStreamable` filter 8-bit output the same way), or None when the
+/// filter would leave the image unchanged.
+pub(super) fn boundary_strength(
+    mode: DeblockMode,
+    luma_quant: Option<&[u16; DCT_BLOCK_SIZE]>,
+    width: u32,
+    height: u32,
+) -> Option<Taps> {
+    let filters = matches!(
+        mode,
+        DeblockMode::Boundary4Tap | DeblockMode::Auto | DeblockMode::AutoStreamable
+    );
+    let strength = BoundaryStrength::from_dc_quant(luma_quant.map_or(1, |q| q[0]));
+    (filters && !strength.skips(width as usize, height as usize)).then(|| Taps::new(&strength))
+}
+
 /// One output row's source data, cropped to the output columns.
 #[derive(Clone, Copy)]
 enum RowSrc<'r> {
@@ -3702,161 +3740,6 @@ fn srgb_to_linear_f32(s: f32) -> f32 {
     linear_srgb::default::srgb_to_linear(s)
 }
 
-// =============================================================================
-// Boundary 4-tap deblocking helpers for i16 strip planes.
-//
-// These mirror `deblock::boundary::filter_plane_boundary_4tap` but operate on
-// i16 data in a strip (one MCU row) rather than a full f32 plane.
-// =============================================================================
-
-/// Apply vertical boundary filtering (columns at multiples of 8) to an i16
-/// strip plane. `width` is the true pixel width; `stride` >= width.
-/// `height` is the number of rows in the strip.
-fn filter_strip_vertical_i16(
-    plane: &mut [i16],
-    width: usize,
-    stride: usize,
-    height: usize,
-    strength: &BoundaryStrength,
-) {
-    if strength.max_delta < 0.5 || width < 16 || height < 2 {
-        return;
-    }
-
-    let thresh = strength.threshold;
-    let max_d = strength.max_delta;
-
-    let num_boundaries = width / 8;
-
-    for bx in 1..num_boundaries {
-        let col = bx * 8;
-        if col + 1 >= width || col < 2 {
-            continue;
-        }
-
-        for y in 0..height {
-            let base = y * stride;
-            let p1 = plane[base + col - 2] as f32;
-            let p0 = plane[base + col - 1] as f32;
-            let q0 = plane[base + col] as f32;
-            let q1 = plane[base + col + 1] as f32;
-
-            let disc = (p0 - q0).abs();
-            if disc < thresh {
-                continue;
-            }
-
-            let avg = (p1 + 3.0 * p0 + 3.0 * q0 + q1) * 0.125;
-            let delta_p = (avg - p0).clamp(-max_d, max_d);
-            let delta_q = (avg - q0).clamp(-max_d, max_d);
-
-            plane[base + col - 1] = (p0 + delta_p).round() as i16;
-            plane[base + col] = (q0 + delta_q).round() as i16;
-        }
-    }
-}
-
-/// Apply horizontal boundary filtering (rows at multiples of 8) WITHIN a
-/// single strip (intra-MCU boundaries). For an 8-row MCU there are no
-/// intra-MCU boundaries; for a 16-row MCU there is one at row 8.
-fn filter_strip_horizontal_i16(
-    plane: &mut [i16],
-    width: usize,
-    stride: usize,
-    height: usize,
-    strength: &BoundaryStrength,
-) {
-    if strength.max_delta < 0.5 || width < 2 || height < 16 {
-        return;
-    }
-
-    let thresh = strength.threshold;
-    let max_d = strength.max_delta;
-
-    let num_boundaries = height / 8;
-
-    for by in 1..num_boundaries {
-        let row = by * 8;
-        if row + 1 >= height || row < 2 {
-            continue;
-        }
-
-        let off_p1 = (row - 2) * stride;
-        let off_p0 = (row - 1) * stride;
-        let off_q0 = row * stride;
-        let off_q1 = (row + 1) * stride;
-
-        for x in 0..width {
-            let p1 = plane[off_p1 + x] as f32;
-            let p0 = plane[off_p0 + x] as f32;
-            let q0 = plane[off_q0 + x] as f32;
-            let q1 = plane[off_q1 + x] as f32;
-
-            let disc = (p0 - q0).abs();
-            if disc < thresh {
-                continue;
-            }
-
-            let avg = (p1 + 3.0 * p0 + 3.0 * q0 + q1) * 0.125;
-            let delta_p = (avg - p0).clamp(-max_d, max_d);
-            let delta_q = (avg - q0).clamp(-max_d, max_d);
-
-            plane[off_p0 + x] = (p0 + delta_p).round() as i16;
-            plane[off_q0 + x] = (q0 + delta_q).round() as i16;
-        }
-    }
-}
-
-/// Apply horizontal boundary filtering at the junction between two MCU rows.
-///
-/// `prev_rows` contains the last 2 rows of the previous MCU row's strip at
-/// `prev_offset`: row[-2] at `prev_offset`, row[-1] at `prev_offset + prev_stride`.
-/// `curr_plane` is the current strip; row[0] at offset 0, row[1] at `curr_stride`.
-///
-/// The 4-tap filter straddles the boundary: p1=row[-2], p0=row[-1], q0=row[0], q1=row[1].
-/// Only modifies `curr_plane` row[0] (q0 side); the previous MCU row's data has already
-/// been served to the caller, so we don't modify `prev_rows`. This is a one-sided filter
-/// at the MCU junction — slightly weaker than the full two-sided filter, but avoids
-/// requiring access to already-served output.
-fn filter_inter_mcu_horizontal_i16(
-    prev_rows: &[i16],
-    prev_offset: usize,
-    prev_stride: usize,
-    curr_plane: &mut [i16],
-    curr_stride: usize,
-    width: usize,
-    strength: &BoundaryStrength,
-) {
-    if strength.max_delta < 0.5 || width < 2 {
-        return;
-    }
-    // Need at least 2 rows in current plane for q0/q1
-    if curr_plane.len() < 2 * curr_stride {
-        return;
-    }
-
-    let thresh = strength.threshold;
-    let max_d = strength.max_delta;
-
-    for x in 0..width {
-        let p1 = prev_rows[prev_offset + x] as f32;
-        let p0 = prev_rows[prev_offset + prev_stride + x] as f32;
-        let q0 = curr_plane[x] as f32;
-        let q1 = curr_plane[curr_stride + x] as f32;
-
-        let disc = (p0 - q0).abs();
-        if disc < thresh {
-            continue;
-        }
-
-        let avg = (p1 + 3.0 * p0 + 3.0 * q0 + q1) * 0.125;
-        let delta_q = (avg - q0).clamp(-max_d, max_d);
-
-        // Only modify the current MCU row's side (q0).
-        curr_plane[x] = (q0 + delta_q).round() as i16;
-    }
-}
-
 fn native_ycbcr(p: [u16; 3], precision: u8) -> [u16; 3] {
     let max = (1i64 << precision) - 1;
     let [y, b, r] = p.map(i64::from);
@@ -3900,50 +3783,6 @@ mod tests {
     #[should_panic(expected = "converted rows cannot supply source components")]
     fn converted_rows_cannot_be_mislabeled_as_native() {
         RowSrc::Rgb8(&[1, 2, 3]).components16::<3>(0, 255);
-    }
-
-    #[test]
-    fn test_filter_strip_vertical_i16() {
-        // 32x8 plane with sharp step at column 8
-        let stride = 32;
-        let width = 32;
-        let height = 8;
-        let mut plane = vec![0i16; stride * height];
-        for y in 0..height {
-            for x in 0..width {
-                plane[y * stride + x] = if x < 8 { 50 } else { 200 };
-            }
-        }
-        let strength = BoundaryStrength::from_dc_quant(20);
-        filter_strip_vertical_i16(&mut plane, width, stride, height, &strength);
-
-        // Pixels at boundary should be pulled toward each other
-        let p0 = plane[2 * stride + 7]; // col 7
-        let q0 = plane[2 * stride + 8]; // col 8
-        assert!(p0 > 50, "p0 should increase from 50: got {p0}");
-        assert!(q0 < 200, "q0 should decrease from 200: got {q0}");
-    }
-
-    #[test]
-    fn test_filter_strip_horizontal_i16() {
-        // 16x16 plane with sharp step at row 8
-        let stride = 16;
-        let width = 16;
-        let height = 16;
-        let mut plane = vec![0i16; stride * height];
-        for y in 0..height {
-            for x in 0..width {
-                plane[y * stride + x] = if y < 8 { 50 } else { 200 };
-            }
-        }
-        let strength = BoundaryStrength::from_dc_quant(20);
-        filter_strip_horizontal_i16(&mut plane, width, stride, height, &strength);
-
-        // Pixels at horizontal boundary should be pulled toward each other
-        let p0 = plane[7 * stride + 5]; // row 7
-        let q0 = plane[8 * stride + 5]; // row 8
-        assert!(p0 > 50, "p0 should increase from 50: got {p0}");
-        assert!(q0 < 200, "q0 should decrease from 200: got {q0}");
     }
 
     /// Helper to encode RGB pixels with 4:4:4 (no subsampling).

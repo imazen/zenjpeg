@@ -7,6 +7,10 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 ## [Unreleased]
 
+- Fixed `scanline_reader()` with `DeblockMode::Boundary4Tap` (or `Auto` / `AutoStreamable`) returning different pixels from `decode()`. Streaming readers filtered each component before upsampling and moved only one side of each MCU-row boundary; buffered readers (CMYK, XYB, 4:1:1 and other shapes) and `Auto` gray reads at low quality were not filtered as `decode()` filters them. Every reader now filters RGB or gray rows after conversion, as `decode()` does, so 8-bit rows are identical from both paths, cropped or not.
+  - `Auto` no longer makes `scanline_reader()` buffer the whole image at low quality; 8-bit `Auto` is `Boundary4Tap` on both paths.
+  - Under an active filter, raw component reads (`read_rows_components16`, `read_rows_cmyk16`) return `UnsupportedFeature`, and `read_rows_ycbcr_native_i16` returns the unfiltered planes.
+- `Boundary4Tap` on 8-bit output is 4-6x faster (about 1.3 ms at 2048x1360, down from 5-8 ms), with identical output. A NaN `BoundaryStrength` no longer panics `deblock::filter_interleaved_u8_boundary_4tap`.
 - The progressive scan search and trellis RDO (`MozjpegMaxCompression`, `HybridMaxCompression`, `ProgressiveScanMode::ProgressiveSearch`) now price refinement scans exactly as the encoder codes them. Some encodes with these settings change: -0.19% to +0.01% in size on the measured corpus, with SSIMULACRA2 unchanged (81.439 vs 81.441 mean over the 9 encodes whose pixels changed). Other settings produce identical output.
 - Fixed Ultra HDR luma gain maps (`encode_ultrahdr_luma`, `encode_ultrahdr_with_curve`) restoring tones below SDR white too bright, by up to 0.76 stops: `GainMapConfig::new()` now starts the boost range at 0.5 instead of 1.0, so the map can darken the levels the luma curve brightens.
 - Removed `decoder::DecodedImage` and `decoder::DecodedImageF32`. Nothing could create or return either; decodes return `DecodeResult` (`pixels_u8`/`into_pixels_u8`, `pixels_f32`/`into_pixels_f32`, `extras`, `warnings`).
