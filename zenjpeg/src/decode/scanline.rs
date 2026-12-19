@@ -2035,12 +2035,17 @@ impl<'a> ScanlineReader<'a> {
     /// After the last MCU row, Strict requires a marker (EOI, or the next
     /// segment) after the scan's padding bits, as the one-shot decoder's
     /// marker read does. `rest` is the scan data the entropy decoder has not
-    /// loaded; it stops at a marker, so only padding bytes precede one.
+    /// loaded; it stops at a marker, so only padding bytes precede one. Only
+    /// the last row searches it: a search per row would read the rest of the
+    /// scan once per MCU row.
     fn check_scan_end(&self, rest: &[u8]) -> Result<()> {
+        if self.recover || !self.is_last_mcu_row() {
+            return Ok(());
+        }
         let marker = rest
             .windows(2)
             .any(|w| w[0] == 0xFF && !matches!(w[1], 0x00 | 0xFF));
-        if self.recover || marker || !self.is_last_mcu_row() {
+        if marker {
             Ok(())
         } else {
             Err(Error::truncated_data("marker data"))
