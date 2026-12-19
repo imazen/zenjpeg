@@ -35,7 +35,6 @@ impl LosslessTransform {
     /// The same permutation as a [`zenpixels::Orientation`] (EXIF display
     /// semantics on both sides: `Rotate90` = 90° clockwise, EXIF 6). Used by
     /// the decoder's `zenpixels_convert` orientation delegate (#150).
-    #[cfg(feature = "zencodec")]
     pub(crate) fn as_orientation(self) -> zenpixels::Orientation {
         use zenpixels::Orientation as O;
         match self {

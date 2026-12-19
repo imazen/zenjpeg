@@ -1047,8 +1047,6 @@ impl StreamingAQ {
                 per_block_modulations_row(
                     &self.y_imcu_buffers[y_buffer_idx],
                     self.y_buffer_stride,
-                    self.width,
-                    self.height,
                     by_offset,
                     blocks_w,
                     &mut self.fuzzy_erosion_out[row_start..row_end],
@@ -1061,8 +1059,6 @@ impl StreamingAQ {
             per_block_modulations_row(
                 &self.y_imcu_buffers[y_buffer_idx],
                 self.y_buffer_stride,
-                self.width,
-                self.height,
                 by_offset,
                 blocks_w,
                 &mut self.fuzzy_erosion_out[row_start..row_end],

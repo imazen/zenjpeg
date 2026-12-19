@@ -543,7 +543,7 @@ impl<'a> JpegParser<'a> {
             // the (untrusted) SOF dimensions — ~137 bytes per block. Charge the
             // budget before allocating.
             self.charge_memory(
-                num_blocks.saturating_mul(DCT_BLOCK_SIZE * 2 + 1 + 8),
+                num_blocks.saturating_mul(crate::heuristics::PROGRESSIVE_BLOCK_BYTES),
                 "DCT coefficient storage",
             )?;
             // Full-frame coefficient storage sized from the (untrusted) SOF
