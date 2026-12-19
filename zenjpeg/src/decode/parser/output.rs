@@ -1521,6 +1521,11 @@ impl<'a> JpegParser<'a> {
                     }
                 } else {
                     use crate::foundation::consts::{YCBCR_B_TO_Y, YCBCR_G_TO_Y, YCBCR_R_TO_Y};
+                    // Luma of RGB and XYB frames comes from a whole RGB image.
+                    self.charge_memory(
+                        output_size.saturating_mul(3 * size_of::<f32>()),
+                        "gray f32 colour conversion",
+                    )?;
                     let rgb = self.three_chan_planes_to_rgb_f32(&planes_f32, output_size, stop)?;
                     for off in (0..output_size).step_by(STOP_PIXEL_BATCH) {
                         stop.check()?;
