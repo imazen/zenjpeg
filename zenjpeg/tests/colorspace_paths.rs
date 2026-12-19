@@ -1453,9 +1453,10 @@ fn xyb_every_path_agrees_and_reports_xyb() {
 /// RGB) readers agree bit-for-bit, and equal one formula set applied to the
 /// decoded RGB: libjpeg-turbo's `rgb_gray_convert` luma
 /// `(19595 R + 38470 G + 7471 B + 32768) >> 16` for gray8, the BT.601 matrix
-/// (`foundation::consts::YCBCR_*`) in f32 for gray_f32 / ycbcr_f32, and
-/// linearize-then-weight with the exact u8 sRGB LUT for gray_linear_f32, and
-/// the same LUT per channel (alpha 1) for rgba_f32.
+/// (`foundation::consts::YCBCR_*`) in f32 for gray_f32 / ycbcr_f32, the sRGB
+/// decoding curve applied to that gray_f32 for gray_linear_f32 (the linear
+/// form of the same gray picture, as collected decoding returns it), and the
+/// exact u8 sRGB LUT per channel (alpha 1) for rgba_f32.
 #[test]
 fn rgb_derived_reads_agree_across_reader_modes() {
     let mut f = Failures::default();
@@ -1538,7 +1539,7 @@ fn check_rgb_derived(
         let (r, g, b) = (p[0] as f32, p[1] as f32, p[2] as f32);
         let gf = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
         let lin = |v: u8| linear_srgb::default::srgb_u8_to_linear(v);
-        let gl = 0.299 * lin(p[0]) + 0.587 * lin(p[1]) + 0.114 * lin(p[2]);
+        let gl = linear_srgb::default::srgb_to_linear(gf);
         let yy = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
         let cbv = (-0.168_736 * r - 0.331_264 * g + 0.5 * b) / 255.0;
         let crv = (0.5 * r - 0.418_688 * g - 0.081_312 * b) / 255.0;

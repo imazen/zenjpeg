@@ -24,6 +24,7 @@
 //! }
 //! ```
 
+mod float;
 use alloc::borrow::Cow;
 
 use super::DeblockMode;
@@ -69,7 +70,7 @@ pub struct ScanlineReader<'a> {
     // Raw JPEG data (unused in buffered mode).
     // `Cow::Borrowed` when created from a slice; `Cow::Owned` when the caller
     // donates a `Vec<u8>` so the reader can be `'static`.
-    data: Cow<'a, [u8]>,
+    pub(super) data: Cow<'a, [u8]>,
 
     // Image dimensions
     width: u32,
@@ -133,6 +134,9 @@ pub struct ScanlineReader<'a> {
     // Coefficient-based mode for decode-time transforms.
     // When Some, we read from pre-decoded/transformed coefficients instead of entropy decoding.
     stored_coeffs: Option<super::DecodedCoefficients>,
+    float: Option<alloc::boxed::Box<float::Rows>>,
+    pub(super) float_orientation: zenpixels::Orientation,
+    pub(super) integer_fallback: Option<alloc::boxed::Box<super::DecodeConfig>>,
 
     // Streaming bottom-boundary fixup state.
     // When the streaming decoder pre-decodes the next MCU row to provide
@@ -367,6 +371,9 @@ impl<'a> ScanlineReader<'a> {
             color_model,
             planes: plane_matrix(color_model, idct_method)?,
             stored_coeffs: None,
+            float: None,
+            float_orientation: zenpixels::Orientation::Identity,
+            integer_fallback: None,
             next_mcu_preloaded: false,
             crop: None,
             crop_skip_done: false,
@@ -538,6 +545,9 @@ impl<'a> ScanlineReader<'a> {
             color_model,
             planes: plane_matrix(color_model, idct_method)?,
             stored_coeffs: Some(coeffs),
+            float: None,
+            float_orientation: zenpixels::Orientation::Identity,
+            integer_fallback: None,
             next_mcu_preloaded: false,
             crop: None,
             crop_skip_done: false,
@@ -649,6 +659,9 @@ impl<'a> ScanlineReader<'a> {
             color_model,
             planes: PlaneMatrix::Identity,
             stored_coeffs: None,
+            float: None,
+            float_orientation: zenpixels::Orientation::Identity,
+            integer_fallback: None,
             next_mcu_preloaded: false,
             crop: None,
             crop_skip_done: false,
@@ -960,6 +973,9 @@ impl<'a> ScanlineReader<'a> {
             color_model: wave_state.color_model,
             planes: PlaneMatrix::Identity,
             stored_coeffs: None,
+            float: None,
+            float_orientation: zenpixels::Orientation::Identity,
+            integer_fallback: None,
             next_mcu_preloaded: false,
             crop: None,
             crop_skip_done: false,
@@ -1008,13 +1024,27 @@ impl<'a> ScanlineReader<'a> {
     /// Returns the output width (crop width if set, otherwise image width).
     #[inline]
     pub fn width(&self) -> u32 {
-        self.crop.map_or(self.width, |c| c.width)
+        self.crop.map_or_else(
+            || {
+                self.float_orientation
+                    .output_dimensions(self.width, self.height)
+                    .0
+            },
+            |c| c.width,
+        )
     }
 
     /// Returns the output height (crop height if set, otherwise image height).
     #[inline]
     pub fn height(&self) -> u32 {
-        self.crop.map_or(self.height, |c| c.height)
+        self.crop.map_or_else(
+            || {
+                self.float_orientation
+                    .output_dimensions(self.width, self.height)
+                    .1
+            },
+            |c| c.height,
+        )
     }
 
     /// Returns image info (reflects crop dimensions if set).
@@ -2122,6 +2152,24 @@ impl<'a> ScanlineReader<'a> {
     /// the upsample step. Used by `prepare_streaming_bottom` to decode the
     /// next MCU row separately from upsampling.
     fn decode_mcu_row_streaming(&mut self) -> Result<()> {
+        self.decode_blocks(StripProcessor::idct_block)
+    }
+
+    // The integer route consumes blocks immediately. Float reconstruction
+    // needs all statistics for the current MCU row before its first IDCT.
+    fn decode_blocks(
+        &mut self,
+        mut emit: impl FnMut(
+            &mut StripProcessor,
+            usize,
+            usize,
+            usize,
+            usize,
+            &[i16; 64],
+            u8,
+            &[u16; 64],
+        ),
+    ) -> Result<()> {
         let scan_data = &self.data[self.scan_data_start..];
         let mut decoder = EntropyDecoder::new(scan_data);
 
@@ -2143,6 +2191,7 @@ impl<'a> ScanlineReader<'a> {
         let mcu_cols = self.strip.mcu_cols();
 
         for mcu_x in 0..mcu_cols {
+            self.stop.check()?;
             if self.restart_interval > 0
                 && self.mcu_count > 0
                 && self.mcu_count % self.restart_interval as u32 == 0
@@ -2184,7 +2233,8 @@ impl<'a> ScanlineReader<'a> {
                         self.prev_coeff_counts[comp_idx] =
                             self.prev_coeff_counts[comp_idx].max(coeff_count);
 
-                        self.strip.idct_block(
+                        emit(
+                            &mut self.strip,
                             comp_idx,
                             mcu_x,
                             h,
@@ -2252,6 +2302,19 @@ impl<'a> ScanlineReader<'a> {
         max_rows: usize,
         emit: impl FnMut(usize, RowSrc<'_>),
     ) -> Result<usize> {
+        if self.float.is_some() {
+            return Err(Error::invalid_state("cannot switch from float rows"));
+        }
+        // A caller may select an integer read even with a float target. Use
+        // the ordinary post-IDCT transform for that first read.
+        if let Some(config) = self.integer_fallback.take() {
+            self.stored_coeffs = None;
+            let data = core::mem::replace(&mut self.data, Cow::Borrowed(&[]));
+            let mut reader = config.scanline_reader_cow(data)?;
+            reader.stop = self.stop;
+            reader.progress = self.progress;
+            *self = reader;
+        }
         if self.native_output {
             return Err(Error::invalid_state(
                 "native planar mode requires native strip reads",
@@ -2556,9 +2619,18 @@ impl<'a> ScanlineReader<'a> {
 
     /// Read rows into a linear f32 RGBA buffer.
     ///
-    /// Output is in linear light (not sRGB gamma), alpha 1.0. Integer samples
-    /// (gray and RGB frames, decoded RGB rows) are linearized through the
-    /// exact 8-bit sRGB table; YCbCr frames convert to RGB in f32 first.
+    /// Output is in linear light (not sRGB gamma), alpha 1.0.
+    ///
+    /// Select an f32 [`OutputTarget`](crate::decoder::OutputTarget) before
+    /// reading to keep fractional samples. On 8-bit DCT frames with deblocking
+    /// off, rows are then reconstructed in floating point and equal collected
+    /// decoding to RGB with the linear target of the same precision
+    /// (`LinearF32` or `LinearF32Precise`) bit for bit. Once reconstruction has
+    /// started, keep to the same read: RGB(A), gray or linear gray.
+    ///
+    /// Otherwise (the default `Srgb8` target, deblocking, readers holding
+    /// decoded RGB) integer samples are linearized through the exact 8-bit
+    /// sRGB table; YCbCr frames convert to RGB in f32 first.
     ///
     /// On a wave-parallel reader of a YCbCr frame (`parallel`, nearest-neighbour
     /// 4:2:2 / 4:2:0, MCU-row restart markers, >= 1024 MCUs; see
@@ -2567,13 +2639,25 @@ impl<'a> ScanlineReader<'a> {
     /// that reader holds RGB rows, not the planes. Use `num_threads(1)`.
     ///
     /// Returns the number of rows actually written.
-    pub fn read_rows_rgba_f32(&mut self, mut output: ImgRefMut<'_, f32>) -> Result<usize> {
-        let row_len = self.width() as usize * 4;
+    pub fn read_rows_rgba_f32(&mut self, output: ImgRefMut<'_, f32>) -> Result<usize> {
+        self.read_rgb_float(output, true)
+    }
+
+    pub(crate) fn read_rgb_float(
+        &mut self,
+        mut output: ImgRefMut<'_, f32>,
+        alpha: bool,
+    ) -> Result<usize> {
+        let channels = 3 + usize::from(alpha);
+        let row_len = self.width() as usize * channels;
         if output.width() < row_len {
             return Err(Error::invalid_buffer_size(row_len, output.width()));
         }
         // YCbCr frames convert their planes in f32; the wave-only reader holds
         // 8-bit RGB rows, so it would answer differently from num_threads(1).
+        if self.use_float_rows(false) {
+            return self.read_float_rows(output, channels, false);
+        }
         self.check_plane_read(
             "read_rows_rgba_f32 converts YCbCr planes in f32, which the wave-parallel \
              reader does not keep (use num_threads(1))",
@@ -2585,7 +2669,8 @@ impl<'a> ScanlineReader<'a> {
         self.read_rows_with(max_rows, |i, row| {
             let out = &mut buf[i * stride..i * stride + row_len];
             let mut put = |px: usize, r: f32, g: f32, b: f32| {
-                out[px * 4..px * 4 + 4].copy_from_slice(&[r, g, b, 1.0]);
+                out[px * channels..(px + 1) * channels]
+                    .copy_from_slice(&[r, g, b, 1.0][..channels]);
             };
             match row {
                 RowSrc::Native(..) => {
@@ -2820,8 +2905,12 @@ impl<'a> ScanlineReader<'a> {
     ///
     /// Grayscale frames return their samples, YCbCr frames their Y plane, RGB
     /// frames (and readers holding decoded RGB) the BT.601 luma of R, G, B.
-    /// With an f32 [`OutputTarget`](crate::decoder::OutputTarget) the gray and
-    /// Y samples come from the unclamped IDCT, so ringing can leave [0, 1].
+    /// With an f32 [`OutputTarget`](crate::decoder::OutputTarget) the samples
+    /// are not clamped, so ringing can leave [0, 1]. On 8-bit DCT frames with
+    /// deblocking off they are then reconstructed in floating point and equal
+    /// collected decoding to gray with the sRGB target of the same precision
+    /// (`SrgbF32` or `SrgbF32Precise`) bit for bit; keep to this read once
+    /// reconstruction has started.
     ///
     /// On a wave-parallel reader of a YCbCr frame (`parallel`, nearest-neighbour
     /// 4:2:2 / 4:2:0, MCU-row restart markers, >= 1024 MCUs; see
@@ -2834,6 +2923,9 @@ impl<'a> ScanlineReader<'a> {
         let out_width = self.width() as usize;
         if output.width() < out_width {
             return Err(Error::invalid_buffer_size(out_width, output.width()));
+        }
+        if self.use_float_rows(true) {
+            return self.read_float_rows(output, 1, true);
         }
         self.check_plane_read(
             "read_rows_gray_f32 needs the luma plane, which the wave-parallel reader \
@@ -2884,10 +2976,17 @@ impl<'a> ScanlineReader<'a> {
 
     /// Read rows into a linear f32 grayscale buffer, range [0, 1].
     ///
-    /// Grayscale and YCbCr frames linearize their gray / Y samples; RGB
-    /// frames (and readers holding decoded RGB) linearize R, G, B and then
-    /// take the BT.601 weighted sum. Samples go through the exact 8-bit sRGB
-    /// table, so every reader mode returns the same bits.
+    /// Each sample is the sRGB decoding curve applied to the gray sample
+    /// [`read_rows_gray_f32`](Self::read_rows_gray_f32) defines: the gray or Y
+    /// sample, or for RGB frames (and readers holding decoded RGB) the BT.601
+    /// luma of R, G, B. A picture therefore gets the same linear gray whether
+    /// it was stored as YCbCr or as RGB. 8-bit gray and Y samples go through
+    /// the exact 8-bit sRGB table, so every reader mode returns the same bits.
+    /// With an f32 [`OutputTarget`](crate::decoder::OutputTarget) and
+    /// deblocking off, 8-bit gray, YCbCr and RGB frames instead reconstruct in
+    /// floating point and equal collected decoding to gray with the linear
+    /// target of the same precision bit for bit; keep to this read once
+    /// reconstruction has started.
     ///
     /// On a wave-parallel reader of a YCbCr frame (`parallel`, nearest-neighbour
     /// 4:2:2 / 4:2:0, MCU-row restart markers, >= 1024 MCUs; see
@@ -2901,6 +3000,9 @@ impl<'a> ScanlineReader<'a> {
         if output.width() < out_width {
             return Err(Error::invalid_buffer_size(out_width, output.width()));
         }
+        if self.use_float_rows(true) {
+            return self.read_float_rows(output, 1, false);
+        }
         self.check_plane_read(
             "read_rows_gray_linear_f32 needs the luma plane, which the wave-parallel \
              reader does not keep for YCbCr frames (use num_threads(1))",
@@ -2908,60 +3010,48 @@ impl<'a> ScanlineReader<'a> {
         let planes = self.planes;
         let (max_rows, stride) = (output.height(), output.stride());
         let buf = output.buf_mut();
-        let weighted = |r: f32, g: f32, b: f32| 0.299 * r + 0.587 * g + 0.114 * b;
         let precision = self.precision;
         self.read_rows_with(max_rows, |i, row| {
             let out = &mut buf[i * stride..i * stride + out_width];
+            // 8-bit gray and Y samples use the table; other gray samples are
+            // fractional, so the row is linearized after the gray is formed.
             match row {
                 RowSrc::Native(..) => {
                     let max = ((1u32 << precision) - 1) as f32;
                     for (x, o) in out.iter_mut().enumerate() {
-                        let [r, g, b] = row
-                            .rgb16(x, precision, planes)
-                            .map(|v| srgb_to_linear_f32(v as f32 / max));
-                        *o = weighted(r, g, b);
-                    }
-                }
-                RowSrc::Planes(y, _, _) if precision != 8 && planes != PlaneMatrix::Identity => {
-                    let max = ((1u32 << precision) - 1) as f32;
-                    for (dst, &sample) in out.iter_mut().zip(y) {
-                        *dst = srgb_to_linear_f32(sample as f32 / max);
+                        *o = row.gray16(x, precision, planes) as f32 / max;
                     }
                 }
                 RowSrc::Planes(..) if precision != 8 => {
                     let max = ((1u32 << precision) - 1) as f32;
                     for (x, o) in out.iter_mut().enumerate() {
-                        let [r, g, b] = row
-                            .rgb16(x, precision, planes)
-                            .map(|v| srgb_to_linear_f32(v as f32 / max));
-                        *o = weighted(r, g, b);
+                        *o = row.gray16(x, precision, planes) as f32 / max;
                     }
                 }
                 RowSrc::Planes(c0, c1, c2) if planes == PlaneMatrix::Identity => {
                     for (o, ((&r, &g), &b)) in out.iter_mut().zip(c0.iter().zip(c1).zip(c2)) {
-                        *o = weighted(lin_i16(r), lin_i16(g), lin_i16(b));
+                        *o = rgb_luma_f32(u8c(r), u8c(g), u8c(b));
                     }
                 }
                 RowSrc::Planes(c0, _, _) => {
                     for (o, &v) in out.iter_mut().zip(c0) {
                         *o = lin_i16(v);
                     }
+                    return;
                 }
                 RowSrc::Rgb8(rgb) => {
                     for (o, p) in out.iter_mut().zip(rgb.as_chunks::<3>().0.iter()) {
-                        *o = weighted(
-                            srgb_to_linear(p[0]),
-                            srgb_to_linear(p[1]),
-                            srgb_to_linear(p[2]),
-                        );
+                        *o = rgb_luma_f32(p[0], p[1], p[2]);
                     }
                 }
                 RowSrc::Gray8(gray) => {
                     for (o, &v) in out.iter_mut().zip(gray) {
                         *o = srgb_to_linear(v);
                     }
+                    return;
                 }
             }
+            crate::color::icc::srgb_to_linear_inplace(out);
         })
     }
 

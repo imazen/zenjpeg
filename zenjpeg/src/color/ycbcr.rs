@@ -404,12 +404,12 @@ fn ycbcr_planes_f32_to_rgb_u8_impl(
         let y_off = y + offset;
 
         // YCbCr to RGB with FMA
-        let r = cr_to_r.mul_add_relaxed(cr, y_off).max(zero).min(max_val);
+        let r = cr_to_r.mul_add_fused(cr, y_off).max(zero).min(max_val);
         let g = cb_to_g
-            .mul_add_relaxed(cb, cr_to_g.mul_add_relaxed(cr, y_off))
+            .mul_add_fused(cb, cr_to_g.mul_add_fused(cr, y_off))
             .max(zero)
             .min(max_val);
-        let b = cb_to_b.mul_add_relaxed(cb, y_off).max(zero).min(max_val);
+        let b = cb_to_b.mul_add_fused(cb, y_off).max(zero).min(max_val);
 
         // Extract to arrays for interleaved store
         let r_arr = r.to_array();

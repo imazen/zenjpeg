@@ -214,8 +214,6 @@ fn bench_per_block_modulations_row(c: &mut Criterion) {
                 per_block_modulations_row(
                     black_box(&y_data),
                     black_box(stride),
-                    black_box(width),
-                    black_box(height),
                     black_box(0),
                     black_box(blocks_w),
                     &mut aq_row,

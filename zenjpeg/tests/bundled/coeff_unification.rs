@@ -208,12 +208,10 @@ fn read_all_rgb8(jpeg: &[u8]) -> Vec<u8> {
 /// diverge from the reference (the 4:2:0 vertical-boundary failure, but
 /// horizontal). It is byte-identical: the unification preserves upsampling.
 ///
-/// NOTE: both sides read through [`Decoder::scanline_reader`], the canonical
-/// streaming decoder. The whole-image `Decoder::decode` convenience wrapper has a
-/// *separate, pre-existing* right-edge chroma quirk for 4:2:2 that diverges from
-/// `scanline_reader` by up to 11/255 on the rightmost column — present on
-/// baseline images too, unrelated to issue #187. Using `decode` here would test
-/// that unrelated wrapper bug, not the coefficient path.
+/// Both sides read through [`Decoder::scanline_reader`], the canonical
+/// streaming decoder. (`Decoder::decode` once differed from it by up to 11/255
+/// on the rightmost 4:2:2 column; `decode_matches_scanline_at_the_right_edge`
+/// below pins that they now agree.)
 #[test]
 fn progressive_422_rgb_matches_baseline_upsampling() {
     let (w, h) = (74usize, 58usize);
@@ -246,6 +244,40 @@ fn progressive_422_rgb_matches_baseline_upsampling() {
         "4:2:2 horizontal upsampling diverges on the coefficient path: \
          max pixel delta {max} over {count} bytes (baseline-stream vs progressive-coeff)"
     );
+}
+
+/// `Decoder::decode` and `scanline_reader` agree bit for bit, the rightmost
+/// chroma column included, for odd and even widths, both chroma regimes, and
+/// baseline and progressive 4:2:2 / 4:2:0.
+#[test]
+fn decode_matches_scanline_at_the_right_edge() {
+    for (w, h) in [(74usize, 58usize), (75, 58), (73, 17), (130, 33)] {
+        for (kind, rgb) in [
+            ("noise", color_noise(w, h)),
+            ("smooth", smooth_chroma_bands(w, h)),
+        ] {
+            for sub in [
+                ChromaSubsampling::HalfHorizontal,
+                ChromaSubsampling::Quarter,
+            ] {
+                for preset in [
+                    OptimizationPreset::ZenBaseline,
+                    OptimizationPreset::ZenProgressive,
+                ] {
+                    let jpeg = EncoderConfig::ycbcr(90.0, sub)
+                        .optimization(preset)
+                        .encode_bytes(&rgb, w as u32, h as u32, PixelLayout::Rgb8Srgb)
+                        .expect("encode");
+                    let whole = Decoder::new().decode(&jpeg, Unstoppable).expect("decode");
+                    assert_eq!(
+                        whole.pixels_u8().expect("u8 pixels"),
+                        read_all_rgb8(&jpeg).as_slice(),
+                        "{w}x{h} {kind} {sub:?} {preset:?}: decode != scanline_reader"
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// **Vertical chroma upsampling through the coefficient path (4:2:0 / 4:4:0).**
