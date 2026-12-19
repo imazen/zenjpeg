@@ -3230,6 +3230,8 @@ mod tests {
     #[cfg(feature = "parallel")]
     #[test]
     fn parallel_progressive_omits_dri_and_matches_sequential_trellis_exact() {
+        // XYB bytes depend on the SIMD tier; other tests toggle dispatch.
+        let _guard = archmage::testing::lock_token_testing();
         use crate::encode::trellis::TrellisConfig;
         use crate::encode::{
             ChromaSubsampling, EncoderConfig, ParallelEncoding, PixelLayout, XybSubsampling,
