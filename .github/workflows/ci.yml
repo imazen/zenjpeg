@@ -104,6 +104,11 @@ jobs:
       - name: Test (defaults)
         run: cargo nextest run -p zenjpeg --cargo-profile ci --no-fail-fast --lib --tests
 
+      # nextest does not run doctests.
+      - name: Doctests
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo test -p zenjpeg --profile ci --doc
+
       - name: Build pinned native-precision JPEG oracle
         if: matrix.os == 'ubuntu-latest'
         shell: bash
@@ -243,7 +248,10 @@ jobs:
           key: corpus-${{ runner.os }}-${{ hashFiles('zenjpeg/examples/metadata_corpus_prefetch.rs') }}
           restore-keys: corpus-${{ runner.os }}-
 
+      # An exact cache hit holds every corpus file: caches are saved only
+      # after a prefetch succeeds. Skipping it skips the cold host build.
       - name: Prefetch metadata corpora before parallel tests
+        if: steps.corpus.outputs.cache-hit != 'true'
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/host-target
         shell: bash
@@ -628,3 +636,51 @@ jobs:
 
       - name: Check MSRV
         run: cargo hack check -p zenjpeg --rust-version
+
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@cargo-llvm-cov
+
+      - name: Clone sibling repos
+        shell: bash
+        run: |
+          cd ..
+          git clone --depth 1 https://github.com/imazen/zencodec.git
+          git clone --depth 1 https://github.com/imazen/zenpng.git
+          git clone --depth 1 https://github.com/imazen/zenflate.git
+
+      - name: Strip non-CI workspace members and deps
+        shell: bash
+        run: |
+          sed \
+            -e '/"internal\/jpegli-internals-sys"/d' \
+            -e '/"zjpeg"/d' \
+            Cargo.toml > Cargo.toml.ci && mv Cargo.toml.ci Cargo.toml
+          sed -e '/^zenresize/d' Cargo.toml > Cargo.toml.ci && mv Cargo.toml.ci Cargo.toml
+          sed \
+            -e '/jpegli-internals-sys/d' \
+            -e '/zenresize.*workspace/d' \
+            -e '/zennode.*path/d' \
+            -e 's/^layout = .*/layout = []/' \
+            -e 's/^zennode = .*/zennode = []/' \
+            -e 's/, features = \["cjpegli-ffi"\]//' \
+            zenjpeg/Cargo.toml > zenjpeg/Cargo.toml.ci && mv zenjpeg/Cargo.toml.ci zenjpeg/Cargo.toml
+          rm -f Cargo.lock
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Generate coverage
+        run: cargo llvm-cov -p zenjpeg --lcov --output-path lcov.info
+
+      - name: Upload coverage
+        uses: codecov/codecov-action@v5
+        with:
+          files: lcov.info
+          fail_ci_if_error: false
+        continue-on-error: true
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
