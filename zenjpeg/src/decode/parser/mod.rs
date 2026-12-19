@@ -163,6 +163,9 @@ pub(crate) struct ParsedScanData<'a> {
     /// Whether the first scan carries every component (see
     /// [`PathPlan::interleaved`]).
     pub interleaved: bool,
+    /// Recover from data errors (every level but Strict): accept a
+    /// misnumbered restart marker, zero-fill the blocks a cut scan lacks.
+    pub recover: bool,
 }
 
 impl<'a> ParsedScanData<'a> {
@@ -190,6 +193,7 @@ impl<'a> ParsedScanData<'a> {
             color_model: self.color_model,
             shape: self.shape,
             interleaved: self.interleaved,
+            recover: self.recover,
         }
     }
 }
@@ -1483,6 +1487,7 @@ impl<'a> JpegParser<'a> {
             color_model: self.color_model,
             shape: self.shape,
             interleaved: self.interleaved,
+            recover: self.strictness.recovers_data_errors(),
         })
     }
 
