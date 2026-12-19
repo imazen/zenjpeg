@@ -3563,6 +3563,41 @@ mod tests {
     }
 
     #[test]
+    fn precise_gray_bytes_match_float_reconstruction() {
+        // Four block rows trigger the first bias update. Exercise the parser's
+        // byte conversion directly, since decode() returns floats for Precise.
+        let input: Vec<u8> = (0..32 * 32).map(|i| (i * 37 % 251) as u8).collect();
+        let jpeg = EncoderConfig::grayscale(65)
+            .progressive(true)
+            .encode_bytes(&input, 32, 32, PixelLayout::Gray8Srgb)
+            .unwrap();
+        let target = OutputTarget::SrgbF32Precise;
+        let floats = Decoder::new()
+            .output_format(PixelFormat::Gray)
+            .output_target(target)
+            .decode(&jpeg, Unstoppable)
+            .unwrap();
+        let expected: Vec<u8> = floats
+            .pixels_f32()
+            .unwrap()
+            .iter()
+            .map(|v| (v * 255.0) as u8)
+            .collect();
+        let mut parser = JpegParser::new(&jpeg, 1024, None).unwrap();
+        parser.decode_mode = parser::DecodeMode::Coefficient;
+        parser.decode(&Unstoppable).unwrap();
+        let bytes = parser
+            .to_pixels(
+                PixelFormat::Gray,
+                ChromaUpsampling::Triangle,
+                target,
+                &Unstoppable,
+            )
+            .unwrap();
+        assert_eq!(bytes, expected);
+    }
+
+    #[test]
     fn test_encode_decode_roundtrip_gray() {
         // Create a simple 8x8 grayscale image
         let width = 8u32;
