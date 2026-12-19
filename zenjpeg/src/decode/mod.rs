@@ -1020,6 +1020,13 @@ impl DecodeConfig {
         // Check if we need a transform — if so, use the buffered pixel-domain path
         let effective_transform = self.compute_effective_transform_from_data(data);
         if effective_transform != crate::lossless::LosslessTransform::None {
+            if self.output_target.is_f32()
+                && let Some(mut reader) =
+                    self.oriented_float_reader(data, effective_transform.as_orientation(), stop)?
+            {
+                reader.data = alloc::borrow::Cow::Borrowed(data);
+                return Ok(reader);
+            }
             return self.scanline_reader_with_transform(data, stop);
         }
 
@@ -1069,7 +1076,7 @@ impl DecodeConfig {
             return self.scanline_reader_deblock_fallback(data, stop);
         }
 
-        let route = Self::classify_scanline_route(&parser)?;
+        let route = self.classify_scanline_route(&parser)?;
         let mcu_height = route.mcu_height;
         let (width, height) = (parser.width, parser.height);
 
@@ -1245,7 +1252,7 @@ impl DecodeConfig {
         parser.plan().strip()
     }
 
-    fn classify_scanline_route(parser: &parser::JpegParser<'_>) -> Result<ScanlineRoute> {
+    fn classify_scanline_route(&self, parser: &parser::JpegParser<'_>) -> Result<ScanlineRoute> {
         if parser.height == 0 {
             return Err(Error::unsupported_feature(
                 "scanline reader does not support DNL mode (height=0 in SOF)",
@@ -1276,15 +1283,15 @@ impl DecodeConfig {
             );
         // The strip renders grayscale 1x1 and the three-plane shapes with
         // factors up to 2 for YCbCr / RGB (`PathPlan::strip`); everything else
-        // decodes to pixels up front. Grayscale progressive also stays on
-        // pixels: its gray buffer already serves every read natively.
+        // decodes to pixels up front. Progressive grayscale uses coefficients
+        // for f32 output to avoid rounding through gray bytes.
         let mode = if !(plan.strip()
             || is_grayscale && crate::decode::precision::is_12_bit(parser.precision))
         {
             ScanlineMode::Pixels
         } else if !needs_coefficients {
             ScanlineMode::Streaming
-        } else if is_grayscale && parser.precision == 8 {
+        } else if is_grayscale && parser.precision == 8 && !self.output_target.is_f32() {
             ScanlineMode::Pixels
         } else {
             ScanlineMode::Coefficients
@@ -1371,6 +1378,54 @@ impl DecodeConfig {
         parser.extract_coefficients()
     }
 
+    // Axis changes require random access to coefficients. Reconstruct the
+    // source pixels in tiles so MCU padding never rotates into view.
+    fn oriented_float_reader<'a>(
+        &self,
+        data: &[u8],
+        orientation: zenpixels::Orientation,
+        stop: &dyn Stop,
+    ) -> Result<Option<ScanlineReader<'a>>> {
+        let mut parser = JpegParser::with_strictness(
+            data,
+            self.max_pixels,
+            self.max_memory,
+            None,
+            self.strictness,
+            self.alloc_pref,
+        )?;
+        parser.read_header_with_stop(stop)?;
+        // Deblocking filters integer pixels and ICC correction runs in
+        // decode(): the transform route serves both.
+        if parser.precision != 8
+            || !parser.plan().strip()
+            || parser.mode == JpegMode::Lossless
+            || self.deblock_mode != DeblockMode::Off
+            || self.correct_color.is_some()
+        {
+            return Ok(None);
+        }
+        let coeffs = self.decode_buffered_coefficients(&mut parser, stop)?;
+        let mut reader = ScanlineReader::from_coefficients(
+            alloc::borrow::Cow::Borrowed(&[]),
+            coeffs,
+            self.chroma_upsampling,
+            self.effective_idct_method(),
+            self.output_target,
+            self.deblock_mode,
+            self.alloc_pref,
+            parser.color_model,
+            8,
+        )?;
+        reader.float_orientation = orientation;
+        reader.integer_fallback = Some(alloc::boxed::Box::new(
+            self.clone().output_target(OutputTarget::Srgb8),
+        ));
+        let (w, h) = orientation.output_dimensions(parser.width, parser.height);
+        self.apply_crop(&mut reader, w, h, 8)?;
+        Ok(Some(reader))
+    }
+
     /// Internal: create a scanline reader that owns its JPEG data.
     ///
     /// The parser borrows `&vec` temporarily for header parsing, then the
@@ -1381,6 +1436,16 @@ impl DecodeConfig {
         // Check if we need a transform
         let effective_transform = self.compute_effective_transform_from_data(&vec);
         if effective_transform != crate::lossless::LosslessTransform::None {
+            if self.output_target.is_f32()
+                && let Some(mut reader) = self.oriented_float_reader(
+                    &vec,
+                    effective_transform.as_orientation(),
+                    &enough::Unstoppable,
+                )?
+            {
+                reader.data = Cow::Owned(vec);
+                return Ok(reader);
+            }
             return self.scanline_reader_with_transform_owned(vec);
         }
 
@@ -1495,7 +1560,7 @@ impl DecodeConfig {
             )?;
             parser.read_header()?;
 
-            let route = Self::classify_scanline_route(&parser)?;
+            let route = self.classify_scanline_route(&parser)?;
             let mcu_height = route.mcu_height;
 
             if route.mode == ScanlineMode::Coefficients {
@@ -2433,16 +2498,13 @@ impl DecodeConfig {
         let mut result = if self.output_target.is_f32() {
             // f32 output path
             #[allow(unused_mut)]
-            let mut pixels = if self.deblock_mode != DeblockMode::Off {
-                parser.to_pixels_f32_deblock(
-                    output_format,
-                    self.chroma_upsampling,
-                    self.deblock_mode,
-                    &stop,
-                )?
-            } else {
-                parser.to_pixels_f32(output_format, self.chroma_upsampling, &stop)?
-            };
+            let mut pixels = parser.render_pixels_f32(
+                output_format,
+                self.chroma_upsampling,
+                self.deblock_mode,
+                self.output_target,
+                &stop,
+            )?;
 
             // Apply ICC profile if enabled and the caller explicitly asked
             // for color correction. Pixels at this point are always RGB
@@ -2517,10 +2579,11 @@ impl DecodeConfig {
         } else if self.deblock_mode == DeblockMode::Knusperli {
             // u8 output with Knusperli deblocking: route through f32 deblock path.
             // Knusperli requires raw DCT coefficients, so it must use the coefficient path.
-            let f32_pixels = parser.to_pixels_f32_deblock(
+            let f32_pixels = parser.render_pixels_f32(
                 output_format,
                 self.chroma_upsampling,
                 self.deblock_mode,
+                self.output_target,
                 &stop,
             )?;
             #[allow(unused_mut)]
@@ -2985,6 +3048,11 @@ impl DecodeConfig {
     /// The callback receives a [`RowSliceF32`] borrowing the decoder's internal buffer.
     ///
     /// Supported formats: [`PixelFormat::RgbaF32`], [`GrayF32`](PixelFormat::GrayF32).
+    /// RGBA rows are linear. Gray rows use the encoded transfer unless the
+    /// output target requests linear light. With an f32
+    /// [`OutputTarget`] on 8-bit DCT frames without deblocking, rows equal
+    /// [`decode`](Self::decode) to [`PixelFormat::Rgb`] or
+    /// [`PixelFormat::Gray`] in the same transfer and precision, bit for bit.
     ///
     /// # Example
     ///
@@ -3052,6 +3120,9 @@ impl DecodeConfig {
             let img = ImgRefMut::new(&mut row_buf, row_floats, 1);
             let read = match format {
                 PixelFormat::RgbaF32 => reader.read_rows_rgba_f32(img)?,
+                PixelFormat::GrayF32 if self.output_target.is_linear() => {
+                    reader.read_rows_gray_linear_f32(img)?
+                }
                 PixelFormat::GrayF32 => reader.read_rows_gray_f32(img)?,
                 _ => unreachable!(),
             };
