@@ -315,7 +315,7 @@ impl StripProcessor {
             }
             // 16-bit and float formats: linear RGB input
             // Uses optimized LUT conversion: linear -> sRGB -> YCbCr
-            // For HDR (values > 1.0), applies Reinhard tone mapping
+            // Samples outside [0, 1] clamp (linear_lut::clamp_unit)
             PixelFormat::Gray16 => {
                 use super::super::linear_lut::linear_u16_to_srgb_255;
 
