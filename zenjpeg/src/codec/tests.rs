@@ -3343,4 +3343,55 @@ mod incremental_decode_tests {
             .collect();
         assert_eq!(got_inc, expected_rows);
     }
+
+    #[test]
+    fn streaming_decoder_honors_job_limits_on_header_probe() {
+        use zencodec::decode::{Decode as _, DecodeJob as _, DecoderConfig as _};
+
+        let (w, h) = (32u32, 32u32);
+        let pixels = vec![128u8; (w * h * 3) as usize];
+        let jpeg = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+            .progressive(false)
+            .encode_bytes(&pixels, w, h, PixelLayout::Rgb8Srgb)
+            .unwrap();
+
+        // Inner config caps max_pixels below the image, while job limits raise it:
+        // decode() and streaming_decoder() must both apply job limits on header probe.
+        let mut cfg = JpegDecoderConfig::new();
+        cfg.inner_mut().max_pixels = 100;
+        let raised = ResourceLimits::none().with_max_pixels(10_000);
+        assert!(
+            cfg.clone()
+                .job()
+                .with_limits(raised)
+                .decoder(Cow::Borrowed(&jpeg), &[])
+                .unwrap()
+                .decode()
+                .is_ok()
+        );
+        assert!(
+            cfg.clone()
+                .job()
+                .with_limits(raised)
+                .streaming_decoder(Cow::Borrowed(&jpeg), &[])
+                .is_ok(),
+            "streaming_decoder ignored job max_pixels override on header probe"
+        );
+
+        // Fresh deblocked streaming_decoder must refuse with_native_planar().
+        let err = JpegDecoderConfig::new()
+            .with_deblock(crate::decode::DeblockMode::Auto)
+            .job()
+            .with_limits(
+                ResourceLimits::none().with_threading(zencodec::ThreadingPolicy::Sequential),
+            )
+            .streaming_decoder(Cow::Borrowed(&jpeg), &[ZenPixelFormat::RGB8_SRGB])
+            .unwrap()
+            .with_native_planar()
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("native"),
+            "unexpected error for deblocked with_native_planar: {err}"
+        );
+    }
 }

@@ -412,7 +412,7 @@ the same settings. Gray reads reconstruct only Y of a YCbCr frame and take the
 BT.601 luma of an RGB frame's reconstructed samples; linear gray is the sRGB
 curve applied to that value. A reader keeps its first float read (RGBA,
 encoded gray or linear gray) and refuses another. A rotated reader with
-deblocking or ICC correction takes the transform route, which serves
+deblocking takes the transform route, which serves
 `decode()`'s pixels. Other readers (the default `Srgb8` target, deblocking,
 readers holding decoded RGB) convert their integer samples; each read's
 documentation gives the rule. Controlled decoding still declines float

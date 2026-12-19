@@ -148,7 +148,7 @@ FLOAT_ICC_PATTERNS = [
     ('codec/decode.rs', 'samples[x * 4 + 3] = 1.0;', 'samples[x * 4 + 3] = 0.5;', 'zencodec one-shot RGBA alpha'),
     ('codec/decode.rs', 'reader.read_rows_gray_linear_f32(f_out)?', 'reader.read_rows_gray_f32(f_out)?',
      'zencodec push gray float transfer'),
-    ('codec/streaming.rs', 'self.reader.read_rows_gray_linear_f32(f_out)?', 'self.reader.read_rows_gray_f32(f_out)?',
+    ('codec/streaming.rs', 'reader.read_rows_gray_linear_f32(f_out)?', 'reader.read_rows_gray_f32(f_out)?',
      'zencodec pull gray float transfer'),
     # Encode: linear u16 / f32 input.
     ('encode/linear_lut.rs', 'linear_to_srgb(x) * 255.0', 'linear_to_srgb(x) * 254.0', 'encode scalar linear f32'),
@@ -160,8 +160,8 @@ FLOAT_ICC_PATTERNS = [
      'encode x8 linear u16'),
     ('encode/linear_lut.rs', 'let y = YCBCR_R_TO_Y.mul_add(r, YCBCR_G_TO_Y.mul_add(g, YCBCR_B_TO_Y * b));',
      'let y = 4.0 + YCBCR_R_TO_Y.mul_add(r, YCBCR_G_TO_Y.mul_add(g, YCBCR_B_TO_Y * b));', 'encode scalar linear luma'),
-    ('encode/linear_lut.rs', 'let x = if x > 1.0 { x / (1.0 + x) } else { x };',
-     'let x = if x > 1.0 { 1.0 } else { x };', 'encode scalar above-white handling'),
+    ('encode/linear_lut.rs', 'if x > 0.0 { x.min(1.0) } else { 0.0 }',
+     'if x > 0.0 { if x > 1.0 { x / (1.0 + x) } else { x } } else { 0.0 }', 'encode scalar above-white handling'),
     # ICC: chunk assembly, writing and carrier checks.
     ('container/chunks.rs', 'for data in by_seq[1..=usize::from(count)].iter().flatten() {',
      'for data in by_seq[1..=usize::from(count)].iter().rev().flatten() {', 'ICC chunk order'),

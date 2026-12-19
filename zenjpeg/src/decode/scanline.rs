@@ -199,10 +199,18 @@ pub struct ScanlineReader<'a> {
     wave_planes: bool,
     #[cfg(feature = "parallel")]
     wave_chroma_row: Vec<i16>,
+    /// True after a sequential strip reader with attached `wave_state` served
+    /// rows via `read_rows_planar_i16_wave`, so the next strip read must
+    /// resync sequential entropy and chroma boundary state to `current_mcu_row`.
+    #[cfg(feature = "parallel")]
+    strip_needs_wave_sync: bool,
 
     // Pool guard for adaptive threading. When Some, the pool slot is held
     // for the lifetime of this reader and released on drop.
     pub(super) pool_guard: Option<PoolGuard<'a>>,
+
+    /// Set when `leave_float_rows` failed after consuming fallback state.
+    fallback_failed: bool,
 
     /// Boundary 4-tap deblocking: the luma DC strength when the filter
     /// changes this image; None otherwise, and no deblock code runs. Rows are
@@ -394,7 +402,10 @@ impl<'a> ScanlineReader<'a> {
             wave_planes: false,
             #[cfg(feature = "parallel")]
             wave_chroma_row: Vec::new(),
+            #[cfg(feature = "parallel")]
+            strip_needs_wave_sync: false,
             pool_guard: None,
+            fallback_failed: false,
             deblock_strength,
             deblocked: None,
             deblock_mode,
@@ -549,7 +560,10 @@ impl<'a> ScanlineReader<'a> {
             wave_planes: false,
             #[cfg(feature = "parallel")]
             wave_chroma_row: Vec::new(),
+            #[cfg(feature = "parallel")]
+            strip_needs_wave_sync: false,
             pool_guard: None,
+            fallback_failed: false,
             deblock_strength,
             deblocked: None,
             deblock_mode,
@@ -667,7 +681,10 @@ impl<'a> ScanlineReader<'a> {
             wave_planes: false,
             #[cfg(feature = "parallel")]
             wave_chroma_row: Vec::new(),
+            #[cfg(feature = "parallel")]
+            strip_needs_wave_sync: false,
             pool_guard: None,
+            fallback_failed: false,
             deblock_strength: None,
             deblocked: None,
             deblock_mode: DeblockMode::Off,
@@ -1002,7 +1019,10 @@ impl<'a> ScanlineReader<'a> {
             wave_planes: planes,
             #[cfg(feature = "parallel")]
             wave_chroma_row: Vec::new(),
+            #[cfg(feature = "parallel")]
+            strip_needs_wave_sync: false,
             pool_guard: None,
+            fallback_failed: false,
             deblock_strength: None,
             deblocked: None,
             deblock_mode: DeblockMode::Off,
@@ -1093,7 +1113,8 @@ impl<'a> ScanlineReader<'a> {
 
     /// Returns the chroma plane width at native resolution (before upsampling).
     ///
-    /// For 4:2:0 or 4:2:2: MCU-padded chroma width. For 4:4:4: same as luma. For grayscale: 0.
+    /// Use this width for the Cb and Cr strides. It includes MCU padding
+    /// even for 4:4:4, and is zero for grayscale.
     #[inline]
     pub fn chroma_width(&self) -> u32 {
         if self.num_components == 1 {
@@ -2224,14 +2245,26 @@ impl<'a> ScanlineReader<'a> {
         if self.float.is_some() {
             return Err(Error::invalid_state("cannot switch from float rows"));
         }
+        if self.fallback_failed {
+            return Err(Error::invalid_state("interrupted integer fallback"));
+        }
         if let Some(config) = self.integer_fallback.take() {
             self.stored_coeffs = None;
-            let mut reader = match core::mem::replace(&mut self.data, Cow::Borrowed(&[])) {
-                Cow::Borrowed(data) => config.scanline_reader_stopped(data, self.stop)?,
-                owned => config.scanline_reader_cow(owned)?,
+            let data = core::mem::replace(&mut self.data, Cow::Borrowed(&[]));
+            let result = match data {
+                Cow::Borrowed(data) => config.scanline_reader_stopped(data, self.stop),
+                owned => config.scanline_reader_cow(owned),
+            };
+            let mut reader = match result {
+                Ok(reader) => reader,
+                Err(err) => {
+                    self.fallback_failed = true;
+                    return Err(err);
+                }
             };
             reader.stop = self.stop;
             reader.progress = self.progress;
+            reader.pool_guard = self.pool_guard.take();
             *self = reader;
         }
         Ok(())
@@ -2447,6 +2480,10 @@ impl<'a> ScanlineReader<'a> {
         }
 
         // Streaming and coefficient readers: one strip (MCU row) of planes.
+        #[cfg(feature = "parallel")]
+        if self.strip_needs_wave_sync {
+            self.sync_strip_from_wave_planar()?;
+        }
         self.ensure_crop_initialized()?;
         let strip_cols = (self.width as usize).min(self.strip.strip_width);
         while n < max_rows && self.current_row < out_height {
@@ -2497,6 +2534,12 @@ impl<'a> ScanlineReader<'a> {
             3
         };
         let mut rows = match self.deblocked.take() {
+            Some(rows) if rows.failed => {
+                self.deblocked = Some(rows);
+                return Err(Error::invalid_state(
+                    "deblocked rows cannot resume after an error or a native read",
+                ));
+            }
             Some(rows) => rows,
             None if self.current_row == 0 => self.start_deblocked_rows(channels)?,
             None => {
@@ -2517,11 +2560,18 @@ impl<'a> ScanlineReader<'a> {
         let height = self.height as usize;
         let mut n = 0;
         while n < max_rows && self.current_row < out_height {
-            self.stop.check()?;
+            if let Err(err) = self.stop.check() {
+                self.deblocked = Some(rows);
+                return Err(err.into());
+            }
             let y = crop_y + self.current_row;
             // The edges at y and y + 1 move row y; the lower one reads row y + 2.
             while rows.produced < (y + 3).min(height) {
-                self.produce_deblocked_row(&mut rows, &taps)?;
+                if let Err(err) = self.produce_deblocked_row(&mut rows, &taps) {
+                    rows.failed = true;
+                    self.deblocked = Some(rows);
+                    return Err(err);
+                }
             }
             let row = &rows.row(y)[crop_x..crop_x + out_width * channels];
             emit(
@@ -2570,6 +2620,7 @@ impl<'a> ScanlineReader<'a> {
             row_bytes: width * channels,
             channels,
             produced: first,
+            failed: false,
         }))
     }
 
@@ -3295,6 +3346,7 @@ impl<'a> ScanlineReader<'a> {
             return Ok((0, 0));
         }
         self.ensure_wave_planes()?;
+        let needs_sync = !self.is_wave_only();
         let state = self.wave_state.as_ref().unwrap();
         let luma_width = state.width;
         let rows_per_seg = state.pixel_rows_per_seg;
@@ -3382,9 +3434,71 @@ impl<'a> ScanlineReader<'a> {
             }
             self.current_row = end;
             self.current_mcu_row += 1;
+            // A stop between MCU rows still leaves the cursor advanced.
+            self.strip_needs_wave_sync = needs_sync;
         }
 
         Ok((total_luma_rows, total_chroma_rows))
+    }
+
+    /// Resync sequential strip entropy and chroma boundary state to
+    /// `self.current_mcu_row` after `read_rows_planar_i16_wave` advanced a
+    /// non-wave-only reader.
+    #[cfg(feature = "parallel")]
+    fn sync_strip_from_wave_planar(&mut self) -> Result<()> {
+        self.row_in_mcu = 0;
+        self.mcu_row_decoded = false;
+        self.next_mcu_preloaded = false;
+        self.strip.has_deferred_bottom = false;
+        self.prev_coeff_counts = [64; 4];
+
+        let out_height = self.height as usize;
+        if self.current_row >= out_height {
+            self.strip_needs_wave_sync = false;
+            return Ok(());
+        }
+
+        let state = self.wave_state.as_ref().unwrap();
+        let luma_rows_per_mcu = state.mcu_pixel_height;
+        let mcu_rows_per_seg = (state.pixel_rows_per_seg / luma_rows_per_mcu).max(1);
+        let seg = self.current_mcu_row / mcu_rows_per_seg;
+        let rem_mcu_rows = self.current_mcu_row % mcu_rows_per_seg;
+        let ri = state.ri;
+        let rst_pos = (seg > 0).then(|| state.seg_starts[seg].saturating_sub(2));
+
+        if self.strip.needs_vertical_upsample() {
+            let chroma_width = state.chroma_width();
+            debug_assert!(self.current_mcu_row > 0);
+            let chroma_rows_per_mcu = state.chroma_rows_per_seg() / mcu_rows_per_seg;
+            let last_c_abs = self.current_mcu_row * chroma_rows_per_mcu - 1;
+            let first = self.wave_planar_first_chroma_row;
+            debug_assert!((first..first + self.wave_planar_chroma_rows).contains(&last_c_abs));
+            let off = (last_c_abs - first) * chroma_width;
+            self.strip.set_prev_chroma_row(
+                &self.wave_cb[off..off + chroma_width],
+                &self.wave_cr[off..off + chroma_width],
+                self.width as usize,
+            );
+        }
+
+        match rst_pos {
+            None => {
+                self.decoder_state = None;
+                self.mcu_count = 0;
+                self.next_restart_num = 0;
+            }
+            Some(pos) => {
+                self.decoder_state = Some(EntropyDecoderState::at_position(pos, self.recover));
+                self.mcu_count = (seg * ri) as u32;
+                self.next_restart_num = ((seg - 1) & 7) as u8;
+            }
+        }
+
+        for _ in 0..rem_mcu_rows {
+            self.decode_blocks(|_, _, _, _, _, _, _, _| {})?;
+        }
+        self.strip_needs_wave_sync = false;
+        Ok(())
     }
 
     /// Decode the next wave of segments into planar i16 buffers.
@@ -3517,6 +3631,7 @@ impl<'a> ScanlineReader<'a> {
             || self.component_rows.is_some()
             || self.stored_coeffs.is_some()
             || self.deblocked.is_some()
+            || self.deblock_mode != DeblockMode::Off
         {
             return Err(Error::unsupported_feature(
                 "native strip requires sequential 8-bit YCbCr/Gray without transform",
@@ -3813,6 +3928,8 @@ struct DeblockRows {
     channels: usize,
     /// Image rows converted so far.
     produced: usize,
+    /// Set if an error interrupted row conversion after advancing reader state.
+    failed: bool,
 }
 
 impl DeblockRows {

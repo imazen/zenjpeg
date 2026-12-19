@@ -8,12 +8,45 @@ use crate::error::Error;
 
 // ── StreamingDecode ─────────────────────────────────────────────────────────
 
+/// Backing row source for [`JpegStreamingDecoder`].
+///
+/// `Scanline` is kept inline rather than boxed to avoid an extra ~13 KiB heap
+/// allocation on every fast-path streaming decode (matching the pre-enum
+/// `JpegStreamingDecoder` layout); `Buffered` is only used for deblocked F32
+/// jobs, which already hold a full-frame `PixelBuf`.
+#[allow(clippy::large_enum_variant)]
+pub(super) enum StreamingSource<'a> {
+    Scanline(crate::decode::ScanlineReader<'a>),
+    Buffered(zenpixels::PixelBuf),
+}
+
+impl<'a> StreamingSource<'a> {
+    fn scanline_mut(&mut self) -> Result<&mut crate::decode::ScanlineReader<'a>, Error> {
+        match self {
+            Self::Scanline(reader) => Ok(reader),
+            Self::Buffered(_) => Err(Error::unsupported_feature(
+                "native strips require the source's unconverted 8-bit descriptor",
+            )),
+        }
+    }
+}
+
 /// Streaming JPEG decoder implementing [`zencodec::decode::StreamingDecode`].
 ///
-/// Wraps zenjpeg's `ScanlineReader` to yield scanline batches via `next_batch()`.
-/// Each batch contains one MCU-row worth of decoded pixels (8 or 16 rows).
+/// For 8-bit, 16-bit, and non-deblocked F32 decodes, wraps zenjpeg's
+/// `ScanlineReader` to stream MCU-row batches (8 or 16 rows) via
+/// `next_batch()`.
+///
+/// When a non-`Off` [`DeblockMode`](crate::decoder::DeblockMode) is combined
+/// with an `F32` pixel format, this decoder runs the full-frame f32
+/// component-plane deblocking decode up front (under the job's
+/// `max_memory_bytes` and `max_output_bytes` limits) and yields MCU-row views
+/// from that buffer so `decode()`, `streaming_decoder()`, and `push_decoder()`
+/// match bit-for-bit. To preserve bounded streaming memory with deblocking
+/// enabled, request an 8-bit descriptor with `Boundary4Tap`, `Auto`, or
+/// `AutoStreamable`.
 pub struct JpegStreamingDecoder<'a> {
-    pub(super) reader: crate::decode::ScanlineReader<'a>,
+    pub(super) source: StreamingSource<'a>,
     pub(super) info: ImageInfo,
     pub(super) descriptor: PixelFormat,
     pub(super) origin: zenpixels::ColorOrigin,
@@ -45,7 +78,8 @@ impl JpegStreamingDecoder<'_> {
     /// Lend native full-range BT.601 planes on the strip API. Configure a
     /// single-thread scanline reader for this bounded sequential path.
     pub fn with_native_planar(mut self) -> Result<Self, At<CodecError>> {
-        let order = if self.reader.component_ids().len() == 1 {
+        let reader = self.source.scanline_mut()?;
+        let order = if reader.component_ids().len() == 1 {
             zenpixels::ChannelOrder::Gray
         } else {
             zenpixels::ChannelOrder::Rgb
@@ -58,7 +92,7 @@ impl JpegStreamingDecoder<'_> {
             )
             .into());
         }
-        self.reader.enable_native_planar()?;
+        reader.enable_native_planar()?;
         self.native_planar = true;
         Ok(self)
     }
@@ -84,11 +118,29 @@ impl zencodec::decode::StreamingDecode for JpegStreamingDecoder<'_> {
                 stop.check().map_err(Error::from)?;
             }
 
-            if self.reader.is_finished() {
+            let reader = match &mut self.source {
+                StreamingSource::Buffered(buf) => {
+                    let view = buf.as_view();
+                    let height = view.height();
+                    if self.current_row >= height {
+                        return Ok(None);
+                    }
+                    let y = self.current_row;
+                    let count = self.mcu_height.min(height - y);
+                    self.current_row += count;
+                    let slice = view
+                        .sub_rows(y, count)
+                        .expect("buffered streaming rows in bounds");
+                    return Ok(Some((y, slice)));
+                }
+                StreamingSource::Scanline(reader) => reader,
+            };
+
+            if reader.is_finished() {
                 return Ok(None);
             }
 
-            let width = self.reader.width() as usize;
+            let width = reader.width() as usize;
             let bpp = self.descriptor.layout().bytes_per_pixel();
             let row_bytes = width * bpp;
             // Allocate for MCU-row batch instead of single row
@@ -103,33 +155,33 @@ impl zencodec::decode::StreamingDecode for JpegStreamingDecoder<'_> {
                 (SampleType::U8, ChannelOrder::Gray) => {
                     let out =
                         ImgRefMut::new(&mut self.row_buf[..batch_bytes], row_bytes, batch_rows);
-                    self.reader.read_rows_gray8(out)?
+                    reader.read_rows_gray8(out)?
                 }
                 (SampleType::U8, ChannelOrder::Rgb) => {
                     let out =
                         ImgRefMut::new(&mut self.row_buf[..batch_bytes], row_bytes, batch_rows);
-                    self.reader.read_rows_rgb8(out)?
+                    reader.read_rows_rgb8(out)?
                 }
                 (SampleType::U8, ChannelOrder::Rgba | ChannelOrder::Rgbx) => {
                     if self.descriptor.layout().order().has_padding_slot() {
                         let out =
                             ImgRefMut::new(&mut self.row_buf[..batch_bytes], row_bytes, batch_rows);
-                        self.reader.read_rows_rgbx8(out)?
+                        reader.read_rows_rgbx8(out)?
                     } else {
                         let out =
                             ImgRefMut::new(&mut self.row_buf[..batch_bytes], row_bytes, batch_rows);
-                        self.reader.read_rows_rgba8(out)?
+                        reader.read_rows_rgba8(out)?
                     }
                 }
                 (SampleType::U8, ChannelOrder::Bgra | ChannelOrder::Bgrx) => {
                     if self.descriptor.layout().order().has_padding_slot() {
                         let out =
                             ImgRefMut::new(&mut self.row_buf[..batch_bytes], row_bytes, batch_rows);
-                        self.reader.read_rows_bgrx8(out)?
+                        reader.read_rows_bgrx8(out)?
                     } else {
                         let out =
                             ImgRefMut::new(&mut self.row_buf[..batch_bytes], row_bytes, batch_rows);
-                        self.reader.read_rows_bgra8(out)?
+                        reader.read_rows_bgra8(out)?
                     }
                 }
                 (SampleType::F32, ChannelOrder::Gray) => {
@@ -138,17 +190,16 @@ impl zencodec::decode::StreamingDecode for JpegStreamingDecoder<'_> {
                     self.row_buf.resize(float_bytes, 0);
                     let float_slice: &mut [f32] = bytemuck::cast_slice_mut(&mut self.row_buf);
                     let f_out = ImgRefMut::new(float_slice, width, batch_rows);
-                    self.reader.read_rows_gray_linear_f32(f_out)?
+                    reader.read_rows_gray_linear_f32(f_out)?
                 }
                 (SampleType::F32, ChannelOrder::Rgb | ChannelOrder::Rgba) => {
                     let samples = bytemuck::cast_slice_mut(&mut self.row_buf);
                     let out = ImgRefMut::new(samples, row_bytes / 4, batch_rows);
-                    self.reader
-                        .read_rgb_float(out, ch_layout == ChannelOrder::Rgba)?
+                    reader.read_rgb_float(out, ch_layout == ChannelOrder::Rgba)?
                 }
                 (SampleType::U16, ChannelOrder::Gray | ChannelOrder::Rgb | ChannelOrder::Rgba) => {
                     super::decode::read_canonical_u16_rows(
-                        &mut self.reader,
+                        reader,
                         &mut self.row_buf[..batch_bytes],
                         row_bytes,
                         batch_rows,
@@ -206,7 +257,7 @@ impl zencodec::decode::StreamingDecode for JpegStreamingDecoder<'_> {
                 stop.check().map_err(Error::from)?;
             }
             let start_y = self.current_row;
-            let Some(planes) = self.reader.next_native_strip()? else {
+            let Some(planes) = self.source.scanline_mut()?.next_native_strip()? else {
                 return Ok(None);
             };
             self.current_row += planes.height();
