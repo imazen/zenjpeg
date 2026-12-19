@@ -406,7 +406,7 @@ let result = Decoder::new()
 | `Off` | — | 0% overhead | yes |
 | `Boundary4Tap` | +0.5 at Q90, +2 at Q50, +10 at Q10 | +2% scanline | yes |
 | `Knusperli` | +14 at Q5-Q10, hurts at Q70+ | 20-40% slower | falls back to buffered |
-| `Auto` | Picks best per quality level | varies | falls back when needed |
+| `Auto` | Same as `Boundary4Tap` on every output | Same as `Boundary4Tap` | yes |
 | `AutoStreamable` | Boundary4Tap only (streaming-safe) | +2% scanline | always |
 
 All modes work with both `decode()` and `scanline_reader()`. When `scanline_reader()` needs Knusperli, it transparently falls back to coefficient-based decoding.
