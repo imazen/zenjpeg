@@ -978,7 +978,7 @@ impl DecodeConfig {
                 && let Some(mut reader) =
                     self.oriented_float_reader(data, effective_transform.as_orientation(), stop)?
             {
-                reader.data = alloc::borrow::Cow::Borrowed(data);
+                reader.attach_data(alloc::borrow::Cow::Borrowed(data));
                 return Ok(reader);
             }
             return self.scanline_reader_with_transform(data, stop);
@@ -1352,6 +1352,26 @@ impl DecodeConfig {
         {
             return Ok(None);
         }
+        // Precise rows keep one bias checkpoint per four source MCU rows for
+        // the whole image (`scanline/float.rs`).
+        if self.output_target.uses_dequant_bias() {
+            let comps = &parser.components[..parser.num_components as usize];
+            let mcu_height = match comps {
+                [_] => 8,
+                _ => {
+                    8 * comps
+                        .iter()
+                        .map(|c| c.v_samp_factor as usize)
+                        .max()
+                        .unwrap_or(1)
+                }
+            };
+            let checkpoints = 1 + (parser.height as usize).div_ceil(mcu_height) / 4;
+            parser.charge_memory(
+                checkpoints.saturating_mul(size_of::<[[f32; 64]; 3]>()),
+                "float bias history",
+            )?;
+        }
         let coeffs = self.decode_buffered_coefficients(&mut parser, stop)?;
         let mut reader = ScanlineReader::from_coefficients(
             alloc::borrow::Cow::Borrowed(&[]),
@@ -1390,7 +1410,7 @@ impl DecodeConfig {
                     &enough::Unstoppable,
                 )?
             {
-                reader.data = Cow::Owned(vec);
+                reader.attach_data(Cow::Owned(vec));
                 return Ok(reader);
             }
             return self.scanline_reader_with_transform_owned(vec);
@@ -1810,11 +1830,11 @@ impl DecodeConfig {
         }
 
         // The wave kernels run the clamped integer IDCT and never deblock. The
-        // strip honours the output target (the unclamped IDCT under f32
-        // targets) and the Boundary4Tap filter, so a reader served from the
+        // strip honours the output target (the unclamped IDCT or float
+        // reconstruction under every f32 target) and the Boundary4Tap filter, so a reader served from the
         // wave under either would return rows that depend on the thread
         // count. Those readers stay on the strip, wave-only and planar alike.
-        if self.output_target.needs_unclamped_idct() || self.deblock_mode != DeblockMode::Off {
+        if self.output_target.is_f32() || self.deblock_mode != DeblockMode::Off {
             return Ok(None);
         }
 

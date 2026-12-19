@@ -88,6 +88,10 @@ impl ScanlineReader<'_> {
         let (cx, cy) = self.crop.map_or((0, 0), |c| (c.x as usize, c.y as usize));
         let buf = out.buf_mut();
         for i in 0..n {
+            if let Err(err) = self.stop.check() {
+                self.float = Some(state);
+                return Err(err.into());
+            }
             let y = cy + self.current_row;
             if y >= state.end
                 && let Err(err) = state.render(self, y)
@@ -235,6 +239,8 @@ impl Rows {
         while self.loaded < total.min(row + 2) {
             let i = self.loaded;
             if r.stored_coeffs.is_none() {
+                // The end-of-scan check reads the MCU row being decoded.
+                r.current_mcu_row = i;
                 r.decode_blocks(|s, c, x, h, v, block, _, _| {
                     let (hs, vs) = (s.h_samp[c] as usize, s.v_samp[c] as usize);
                     self.ring[c][((i % 3 * vs + v) * s.mcu_cols() + x) * hs + h] = *block;
