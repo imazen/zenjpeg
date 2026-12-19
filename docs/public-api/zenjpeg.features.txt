@@ -1,5 +1,5 @@
 # zenjpeg public API — additions from non-default features
-# features: controlled-decode,extended-jpeg,extended-metadata,inventory,layout,metadata,metadata-rewrite,parallel,recompress,ultrahdr,web-sys,zencodec
+# features: controlled-decode,extended-jpeg,extended-metadata,inventory,layout,metadata,metadata-rewrite,parallel,recompress,ultrahdr,zencodec
 # (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
 # Encodings: crate-name prefix stripped; auto traits collapse to a
 # count + exceptions; trait impls collapse to one roster line per

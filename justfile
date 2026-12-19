@@ -151,13 +151,13 @@ wasm-bench-simd:
     CARGO_TARGET_WASM32_WASIP1_RUNNER="wasmtime --wasm simd" \
     RUSTFLAGS="-C target-feature=+simd128" \
     cargo run --release -p zenjpeg --example wasm_bench \
-        --target wasm32-wasip1 --no-default-features --features "std,decoder"
+        --target wasm32-wasip1
 
 # WASM scalar (no SIMD) benchmark
 wasm-bench-scalar:
     CARGO_TARGET_WASM32_WASIP1_RUNNER="wasmtime" \
     cargo run --release -p zenjpeg --example wasm_bench \
-        --target wasm32-wasip1 --no-default-features --features "std,decoder"
+        --target wasm32-wasip1
 
 # Run both WASM benchmarks for comparison
 wasm-bench:
@@ -170,14 +170,14 @@ wasm-transpose:
     CARGO_TARGET_WASM32_WASIP1_RUNNER="wasmtime --wasm simd" \
     RUSTFLAGS="-C target-feature=+simd128" \
     cargo run --release -p zenjpeg --example wasm_simd_transpose \
-        --target wasm32-wasip1 --no-default-features --features std
+        --target wasm32-wasip1
 
 # WASM DCT benchmark
 wasm-dct:
     CARGO_TARGET_WASM32_WASIP1_RUNNER="wasmtime --wasm simd" \
     RUSTFLAGS="-C target-feature=+simd128" \
     cargo run --release -p zenjpeg --example wasm_dct_bench \
-        --target wasm32-wasip1 --no-default-features --features std
+        --target wasm32-wasip1
 
 # SSIM2 Pareto sweep: find zenjpeg configs that beat C++ jpegli 444 per RDKnee angular bucket
 ssim2-pareto *ARGS:
@@ -192,18 +192,17 @@ wasm-magetypes:
     CARGO_TARGET_WASM32_WASIP1_RUNNER="wasmtime --wasm simd" \
     RUSTFLAGS="-C target-feature=+simd128" \
     cargo run --release -p zenjpeg --example wasm_magetypes_bench \
-        --target wasm32-wasip1 --no-default-features --features "std,magetypes-simd"
+        --target wasm32-wasip1
 
 # Check all locally-resolvable feature permutations
 feature-check:
-    cargo test -p zenjpeg --release --no-default-features --features std
     cargo test -p zenjpeg --release
     cargo test -p zenjpeg --release --features parallel
-    cargo check -p zenjpeg --no-default-features --features "std,zencodec"
-    cargo check -p zenjpeg --no-default-features --features "std,ultrahdr"
-    cargo check -p zenjpeg --no-default-features --features "std,layout"
-    cargo check -p zenjpeg --no-default-features --features "std,__boundary-rd"
-    cargo check -p zenjpeg --no-default-features --features "std,recompress"
+    cargo check -p zenjpeg --no-default-features --features "zencodec"
+    cargo check -p zenjpeg --no-default-features --features "ultrahdr"
+    cargo check -p zenjpeg --no-default-features --features "layout"
+    cargo check -p zenjpeg --no-default-features --features "__boundary-rd"
+    cargo check -p zenjpeg --no-default-features --features "recompress"
 
 # Cross-compile and test via QEMU user-mode emulation.
 # Strips jpegli-internals-sys (C++ FFI) from the workspace since it can't cross-compile,

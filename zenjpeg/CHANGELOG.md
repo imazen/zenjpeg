@@ -11,7 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **zenjpeg no longer does colour management.** The `moxcms` feature, `DecodeConfig::correct_color`, `decoder::TargetColorSpace` and `color::icc::apply_icc_transform{,_f32}` are removed. Decoders return pixels in the file's colour space with its ICC profile (`DecodeResult` extras, `read_info(..).icc_profile()`); convert with a CMS such as `zenpixels-convert` (`ConvertPolicy::with_cms`). XYB JPEGs still decode to sRGB without a CMS. Dropping the feature removes `moxcms` and `pxfm` (about 3.5 MB of code) from builds that enabled it.
 - **Internal features renamed with a `__` prefix:** `boundary-rd` → `__boundary-rd`, `recompress-expert` → `__recompress-expert`, `_dev` → `__dev`. `__`-prefixed features are unstable and not covered by semver.
+- **Removed the `web-sys` feature.** It enabled an optional dependency that no code used.
 - `zjpeg --apply-icc` (unpublished CLI) converts through zenpixels-convert and accepts only `srgb`; the `p3` and `rec2020` targets wrote pixels with the source profile stripped, which mislabelled them.
+- `zjpeg --apply-icc` refuses files whose profile is not RGB (Gray, CMYK). It used to strip those profiles without converting the pixels, relabelling them as sRGB.
 - `zjpeg --xyb` keeps the XYB ICC profile under `--strip icc` and `--apply-icc`; both used to strip it, leaving files whose colours ICC-aware decoders could not read.
 
 ## [0.9.1] - Unreleased

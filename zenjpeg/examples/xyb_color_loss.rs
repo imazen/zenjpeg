@@ -16,8 +16,7 @@
 //! primaries, shadow detail, etc.).
 //!
 //! Run:
-//!   cargo run --release -p zenjpeg --example xyb_color_loss \
-//!     --features "trellis decoder moxcms" -- [step]
+//!   cargo run --release -p zenjpeg --example xyb_color_loss -- [step]
 //!
 //! `step` controls the sRGB grid resolution. Default 16 produces a
 //! 16³=4096-pixel grid (one row per channel triple, image 4096×1).

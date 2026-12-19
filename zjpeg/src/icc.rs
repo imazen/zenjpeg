@@ -10,16 +10,23 @@ use zenpixels::{AlphaMode, ColorSpace, PixelBuf, PixelFormat, RenderingIntent, S
 use zenpixels_convert::{ConvertExt as _, ConvertPolicy, Lcms};
 
 /// The RGB profile `--apply-icc` converts from, or `None` when the decoded
-/// samples are already sRGB: no profile, a non-RGB profile, or an XYB file
-/// (the decoder inverts XYB to sRGB itself).
+/// samples are already sRGB: no profile, or an XYB file (the decoder inverts
+/// XYB to sRGB itself). Gray, CMYK and other profiles are refused: `--apply-icc`
+/// strips the profile, so leaving their samples unconverted would relabel them.
 pub fn source_profile(decoder: &DecodeConfig, data: &[u8]) -> Result<Option<Arc<[u8]>>> {
     let info = decoder
         .read_info(data)
         .map_err(|e| anyhow!("reading the ICC profile failed: {e}"))?;
-    Ok(info
-        .icc_profile()
-        .filter(|icc| !info.is_xyb() && icc.get(16..20) == Some(b"RGB "))
-        .map(Arc::from))
+    let Some(icc) = info.icc_profile().filter(|_| !info.is_xyb()) else {
+        return Ok(None);
+    };
+    match icc.get(16..20) {
+        Some(b"RGB ") => Ok(Some(Arc::from(icc))),
+        space => Err(anyhow!(
+            "--apply-icc converts RGB profiles; this file's profile describes {:?} data",
+            space.map(String::from_utf8_lossy).unwrap_or_default()
+        )),
+    }
 }
 
 /// Packed RGB8 samples described by `icc`, converted to sRGB.
@@ -76,4 +83,41 @@ fn convert(
         out.extend_from_slice(converted.row(y));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig};
+
+    /// A 16x16 JPEG carrying a minimal profile whose data colour space is
+    /// `space`.
+    fn tagged(space: &[u8; 4]) -> Vec<u8> {
+        let mut icc = vec![0u8; 512];
+        icc[0..4].copy_from_slice(&512u32.to_be_bytes());
+        icc[16..20].copy_from_slice(space);
+        icc[36..40].copy_from_slice(b"acsp");
+        EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
+            .request()
+            .icc_profile(&icc)
+            .encode(&[rgb::RGB8::new(120, 80, 40); 16 * 16], 16, 16)
+            .unwrap()
+    }
+
+    #[test]
+    fn apply_icc_converts_rgb_profiles_and_refuses_others() {
+        let decoder = DecodeConfig::new();
+        let rgb = source_profile(&decoder, &tagged(b"RGB ")).unwrap();
+        assert_eq!(rgb.as_deref().map(|p| &p[16..20]), Some(&b"RGB "[..]));
+        for space in [b"GRAY", b"CMYK"] {
+            let err = source_profile(&decoder, &tagged(space)).unwrap_err();
+            let space = core::str::from_utf8(space).unwrap();
+            assert!(err.to_string().contains(space), "{space}: {err}");
+        }
+        let plain = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
+            .request()
+            .encode(&[rgb::RGB8::new(120, 80, 40); 16 * 16], 16, 16)
+            .unwrap();
+        assert!(source_profile(&decoder, &plain).unwrap().is_none());
+    }
 }

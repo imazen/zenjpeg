@@ -3479,7 +3479,6 @@ dependencies = [
  "ultrahdr-rs",
  "wasm-bindgen",
  "wasm-bindgen-test",
- "web-sys",
  "whereat",
  "wide",
  "zenbench",

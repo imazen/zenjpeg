@@ -77,7 +77,6 @@ magetypes = { workspace = true }
 # Safe unaligned SIMD load/store wrappers (eliminates unsafe for memory ops)
 safe_unaligned_simd = { workspace = true }
 # WASM console logging for debugging browser-specific issues
-web-sys = { version = "0.3", features = ["console"], optional = true }
 # Tone-mapping curves wired into encode_ultrahdr_luma. Optional, gated behind
 # the `ultrahdr` feature so the dep is only pulled when HDR encoding is used.
 zentone = { workspace = true, optional = true }
