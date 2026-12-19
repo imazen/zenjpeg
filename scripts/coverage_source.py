@@ -176,6 +176,45 @@ def test_spans(node):
     return excluded_spans(node, requires_test)
 
 
+def declared_test_only(path, depth=0):
+    """Whether an out-of-line module file is declared `#[cfg(test)] mod name;`.
+
+    Only an attribute on a body-less declaration at the top level of the
+    parent file counts; anything else (a `#[path]` module, a declaration
+    inside an inline module, an unparsed parent) keeps the file production.
+    """
+    if depth > 16 or path.name in ("lib.rs", "main.rs"):
+        return False
+    if path.name == "mod.rs":
+        name, directory = path.parent.name, path.parent.parent
+    else:
+        name, directory = path.stem, path.parent
+    parent = next((candidate for candidate in
+                   (directory / "mod.rs", directory.with_suffix(".rs"), directory / "lib.rs")
+                   if candidate.is_file()), None)
+    if parent is None:
+        return False
+    root = Parser(RUST).parse(parent.read_bytes()).root_node
+    if root.has_error:
+        return False
+    declared = False
+    for item in root.named_children:
+        if (item.type != "mod_item" or item.child_by_field_name("body") is not None
+                or item.child_by_field_name("name").text != name.encode()):
+            continue
+        declared = True
+        attribute = item.prev_named_sibling
+        while attribute is not None and attribute.type in TRIVIA | {"attribute_item"}:
+            if attribute.type == "attribute_item" and requires_test(attribute):
+                return True
+            attribute = attribute.prev_named_sibling
+    if not declared:
+        return False
+    # A test-only parent makes every module it declares test-only.
+    return any(child.type == "inner_attribute_item" and requires_test(child)
+               for child in root.named_children) or declared_test_only(parent, depth + 1)
+
+
 def function_segments(syntax):
     """Partition nested Rust function bodies by the innermost owner."""
     boundaries = []
@@ -208,7 +247,8 @@ class Source:
         self.lines = path.read_bytes().split(b"\n")
         self.offsets = list(accumulate((len(line) + 1 for line in self.lines), initial=0))
         self.syntax = Parser(RUST).parse(b"\n".join(self.lines)).root_node
-        self.spans = list(test_spans(self.syntax))
+        self.spans = ([(0, self.offsets[-1])] if declared_test_only(path)
+                      else list(test_spans(self.syntax)))
         self.starts = [start for start, _ in self.spans]
         self.arch_spans = list(excluded_spans(self.syntax, uncompiled_for_host_arch))
         self.arch_starts = [start for start, _ in self.arch_spans]

@@ -1,5 +1,7 @@
 # JpegEncoder API Design
 
+For the proposed 0.10 pixel contracts and measured row costs, see [JPEG pixels in 0.10](../../docs/PIXEL_API_010.md).
+
 > **Historical.** This document describes the v0.4 API (`JpegEncoder::new()`, `StreamingEncoderBuilder`). The current API uses `EncoderConfig`/`EncodeRequest`/`RgbEncoder`. See README.md for current API.
 
 ## Current API Surface (v0.4)

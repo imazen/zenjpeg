@@ -246,23 +246,20 @@ impl IdctMethod {
 /// | Mode | Description | Best for |
 /// |------|-------------|----------|
 /// | `Off` | No deblocking (default) | Fastest, pixel-exact decode |
-/// | `Auto` | Content-aware strategy selection | General use |
+/// | `Auto` | Strategy from the quantizer | General use |
 /// | `Boundary4Tap` | H.264-style pixel-domain filter | All quality levels |
 /// | `Knusperli` | DCT-domain boundary correction | Low quality (Q5-Q30) |
 ///
-/// `Auto` analyzes the JPEG's quantization tables and content characteristics
-/// (photo vs screenshot, encoder family, and quality level) to pick the
-/// optimal deblocking strategy. Screenshots are skipped at Q10+ because
-/// deblocking harms synthetic content.
+/// `Auto` picks a strategy from the luma DC quantizer and the output type, as
+/// [`Auto`](Self::Auto) describes; it does not inspect the image content.
 ///
 /// # Performance and decode paths
 ///
-/// Boundary 4-tap adds ~5-15% decode time and works in streaming mode.
-/// Knusperli adds ~20-40% and forces the buffered coefficient decode path
-/// (no streaming) since it needs raw DCT coefficients. `Auto` and
-/// `AutoStreamable` stay streaming when they select Boundary4Tap; `Auto`
-/// falls back to buffered only when it selects Knusperli (DC quant >= 27,
-/// roughly Q5-Q50).
+/// Boundary 4-tap filters 8-bit output rows as they are converted, so it
+/// works in streaming mode; at 2048x1360 4:2:0 it adds about 1.3 ms, 13-30%
+/// of a sequential 8-bit decode. Knusperli adds ~20-40% and forces the
+/// buffered coefficient decode path (no streaming) since it needs raw DCT
+/// coefficients. `Auto` and `AutoStreamable` stream on 8-bit output.
 ///
 /// # Example
 ///
@@ -281,14 +278,12 @@ pub enum DeblockMode {
     Off,
     /// Auto-detect: pick the best deblocking strategy based on quality level.
     ///
-    /// Uses Knusperli (DCT-domain correction) when DC quant ≥ 27 (roughly
-    /// Q5–Q50), Boundary4Tap otherwise.
-    ///
-    /// When used with [`scanline_reader()`](super::DecodeConfig::scanline_reader)
-    /// and the image needs Knusperli, the scanline reader transparently falls
-    /// back to coefficient-based decoding (same as [`decode()`](super::DecodeConfig::decode))
-    /// to produce correct deblocked output. This means `Auto` produces consistent
-    /// output regardless of which decode path you use.
+    /// [`decode()`](super::DecodeConfig::decode) to f32 uses Knusperli
+    /// (DCT-domain correction) when DC quant ≥ 27 (roughly Q5–Q50) and
+    /// Boundary4Tap otherwise. 8-bit output and every
+    /// [`scanline_reader()`](super::DecodeConfig::scanline_reader) read use
+    /// Boundary4Tap, so both paths return the same 8-bit rows and the scanline
+    /// reader streams.
     Auto,
     /// Like [`Auto`](Self::Auto), but only picks strategies that work in streaming
     /// mode. Never falls back to coefficient-based decoding.
@@ -298,8 +293,14 @@ pub enum DeblockMode {
     AutoStreamable,
     /// Always apply H.264-style 4-tap boundary filter.
     ///
-    /// Operates in the pixel domain at 8x8 block boundaries. Effective across
-    /// all quality levels with moderate cost (~5-15% decode time).
+    /// Operates in the pixel domain at the 8x8 block boundaries of the full
+    /// image, using the luma DC quantizer for strength. 8-bit output is
+    /// filtered after colour conversion, on the RGB (or gray) rows, and
+    /// [`decode()`](super::DecodeConfig::decode) and
+    /// [`scanline_reader()`](super::DecodeConfig::scanline_reader) return the
+    /// same rows, cropped or not. f32 output filters each component plane
+    /// before upsampling instead. Effective across all quality levels; see
+    /// [`DeblockMode`] for its cost.
     Boundary4Tap,
     /// Always apply Knusperli DCT-domain correction.
     ///
@@ -713,13 +714,10 @@ impl core::fmt::Display for DecodeWarning {
 ///
 /// # Variants
 ///
-/// | Variant | Type | Transfer | IDCT | Speed |
-/// |---------|------|----------|------|-------|
-/// | `Srgb8` | u8 | sRGB gamma | Clamped integer | Fastest |
-/// | `SrgbF32` | f32 | sRGB gamma | Unclamped integer | ~same |
-/// | `LinearF32` | f32 | Linear light | Unclamped integer + linearize | ~same |
-/// | `SrgbF32Precise` | f32 | sRGB gamma | f32 + Laplacian biases | ~1.5-2x slower |
-/// | `LinearF32Precise` | f32 | Linear light | f32 + Laplacian biases | ~1.5-2x slower |
+/// For 8-bit DCT images, collected float output uses a floating-point IDCT.
+/// The Precise variants additionally apply Laplacian bias to full-resolution
+/// components, except XYB. Linear targets convert sRGB to linear light after
+/// reconstruction. Native-depth integer reconstruction has separate limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum OutputTarget {
@@ -734,36 +732,27 @@ pub enum OutputTarget {
     /// RGB retains the source primaries and transfer function; no range expansion.
     Native16,
 
-    /// f32 sRGB output (gamma-encoded, \[0,1\] nominal) with unclamped integer IDCT.
-    ///
-    /// Same speed as `Srgb8` but preserves ringing outside \[0, 255\] as values
-    /// outside \[0.0, 1.0\]. Useful for high-quality resampling or compositing
-    /// where clamping artifacts would be visible.
+    /// Gamma-encoded sRGB from the f32 IDCT, without Laplacian bias.
+    /// Samples may extend outside the nominal range of 0 to 1.
     SrgbF32,
 
-    /// f32 linear light output (\[0,1\] nominal) with unclamped integer IDCT.
-    ///
-    /// Same as `SrgbF32` but applies sRGB→linear transfer function after
-    /// color conversion. Use for physically-correct blending, compositing,
-    /// or machine learning pipelines that expect linear input.
+    /// Linear-light RGB from the f32 IDCT, without Laplacian bias.
     LinearF32,
 
     /// f32 sRGB output with Laplacian dequantization biases (Price & Rabbani 2000).
     ///
     /// Uses f32 IDCT with per-coefficient biases computed from DCT statistics.
-    /// Produces measurably higher quality reconstruction at the cost of
-    /// ~1.5-2x slower decoding. Closely matches C++ jpegli decoder behavior.
+    /// Bias estimates update every four MCU rows. Their benefit depends on the image.
     SrgbF32Precise,
 
     /// f32 linear light output with Laplacian dequantization biases.
     ///
     /// Combines the quality benefits of `SrgbF32Precise` with linear-light output.
-    /// Best reconstruction quality available.
     LinearF32Precise,
 }
 
 impl OutputTarget {
-    /// Returns `true` if output is f32 (any variant except `Srgb8`).
+    /// Returns `true` if output is f32.
     #[inline]
     #[must_use]
     pub fn is_f32(self) -> bool {
@@ -1253,7 +1242,7 @@ pub enum OwnedDecodedPixels {
 // DecodeResult — unified output type
 // ============================================================================
 
-/// Unified decode result, replacing `DecodedImage` and `DecodedImageF32`.
+/// Unified decode result for every [`OutputTarget`].
 ///
 /// Contains decoded pixel data in u8, native-range u16, or f32 format depending
 /// on the [`OutputTarget`]. Use [`Self::pixels`] for a typed view, or the
@@ -2000,6 +1989,7 @@ mod tests {
 mod native_result_guards {
     use super::*;
     #[test]
+    #[cfg(panic = "unwind")]
     fn absent_pixels_are_an_internal_error() {
         let mut result = DecodeResult::new_u8(
             0,

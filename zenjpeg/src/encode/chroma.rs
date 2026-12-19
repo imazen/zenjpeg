@@ -108,7 +108,8 @@ impl RgbReader {
             PixelFormat::RgbF32 | PixelFormat::RgbaF32 => {
                 let [r, g, b]: [f32; 3] = bytemuck::pod_read_unaligned(&data[idx..idx + 12]);
                 // These layouts describe SDR linear samples in [0, 1].
-                (r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0))
+                let unit = super::linear_lut::clamp_unit;
+                (unit(r), unit(g), unit(b))
             }
             _ => {
                 let (r, g, b) = self.srgb_rgb(data, pixel);

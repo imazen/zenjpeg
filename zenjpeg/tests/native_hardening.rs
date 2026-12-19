@@ -931,3 +931,34 @@ fn crop_skipping_preserves_every_timeout_and_pixels() {
         ));
     }
 }
+
+#[test]
+fn linear_rows_report_delivery_and_stop_after_interrupted_entropy() {
+    let data = include_bytes!("../fuzz/seeds/native/10-p8-c3-sof30-mode0-s1.jpg");
+    let cfg = Decoder::new().output_target(OutputTarget::LinearF32);
+    let pulse = TestPulse::new(u64::MAX);
+    let mut reader = cfg.scanline_reader_with_pulse(data, Some(&pulse)).unwrap();
+    let w = reader.width() as usize * 4;
+    let mut row = vec![0.; w];
+    reader
+        .read_rows_rgba_f32(ImgRefMut::new(&mut row, w, 1))
+        .unwrap();
+    assert_eq!(pulse.rows.load(Ordering::Relaxed), 1);
+    let deadline = TestPulse::new(pulse.checks.load(Ordering::Relaxed) - 1);
+    let mut reader = cfg
+        .scanline_reader_with_pulse(data, Some(&deadline))
+        .unwrap();
+    assert!(
+        reader
+            .read_rows_rgba_f32(ImgRefMut::new(&mut row, w, 1))
+            .is_err()
+    );
+    assert_eq!(deadline.rows.load(Ordering::Relaxed), 0);
+    deadline.checks.store(0, Ordering::Relaxed);
+    assert!(
+        reader
+            .read_rows_rgba_f32(ImgRefMut::new(&mut row, w, 1))
+            .is_err()
+    );
+    assert_eq!(reader.current_row(), 0);
+}

@@ -328,6 +328,7 @@ impl StreamingEncoder {
 
         // Set deringing (on by default in both builder and processor)
         processor.set_deringing(builder.deringing);
+        processor.set_ycbcr_input(builder.ycbcr_input);
 
         // Configure zenjpeg AQ refinements (distance tapering on 4:2:0 YCbCr,
         // 5-pt cross spatial smoothing on 4:4:4 YCbCr) when `AqMode::Zen` is selected.
@@ -2388,6 +2389,16 @@ impl StreamingEncoder {
     }
 }
 
+#[cfg(feature = "parallel")]
+#[cfg_attr(not(feature = "zencodec"), allow(dead_code))]
+fn parallel_segment_rows(dri: usize, cols: usize) -> usize {
+    if dri >= cols && dri % cols == 0 {
+        dri / cols
+    } else {
+        0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3243,15 +3254,5 @@ mod restart_geometry_tests {
         assert_eq!(parallel_segment_rows(1, 4), 0);
         assert_eq!(parallel_segment_rows(6, 4), 0);
         assert_eq!(parallel_segment_rows(8, 4), 2);
-    }
-}
-
-#[cfg(feature = "parallel")]
-#[cfg_attr(not(feature = "zencodec"), allow(dead_code))]
-fn parallel_segment_rows(dri: usize, cols: usize) -> usize {
-    if dri >= cols && dri % cols == 0 {
-        dri / cols
-    } else {
-        0
     }
 }
