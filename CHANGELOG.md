@@ -7,6 +7,7 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 ## [Unreleased]
 
+- The progressive scan search and trellis RDO (`MozjpegMaxCompression`, `HybridMaxCompression`, `ProgressiveScanMode::ProgressiveSearch`) now price refinement scans exactly as the encoder codes them. Some encodes with these settings change: -0.19% to +0.01% in size on the measured corpus, with SSIMULACRA2 unchanged (81.439 vs 81.441 mean over the 9 encodes whose pixels changed). Other settings produce identical output.
 - Fixed Ultra HDR luma gain maps (`encode_ultrahdr_luma`, `encode_ultrahdr_with_curve`) restoring tones below SDR white too bright, by up to 0.76 stops: `GainMapConfig::new()` now starts the boost range at 0.5 instead of 1.0, so the map can darken the levels the luma curve brightens.
 - Sped up wasm32 (SIMD128) encodes that use adaptive quantization: the AQ fuzzy erosion no longer compiles `f32::min/max` to slow NaN fix-up sequences. In Chromium (V8) at 1 MP, ~1.3x faster encodes without trellis and ~1.1x faster default encodes, byte-identical output.
 - `Strictness::Strict` now rejects interleaved scans with more than the 10 blocks per MCU that T.81 allows, as libjpeg-turbo and jpegli do. Other levels still decode them and report the new `DecodeWarning::InterleavedMcuTooLarge`.
