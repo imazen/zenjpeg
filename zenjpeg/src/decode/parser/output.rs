@@ -401,22 +401,12 @@ impl<'a> JpegParser<'a> {
             return Ok(());
         }
 
+        let use_knusperli = mode == DeblockMode::Knusperli;
         for (comp_idx, info) in comp_infos.iter().enumerate() {
             let quant = self.quant_tables[info.quant_idx]
                 .as_ref()
                 .ok_or(Error::internal("missing quant table for deblock"))?;
             let dc_quant = quant[0];
-
-            // Decide strategy per-component
-            let use_knusperli = match mode {
-                DeblockMode::Off => unreachable!(),
-                DeblockMode::Knusperli => true,
-                DeblockMode::Boundary4Tap | DeblockMode::AutoStreamable => false,
-                DeblockMode::Auto => {
-                    // Simple heuristic: knusperli at low Q (high DC quant), boundary otherwise
-                    dc_quant >= 27
-                }
-            };
 
             if use_knusperli && comp_idx < self.coeffs.len() {
                 // Knusperli: replace plane with its own IDCT + boundary correction.

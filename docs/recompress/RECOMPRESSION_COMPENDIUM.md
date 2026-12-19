@@ -57,7 +57,7 @@ Four strategies on the (generation-loss × bitrate × CPU) surface:
 | **Lossless** | `zenjpeg::lossless::restructure` — re-pack scans + optimize Huffman, coefficients untouched | 0 | no |
 | **Preserve** | coefficient-domain: scale quant tables, re-quantize coefficients, optional AQ zero-bias | 0 | no |
 | **Tuned** | decode → zenjpeg re-encode (HybridMaxCompression) | 1 | yes |
-| **Deblock** | decode with content-aware deblock → re-encode | 1 | yes |
+| **Deblock** | decode with `Boundary4Tap` → re-encode | 1 | yes |
 
 Plus **NoOp** (source already ≤ target; recompressing can only hurt).
 

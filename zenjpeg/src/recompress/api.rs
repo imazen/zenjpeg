@@ -244,7 +244,7 @@ pub enum StrategyKind {
     /// Coefficient-domain edit (quant-table scale, AQ zero-bias, optional
     /// scan restructure). Zero pixel-domain generation loss.
     Preserve,
-    /// Full decode + content-aware deblock + zenjpeg re-encode.
+    /// Full decode with 4-tap boundary filtering followed by a zenjpeg re-encode.
     Deblock,
     /// Full decode + zenjpeg high-quality re-encode (XYB-aware).
     Tuned,
