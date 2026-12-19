@@ -283,12 +283,12 @@ fn verify_crop_scanline_with_transform(
     use zenjpeg::decoder::CropRegion;
     use zenjpeg::decoder::Decoder;
 
-    // Full scanline decode with transform — may panic on CMYK (pre-existing bug)
-    let data_clone = data.to_vec();
-    let full_result = std::panic::catch_unwind(move || {
+    // Full scanline decode with transform. Readers that refuse RGB8 (CMYK)
+    // return None; a panic fails the test.
+    let full_result = (|| {
         let mut full_reader = Decoder::new()
             .transform(transform)
-            .scanline_reader(&data_clone)
+            .scanline_reader(data)
             .ok()?;
         let fw = full_reader.width() as usize;
         let fh = full_reader.height() as usize;
@@ -301,12 +301,9 @@ fn verify_crop_scanline_with_transform(
             rows_read += full_reader.read_rows_rgb8(output).ok()?;
         }
         Some((fw, full_pix))
-    });
+    })();
 
-    let (fw, full_pix) = match full_result {
-        Ok(Some(v)) => v,
-        _ => return None, // CMYK or other unsupported format
-    };
+    let (fw, full_pix) = full_result?;
 
     let reference = manual_crop(
         &full_pix,
