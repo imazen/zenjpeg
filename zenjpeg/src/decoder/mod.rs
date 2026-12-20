@@ -73,6 +73,8 @@ pub use crate::decode::{
     OwnedDecodedPixels, ParallelStrategy, RowSlice, RowSliceF32, ScanlineInfo, ScanlineReader,
     Strictness,
 };
+#[cfg(feature = "fast-restoration")]
+pub use crate::restoration::Restoration;
 
 // === Metadata preservation types ===
 pub use crate::decode::{

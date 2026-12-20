@@ -363,6 +363,67 @@ impl DecodeConfig {
         self
     }
 
+    /// Configure optional neural JPEG artifact removal powered by `zensr`.
+    ///
+    /// Pass [`Restoration::fast()`](crate::restoration::Restoration::fast) (or
+    /// [`Restoration::smart()`](crate::restoration::Restoration::smart) with the
+    /// `smart-restoration` feature) to enable restoration, or `None` to disable
+    /// it on a cloned decoder.
+    ///
+    /// Restoration runs in the JPEG's upright coded frame before EXIF
+    /// orientation and crop, and inherits `max_pixels`, `max_memory`, and
+    /// `num_threads` (or [`DecodePool`]) from this decoder: `num_threads(0)`
+    /// uses rayon for JPEG decode (with `parallel`) and automatic worker sizing
+    /// for `zensr`, `num_threads(1)` forces serial execution in both JPEG
+    /// decode and `zensr` (preserved even under an idle `DecodePool`), and
+    /// `num_threads(n > 1)` sets `zensr` to `n` fixed model workers while JPEG
+    /// decode uses rayon.
+    ///
+    /// On [`scanline_reader`](Self::scanline_reader) /
+    /// [`scanline_reader_cow`](Self::scanline_reader_cow), restoration buffers
+    /// the full upright 8-bit frame upfront (not streamed), rejects f32 and
+    /// `Native16` targets, and does not expose [`Summary`](crate::restoration::Summary)
+    /// or `analysis_offers`; use [`decode`](Self::decode) /
+    /// [`DecodeRequest::decode`] when you need outcomes or f32 output.
+    ///
+    /// # Example
+    ///
+    /// ```rust,no_run
+    /// use zenjpeg::decoder::{Decoder, Restoration};
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let jpeg_data: &[u8] = &[];
+    /// let result = Decoder::new()
+    ///     .restoration(Restoration::fast())
+    ///     .request(jpeg_data)
+    ///     .decode()?;
+    /// let summary = result.restoration();
+    /// # let _ = summary;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[cfg(feature = "fast-restoration")]
+    pub fn restoration(
+        mut self,
+        restoration: impl Into<Option<crate::restoration::Restoration>>,
+    ) -> Self {
+        self.restoration = restoration.into();
+        self
+    }
+
+    /// Whether `zensr` neural artifact removal is configured on this decoder.
+    #[inline]
+    pub(crate) fn has_artifact_removal(&self) -> bool {
+        #[cfg(feature = "fast-restoration")]
+        {
+            self.restoration.is_some()
+        }
+        #[cfg(not(feature = "fast-restoration"))]
+        {
+            false
+        }
+    }
+
     /// Sets the maximum number of pixels allowed (for DoS protection).
     ///
     /// Default is 120 megapixels (admits common ~108 MP camera photos). Set to 0 for unlimited.
@@ -890,6 +951,12 @@ impl DecodeConfig {
         let bpp = format.bytes_per_pixel().max(channels * sample_bytes);
         let estimate =
             crate::heuristics::decode_layout(width, height, bpp, bpp == channels * 4, false);
+        #[cfg(feature = "fast-restoration")]
+        if let Some(spec) = self.restoration {
+            let peak =
+                crate::restoration::estimate_peak_memory(self, spec, width, height, bpp as u64);
+            return usize::try_from(estimate.peak_memory_bytes_max.max(peak)).unwrap_or(usize::MAX);
+        }
         usize::try_from(estimate.peak_memory_bytes_max).unwrap_or(usize::MAX)
     }
 
@@ -899,8 +966,15 @@ impl DecodeConfig {
     /// image into memory. Uses streaming single-pass decode for baseline JPEGs
     /// (all standard subsampling modes: 4:4:4, 4:2:0, 4:2:2). Progressive and
     /// non-interleaved files are read from their coefficients; CMYK, XYB,
-    /// sampling shapes the strip does not serve, orientation transforms and
-    /// Knusperli deblocking fall back to a buffered decode.
+    /// sampling shapes the strip does not serve, orientation transforms,
+    /// Knusperli deblocking, and neural artifact restoration fall back to a
+    /// whole-frame buffered decode.
+    ///
+    /// When neural artifact restoration is configured, this reader buffers the
+    /// full upright 8-bit frame upfront, rejects f32 and `Native16` output
+    /// targets, and does not expose restoration `Summary` or smart
+    /// `analysis_offers` (use [`decode`](Self::decode) /
+    /// [`DecodeRequest::decode`] for those).
     ///
     /// With `--features parallel`, wave-parallel decode activates
     /// automatically for files with restart markers on MCU-row boundaries and
@@ -966,11 +1040,46 @@ impl DecodeConfig {
         Ok(reader)
     }
 
+    pub(super) fn scanline_reader_with_inbound_offers<'a>(
+        &self,
+        data: &'a [u8],
+        stop: &dyn Stop,
+        inbound_offers: RequestOffers<'_>,
+    ) -> Result<ScanlineReader<'a>> {
+        stop.check()?;
+        self.scanline_reader_inner_with_offers(data, stop, inbound_offers)
+    }
+
+    pub(crate) fn scanline_reader_checked<'a>(
+        &self,
+        data: &'a [u8],
+        stop: &dyn Stop,
+    ) -> Result<ScanlineReader<'a>> {
+        stop.check()?;
+        self.scanline_reader_inner(data, stop)
+    }
+
     fn scanline_reader_inner<'a>(
         &self,
         data: &'a [u8],
         stop: &dyn Stop,
     ) -> Result<ScanlineReader<'a>> {
+        self.scanline_reader_inner_with_offers(data, stop, EMPTY_REQUEST_OFFERS)
+    }
+
+    #[cfg_attr(not(feature = "fast-restoration"), allow(unused_variables))]
+    fn scanline_reader_inner_with_offers<'a>(
+        &self,
+        data: &'a [u8],
+        stop: &dyn Stop,
+        inbound_offers: RequestOffers<'_>,
+    ) -> Result<ScanlineReader<'a>> {
+        #[cfg(feature = "fast-restoration")]
+        crate::restoration::validate_scanline_config(self, inbound_offers)?;
+        if self.has_artifact_removal() {
+            return self.scanline_reader_deblock_fallback(data, stop, inbound_offers);
+        }
+
         // Check if we need a transform — if so, use the buffered pixel-domain path
         let effective_transform = self.compute_effective_transform_from_data(data);
         if effective_transform != crate::lossless::LosslessTransform::None {
@@ -1023,11 +1132,11 @@ impl DecodeConfig {
         }
 
         // Knusperli needs full coefficient access: fall back to decode() +
-        // buffered scanline reader transparently — the caller gets correct
-        // deblocked output without streaming memory savings. `Auto` filters
-        // 8-bit output with `Boundary4Tap`, which streams.
+        // buffered scanline reader transparently — the caller gets bit-identical
+        // output without streaming memory savings. `Auto` filters 8-bit output
+        // with `Boundary4Tap`, which streams.
         if self.deblock_mode == DeblockMode::Knusperli {
-            return self.scanline_reader_deblock_fallback(data, stop);
+            return self.scanline_reader_deblock_fallback(data, stop, EMPTY_REQUEST_OFFERS);
         }
 
         let route = self.classify_scanline_route(&parser)?;
@@ -1131,17 +1240,26 @@ impl DecodeConfig {
     /// and can be effectively `'static` (no external borrow).
     ///
     /// `Cow::Borrowed` delegates to [`scanline_reader`](Self::scanline_reader).
-    /// Owned readers route like borrowed ones, including the wave-parallel
-    /// reader described there.
+    /// Owned readers route identically to borrowed ones, including the
+    /// wave-parallel reader and whole-frame buffered restoration fallback
+    /// described there.
     pub fn scanline_reader_cow<'a>(
         &self,
         data: alloc::borrow::Cow<'a, [u8]>,
     ) -> Result<ScanlineReader<'a>> {
+        self.scanline_reader_cow_checked(data, &Unstoppable)
+    }
+
+    pub(crate) fn scanline_reader_cow_checked<'a>(
+        &self,
+        data: alloc::borrow::Cow<'a, [u8]>,
+        stop: &dyn Stop,
+    ) -> Result<ScanlineReader<'a>> {
         use alloc::borrow::Cow;
 
         match data {
-            Cow::Borrowed(slice) => self.scanline_reader(slice),
-            Cow::Owned(vec) => self.scanline_reader_owned(vec),
+            Cow::Borrowed(slice) => self.scanline_reader_checked(slice, stop),
+            Cow::Owned(vec) => self.scanline_reader_owned_checked(vec, stop),
         }
     }
 
@@ -1398,27 +1516,34 @@ impl DecodeConfig {
         Ok(Some(reader))
     }
 
-    /// Internal: create a scanline reader that owns its JPEG data.
+    /// Internal: create a scanline reader that owns its JPEG data, checking
+    /// `stop` during construction (including buffered restoration / transforms).
     ///
     /// The parser borrows `&vec` temporarily for header parsing, then the
     /// reader stores `Cow::Owned(vec)` for ongoing entropy decoding.
-    fn scanline_reader_owned<'a>(&self, vec: alloc::vec::Vec<u8>) -> Result<ScanlineReader<'a>> {
+    fn scanline_reader_owned_checked<'a>(
+        &self,
+        vec: alloc::vec::Vec<u8>,
+        stop: &dyn Stop,
+    ) -> Result<ScanlineReader<'a>> {
         use alloc::borrow::Cow;
+
+        stop.check()?;
+        if self.has_artifact_removal() {
+            return self.scanline_reader_deblock_fallback_owned(vec, stop);
+        }
 
         // Check if we need a transform
         let effective_transform = self.compute_effective_transform_from_data(&vec);
         if effective_transform != crate::lossless::LosslessTransform::None {
             if self.output_target.is_f32()
-                && let Some(mut reader) = self.oriented_float_reader(
-                    &vec,
-                    effective_transform.as_orientation(),
-                    &enough::Unstoppable,
-                )?
+                && let Some(mut reader) =
+                    self.oriented_float_reader(&vec, effective_transform.as_orientation(), stop)?
             {
                 reader.attach_data(Cow::Owned(vec));
                 return Ok(reader);
             }
-            return self.scanline_reader_with_transform_owned(vec);
+            return self.scanline_reader_with_transform_owned(vec, stop);
         }
 
         {
@@ -1430,7 +1555,7 @@ impl DecodeConfig {
                 self.strictness,
                 self.alloc_pref,
             )?;
-            parser.read_header()?;
+            parser.read_header_with_stop(stop)?;
             self.validate_native_options(&parser)?;
             if parser.mode == JpegMode::Lossless {
                 let (w, h, n, p) = (
@@ -1439,7 +1564,7 @@ impl DecodeConfig {
                     parser.num_components,
                     parser.precision,
                 );
-                let predictive = parser.predictive_reader(&Unstoppable)?;
+                let predictive = parser.predictive_reader(stop)?;
                 let model = parser.color_model;
                 let ids = core::array::from_fn(|i| parser.components[i].id);
                 let mut reader = ScanlineReader::from_predictive(
@@ -1456,7 +1581,7 @@ impl DecodeConfig {
                 return Ok(reader);
             }
             if self.uses_component_rows(&parser) {
-                let source = parser.component_rows(self.chroma_upsampling, &Unstoppable)?;
+                let source = parser.component_rows(self.chroma_upsampling, stop)?;
                 let (w, h) = (parser.width, parser.height);
                 let mut reader =
                     ScanlineReader::from_component_rows(Cow::Borrowed(&[]), &parser, source);
@@ -1501,7 +1626,7 @@ impl DecodeConfig {
 
         // Knusperli needs the coefficient path (see the borrowed reader).
         if self.deblock_mode == DeblockMode::Knusperli {
-            return self.scanline_reader_deblock_fallback_owned(vec);
+            return self.scanline_reader_deblock_fallback_owned(vec, stop);
         }
 
         let parse_result = {
@@ -1513,14 +1638,14 @@ impl DecodeConfig {
                 self.strictness,
                 self.alloc_pref,
             )?;
-            parser.read_header()?;
+            parser.read_header_with_stop(stop)?;
 
             let route = self.classify_scanline_route(&parser)?;
             let mcu_height = route.mcu_height;
 
             if route.mode == ScanlineMode::Coefficients {
                 let (width, height) = (parser.width, parser.height);
-                let coeffs = self.decode_buffered_coefficients(&mut parser, &Unstoppable)?;
+                let coeffs = self.decode_buffered_coefficients(&mut parser, stop)?;
                 ParseResult::Coefficients {
                     precision: parser.precision,
                     coeffs,
@@ -1534,7 +1659,7 @@ impl DecodeConfig {
                 let height = parser.height;
                 let num_components = parser.num_components;
                 let subsampling = compute_subsampling(&parser.components, num_components);
-                let pixels = self.decode_buffered_pixels(&mut parser, &route, &Unstoppable)?;
+                let pixels = self.decode_buffered_pixels(&mut parser, &route, stop)?;
 
                 ParseResult::Buffered {
                     width,
@@ -1711,6 +1836,28 @@ impl DecodeConfig {
         })
     }
 
+    #[cfg_attr(not(feature = "fast-restoration"), allow(unused_variables))]
+    fn fallback_luma_decode(
+        &self,
+        result: &DecodeResult,
+        model: color_model::ColorModel,
+    ) -> Option<Self> {
+        #[cfg(feature = "fast-restoration")]
+        if self.restoration.is_some() {
+            // When restoration applied, gray rows derive from the restored RGB8
+            // buffer; when it declined (`Unchanged`), YCbCr gray rows must come
+            // from the original Y plane to match `decode(PixelFormat::Gray)`.
+            return if result.restoration().is_some_and(|s| !s.applied()) {
+                let mut plain = self.clone();
+                plain.restoration = None;
+                plain.luma_decode(model)
+            } else {
+                None
+            };
+        }
+        self.luma_decode(model)
+    }
+
     /// The one-shot decode whose image the buffered pixel route
     /// ([`Self::decode_buffered_pixels`]) holds: whole, upright, 8-bit, with
     /// no deblocking. The reader crops it.
@@ -1724,16 +1871,12 @@ impl DecodeConfig {
         config
     }
 
-    /// MCU row height (max vertical sampling factor x 8) and colour model of
-    /// the source, from a header-only probe. The MCU height resolves user crop
-    /// regions on the scanline transform paths (the pre-transform sampling
-    /// factors, as before); the model is decided at SOF, so it matches every
-    /// decode path.
-    fn source_header(
-        &self,
-        data: &[u8],
-        stop: &dyn Stop,
-    ) -> Result<(usize, color_model::ColorModel, bool)> {
+    /// MCU row height (max vertical sampling factor x 8), colour model, chroma
+    /// sampling shape, and native-precision status of the source, from a
+    /// header-only probe. The MCU height resolves user crop regions on the
+    /// scanline transform paths (the pre-transform sampling factors, as before);
+    /// the model and shape are decided at SOF, so they match every decode path.
+    pub(crate) fn source_header(&self, data: &[u8], stop: &dyn Stop) -> Result<SourceHeader> {
         let mut parser = JpegParser::with_strictness(
             data,
             self.max_pixels,
@@ -1743,13 +1886,30 @@ impl DecodeConfig {
             self.alloc_pref,
         )?;
         parser.read_header_with_stop(stop)?;
-        Ok((
-            parser.shape.max_v as usize * 8,
-            parser.color_model,
-            parser.precision != 8
+        #[cfg(feature = "fast-restoration")]
+        let coeff_grid_bytes = {
+            let mcu_w = u64::from(parser.width).div_ceil(u64::from(parser.shape.max_h) * 8);
+            let mcu_h = u64::from(parser.height).div_ceil(u64::from(parser.shape.max_v) * 8);
+            let blocks_per_mcu: u64 = parser.components[..parser.num_components as usize]
+                .iter()
+                .map(|c| u64::from(c.h_samp_factor) * u64::from(c.v_samp_factor))
+                .sum();
+            mcu_w
+                .saturating_mul(mcu_h)
+                .saturating_mul(blocks_per_mcu)
+                .saturating_mul(128)
+        };
+        Ok(SourceHeader {
+            mcu_height: parser.shape.max_v as usize * 8,
+            color_model: parser.color_model,
+            #[cfg(feature = "fast-restoration")]
+            chroma: parser.shape.chroma,
+            #[cfg(feature = "fast-restoration")]
+            coeff_grid_bytes,
+            native: parser.precision != 8
                 || parser.mode == JpegMode::Lossless
                 || self.output_target == OutputTarget::Native16,
-        ))
+        })
     }
 
     /// Transform path for owned data: fully decodes and stores owned data.
@@ -1762,11 +1922,17 @@ impl DecodeConfig {
     fn scanline_reader_with_transform_owned<'a>(
         &self,
         vec: alloc::vec::Vec<u8>,
+        stop: &dyn Stop,
     ) -> Result<ScanlineReader<'a>> {
         use crate::types::Subsampling;
         use alloc::borrow::Cow;
 
-        let (mcu_height, color_model, native) = self.source_header(&vec, &enough::Unstoppable)?;
+        let SourceHeader {
+            mcu_height,
+            color_model,
+            native,
+            ..
+        } = self.source_header(&vec, stop)?;
         let mut config_no_crop = self.buffered_fallback_config(color_model);
         config_no_crop.crop_region = None;
         if native {
@@ -1778,7 +1944,7 @@ impl DecodeConfig {
                 config_no_crop.output_format = Some(PixelFormat::Cmyk);
             }
         }
-        let result = config_no_crop.decode(&vec, Unstoppable)?;
+        let result = config_no_crop.decode_dyn(&vec, stop)?;
         let vis_w = result.width();
         let vis_h = result.height();
         let num_components = result.format().num_channels() as u8;
@@ -2018,10 +2184,22 @@ impl DecodeConfig {
         &self,
         data: &'a [u8],
         stop: &dyn Stop,
+        inbound_offers: RequestOffers<'_>,
     ) -> Result<ScanlineReader<'a>> {
-        let (_, color_model, _) = self.source_header(data, stop)?;
-        let config = self.buffered_fallback_config(color_model);
-        let result = config.decode(data, stop)?;
+        #[cfg(feature = "fast-restoration")]
+        crate::restoration::validate_scanline_config(self, inbound_offers)?;
+        let header = self.source_header(data, stop)?;
+        let config = self.buffered_fallback_config(header.color_model);
+        let result = config.decode_reporting_with_offers(
+            data,
+            stop,
+            None,
+            None,
+            None,
+            None,
+            inbound_offers,
+        )?;
+        let luma = config.fallback_luma_decode(&result, header.color_model);
         let (vis_w, vis_h, num_ch) = (
             result.width(),
             result.height(),
@@ -2037,9 +2215,9 @@ impl DecodeConfig {
             num_ch,
             Subsampling::S444,
             pixels,
-            color_model,
+            header.color_model,
         );
-        if let Some(luma) = config.luma_decode(color_model) {
+        if let Some(luma) = luma {
             reader.set_luma_decode(luma);
         }
         Ok(reader)
@@ -2049,10 +2227,17 @@ impl DecodeConfig {
     fn scanline_reader_deblock_fallback_owned<'a>(
         &self,
         data: alloc::vec::Vec<u8>,
+        stop: &dyn Stop,
     ) -> Result<ScanlineReader<'a>> {
-        let (_, color_model, _) = self.source_header(&data, &enough::Unstoppable)?;
-        let config = self.buffered_fallback_config(color_model);
-        let result = config.decode(&data, Unstoppable)?;
+        #[cfg(feature = "fast-restoration")]
+        crate::restoration::validate_scanline_config(
+            self,
+            crate::restoration::InboundOffers::default(),
+        )?;
+        let header = self.source_header(&data, stop)?;
+        let config = self.buffered_fallback_config(header.color_model);
+        let result = config.decode_dyn(&data, stop)?;
+        let luma = config.fallback_luma_decode(&result, header.color_model);
         let (vis_w, vis_h, num_ch) = (
             result.width(),
             result.height(),
@@ -2068,9 +2253,9 @@ impl DecodeConfig {
             num_ch,
             Subsampling::S444,
             pixels,
-            color_model,
+            header.color_model,
         );
-        if let Some(luma) = config.luma_decode(color_model) {
+        if let Some(luma) = luma {
             reader.set_luma_decode(luma);
         }
         Ok(reader)
@@ -2088,7 +2273,12 @@ impl DecodeConfig {
         data: &'a [u8],
         stop: &dyn Stop,
     ) -> Result<ScanlineReader<'a>> {
-        let (mcu_height, color_model, native) = self.source_header(data, stop)?;
+        let SourceHeader {
+            mcu_height,
+            color_model,
+            native,
+            ..
+        } = self.source_header(data, stop)?;
         let mut config_no_crop = self.buffered_fallback_config(color_model);
         config_no_crop.crop_region = None;
         if native {
@@ -2189,6 +2379,8 @@ impl DecodeConfig {
         data: &[u8],
         transform: crate::lossless::LosslessTransform,
         stop: &dyn Stop,
+        observer: Option<&dyn how_far::Pulse>,
+        inbound_offers: RequestOffers<'_>,
     ) -> Result<DecodeResult> {
         let mut upright = self.clone();
         upright.auto_orient = false;
@@ -2198,7 +2390,15 @@ impl DecodeConfig {
         // EXIF extras handling matches the pre-#149 transform path: with
         // auto_orient disabled on the inner decode, the user's own preserve
         // config applies — EXIF is kept only when the caller asked for it.
-        let mut result = upright.decode_dyn(data, stop)?;
+        let mut result = upright.decode_reporting_with_offers(
+            data,
+            stop,
+            None,
+            None,
+            None,
+            observer,
+            inbound_offers,
+        )?;
         result.apply_pixel_transform(transform);
 
         if let Some(crop_region) = self.crop_region {
@@ -2221,6 +2421,15 @@ impl DecodeConfig {
     /// into caller-provided buffers.
     pub fn decode(&self, data: &[u8], stop: impl Stop) -> Result<DecodeResult> {
         self.decode_dyn(data, &stop)
+    }
+
+    pub(super) fn decode_with_inbound_offers(
+        &self,
+        data: &[u8],
+        stop: &dyn Stop,
+        inbound_offers: RequestOffers<'_>,
+    ) -> Result<DecodeResult> {
+        self.decode_reporting_with_offers(data, stop, None, None, None, None, inbound_offers)
     }
 
     /// Decode with cancellation and progress.
@@ -2261,6 +2470,7 @@ impl DecodeConfig {
             .unwrap_or(false);
         if native_frame
             || self.output_target == OutputTarget::Native16
+            || self.has_artifact_removal()
             || self.compute_effective_transform_from_data(data)
                 != crate::lossless::LosslessTransform::None
         {
@@ -2342,11 +2552,35 @@ impl DecodeConfig {
         data: &[u8],
         stop: &dyn Stop,
         progress: Option<&dyn how_far::Report>,
-        mut scan_phase: Option<&mut Option<how_far::Child<'_>>>,
+        scan_phase: Option<&mut Option<how_far::Child<'_>>>,
         output_started: Option<&core::cell::Cell<bool>>,
         observer: Option<&dyn how_far::Pulse>,
     ) -> Result<DecodeResult> {
+        self.decode_reporting_with_offers(
+            data,
+            stop,
+            progress,
+            scan_phase,
+            output_started,
+            observer,
+            EMPTY_REQUEST_OFFERS,
+        )
+    }
+
+    #[cfg_attr(not(feature = "fast-restoration"), allow(unused_variables))]
+    fn decode_reporting_with_offers(
+        &self,
+        data: &[u8],
+        stop: &dyn Stop,
+        progress: Option<&dyn how_far::Report>,
+        mut scan_phase: Option<&mut Option<how_far::Child<'_>>>,
+        output_started: Option<&core::cell::Cell<bool>>,
+        observer: Option<&dyn how_far::Pulse>,
+        inbound_offers: RequestOffers<'_>,
+    ) -> Result<DecodeResult> {
         stop.check()?;
+        #[cfg(feature = "fast-restoration")]
+        crate::restoration::validate_config(self, inbound_offers)?;
         // Track whether we force-preserved EXIF just for auto_orient
         let forced_exif = self.auto_orient && !self.preserve.exif;
         let preserve = if self.auto_orient {
@@ -2388,7 +2622,13 @@ impl DecodeConfig {
             if let Some(started) = output_started {
                 started.set(true);
             }
-            let result = self.decode_upright_then_orient(data, effective_transform, stop)?;
+            let result = self.decode_upright_then_orient(
+                data,
+                effective_transform,
+                stop,
+                observer,
+                inbound_offers,
+            )?;
             if let Some(progress) = progress {
                 progress.advance(u64::from(result.height()));
                 stop.check()?;
@@ -2415,6 +2655,11 @@ impl DecodeConfig {
                 break;
             }
         }
+        if self.has_artifact_removal() && native_frame {
+            return Err(Error::unsupported_feature(
+                "artifact removal requires an 8-bit DCT JPEG",
+            ));
+        }
         if native_frame || self.output_target == OutputTarget::Native16 {
             parser.read_header_with_stop(stop)?;
             if let Some(scan) = scan_phase.as_mut().and_then(|phase| phase.take()) {
@@ -2430,6 +2675,23 @@ impl DecodeConfig {
             }
             let result = self.decode_native(data, &mut parser, stop, progress, forced_exif)?;
             if progress.is_some() {
+                stop.check()?;
+            }
+            return Ok(result);
+        }
+
+        #[cfg(feature = "fast-restoration")]
+        if let Some(spec) = self.restoration {
+            let result = crate::restoration::run_restoration(
+                self,
+                spec,
+                data,
+                stop,
+                observer,
+                inbound_offers,
+            )?;
+            if let Some(progress) = progress {
+                progress.advance(u64::from(result.height()));
                 stop.check()?;
             }
             return Ok(result);
@@ -2761,6 +3023,7 @@ impl DecodeConfig {
             // `Boundary4Tap`/`AutoStreamable` were previously admitted here and
             // silently discarded (4819 of 18432 bytes wrong at Q25).
             && self.deblock_mode == DeblockMode::Off
+            && !self.has_artifact_removal()
             // Crop is applied to the decoded image. The direct path decoded the
             // WHOLE frame into `dst` and reported the full byte count, so
             // `.crop(..).decode_into(..)` returned the uncropped image.
@@ -3514,7 +3777,46 @@ impl DecodeConfig {
     pub fn get_strictness(&self) -> Strictness {
         self.strictness
     }
+
+    /// Gets the configured neural artifact restoration settings, if any.
+    #[cfg(feature = "fast-restoration")]
+    #[must_use]
+    pub fn get_restoration(&self) -> Option<crate::restoration::Restoration> {
+        self.restoration
+    }
 }
+
+/// Header summary returned by [`DecodeConfig::source_header`].
+pub(crate) struct SourceHeader {
+    pub(crate) mcu_height: usize,
+    pub(crate) color_model: color_model::ColorModel,
+    #[cfg(feature = "fast-restoration")]
+    pub(crate) chroma: color_model::ChromaLayout,
+    #[cfg(feature = "fast-restoration")]
+    pub(crate) coeff_grid_bytes: u64,
+    pub(crate) native: bool,
+}
+
+/// Unified inbound-offers carrier so `DecodeRequest` and internal decode
+/// plumbing share an identical CFG across all feature combinations.
+#[cfg(feature = "fast-restoration")]
+pub(super) type RequestOffers<'a> = crate::restoration::InboundOffers<'a>;
+
+#[cfg(not(feature = "fast-restoration"))]
+#[derive(Clone, Copy, Default)]
+pub(super) struct RequestOffers<'a>(core::marker::PhantomData<&'a ()>);
+
+#[cfg(feature = "smart-restoration")]
+pub(super) const EMPTY_REQUEST_OFFERS: RequestOffers<'static> =
+    crate::restoration::InboundOffers::None;
+
+#[cfg(all(feature = "fast-restoration", not(feature = "smart-restoration")))]
+pub(super) const EMPTY_REQUEST_OFFERS: RequestOffers<'static> =
+    crate::restoration::InboundOffers::EMPTY;
+
+#[cfg(not(feature = "fast-restoration"))]
+pub(super) const EMPTY_REQUEST_OFFERS: RequestOffers<'static> =
+    RequestOffers(core::marker::PhantomData);
 
 /// The byte range of the gain-map JPEG that every gain-map reader finds in
 /// `data` ([`parser::JpegParser::extract_gainmap_early`]), or `None`.
