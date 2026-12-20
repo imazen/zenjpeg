@@ -452,7 +452,10 @@ impl DecodeConfig {
     /// parallel, and buffered). Charges accumulate for the whole decode, so a
     /// multi-scan file cannot spend the budget more than once.
     ///
-    /// Per-MCU-row strip scratch is **not** counted: it is `O(width)`, not
+    /// Scanline waves also charge worker strips, restart offsets, conversion
+    /// scratch and table storage. Over-budget waves use sequential decoding.
+    ///
+    /// Sequential per-MCU-row strip scratch is **not** counted: it is `O(width)`, not
     /// `O(width * height)`, so a small header cannot amplify it. Neither are
     /// buffers the caller supplies (`decode_into`). The cap therefore bounds
     /// the decode's dimension-driven growth rather than its exact peak RSS.
@@ -1770,7 +1773,7 @@ impl DecodeConfig {
                             Cow::Owned(vec),
                             wave_state,
                             self.wave_planes,
-                        );
+                        )?;
                         self.apply_crop(&mut reader, width, height, mcu_height)?;
                         return Ok(reader);
                     } else {
@@ -1987,8 +1990,7 @@ impl DecodeConfig {
         scan_data: &parser::ParsedScanData<'_>,
         mcu_height: usize,
     ) -> Result<Option<(fused_parallel::WaveParallelState, bool)>> {
-        use fused_parallel::{WaveParallelState, build_huffman_tables_from_scan_data};
-        use rst_scan::{compute_segments, scan_rst_markers};
+        use fused_parallel::WaveParallelState;
 
         if scan_data.precision != 8 || self.output_target == OutputTarget::Native16 {
             return Ok(None);
@@ -2052,7 +2054,7 @@ impl DecodeConfig {
         let total_mcus = mcu_cols * mcu_rows;
 
         // MCU-row alignment check
-        if ri % mcu_cols != 0 {
+        if ri % mcu_cols != 0 || ri / mcu_cols > 8 {
             return Ok(None);
         }
 
@@ -2060,68 +2062,40 @@ impl DecodeConfig {
             return Ok(None);
         }
 
-        // Scan for RST markers
-        let expected_markers = total_mcus / ri;
-        let entropy_data = &scan_data.data[scan_data.scan_data_start..];
-        let rst_result = scan_rst_markers(entropy_data, expected_markers);
-
-        if rst_result.markers.is_empty() {
-            return Ok(None);
-        }
-        // Under Strict the strip reader refuses a misnumbered marker, or a
-        // scan no marker ends, at the row that shows it; leave those to it.
-        if !self.strictness.recovers_data_errors()
-            && (rst_scan::misnumbered(&rst_result.markers) != 0
-                || rst_result.entropy_end == entropy_data.len())
-        {
+        let num_segments = total_mcus.div_ceil(ri);
+        if num_segments < 4 {
             return Ok(None);
         }
 
-        let (seg_starts, seg_ends) = compute_segments(
-            &rst_result.markers,
-            rst_result.entropy_end,
-            entropy_data.len(),
-        );
-        let num_segments = seg_starts.len();
-
-        // A scan cut short before its last restart marker has fewer segments
-        // than the frame has intervals. The wave has no rows past them; the
-        // strip reader pads or refuses them as the strictness says.
-        if num_segments < 4 || num_segments < total_mcus.div_ceil(ri) {
-            return Ok(None);
-        }
-
-        // Build scan_comps from table_mapping
-        let scan_comps: Vec<(usize, u8, u8)> = (0..num_comps)
-            .map(|i| {
-                let (dc, ac) = scan_data.table_mapping[i];
-                (i, dc as u8, ac as u8)
-            })
-            .collect();
-
-        // Build Huffman tables
-        let (dc_tables, ac_tables) = build_huffman_tables_from_scan_data(scan_data, &scan_comps);
-
-        // Determine wave size: balance parallelism, load balancing, and memory
-        let num_threads = rayon::current_num_threads();
+        // Charge padded component widths, including the extra chroma row
+        // in 4:2:2. All wave allocations follow admission, even the index.
         let width = scan_data.width as usize;
-        let mcu_w = max_h * 8;
-        let mcu_h = max_v * 8;
-        let mcu_cols_wave = (width + mcu_w - 1) / mcu_w;
-        let mcu_rows_per_ri = ri / mcu_cols_wave;
-        let pixel_rows_per_seg = mcu_rows_per_ri * mcu_h;
-        // A segment is held as RGB bytes or as i16 planes (switching frees
-        // the RGB), so the larger of the two sizes the wave.
-        let seg_plane_bytes = 2
+        let strip_bytes = 2
+            * mcu_cols
+            * 64
             * (0..num_comps)
-                .map(|c| {
-                    let rows = pixel_rows_per_seg * scan_data.v_samp[c] as usize / max_v;
-                    rows * mcu_cols_wave * scan_data.h_samp[c] as usize * 8
-                })
+                .map(|i| scan_data.h_samp[i] as usize * scan_data.v_samp[i] as usize)
                 .sum::<usize>();
-        let seg_bytes = (pixel_rows_per_seg * width * 3).max(seg_plane_bytes);
-        let Some(wave_size) =
-            wave_size_within(seg_bytes, num_threads, num_segments, self.max_memory)
+        let seg_bytes = (ri / mcu_cols) * strip_bytes.max(3 * width * 8 * max_v);
+        let Some(wave_size) = wave_size_within(
+            seg_bytes,
+            rayon::current_num_threads(),
+            num_segments,
+            self.max_memory,
+        ) else {
+            return Ok(None);
+        };
+        let peak = (wave_size * seg_bytes) as u64
+            + fused_parallel::wave_overhead(width, strip_bytes, wave_size, num_segments);
+        if self.max_memory != 0 && peak > self.max_memory {
+            return Ok(None);
+        }
+        let entropy_data = &scan_data.data[scan_data.scan_data_start..];
+        let Some((seg_starts, seg_ends)) = rst_scan::wave_segments(
+            entropy_data,
+            num_segments,
+            self.strictness.recovers_data_errors(),
+        )?
         else {
             return Ok(None);
         };
@@ -2130,9 +2104,6 @@ impl DecodeConfig {
             scan_data,
             seg_starts,
             seg_ends,
-            scan_comps,
-            dc_tables,
-            ac_tables,
             self.strictness,
             self.effective_idct_method(),
             kernel,
@@ -2165,7 +2136,7 @@ impl DecodeConfig {
         if is_wave_only {
             // Wave-only reader: both RGB and planar served from wave decode
             let mut reader =
-                ScanlineReader::new_wave_parallel(scan_data.data, wave_state, self.wave_planes);
+                ScanlineReader::new_wave_parallel(scan_data.data, wave_state, self.wave_planes)?;
             self.apply_crop(&mut reader, width, height, mcu_height)?;
             Ok(Some(WaveResult::WaveOnly(reader)))
         } else {

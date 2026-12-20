@@ -23,7 +23,9 @@
 
 use crate::entropy::EntropyDecoder;
 use crate::error::{Error, Result, ScanRead};
-use crate::foundation::alloc::{checked_size_2d, try_alloc_zeroed_bytes_pref};
+use crate::foundation::alloc::{
+    checked_size_2d, try_alloc_zeroed_bytes_pref, try_clone_slice, try_with_capacity,
+};
 use crate::foundation::consts::{DCT_BLOCK_SIZE, MAX_HUFFMAN_TABLES};
 use crate::huffman::HuffmanDecodeTable;
 use crate::quant::dequantize_unzigzag_i32_into_partial;
@@ -36,9 +38,42 @@ pub(super) struct NativeWaveScratch {
     pub cb: Vec<i16>,
     pub cr: Vec<i16>,
 }
-std::thread_local! {
-    // One reusable native IDCT strip per Rayon worker, shared across waves.
-    static NATIVE_WAVE_SCRATCH: core::cell::RefCell<NativeWaveScratch> = core::cell::RefCell::new(NativeWaveScratch::default());
+
+type Worker = std::sync::Mutex<NativeWaveScratch>;
+
+/// Peak owned storage beyond the output wave, including one padded
+/// MCU strip per segment slot and a pair of upsampled chroma rows.
+/// Charge each Huffman slot for the maximum symbol and fast AC tables.
+pub(super) fn wave_overhead(
+    width: usize,
+    strip_bytes: usize,
+    slots: usize,
+    segments: usize,
+) -> u64 {
+    use core::mem::size_of;
+    let huffman =
+        size_of::<Option<HuffmanDecodeTable>>() + 256 + (2 << HuffmanDecodeTable::FAST_BITS);
+    let geometry = 3 * (128 + size_of::<(usize, u8, u8)>() + 4 * size_of::<usize>());
+    (geometry
+        + 2 * MAX_HUFFMAN_TABLES * huffman
+        + 2 * segments * size_of::<usize>()
+        + slots * (strip_bytes + size_of::<Worker>())
+        + 4 * width) as u64
+}
+
+/// Scratch belongs to a segment slot in this request. A later wave reuses
+/// the slot, even if Rayon schedules that segment on a different thread.
+fn wave_workers(count: usize, y: usize, c: usize) -> Result<Vec<Worker>> {
+    use crate::foundation::alloc::try_alloc_vec;
+    let mut workers = try_with_capacity(count, "native workers")?;
+    for _ in 0..count {
+        workers.push(Worker::new(NativeWaveScratch {
+            y: try_alloc_vec(y, "wave worker luma")?,
+            cb: try_alloc_vec(c, "wave worker chroma")?,
+            cr: try_alloc_vec(c, "wave worker chroma")?,
+        }));
+    }
+    Ok(workers)
 }
 
 /// Max chroma strip width for stack-allocated scratch in triangle upsampling.
@@ -2365,8 +2400,8 @@ pub(super) struct WaveParallelState {
     pub seg_ends: Vec<usize>,
 
     // Owned Huffman tables
-    pub dc_tables: Vec<Option<HuffmanDecodeTable>>,
-    pub ac_tables: Vec<Option<HuffmanDecodeTable>>,
+    pub dc_tables: super::parser::HuffmanTables,
+    pub ac_tables: super::parser::HuffmanTables,
 
     // Per-component quant tables (indexed by component, not table slot)
     pub quant_tables: Vec<[u16; DCT_BLOCK_SIZE]>,
@@ -2400,6 +2435,7 @@ pub(super) struct WaveParallelState {
     pub shape: super::color_model::FrameShape,
     pub kernel: RowKernel,
 
+    pub(super) workers: Vec<Worker>,
     // Wave parameters
     pub wave_size: usize,
     pub num_segments: usize,
@@ -2421,17 +2457,11 @@ impl WaveParallelState {
             ChromaLayout::Gray | ChromaLayout::S444 | ChromaLayout::Other => Subsampling::S444,
         }
     }
-    /// Create wave state from parsed scan data and RST scan results.
-    ///
-    /// `scan_comps` is the (comp_idx, dc_table, ac_table) mapping from the SOS header.
-    #[allow(clippy::too_many_arguments)]
+    /// Create wave state from parsed scan data and admitted offsets.
     pub fn new(
         scan_data: &super::parser::ParsedScanData<'_>,
         seg_starts: Vec<usize>,
         seg_ends: Vec<usize>,
-        scan_comps: Vec<(usize, u8, u8)>,
-        dc_tables: Vec<Option<HuffmanDecodeTable>>,
-        ac_tables: Vec<Option<HuffmanDecodeTable>>,
         strictness: super::Strictness,
         idct_method: IdctMethod,
         kernel: RowKernel,
@@ -2461,49 +2491,64 @@ impl WaveParallelState {
         let mcu_rows_per_ri = ri / mcu_cols;
         let pixel_rows_per_seg = mcu_rows_per_ri * mcu_height;
 
-        // Build per-component quant tables (owned copies)
-        let quant_tables: Vec<[u16; DCT_BLOCK_SIZE]> = (0..num_comps)
-            .map(|ci| {
-                let qt_idx = scan_data.quant_indices[ci];
-                scan_data.quant_tables[qt_idx]
-                    .ok_or_else(|| Error::internal("missing quantization table"))
-            })
-            .collect::<Result<_>>()?;
-
-        // Per-component sampling factors
-        let comp_h_samps: Vec<usize> = (0..num_comps)
-            .map(|ci| scan_data.h_samp[ci] as usize)
-            .collect();
-        let comp_v_samps: Vec<usize> = (0..num_comps)
-            .map(|ci| scan_data.v_samp[ci] as usize)
-            .collect();
-
-        // Actual block counts for padding detection
-        let actual_blocks_h: Vec<usize> = (0..num_comps)
-            .map(|ci| {
-                let h = scan_data.h_samp[ci] as usize;
-                let comp_w = (width * h + max_h_samp - 1) / max_h_samp;
-                (comp_w + 7) / 8
-            })
-            .collect();
-        let actual_blocks_v: Vec<usize> = (0..num_comps)
-            .map(|ci| {
-                let v = scan_data.v_samp[ci] as usize;
-                let comp_h = (height * v + max_v_samp - 1) / max_v_samp;
-                (comp_h + 7) / 8
-            })
-            .collect();
-
-        let lenient = matches!(
-            strictness,
-            super::Strictness::Lenient | super::Strictness::Permissive
-        );
+        let mut scan_comps = try_with_capacity(num_comps, "wave components")?;
+        let mut quant_tables = try_with_capacity(num_comps, "wave quantization")?;
+        let mut comp_h_samps = try_with_capacity(num_comps, "wave sampling")?;
+        let mut comp_v_samps = try_with_capacity(num_comps, "wave sampling")?;
+        let mut actual_blocks_h = try_with_capacity(num_comps, "wave blocks")?;
+        let mut actual_blocks_v = try_with_capacity(num_comps, "wave blocks")?;
+        let mut dc_tables = super::parser::empty_huffman_tables()?;
+        let mut ac_tables = super::parser::empty_huffman_tables()?;
+        for i in 0..num_comps {
+            let (dc, ac) = scan_data.table_mapping[i];
+            scan_comps.push((i, dc as u8, ac as u8));
+            let dc = dc.min(MAX_HUFFMAN_TABLES - 1);
+            let ac = ac.min(MAX_HUFFMAN_TABLES - 1);
+            if dc_tables[dc].is_none() {
+                let table = scan_data.dc_tables[dc].as_ref().unwrap_or_else(|| {
+                    if dc == 0 {
+                        HuffmanDecodeTable::std_dc_luminance()
+                    } else {
+                        HuffmanDecodeTable::std_dc_chrominance()
+                    }
+                });
+                dc_tables[dc] = Some(copy_wave_table(table)?);
+            }
+            if ac_tables[ac].is_none() {
+                let table = scan_data.ac_tables[ac].as_ref().unwrap_or_else(|| {
+                    if ac == 0 {
+                        HuffmanDecodeTable::std_ac_luminance()
+                    } else {
+                        HuffmanDecodeTable::std_ac_chrominance()
+                    }
+                });
+                ac_tables[ac] = Some(copy_wave_table(table)?);
+            }
+            quant_tables.push(
+                scan_data.quant_tables[scan_data.quant_indices[i]]
+                    .ok_or_else(|| Error::internal("missing quantization table"))?,
+            );
+            let h = scan_data.h_samp[i] as usize;
+            let v = scan_data.v_samp[i] as usize;
+            comp_h_samps.push(h);
+            comp_v_samps.push(v);
+            actual_blocks_h.push((width * h).div_ceil(max_h_samp * 8));
+            actual_blocks_v.push((height * v).div_ceil(max_v_samp * 8));
+        }
+        let lenient = strictness.lenient_entropy_recovery();
         let permissive_rst = strictness.recovers_data_errors();
         let strict = strictness.is_strict();
 
         let num_segments = seg_starts.len();
 
+        let strip_len = |i: usize| mcu_cols * comp_h_samps[i] * comp_v_samps[i] * 64;
+        let workers = wave_workers(
+            wave_size,
+            strip_len(0),
+            if num_comps >= 3 { strip_len(1) } else { 0 },
+        )?;
         Ok(WaveParallelState {
+            workers,
             scan_data_start: scan_data.scan_data_start,
             seg_starts,
             seg_ends,
@@ -2560,11 +2605,8 @@ impl WaveParallelState {
         let total_mcus = self.mcu_cols * self.mcu_rows;
 
         let y_h = self.comp_h_samps[0];
-        let y_v = self.comp_v_samps[0];
         let y_strip_width = self.mcu_cols * y_h * 8;
-        let y_strip_height = y_v * 8;
         let c_strip_width = self.mcu_cols * self.comp_h_samps[1] * 8;
-        let c_strip_height = self.comp_v_samps[1] * 8;
 
         let idct_fn: fn(&mut [i32; 64], &mut [i16], usize, u8) = match self.idct_method {
             IdctMethod::Libjpeg => idct_int_tiered_libjpeg,
@@ -2574,15 +2616,10 @@ impl WaveParallelState {
             IdctMethod::LibjpegFast => idct_int_tiered_libjpeg,
         };
 
-        // Split wave buffer into per-segment chunks
-        let chunks: Vec<&mut [u8]> = wave_buf[..wave_count * seg_rgb_bytes]
-            .chunks_mut(seg_rgb_bytes)
-            .collect();
-
-        let seg_warnings: Vec<Result<SegmentWarnings>> = chunks
-            .into_par_iter()
+        wave_buf[..wave_count * seg_rgb_bytes]
+            .par_chunks_mut(seg_rgb_bytes)
             .enumerate()
-            .map(|(i, rgb_chunk)| {
+            .try_for_each(|(i, rgb_chunk)| {
                 let raw_idx = seg_range_start + i;
                 let seg_start = self.seg_starts[raw_idx];
                 let seg_end = self.seg_ends[raw_idx];
@@ -2599,8 +2636,8 @@ impl WaveParallelState {
                 let mut decoder = JpegParser::setup_segment_decoder(
                     seg_data,
                     &self.scan_comps,
-                    &self.dc_tables,
-                    &self.ac_tables,
+                    &self.dc_tables[..],
+                    &self.ac_tables[..],
                     self.lenient,
                     self.permissive_rst,
                 );
@@ -2611,9 +2648,14 @@ impl WaveParallelState {
                 let mut truncation_mcu: Option<u32> = None;
                 let mut had_padding_error = false;
 
-                let mut y_strip: Vec<i16> = vec![0i16; y_strip_width * y_strip_height];
-                let mut cb_strip: Vec<i16> = vec![0i16; c_strip_width * c_strip_height];
-                let mut cr_strip: Vec<i16> = vec![0i16; c_strip_width * c_strip_height];
+                let mut worker = self.workers[i]
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let NativeWaveScratch {
+                    y: y_strip,
+                    cb: cb_strip,
+                    cr: cr_strip,
+                } = &mut *worker;
 
                 let first_mcu_row = mcu_start / self.mcu_cols;
                 let mut current_mcu_row = first_mcu_row;
@@ -2655,7 +2697,7 @@ impl WaveParallelState {
                     let mcu_col = mcu_idx % self.mcu_cols;
 
                     if mcu_row != current_mcu_row {
-                        flush_mcu_row(current_mcu_row, &y_strip, &cb_strip, &cr_strip, rgb_chunk);
+                        flush_mcu_row(current_mcu_row, y_strip, cb_strip, cr_strip, rgb_chunk);
                         current_mcu_row = mcu_row;
                     }
 
@@ -2666,9 +2708,9 @@ impl WaveParallelState {
                         let v_samp = self.comp_v_samps[*comp_idx];
 
                         let (strip, strip_stride) = match sc_idx {
-                            0 => (&mut y_strip as &mut Vec<i16>, y_strip_width),
-                            1 => (&mut cb_strip, c_strip_width),
-                            _ => (&mut cr_strip, c_strip_width),
+                            0 => (&mut *y_strip, y_strip_width),
+                            1 => (&mut *cb_strip, c_strip_width),
+                            _ => (&mut *cr_strip, c_strip_width),
                         };
 
                         for v in 0..v_samp {
@@ -2764,21 +2806,16 @@ impl WaveParallelState {
                 }
 
                 // Flush last MCU row
-                flush_mcu_row(current_mcu_row, &y_strip, &cb_strip, &cr_strip, rgb_chunk);
+                flush_mcu_row(current_mcu_row, y_strip, cb_strip, cr_strip, rgb_chunk);
 
-                Ok(SegmentWarnings {
+                SegmentWarnings {
                     had_ac_overflow: decoder.had_ac_overflow,
                     had_invalid_huffman: decoder.had_invalid_huffman,
                     truncation_mcu,
                     had_padding_error,
-                })
-            })
-            .collect();
-
-        // Wave reads return no warnings; Strict refuses as fused decoding does.
-        for result in seg_warnings {
-            result?.refuse_under_strict(self.strict)?;
-        }
+                }
+                .refuse_under_strict(self.strict)
+            })?;
 
         // Compute valid pixel rows
         let first_row = seg_range_start * self.pixel_rows_per_seg;
@@ -2820,31 +2857,6 @@ impl WaveParallelState {
         wave_cr: &mut [i16],
         stop: &dyn enough::Stop,
     ) -> Result<(usize, usize)> {
-        self.decode_wave_planar_impl(
-            jpeg_data,
-            seg_range_start,
-            seg_range_end,
-            wave_y,
-            wave_cb,
-            wave_cr,
-            (None, stop),
-        )
-    }
-
-    pub(super) fn decode_wave_planar_impl(
-        &self,
-        jpeg_data: &[u8],
-        seg_range_start: usize,
-        seg_range_end: usize,
-        wave_y: &mut [i16],
-        wave_cb: &mut [i16],
-        wave_cr: &mut [i16],
-        context: (
-            Option<&[std::sync::Mutex<NativeWaveScratch>]>,
-            &dyn enough::Stop,
-        ),
-    ) -> Result<(usize, usize)> {
-        let (owned_scratch, stop) = context;
         let wave_count = seg_range_end - seg_range_start;
         if wave_count == 0 {
             return Ok((0, 0));
@@ -2854,9 +2866,7 @@ impl WaveParallelState {
         let total_mcus = self.mcu_cols * self.mcu_rows;
 
         let y_h = self.comp_h_samps[0];
-        let y_v = self.comp_v_samps[0];
         let y_strip_width = self.mcu_cols * y_h * 8;
-        let y_strip_height = y_v * 8;
 
         let num_comps = self.scan_comps.len();
         let has_chroma = num_comps >= 3;
@@ -2912,8 +2922,8 @@ impl WaveParallelState {
                 let mut decoder = JpegParser::setup_segment_decoder(
                     seg_data,
                     &self.scan_comps,
-                    &self.dc_tables,
-                    &self.ac_tables,
+                    &self.dc_tables[..],
+                    &self.ac_tables[..],
                     self.lenient,
                     self.permissive_rst,
                 );
@@ -2924,21 +2934,11 @@ impl WaveParallelState {
                 let mut truncation_mcu: Option<u32> = None;
                 let mut had_padding_error = false;
 
-                // Reusable request-owned or thread-local strip buffers
                 let NativeWaveScratch {
                     y: y_strip,
                     cb: cb_strip_buf,
                     cr: cr_strip_buf,
                 } = scratch;
-                for (v, len) in [
-                    (&mut *y_strip, y_strip_width * y_strip_height),
-                    (&mut *cb_strip_buf, c_strip_width * c_strip_height),
-                    (&mut *cr_strip_buf, c_strip_width * c_strip_height),
-                ] {
-                    v.try_reserve(len.saturating_sub(v.len()))
-                        .map_err(|_| Error::allocation_failed(len * 2, "native worker scratch"))?;
-                    v.resize(len, 0);
-                }
 
                 let first_mcu_row = mcu_start / self.mcu_cols;
                 let mut current_mcu_row = first_mcu_row;
@@ -3143,14 +3143,10 @@ impl WaveParallelState {
                     had_padding_error,
                 })
             };
-            let result = if let Some(buffers) = owned_scratch {
-                let mut scratch = buffers[i]
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                decode(&mut scratch)
-            } else {
-                NATIVE_WAVE_SCRATCH.with_borrow_mut(decode)
-            };
+            let mut scratch = self.workers[i]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let result = decode(&mut scratch);
             result.and_then(|w: SegmentWarnings| w.refuse_under_strict(self.strict))
         };
         if has_chroma {
@@ -3255,53 +3251,22 @@ fn flush_planar_chroma(
     }
 }
 
-/// Build Huffman table vectors from `ParsedScanData` for thread-safe parallel access.
-///
-/// Fills in default tables for any missing entries that are referenced by `scan_comps`.
-pub(super) fn build_huffman_tables_from_scan_data(
-    scan_data: &super::parser::ParsedScanData<'_>,
-    scan_comps: &[(usize, u8, u8)],
-) -> (
-    Vec<Option<HuffmanDecodeTable>>,
-    Vec<Option<HuffmanDecodeTable>>,
-) {
-    let dc_tables: Vec<Option<HuffmanDecodeTable>> = (0..MAX_HUFFMAN_TABLES)
-        .map(|idx| {
-            scan_data.dc_tables[idx].clone().or_else(|| {
-                let needed = scan_comps
-                    .iter()
-                    .any(|(_, dc, _)| (*dc as usize).min(MAX_HUFFMAN_TABLES - 1) == idx);
-                if needed {
-                    Some(if idx == 0 {
-                        HuffmanDecodeTable::std_dc_luminance().clone()
-                    } else {
-                        HuffmanDecodeTable::std_dc_chrominance().clone()
-                    })
-                } else {
-                    None
-                }
-            })
+/// Copy only the tables used by this scan. Both variable-size fields
+/// must be fallible, including the boxed fast AC lookup.
+fn copy_wave_table(table: &HuffmanDecodeTable) -> Result<HuffmanDecodeTable> {
+    let fast_ac = table
+        .fast_ac
+        .as_ref()
+        .map(|lookup| {
+            try_clone_slice(&lookup[..], "wave AC lookup")?
+                .into_boxed_slice()
+                .try_into()
+                .map_err(|_| Error::internal("AC lookup size"))
         })
-        .collect();
-
-    let ac_tables: Vec<Option<HuffmanDecodeTable>> = (0..MAX_HUFFMAN_TABLES)
-        .map(|idx| {
-            scan_data.ac_tables[idx].clone().or_else(|| {
-                let needed = scan_comps
-                    .iter()
-                    .any(|(_, _, ac)| (*ac as usize).min(MAX_HUFFMAN_TABLES - 1) == idx);
-                if needed {
-                    Some(if idx == 0 {
-                        HuffmanDecodeTable::std_ac_luminance().clone()
-                    } else {
-                        HuffmanDecodeTable::std_ac_chrominance().clone()
-                    })
-                } else {
-                    None
-                }
-            })
-        })
-        .collect();
-
-    (dc_tables, ac_tables)
+        .transpose()?;
+    Ok(HuffmanDecodeTable {
+        fast_ac,
+        values: try_clone_slice(&table.values, "wave symbols")?,
+        ..*table
+    })
 }

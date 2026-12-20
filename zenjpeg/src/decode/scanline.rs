@@ -125,10 +125,7 @@ pub struct ScanlineReader<'a> {
     restart_interval: u16,
     mcu_count: u32,
     next_restart_num: u8,
-    /// Recover from data errors as the one-shot decoder does at every level
-    /// but Strict: accept a misnumbered restart marker, zero-fill the blocks
-    /// a cut scan lacks.
-    recover: bool,
+    strictness: super::Strictness,
 
     // Reusable buffers for zero-copy decode
     coeffs_buf: [i16; DCT_BLOCK_SIZE],
@@ -296,7 +293,7 @@ impl<'a> ScanlineReader<'a> {
             color_model,
             shape: _,
             interleaved: _,
-            recover,
+            strictness,
         } = scan;
 
         let mut strip = StripProcessor::new(
@@ -360,7 +357,7 @@ impl<'a> ScanlineReader<'a> {
             restart_interval,
             mcu_count: 0,
             next_restart_num: 0,
-            recover,
+            strictness,
             coeffs_buf: [0i16; DCT_BLOCK_SIZE],
             prev_coeff_counts: [64; 4],
             color_model,
@@ -518,7 +515,7 @@ impl<'a> ScanlineReader<'a> {
             restart_interval: 0,
             mcu_count: 0,
             next_restart_num: 0,
-            recover: false,
+            strictness: super::Strictness::Strict,
             coeffs_buf: [0i16; DCT_BLOCK_SIZE],
             prev_coeff_counts: [64; 4],
             color_model,
@@ -639,7 +636,7 @@ impl<'a> ScanlineReader<'a> {
             restart_interval: 0,
             mcu_count: 0,
             next_restart_num: 0,
-            recover: false,
+            strictness: super::Strictness::Strict,
             coeffs_buf: [0i16; DCT_BLOCK_SIZE],
             prev_coeff_counts: [64; 4],
             color_model,
@@ -922,7 +919,7 @@ impl<'a> ScanlineReader<'a> {
         data: &'a [u8],
         wave_state: super::fused_parallel::WaveParallelState,
         planes: bool,
-    ) -> Self {
+    ) -> Result<Self> {
         Self::new_wave_parallel_cow(Cow::Borrowed(data), wave_state, planes)
     }
 
@@ -934,7 +931,7 @@ impl<'a> ScanlineReader<'a> {
         data: Cow<'a, [u8]>,
         wave_state: super::fused_parallel::WaveParallelState,
         planes: bool,
-    ) -> Self {
+    ) -> Result<Self> {
         let width = wave_state.width as u32;
         let height = wave_state.height as u32;
 
@@ -944,10 +941,10 @@ impl<'a> ScanlineReader<'a> {
         let wave_buf = if planes {
             Vec::new()
         } else {
-            vec![0u8; wave_buf_size]
+            try_alloc_vec(wave_buf_size, "RGB wave")?
         };
 
-        Self {
+        Ok(Self {
             component_ids: frame_component_ids(&data),
             data,
             width,
@@ -981,7 +978,7 @@ impl<'a> ScanlineReader<'a> {
             restart_interval: 0,
             mcu_count: 0,
             next_restart_num: 0,
-            recover: false,
+            strictness: super::Strictness::Strict,
             coeffs_buf: [0i16; DCT_BLOCK_SIZE],
             prev_coeff_counts: [64; 4],
             color_model: wave_state.color_model,
@@ -1026,7 +1023,7 @@ impl<'a> ScanlineReader<'a> {
             deblock_strength: None,
             deblocked: None,
             deblock_mode: DeblockMode::Off,
-        }
+        })
     }
 
     /// Attach wave-parallel state to a sequential reader.
@@ -1280,7 +1277,8 @@ impl<'a> ScanlineReader<'a> {
 
         let scan_data = &self.data[self.scan_data_start..];
         let mut decoder = EntropyDecoder::new(scan_data);
-        decoder.set_permissive_rst(self.recover);
+        decoder.set_lenient(self.strictness.lenient_entropy_recovery());
+        decoder.set_permissive_rst(self.strictness.recovers_data_errors());
 
         // Set up Huffman tables
         for comp_idx in 0..self.num_components as usize {
@@ -1422,7 +1420,8 @@ impl<'a> ScanlineReader<'a> {
         // Always create decoder from the full scan data slice
         let scan_data = &self.data[self.scan_data_start..];
         let mut decoder = EntropyDecoder::new(scan_data);
-        decoder.set_permissive_rst(self.recover);
+        decoder.set_lenient(self.strictness.lenient_entropy_recovery());
+        decoder.set_permissive_rst(self.strictness.recovers_data_errors());
 
         // Set up Huffman tables first (before restoring state)
         for comp_idx in 0..self.num_components as usize {
@@ -1538,8 +1537,8 @@ impl<'a> ScanlineReader<'a> {
 
     /// Apply configured restart-number recovery to the incremental slice reader.
     #[cfg(feature = "zencodec")]
-    pub(crate) fn set_incremental_restart_recovery(&mut self, recover: bool) {
-        self.recover = recover;
+    pub(crate) fn set_incremental_strictness(&mut self, strictness: super::Strictness) {
+        self.strictness = strictness;
     }
 
     /// Attempt to decode one MCU row from an incremental scan slice.
@@ -1570,7 +1569,8 @@ impl<'a> ScanlineReader<'a> {
         let saved_restart_num = self.next_restart_num;
 
         let mut decoder = EntropyDecoder::new(scan_slice);
-        decoder.set_permissive_rst(self.recover);
+        decoder.set_lenient(self.strictness.lenient_entropy_recovery());
+        decoder.set_permissive_rst(self.strictness.recovers_data_errors());
 
         // Set up Huffman tables first (before restoring state)
         for comp_idx in 0..self.num_components as usize {
@@ -1957,7 +1957,7 @@ impl<'a> ScanlineReader<'a> {
     /// A block the scan ends before: zero-filled at recovering levels, as the
     /// one-shot decoder does; Strict refuses the file there.
     fn missing_block(&self) -> Result<()> {
-        if self.recover {
+        if self.strictness.recovers_data_errors() {
             Ok(())
         } else {
             Err(Error::invalid_jpeg_data("scan data truncated"))
@@ -1971,7 +1971,7 @@ impl<'a> ScanlineReader<'a> {
     /// the last row searches it: a search per row would read the rest of the
     /// scan once per MCU row.
     fn check_scan_end(&self, rest: &[u8]) -> Result<()> {
-        if self.recover || !self.is_last_mcu_row() {
+        if self.strictness.recovers_data_errors() || !self.is_last_mcu_row() {
             return Ok(());
         }
         let marker = rest
@@ -2101,7 +2101,8 @@ impl<'a> ScanlineReader<'a> {
     ) -> Result<()> {
         let scan_data = &self.data[self.scan_data_start..];
         let mut decoder = EntropyDecoder::new(scan_data);
-        decoder.set_permissive_rst(self.recover);
+        decoder.set_lenient(self.strictness.lenient_entropy_recovery());
+        decoder.set_permissive_rst(self.strictness.recovers_data_errors());
 
         for comp_idx in 0..self.num_components as usize {
             let (dc_idx, ac_idx) = self.table_mapping[comp_idx];
@@ -3488,7 +3489,10 @@ impl<'a> ScanlineReader<'a> {
                 self.next_restart_num = 0;
             }
             Some(pos) => {
-                self.decoder_state = Some(EntropyDecoderState::at_position(pos, self.recover));
+                self.decoder_state = Some(EntropyDecoderState::at_position(
+                    pos,
+                    self.strictness.recovers_data_errors(),
+                ));
                 self.mcu_count = (seg * ri) as u32;
                 self.next_restart_num = ((seg - 1) & 7) as u8;
             }
@@ -6142,6 +6146,37 @@ mod native_reader_contract_tests {
             .unwrap()
     }
 
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn wave_intervals_are_at_most_eight_mcu_rows() {
+        let (width, height) = (256, 1152);
+        let pixels: Vec<_> = (0..width * height * 3).map(|i| (i % 239) as u8).collect();
+        for interval in [8, 9] {
+            let jpeg = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
+                .progressive(false)
+                .restart_mcu_rows_exact(interval)
+                .encode_bytes(&pixels, width as u32, height as u32, PixelLayout::Rgb8Srgb)
+                .unwrap();
+            let mut reader = wave_reader(&jpeg, 2);
+            assert_eq!(reader.is_wave_only(), interval == 8);
+            let mut got = vec![0; width * height * 3];
+            let mut want = got.clone();
+            assert_eq!(
+                reader
+                    .read_rows_rgb8(ImgRefMut::new(&mut got, width * 3, height))
+                    .unwrap(),
+                height
+            );
+            assert_eq!(
+                wave_reader(&jpeg, 1)
+                    .read_rows_rgb8(ImgRefMut::new(&mut want, width * 3, height))
+                    .unwrap(),
+                height
+            );
+            assert!(got == want);
+        }
+    }
+
     /// Fewer than four restart segments are not worth a wave: such a frame
     /// keeps the strip reader, with the same rows.
     #[cfg(feature = "parallel")]
@@ -6331,7 +6366,14 @@ mod native_reader_contract_tests {
                 .restart_mcu_rows_exact(1)
                 .encode_bytes(&pixels, width as u32, height as u32, PixelLayout::Rgb8Srgb)
                 .unwrap();
-            let held = 4 * (mcu_rows * width) as u64 * plane_px;
+            let strip = mcu_rows * width * plane_px;
+            let pixels_only = 4 * strip as u64;
+            let held =
+                pixels_only + crate::decode::fused_parallel::wave_overhead(width, strip, 4, 64);
+            assert!(
+                held > 2 * pixels_only,
+                "worker strips and offset tables must be charged"
+            );
             let rows = |budget: u64, threads: usize| {
                 let mut reader = two.install(|| {
                     DecodeConfig::new()
@@ -6350,7 +6392,12 @@ mod native_reader_contract_tests {
             };
             let (_, want) = rows(0, 1);
             let rgb_held = 4 * (mcu_rows * width) as u64 * 3;
-            for (budget, wave) in [(rgb_held.min(held - 1), false), (held, true)] {
+            for (budget, wave) in [
+                (rgb_held, false),
+                (pixels_only, false),
+                (held - 1, false),
+                (held, true),
+            ] {
                 let (got_wave, got) = rows(budget, 0);
                 assert_eq!(got_wave, wave, "{sub:?}, budget {budget}");
                 assert!(got == want, "{sub:?}, budget {budget}");
@@ -6547,7 +6594,11 @@ fn strict_incremental_slice_rejects_a_misnumbered_restart() {
     ] {
         let mut reader = decoder.scanline_reader(&jpeg).unwrap();
         reader.enable_native_planar().unwrap();
-        reader.set_incremental_restart_recovery(recover);
+        reader.set_incremental_strictness(if recover {
+            super::Strictness::Balanced
+        } else {
+            super::Strictness::Strict
+        });
         assert_eq!(
             usize::from(reader.restart_interval),
             reader.strip.mcu_cols()

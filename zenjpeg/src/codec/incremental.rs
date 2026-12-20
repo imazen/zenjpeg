@@ -612,9 +612,7 @@ impl JpegIncrementalDecoder {
                         )
                         .map_err(native_step_error_from)?;
 
-                        reader.set_incremental_restart_recovery(
-                            self.config.inner.strictness.recovers_data_errors(),
-                        );
+                        reader.set_incremental_strictness(self.config.inner.strictness);
 
                         if self.header_buf.len() > scan_data_start {
                             let tail_len = self.header_buf.len() - scan_data_start;
