@@ -1,12 +1,13 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use zenjpeg::deblock::{BoundaryStrength, filter_plane_boundary_4tap};
-use zenjpeg::decoder::{DecodeConfig, OutputTarget, PreserveConfig, SegmentType, Subsampling};
-use zenjpeg::detect::content::{DeblockAction, classify_from_probe, recommend_deblock};
-use zenjpeg::detect::{self, QualityScale};
+use zenjpeg::decoder::{
+    DeblockMode, DecodeConfig, OutputTarget, PreserveConfig, SegmentType, Subsampling,
+};
+use zenjpeg::detect;
 use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout, Quality, XybSubsampling};
 
+use crate::DeblockArg;
 use crate::OptimizeArgs;
 use crate::SubsamplingArg;
 use crate::batch::{self, BatchSummary, FileResult};
@@ -140,11 +141,21 @@ fn optimize_inner(
     let (quality, subsampling) = determine_encode_params(args, &probe)?;
 
     // Step 3: Decode
-    // f32 decode needed for: deblocking (operates on f32 planes) or XYB (needs linear input)
-    let need_deblock = args.deblock || args.deblock_boundary;
-    let decode_to_f32 = need_deblock || args.xyb;
+    // f32 decode needed for: deblocking (component-plane f32 filter in decoder) or XYB
+    let deblock_arg = if args.deblock_boundary {
+        DeblockArg::Boundary
+    } else if args.deblock {
+        DeblockArg::On
+    } else {
+        DeblockArg::Off
+    };
+    let deblock_mode = crate::process::resolve_deblock_mode(deblock_arg, &probe);
+    let decode_to_f32 = deblock_mode != DeblockMode::Off || args.xyb;
 
     let mut decoder = DecodeConfig::new().preserve(PreserveConfig::all());
+    if deblock_mode != DeblockMode::Off {
+        decoder = decoder.deblock(deblock_mode);
+    }
     // ICC profile: preserve by default. Only convert when --apply-icc is specified.
     let source_icc = match args.apply_icc {
         Some(crate::IccTargetArg::Srgb) => crate::icc::source_profile(&decoder, &data)?,
@@ -201,16 +212,6 @@ fn optimize_inner(
             .context("expected f32 decode output")?;
         if let Some(icc) = &source_icc {
             pixels_f32 = crate::icc::rgbf32_to_linear_srgb(&pixels_f32, width, height, icc)?;
-        }
-
-        if need_deblock {
-            apply_deblock(
-                &mut pixels_f32,
-                width as usize,
-                height as usize,
-                &probe,
-                args,
-            );
         }
 
         let pixel_bytes: &[u8] = bytemuck::cast_slice(&pixels_f32);
@@ -434,56 +435,4 @@ fn build_encoder_config(
     }
 
     config
-}
-
-fn apply_deblock(
-    pixels: &mut [f32],
-    width: usize,
-    height: usize,
-    probe: &detect::JpegProbe,
-    args: &OptimizeArgs,
-) {
-    let content = classify_from_probe(probe);
-
-    let action = if args.deblock_boundary {
-        DeblockAction::Boundary4Tap
-    } else {
-        let zero_ac_frac = estimate_zero_ac_frac(probe);
-        let rec = recommend_deblock(probe, content, zero_ac_frac);
-        rec.action
-    };
-
-    if !matches!(action, DeblockAction::Boundary4Tap) {
-        return;
-    }
-
-    let dc_quant = probe.dqt_tables.first().map(|t| t.values[0]).unwrap_or(1);
-
-    let strength = BoundaryStrength::from_dc_quant(dc_quant);
-    let num_channels = 3; // RGB
-
-    // Apply deblocking per-channel (filter_plane_boundary_4tap works on single planes)
-    for ch in 0..num_channels {
-        let mut plane: Vec<f32> = pixels
-            .iter()
-            .skip(ch)
-            .step_by(num_channels)
-            .copied()
-            .collect();
-
-        filter_plane_boundary_4tap(&mut plane, width, height, strength);
-
-        for (i, &val) in plane.iter().enumerate() {
-            pixels[i * num_channels + ch] = val;
-        }
-    }
-}
-
-fn estimate_zero_ac_frac(probe: &detect::JpegProbe) -> f32 {
-    let q = match probe.quality.scale {
-        QualityScale::IjgQuality | QualityScale::MozjpegQuality => probe.quality.value,
-        QualityScale::ButteraugliDistance => 100.0 - probe.quality.value * 10.0,
-        _ => 75.0,
-    };
-    (1.0 - q / 100.0).clamp(0.1, 0.9) * 0.8 + 0.1
 }
