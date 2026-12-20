@@ -105,8 +105,15 @@ pub(super) fn needs_plane_reads(descriptor: &PixelFormat) -> bool {
 pub(super) fn decode_descriptor(
     preferred: &[PixelFormat],
     header: &crate::decode::JpegInfo,
+    cmyk_handling: super::decode::CmykHandling,
 ) -> Result<PixelFormat, crate::error::Error> {
-    let base = select_decode_descriptor(preferred, header.num_components, header.precision);
+    let base = select_decode_descriptor(
+        preferred,
+        header.num_components,
+        header.precision,
+        header.mode,
+        cmyk_handling,
+    );
     let sc = source_color_from_header(header);
     // XYB inversion produces sRGB. Native float reconstruction returns linear values.
     decoded_pixel_spec(base, &sc, header.is_xyb)
@@ -122,7 +129,7 @@ pub(super) fn decoded_pixel_spec(
     if xyb {
         return Ok(base);
     }
-    if base.layout().sample() == SampleType::F32 {
+    if base.layout().sample() == SampleType::F32 && !base.layout().order().is_cmyk_family() {
         let origin = source.authoritative_origin();
         let primaries = if let Some(profile) = origin.icc() {
             zenpixels::icc::IccIdentification::from_icc(profile)

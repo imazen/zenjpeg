@@ -414,8 +414,13 @@ impl JpegIncrementalDecoder {
                 check_effective_max_pixels(pixels, self.effective_max_pixels)?;
                 // Provisional delivery needs only the layout. Reading parser
                 // metadata here would cache partial ICC/XMP before the SOS walk.
-                let format =
-                    select_decode_descriptor(&self.preferred, parser.num_components, precision);
+                let format = select_decode_descriptor(
+                    &self.preferred,
+                    parser.num_components,
+                    precision,
+                    parser.mode,
+                    self.config.cmyk_handling(),
+                );
                 if self.native_planar
                     && format.layout().order()
                         != if parser.num_components == 1 {
@@ -1431,7 +1436,7 @@ impl JpegIncrementalDecoder {
                         .map_err(|e| native_step_error(e.into()))?;
                     }
                     self.format = Some(
-                        decode_descriptor(&self.preferred, &full)
+                        decode_descriptor(&self.preferred, &full, self.config.cmyk_handling())
                             .map_err(native_step_error_from)?,
                     );
                     self.info = Some(info);

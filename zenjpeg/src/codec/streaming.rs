@@ -11,7 +11,8 @@ use crate::error::Error;
 /// Backing row source for [`JpegStreamingDecoder`].
 ///
 /// Keeping `Scanline` inline avoids a ~13 KiB heap allocation on each
-/// ordinary streaming decode. `Buffered` holds the f32 fallback output.
+/// ordinary streaming decode. `Buffered` holds full-frame fallback output
+/// (raw CMYK passthrough and f32 fallbacks).
 #[allow(clippy::large_enum_variant)]
 pub(super) enum StreamingSource<'a> {
     Scanline(crate::decode::ScanlineReader<'a>),
@@ -32,12 +33,13 @@ impl<'a> StreamingSource<'a> {
 /// Streaming JPEG decoder implementing [`zencodec::decode::StreamingDecode`].
 ///
 /// `next_batch()` normally reads from a `ScanlineReader` in batches of 8 or
-/// 16 rows. For `F32` output, two cases require full-frame reconstruction to
-/// match `decode()` and `push_decoder()` bit-for-bit:
+/// 16 rows. Three cases run full-frame reconstruction to match `decode()` and
+/// `push_decoder()` bit-for-bit:
 ///
-/// - Deblocking is enabled.
-/// - An 8-bit grayscale or color image would otherwise use buffered u8 rows
-///   (for example, XYB or 4:1:1 sampling).
+/// - 4-component CMYK/YCCK frames under [`CmykHandling::Passthrough`](crate::CmykHandling::Passthrough).
+/// - `F32` output with deblocking enabled.
+/// - `F32` output on an 8-bit image that would otherwise buffer u8 rows (for
+///   example, XYB or 4:1:1 sampling).
 ///
 /// In these cases the job's memory and output limits apply to the full
 /// decode, and `next_batch()` lends rows from that buffer.
