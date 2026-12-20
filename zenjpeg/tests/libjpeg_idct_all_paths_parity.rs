@@ -105,8 +105,7 @@ fn encode(px: &[u8], w: u32, h: u32, sub: ChromaSubsampling, progressive: bool) 
     e.finish().expect("finish")
 }
 
-/// `decode()` (streaming / fused-parallel auto-select) at `threads` threads.
-fn decode_full(jpeg: &[u8], threads: usize) -> Vec<u8> {
+fn libjpeg_rgb8() -> Decoder {
     Decoder::new()
         .with_output(zenjpeg::decoder::Output::Source {
             format: zenjpeg::decoder::Rows::Rgb8,
@@ -114,6 +113,11 @@ fn decode_full(jpeg: &[u8], threads: usize) -> Vec<u8> {
         })
         .chroma_upsampling(ChromaUpsampling::Triangle)
         .auto_orient(false)
+}
+
+/// `decode()` (streaming / fused-parallel auto-select) at `threads` threads.
+fn decode_full(jpeg: &[u8], threads: usize) -> Vec<u8> {
+    libjpeg_rgb8()
         .num_threads(threads)
         .decode(jpeg, Unstoppable)
         .expect("decode")
@@ -123,10 +127,7 @@ fn decode_full(jpeg: &[u8], threads: usize) -> Vec<u8> {
 
 /// `scanline_reader()` (pull-based streaming), single-thread.
 fn decode_scanline(jpeg: &[u8]) -> Vec<u8> {
-    let d = Decoder::new()
-        .chroma_upsampling(ChromaUpsampling::Triangle)
-        .auto_orient(false)
-        .num_threads(1);
+    let d = libjpeg_rgb8().num_threads(1);
     let mut r = d.scanline_reader(jpeg).expect("scanline_reader");
     let (w, h) = (r.width() as usize, r.height() as usize);
     let stride = w * 3;
