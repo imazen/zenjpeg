@@ -54,7 +54,7 @@ pub fn filter_plane_boundary_4tap(
 ) {
     debug_assert!(plane.len() >= width * height);
 
-    if strength.max_delta < 0.5 || width < 16 || height < 16 {
+    if strength.skips(width, height) {
         return;
     }
 
@@ -520,5 +520,21 @@ mod tests {
         let strength = BoundaryStrength::from_dc_quant(20);
         filter_plane_boundary_4tap(&mut plane, 8, 8, strength);
         assert!(plane.iter().all(|&v| (v - 128.0).abs() < 0.001));
+    }
+
+    #[test]
+    fn test_nan_max_delta_skipped_on_f32_plane() {
+        let orig: Vec<f32> = (0..16 * 16).map(|i| (i % 256) as f32).collect();
+        let mut plane = orig.clone();
+        filter_plane_boundary_4tap(
+            &mut plane,
+            16,
+            16,
+            BoundaryStrength {
+                max_delta: f32::NAN,
+                threshold: 1.0,
+            },
+        );
+        assert_eq!(plane, orig);
     }
 }

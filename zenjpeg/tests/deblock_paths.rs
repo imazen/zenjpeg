@@ -550,4 +550,106 @@ fn deblocked_reader_contract() {
         matches!(err.kind(), ErrorKind::UnsupportedFeature { .. }),
         "{err}"
     );
+
+    // Fresh deblocked readers must refuse native planar lending before any row read,
+    // rather than silently dropping deblocking and emitting unfiltered YCbCr strips.
+    for mode in [
+        DeblockMode::Auto,
+        DeblockMode::AutoStreamable,
+        DeblockMode::Boundary4Tap,
+    ] {
+        let mut fresh = reader(mode);
+        let err = fresh.enable_native_planar().unwrap_err();
+        assert!(
+            matches!(err.kind(), ErrorKind::UnsupportedFeature { .. }),
+            "fresh {mode:?} reader admitted enable_native_planar: {err}"
+        );
+    }
+
+    // Stopping at the top of read_deblocked_rows (triggered by progress after
+    // row 0 inside a multi-row read) preserves deblocked state so resuming
+    // after disarming produces bit-exact rows.
+    struct PauseAfterRow {
+        stop: std::sync::atomic::AtomicBool,
+        arm: std::sync::atomic::AtomicBool,
+    }
+    impl enough::Stop for PauseAfterRow {
+        fn check(&self) -> Result<(), enough::StopReason> {
+            if self.stop.load(Ordering::SeqCst) {
+                Err(enough::StopReason::Cancelled)
+            } else {
+                Ok(())
+            }
+        }
+    }
+    impl how_far::Report for PauseAfterRow {
+        fn advance(&self, _: u64) {
+            if self.arm.swap(false, Ordering::SeqCst) {
+                self.stop.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+    impl how_far::Pulse for PauseAfterRow {
+        fn split(
+            &self,
+            _: how_far::Execution,
+            _: &[how_far::PhaseSpec<'_>],
+        ) -> Result<Vec<how_far::Child<'_>>, how_far::PlanError> {
+            Err(how_far::PlanError::Unsupported)
+        }
+    }
+    let pulse = PauseAfterRow {
+        stop: std::sync::atomic::AtomicBool::new(false),
+        arm: std::sync::atomic::AtomicBool::new(true),
+    };
+    let mut resumable = Decoder::new()
+        .deblock(DeblockMode::Boundary4Tap)
+        .num_threads(1)
+        .scanline_reader_with_pulse(&jpeg, Some(&pulse))
+        .unwrap();
+    let mut resumed = vec![0u8; row * 61];
+    let stop_err = resumable
+        .read_rows_rgb8(ImgRefMut::new(&mut resumed, row, 61))
+        .unwrap_err();
+    assert!(
+        matches!(stop_err.kind(), ErrorKind::Cancelled(_)),
+        "expected Cancelled at top of read_deblocked_rows, got {stop_err}"
+    );
+    assert_eq!(resumable.current_row(), 1);
+    pulse.stop.store(false, Ordering::SeqCst);
+    assert_eq!(
+        resumable
+            .read_rows_rgb8(ImgRefMut::new(&mut resumed[row..], row, 60))
+            .unwrap(),
+        60
+    );
+    assert_eq!(resumed, rgb8);
+
+    // A row-0 failure inside deblocked row production must poison the deblock state
+    // so retrying refuses with InvalidState instead of re-entering start_deblocked_rows.
+    let sos = jpeg.windows(2).position(|w| w == [0xFF, 0xDA]).unwrap();
+    let sos_len = u16::from_be_bytes([jpeg[sos + 2], jpeg[sos + 3]]) as usize;
+    let truncated = &jpeg[..sos + 2 + sos_len + 2];
+    let mut strict_reader = Decoder::new()
+        .deblock(DeblockMode::Boundary4Tap)
+        .strictness(zenjpeg::decoder::Strictness::Strict)
+        .num_threads(1)
+        .scanline_reader(truncated)
+        .expect("header parses");
+    let mut row_buf = vec![0u8; row * 16];
+    let first_err = strict_reader
+        .read_rows_rgb8(ImgRefMut::new(&mut row_buf, row, 16))
+        .unwrap_err();
+    assert_eq!(strict_reader.current_row(), 0);
+    assert!(
+        !matches!(first_err.kind(), ErrorKind::InvalidState { .. }),
+        "expected truncated scan error on first read, got {first_err}"
+    );
+    let retry_err = strict_reader
+        .read_rows_rgb8(ImgRefMut::new(&mut row_buf, row, 1))
+        .unwrap_err();
+    assert!(
+        matches!(retry_err.kind(), ErrorKind::InvalidState { .. }),
+        "retrying after row-0 deblock error should return InvalidState, got {retry_err}"
+    );
 }

@@ -1343,6 +1343,11 @@ impl DecodeConfig {
             self.alloc_pref,
         )?;
         parser.read_header_with_stop(stop)?;
+        if parser.height == 0 {
+            return Err(Error::unsupported_feature(
+                "scanline reader does not support DNL mode (height=0 in SOF)",
+            ));
+        }
         // Deblocking filters integer pixels in decode(): the transform route
         // serves it.
         if parser.precision != 8

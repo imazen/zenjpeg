@@ -59,6 +59,9 @@ impl ScanlineReader<'_> {
         channels: usize,
         encoded: bool,
     ) -> Result<usize> {
+        if self.fallback_failed {
+            return Err(Error::invalid_state("interrupted integer fallback"));
+        }
         let n = out.height().min(self.height() as usize - self.current_row);
         if n == 0 {
             return Ok(0);

@@ -437,6 +437,25 @@ pub struct BitReaderState {
     rst_resync_count: u32,
 }
 
+#[cfg(feature = "parallel")]
+impl BitReaderState {
+    /// Fresh byte-aligned reader state positioned at `position` in the scan.
+    #[inline]
+    #[must_use]
+    pub(crate) fn at_position(position: usize, permissive_rst: bool) -> Self {
+        Self {
+            position,
+            aligned_buffer: 0,
+            bits_in_buffer: 0,
+            marker_found: None,
+            overread_by: 0,
+            starved: false,
+            permissive_rst,
+            rst_resync_count: 0,
+        }
+    }
+}
+
 #[cfg(feature = "zencodec")]
 impl BitReaderState {
     /// Current read position in the byte buffer.

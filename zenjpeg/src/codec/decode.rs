@@ -119,6 +119,13 @@ impl JpegDecoderConfig {
     ///
     /// Delegates to [`DecodeConfig::deblock()`](crate::decoder::DecodeConfig::deblock).
     /// See [`DeblockMode`](crate::decoder::DeblockMode) for available modes.
+    ///
+    /// On zencodec `streaming_decoder()` and `push_decoder()`, 8-bit
+    /// `Boundary4Tap`, `Auto`, and `AutoStreamable` stream row by row. When an
+    /// `F32` pixel format is requested with any non-`Off` deblocking mode,
+    /// streaming and push decode buffer the full frame via `decode()` so f32
+    /// component-plane deblocking matches bit-for-bit across all entry points
+    /// (enforcing the same `max_memory_bytes` and `max_output_bytes` limits).
     pub fn with_deblock(mut self, mode: crate::decode::DeblockMode) -> Self {
         self.inner = self.inner.deblock(mode);
         self
@@ -509,7 +516,7 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
                 self.policy.as_ref(),
             );
             // read_info borrows data temporarily and returns owned JpegInfo.
-            let mut header = read_job_info(&self.config.inner, &data, self.policy.as_ref())?;
+            let mut header = read_job_info(&cfg, &data, self.policy.as_ref())?;
             // Streaming pixels use full-file orientation selection, including
             // post-scan EXIF. Report that same packet rather than header-only EXIF.
             if cfg.preserve.exif {
@@ -524,6 +531,37 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
             }
 
             let descriptor = decode_descriptor(preferred, &header)?;
+
+            if descriptor.layout().sample() == zenpixels::SampleType::F32
+                && f32_needs_full_decode(&header, cfg.deblock_mode)
+            {
+                use zencodec::decode::Decode as _;
+                let mcu_height = match header.subsampling {
+                    crate::types::Subsampling::S420 | crate::types::Subsampling::S440 => 16,
+                    _ => 8,
+                };
+                let stop = self.stop.clone();
+                let output = self.decoder(data, preferred)?.decode()?;
+                let info = output.info().clone().with_progressive(matches!(
+                    header.mode,
+                    crate::types::JpegMode::Progressive
+                        | crate::types::JpegMode::ArithmeticProgressive
+                ));
+                let buf = output.into_buffer();
+                let descriptor = buf.format().clone();
+                return Ok(JpegStreamingDecoder {
+                    source: super::streaming::StreamingSource::Buffered(buf),
+                    origin: info.source_color.color_origin(),
+                    info,
+                    descriptor,
+                    row_buf: aligned_vec::AVec::new(4),
+                    current_row: 0,
+                    native_planar: false,
+                    mcu_height,
+                    precision: header.precision,
+                    stop,
+                });
+            }
 
             let cfg = if descriptor.layout().sample() == zenpixels::SampleType::F32 {
                 cfg.output_target(crate::decode::OutputTarget::LinearF32)
@@ -545,7 +583,7 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
             let mcu_height = reader.luma_rows_per_mcu();
 
             Ok(JpegStreamingDecoder {
-                reader,
+                source: super::streaming::StreamingSource::Scanline(reader),
                 origin: info.source_color.color_origin(),
                 info,
                 descriptor,
@@ -713,12 +751,8 @@ impl JpegDecodeJob {
     }
 }
 
-/// Native streaming push_decoder using ScanlineReader.
-///
-/// Decodes MCU rows on the fly and pushes them into the sink, avoiding the
-/// full-image allocation that `helpers::copy_decode_to_sink` requires.
-/// Peak memory is reduced from full image size to one MCU-row strip
-/// (typically 8 or 16 rows × width × bytes-per-pixel).
+/// Push MCU rows directly to the sink when possible. Raw CMYK and some
+/// f32 requests need the full-frame reconstruction path.
 fn push_decoder_native<'a>(
     job: JpegDecodeJob,
     data: Cow<'a, [u8]>,
@@ -769,7 +803,13 @@ fn push_decoder_native<'a>(
     // path (which honors CmykHandling::Passthrough via PixelFormat::Cmyk)
     // and hand the full frame to the sink in one strip.
     if matches!(job.config.cmyk_handling, CmykHandling::Passthrough) && header.num_components == 4 {
-        return push_decoder_via_full_decode(job, data, sink, lossless_to_orientation(transform));
+        return push_decoder_via_full_decode(
+            job,
+            data,
+            &[],
+            sink,
+            lossless_to_orientation(transform),
+        );
     }
 
     // ── Direct fast path ──────────────────────────────────────────────────
@@ -781,17 +821,25 @@ fn push_decoder_native<'a>(
     //   - The bulk memcpy from buffered_rgb into the sink (~3-4 ms at 4K)
     //   - The duplicate header parse inside `cfg.scanline_reader()`
     let descriptor = decode_descriptor(preferred, &header)?;
+
+    if descriptor.layout().sample() == SampleType::F32
+        && f32_needs_full_decode(&header, cfg.deblock_mode)
+    {
+        return push_decoder_via_full_decode(
+            job,
+            data,
+            preferred,
+            sink,
+            lossless_to_orientation(transform),
+        );
+    }
+
     let mut begun = false;
     if let Some(direct_format) = direct_path_pixel_format(&descriptor, header.num_components)
         && job.crop_hint.is_none()
         && transform == crate::lossless::LosslessTransform::None
         // Direct writes bypass the reader's RGB/gray boundary filter.
-        && !matches!(
-            cfg.deblock_mode,
-            crate::decode::DeblockMode::Knusperli
-                | crate::decode::DeblockMode::Auto
-                | crate::decode::DeblockMode::Boundary4Tap
-        )
+        && cfg.deblock_mode == crate::decode::DeblockMode::Off
         && cfg.output_target == crate::decode::OutputTarget::Srgb8
         // Progressive/arithmetic need coefficient storage — the direct path
         // uses streaming decode which only handles baseline sequential.
@@ -1085,28 +1133,43 @@ fn push_decoder_direct<'a>(
     Ok(OutputInfo::full_decode(w, h, descriptor))
 }
 
-/// Fallback push_decoder path for raw CMYK output (4-component JPEGs).
+/// Keep f32 reconstruction on component planes when deblocking or when
+/// the scanline reader would buffer full-frame u8 pixels (XYB or unusual
+/// sampling). With filtering off, retain the existing strip, deep, lossless
+/// and four-component paths.
+fn f32_needs_full_decode(
+    header: &crate::decode::JpegInfo,
+    deblock_mode: crate::decode::DeblockMode,
+) -> bool {
+    if deblock_mode != crate::decode::DeblockMode::Off {
+        return true;
+    }
+    header.precision == 8
+        && header.mode != crate::types::JpegMode::Lossless
+        && matches!(header.num_components, 1 | 3)
+        && !header.strip_capable
+}
+
+/// Fallback push_decoder path delegating to full `Decode::decode()`.
 ///
-/// The streaming `ScanlineReader` does not support raw-CMYK output — only
-/// pre-converted RGB/BGRA/grayscale. So we run a buffered decode (which
-/// honors `CmykHandling::Passthrough`) and then forward the whole frame to
-/// the sink as a single strip. This gives up the streaming memory advantage
-/// but is the only way to emit raw CMYK today.
+/// Used when `ScanlineReader` cannot produce the exact same output as
+/// one-shot `Decode::decode()`:
+/// - raw CMYK passthrough (4-component JPEGs with `CmykHandling::Passthrough`)
+/// - F32 requests identified by `f32_needs_full_decode`
 fn push_decoder_via_full_decode<'a>(
     job: JpegDecodeJob,
     data: Cow<'a, [u8]>,
+    preferred: &[ZenPixelFormat],
     sink: &mut dyn zencodec::decode::DecodeRowSink,
     applied: zencodec::Orientation,
 ) -> Result<OutputInfo, At<CodecError>> {
     use zencodec::decode::{Decode as _, DecodeJob as _};
 
     let wrap = |e: zencodec::decode::SinkError| Error::io_error(e.to_string());
+    let crop_hint = job.crop_hint;
+    let stop = job.stop.clone();
 
-    // Build a decoder from the same config and hand it the data. This path
-    // runs the full CMYK-aware decode (Decode::decode below overrides
-    // output_format to PixelFormat::Cmyk when cmyk_handling is Passthrough
-    // and the JPEG is 4-component). Both calls already return the envelope.
-    let decoder = job.decoder(data, &[])?;
+    let decoder = job.decoder(data, preferred)?;
     let output = decoder.decode()?;
     let pixels = output.pixels();
     let descriptor = pixels.format().clone();
@@ -1118,6 +1181,10 @@ fn push_decoder_via_full_decode<'a>(
     let cap = sink.max_buffer_rows().get();
     let mut y = 0;
     while y < h {
+        if let Some(ref stop) = stop {
+            use enough::Stop;
+            stop.check().map_err(Error::from)?;
+        }
         let rows = cap.min(h - y);
         let mut dst = sink
             .provide_next_buffer(zencodec::decode::RowStrip::new(y, w, rows), &descriptor)
@@ -1129,7 +1196,11 @@ fn push_decoder_via_full_decode<'a>(
     }
     sink.finish().map_err(wrap)?;
 
-    Ok(OutputInfo::full_decode(w, h, descriptor).with_orientation_applied(applied))
+    let mut out = OutputInfo::full_decode(w, h, descriptor).with_orientation_applied(applied);
+    if let Some((x, y, cw, ch)) = crop_hint {
+        out = out.with_crop_applied([x, y, cw, ch]);
+    }
+    Ok(out)
 }
 
 /// Whether the given orientation hint means we should auto-orient during decode.

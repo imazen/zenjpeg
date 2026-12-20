@@ -152,6 +152,23 @@ pub struct EntropyDecoderState {
     last_written: u8,
 }
 
+#[cfg(feature = "parallel")]
+impl EntropyDecoderState {
+    /// Fresh decoder state positioned at `position` with reset DC predictors.
+    #[inline]
+    #[must_use]
+    pub(crate) fn at_position(position: usize, permissive_rst: bool) -> Self {
+        Self {
+            reader_state: crate::foundation::bitstream::BitReaderState::at_position(
+                position,
+                permissive_rst,
+            ),
+            prev_dc: [0; 4],
+            last_written: 0,
+        }
+    }
+}
+
 #[cfg(feature = "zencodec")]
 impl EntropyDecoderState {
     /// Current read position in the byte buffer.
