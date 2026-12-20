@@ -292,7 +292,10 @@ fn test_combination(
 
     // Decode to f32
     if let Ok(decoded_f32) = decoder
-        .output_target(OutputTarget::SrgbF32)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: OutputTarget::SrgbF32,
+        })
         .decode(&jpeg, Unstoppable)
     {
         let f32_pixels = decoded_f32.pixels_f32().unwrap();
@@ -624,7 +627,10 @@ fn test_precision_improvement_summary() {
         .decode(&jpeg, Unstoppable)
         .expect("u8 decode failed");
     let decoded_f32 = decoder
-        .output_target(OutputTarget::SrgbF32)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: OutputTarget::SrgbF32,
+        })
         .decode(&jpeg, Unstoppable)
         .expect("f32 decode failed");
 
@@ -713,7 +719,10 @@ fn test_10plus_bit_demonstration() {
         .decode(&jpeg, Unstoppable)
         .expect("u8 decode failed");
     let decoded_f32 = decoder
-        .output_target(OutputTarget::SrgbF32)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: OutputTarget::SrgbF32,
+        })
         .decode(&jpeg, Unstoppable)
         .expect("f32 decode failed");
 

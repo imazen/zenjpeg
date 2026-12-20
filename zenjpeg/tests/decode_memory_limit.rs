@@ -367,7 +367,10 @@ fn float_budget_includes_planes_upsampling_and_output() {
     use zenjpeg::decode::OutputTarget;
     for frame in [Frame::Baseline, Frame::Progressive] {
         let data = header_jpeg(frame, Scans::Interleaved, 1001, 999);
-        let config = Decoder::new().output_target(OutputTarget::LinearF32);
+        let config = Decoder::new().with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: OutputTarget::LinearF32,
+        });
         // 4:2:0 fits the coefficient table and a 12-byte RGB output here,
         // but also retains padded component planes and two upsampled planes.
         let result = config
@@ -420,7 +423,10 @@ fn decode_estimates_cover_the_requested_layout_without_wrapping() {
     ] {
         assert_eq!(
             Decoder::new()
-                .output_target(target)
+                .with_output(zenjpeg::decoder::Output::Pixels {
+                    format: None,
+                    target
+                })
                 .estimate_memory_usage(2049, 1537) as u64,
             estimate_decode(2049, 1537, format).peak_memory_bytes_max
         );

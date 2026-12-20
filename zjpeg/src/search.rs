@@ -236,7 +236,10 @@ pub fn decode_to_srgb8(jpeg_bytes: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
     // JPEGs come back as raw XYB samples.
     let cfg = DecodeConfig::new()
         .preserve(PreserveConfig::all())
-        .output_target(OutputTarget::Srgb8);
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: OutputTarget::Srgb8,
+        });
 
     let result = cfg
         .decode(jpeg_bytes, enough::Unstoppable)

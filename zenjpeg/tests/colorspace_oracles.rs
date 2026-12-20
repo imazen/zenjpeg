@@ -217,7 +217,10 @@ fn djpegli(bin: &Path, jpeg: &Path) -> Vec<u8> {
 fn zen(jpeg: &[u8], ups: ChromaUpsampling) -> Vec<u8> {
     Decoder::new()
         .chroma_upsampling(ups)
-        .idct_method(IdctMethod::Libjpeg)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: zenjpeg::decoder::OutputTarget::SrgbF32Precise,
+        })
         .decode(jpeg, Unstoppable)
         .expect("zenjpeg decode")
         .into_pixels_u8()
@@ -228,7 +231,6 @@ fn zen(jpeg: &[u8], ups: ChromaUpsampling) -> Vec<u8> {
 /// dequantization biases and the f32 IDCT (`dequant_bias(true)`), quantized.
 fn zen_jpegli(jpeg: &[u8]) -> Vec<u8> {
     Decoder::new()
-        .dequant_bias(true)
         .decode(jpeg, Unstoppable)
         .expect("zenjpeg dequant-bias decode")
         .into_pixels_f32()

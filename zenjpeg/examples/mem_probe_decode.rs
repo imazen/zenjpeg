@@ -173,7 +173,10 @@ fn main() {
             let decoder = Decoder::new()
                 .auto_orient(false)
                 .num_threads(1)
-                .output_target(zenjpeg::decode::OutputTarget::LinearF32);
+                .with_output(zenjpeg::decoder::Output::Pixels {
+                    format: None,
+                    target: zenjpeg::decode::OutputTarget::LinearF32,
+                });
             let mut sum = 0u64;
             let mut sample = |v: f32| sum = sum.rotate_left(5) ^ u64::from(v.to_bits());
             if mode == "full-f32" {
@@ -185,7 +188,11 @@ fn main() {
                 }
                 (size.0, size.1, sum)
             } else {
-                let mut reader = decoder.scanline_reader(&data).unwrap();
+                let mut reader = decoder
+                    .clone()
+                    .with_output(zenjpeg::decoder::Rows::RgbaF32)
+                    .scanline_reader(&data)
+                    .unwrap();
                 let (w, h) = (reader.width() as usize, reader.height() as usize);
                 let mut rgba = vec![0.0; w * 4 * 16];
                 let mut total = 0;

@@ -74,6 +74,7 @@ pub(super) fn smooth_chroma_bands(w: usize, h: usize) -> Vec<u8> {
 
 fn read_all_ycbcr(jpeg: &[u8]) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
     let mut r = Decoder::new()
+        .with_output(zenjpeg::decoder::Rows::YcbcrF32)
         .scanline_reader(jpeg)
         .expect("scanline_reader");
     let w = r.width() as usize;

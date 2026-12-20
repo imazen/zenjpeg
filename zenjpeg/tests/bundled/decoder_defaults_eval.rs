@@ -99,7 +99,10 @@ fn dec_compat(jpeg: &[u8]) -> Vec<u8> {
 
 fn dec_bias(jpeg: &[u8]) -> Vec<u8> {
     let img = Decoder::new()
-        .dequant_bias(true)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: zenjpeg::decoder::OutputTarget::SrgbF32Precise,
+        })
         .decode(jpeg, Unstoppable)
         .expect("decode");
     // dequant_bias uses f32 output — convert to u8 for comparison
@@ -108,7 +111,10 @@ fn dec_bias(jpeg: &[u8]) -> Vec<u8> {
 
 fn dec_bias_compat(jpeg: &[u8]) -> Vec<u8> {
     let img = Decoder::new()
-        .dequant_bias(true)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: zenjpeg::decoder::OutputTarget::SrgbF32Precise,
+        })
         .chroma_upsampling(ChromaUpsampling::Triangle)
         .decode(jpeg, Unstoppable)
         .expect("decode");

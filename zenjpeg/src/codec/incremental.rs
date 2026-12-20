@@ -159,7 +159,7 @@ fn try_admit_vec_growth(
 /// separately as they grow. Reader strips include unused upsampling/context
 /// buffers retained by the shared scanline implementation.
 fn native_working_charge(
-    scan: &crate::decode::parser::ParsedScanData<'_>,
+    scan: &crate::decode::parser::ParsedScanData,
     rows: u32,
     threads: usize,
 ) -> u64 {
@@ -601,7 +601,7 @@ impl JpegIncrementalDecoder {
                                 )
                                 .map_err(|e| native_step_error(e.into()))?;
                         }
-                        let mut reader = ScanlineReader::from_scan_data_cow(
+                        let mut reader = ScanlineReader::from_scan_data(
                             scan_data,
                             Cow::Borrowed(&[]),
                             self.config.inner.chroma_upsampling,
@@ -612,6 +612,7 @@ impl JpegIncrementalDecoder {
                         )
                         .map_err(native_step_error_from)?;
 
+                        reader.row_method = crate::decode::Rows::packed(format.layout());
                         reader.set_incremental_strictness(self.config.inner.strictness);
 
                         if self.header_buf.len() > scan_data_start {

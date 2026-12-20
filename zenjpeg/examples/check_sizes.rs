@@ -90,7 +90,7 @@ fn main() {
     // Decode progressive with zenjpeg
     use zenjpeg::decode::Decoder;
     use zenjpeg::decoder::PixelFormat;
-    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
     let result = decoder.decode(&progressive, Unstoppable).unwrap();
     let zen_prog = result.into_pixels_u8().unwrap();
     eprintln!("zenjpeg-progressive output: {} bytes", zen_prog.len());
@@ -204,7 +204,7 @@ with open('/tmp/bench_prog_2048.ppm', 'rb') as f:
 
     let t1 = std::time::Instant::now();
     for _ in 0..iters {
-        let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+        let decoder = Decoder::new().with_output(PixelFormat::Rgb);
         let result = decoder.decode(&progressive, Unstoppable).unwrap();
         let _ = std::hint::black_box(result.into_pixels_u8().unwrap());
     }
@@ -274,7 +274,7 @@ with open('/tmp/dj_cjpegli_prog_512.ppm', 'rb') as f:
         let zune_cj = zd.decode().unwrap();
 
         // Decode with zenjpeg
-        let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+        let decoder = Decoder::new().with_output(PixelFormat::Rgb);
         let zen_result = decoder.decode(&cjpegli_data, Unstoppable).unwrap();
         let zen_cj = zen_result.into_pixels_u8().unwrap();
 

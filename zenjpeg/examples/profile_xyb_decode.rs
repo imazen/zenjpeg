@@ -81,7 +81,10 @@ fn main() {
             std::fs::write(format!("{}.rgb8", args[3]), decoded.pixels_u8().unwrap()).unwrap();
             let decoded = Decoder::new()
                 .num_threads(1)
-                .output_target(OutputTarget::SrgbF32)
+                .with_output(zenjpeg::decoder::Output::Pixels {
+                    format: None,
+                    target: OutputTarget::SrgbF32,
+                })
                 .decode(&jpeg, Unstoppable)
                 .unwrap();
             use std::io::Write;

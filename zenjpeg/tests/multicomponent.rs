@@ -57,9 +57,15 @@ fn check<const N: usize>() {
             for owned in [false, true] {
                 let config = Decoder::new();
                 let mut reader = if owned {
-                    config.scanline_reader_cow(std::borrow::Cow::Owned(jpeg.clone()))
+                    config
+                        .clone()
+                        .with_output(zenjpeg::decoder::Rows::Components16)
+                        .scanline_reader_cow(std::borrow::Cow::Owned(jpeg.clone()))
                 } else {
-                    config.scanline_reader(&jpeg)
+                    config
+                        .clone()
+                        .with_output(zenjpeg::decoder::Rows::Components16)
+                        .scanline_reader(&jpeg)
                 }
                 .unwrap();
                 assert_eq!(
@@ -150,7 +156,11 @@ fn redefined_tables() -> Vec<u8> {
 fn quantization_slots_are_latched_per_component() {
     let jpeg = redefined_tables();
     let config = Decoder::new();
-    let mut reader = config.scanline_reader(&jpeg).unwrap();
+    let mut reader = config
+        .clone()
+        .with_output(zenjpeg::decoder::Rows::Components16)
+        .scanline_reader(&jpeg)
+        .unwrap();
     let mut output = vec![[0; 10]; 64];
     reader
         .read_rows_components16(ImgRefMut::new(&mut output, 8, 8))
@@ -216,7 +226,11 @@ fn compare<const N: usize>(jpeg: &[u8]) -> Vec<u16> {
             std::borrow::Cow::Borrowed(jpeg),
             std::borrow::Cow::Owned(jpeg.to_vec()),
         ] {
-            let mut reader = config.scanline_reader_cow(data).unwrap();
+            let mut reader = config
+                .clone()
+                .with_output(zenjpeg::decoder::Rows::Components16)
+                .scanline_reader_cow(data)
+                .unwrap();
             let (w, h) = (reader.width() as usize, reader.height() as usize);
             let mut row = vec![[65535; N]; w + 2];
             for y in 0..h {
@@ -323,11 +337,18 @@ fn malformed_component_frames_and_reads_are_errors() {
         );
         assert!(
             Decoder::new()
-                .output_target(OutputTarget::Native16)
+                .with_output(zenjpeg::decoder::Output::Pixels {
+                    format: None,
+                    target: OutputTarget::Native16
+                })
                 .decode(&jpeg, Unstoppable)
                 .is_err()
         );
-        let mut reader = config.scanline_reader(&jpeg).unwrap();
+        let mut reader = config
+            .clone()
+            .with_output(zenjpeg::decoder::Rows::Components16)
+            .scanline_reader(&jpeg)
+            .unwrap();
         assert!(
             reader
                 .read_rows_rgb16(ImgRefMut::new(&mut [rgb::RGB::new(0, 0, 0); 8], 8, 1))
@@ -351,6 +372,7 @@ fn malformed_component_frames_and_reads_are_errors() {
         );
         let mut crop = Decoder::new()
             .crop(CropRegion::pixels(2, 3, 3, 2))
+            .with_output(zenjpeg::decoder::Rows::Components16)
             .scanline_reader(&jpeg)
             .unwrap();
         let mut out = [[65535; 10]; 10];
@@ -386,7 +408,10 @@ fn malformed_component_frames_and_reads_are_errors() {
         // Every truncated prefix remains bounded and panic-free.
         for end in 0..jpeg.len() {
             let result = std::panic::catch_unwind(|| {
-                if let Ok(mut r) = Decoder::new().scanline_reader(&jpeg[..end]) {
+                if let Ok(mut r) = Decoder::new()
+                    .with_output(zenjpeg::decoder::Rows::Components16)
+                    .scanline_reader(&jpeg[..end])
+                {
                     let _ = r.read_rows_components16(ImgRefMut::new(&mut [[0; 10]; 64], 8, 8));
                 }
             });
@@ -526,7 +551,11 @@ fn truncated_scans_preserve_scan_slot_bounds() {
         ] {
             for end in 0..=jpeg.len() {
                 let config = Decoder::new().strictness(strictness);
-                if let Ok(mut reader) = config.scanline_reader(&jpeg[..end]) {
+                if let Ok(mut reader) = config
+                    .clone()
+                    .with_output(zenjpeg::decoder::Rows::Components16)
+                    .scanline_reader(&jpeg[..end])
+                {
                     let mut out = vec![[0; 5]; reader.width() as usize];
                     let width = reader.width() as usize;
                     let _ = reader.read_rows_components16(ImgRefMut::new(&mut out, width, 1));

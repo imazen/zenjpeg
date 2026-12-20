@@ -6,21 +6,21 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjpeg.txt 1992 lines (supported surface) | zenjpeg.features.txt 617 added (features: controlled-decode,extended-jpeg,extended-metadata,fast-restoration,inventory,layout,metadata,metadata-rewrite,parallel,recompress,smart-restoration,ultrahdr,zencodec) | zenjpeg.internal.txt 3719 lines (1036 hidden + 7461 excluded-feature)
+# files: zenjpeg.txt 2036 lines (supported surface) | zenjpeg.features.txt 617 added (features: controlled-decode,extended-jpeg,extended-metadata,fast-restoration,inventory,layout,metadata,metadata-rewrite,parallel,recompress,smart-restoration,ultrahdr,zencodec) | zenjpeg.internal.txt 3768 lines (1043 hidden + 7510 excluded-feature)
 
 ## summary
 #
 #   pub modules                                21
-#   pub types (struct/enum/trait/alias)       174
+#   pub types (struct/enum/trait/alias)       178
 #   pub consts/statics                        113
 #   pub macros                                  2
 #   free functions                             68
 #   inherent methods                          621
-#   struct fields                             425
-#   enum variants                             462
+#   struct fields                             433
+#   enum variants                             490
 #   re-exports                                  2
-#   trait roster entries (type × trait)       610
-#   auto-trait-complete types                 132
+#   trait roster entries (type × trait)       631
+#   auto-trait-complete types                 136
 #   auto-trait exceptions                      13
 #
 # per-module pub lines:
@@ -28,7 +28,7 @@
 #   blur                              1
 #   container                       297
 #   deblock                          16
-#   decoder                         587
+#   decoder                         627
 #   detect                          145
 #   encoder                         666
 #   heuristics                       24
@@ -37,7 +37,7 @@
 #   streaming                         7
 #   target_quality                   18
 
-## items (1830 lines)
+## items (1870 lines)
 
 pub mod zenjpeg
 pub mod blur
@@ -389,6 +389,9 @@ pub enum decoder::DepthSource
 pub decoder::DepthSource::DynamicDepth
 pub decoder::DepthSource::GDepthXmp
 pub decoder::DepthSource::MpfDisparity
+#[non_exhaustive] pub enum decoder::Dequantization
+pub decoder::Dequantization::Laplacian
+pub decoder::Dequantization::Midpoint
 #[non_exhaustive] pub enum decoder::ErrorKind [also: encoder]
 pub decoder::ErrorKind::AllocationFailed
 pub decoder::ErrorKind::AllocationFailed::bytes: usize
@@ -508,6 +511,20 @@ pub decoder::OrientationHint::Correct
 pub decoder::OrientationHint::CorrectAndTransform(zenpixels::orientation::Orientation)
 pub decoder::OrientationHint::ExactTransform(zenpixels::orientation::Orientation)
 pub decoder::OrientationHint::Preserve
+#[non_exhaustive] pub enum decoder::Output
+pub decoder::Output::Bounded
+pub decoder::Output::Bounded::format: zenpixels::color::PixelFormat
+pub decoder::Output::Bounded::via: decoder::Reconstruction
+pub decoder::Output::Extended
+pub decoder::Output::Extended::dequant: decoder::Dequantization
+pub decoder::Output::Extended::format: zenpixels::color::PixelFormat
+pub decoder::Output::Pixels
+pub decoder::Output::Pixels::format: core::option::Option<decoder::PixelFormat>
+pub decoder::Output::Pixels::target: decoder::OutputTarget
+pub decoder::Output::Source
+pub decoder::Output::Source::format: decoder::Rows
+pub decoder::Output::Source::via: decoder::Reconstruction
+pub fn decoder::Output::format(&self) -> core::option::Option<&zenpixels::color::PixelFormat>
 #[non_exhaustive] pub enum decoder::OutputTarget
 pub decoder::OutputTarget::LinearF32
 pub decoder::OutputTarget::LinearF32Precise
@@ -575,6 +592,30 @@ pub const fn encoder::PixelLayout::is_bgr(&self) -> bool [also: (root)]
 pub const fn encoder::PixelLayout::is_float(&self) -> bool [also: (root)]
 pub const fn encoder::PixelLayout::is_grayscale(&self) -> bool [also: (root)]
 pub const fn encoder::PixelLayout::is_ycbcr(&self) -> bool [also: (root)]
+#[non_exhaustive] pub enum decoder::Reconstruction
+pub decoder::Reconstruction::Float(decoder::Dequantization)
+pub decoder::Reconstruction::Integer(decoder::IdctMethod)
+pub decoder::Reconstruction::Native
+pub decoder::Reconstruction::Unclamped(decoder::IdctMethod)
+#[non_exhaustive] pub enum decoder::Rows
+pub decoder::Rows::Bgr8
+pub decoder::Rows::Bgra8
+pub decoder::Rows::Bgrx8
+pub decoder::Rows::Cmyk16
+pub decoder::Rows::Components16
+pub decoder::Rows::Gray16
+pub decoder::Rows::Gray8
+pub decoder::Rows::GrayF32
+pub decoder::Rows::GrayLinearF32
+pub decoder::Rows::NativeI16
+pub decoder::Rows::NativeStrip
+pub decoder::Rows::Rgb16
+pub decoder::Rows::Rgb8
+pub decoder::Rows::RgbF32
+pub decoder::Rows::Rgba8
+pub decoder::Rows::RgbaF32
+pub decoder::Rows::Rgbx8
+pub decoder::Rows::YcbcrF32
 pub enum decoder::SegmentType
 pub decoder::SegmentType::Adobe
 pub decoder::SegmentType::Comment
@@ -643,7 +684,6 @@ pub fn decoder::DecodeConfig::decode_rows<F>(&self, &[u8], decoder::PixelFormat,
 pub fn decoder::DecodeConfig::decode_rows_f32<F>(&self, &[u8], decoder::PixelFormat, F, impl enough::Stop) -> encoder::Result<decoder::ScanlineInfo> where F: core::ops::function::FnMut(decoder::RowSliceF32<'_>) -> encoder::Result<()>
 pub fn decoder::DecodeConfig::decode_to_ycbcr_f32(&self, &[u8], impl enough::Stop) -> encoder::Result<decoder::DecodedYCbCr>
 pub fn decoder::DecodeConfig::decode_with_pulse(&self, &[u8], core::option::Option<&dyn how_far::pulse::Pulse>) -> encoder::Result<decoder::DecodeResult>
-pub fn decoder::DecodeConfig::dequant_bias(self, bool) -> Self
 pub fn decoder::DecodeConfig::estimate_memory_usage(&self, u32, u32) -> usize
 pub fn decoder::DecodeConfig::gain_map(self, decoder::GainMapHandling) -> Self
 pub fn decoder::DecodeConfig::get_chroma_upsampling(&self) -> decoder::ChromaUpsampling
@@ -654,7 +694,6 @@ pub fn decoder::DecodeConfig::get_output_format(&self) -> core::option::Option<d
 pub fn decoder::DecodeConfig::get_output_target(&self) -> decoder::OutputTarget
 pub fn decoder::DecodeConfig::get_preserve(&self) -> &decoder::PreserveConfig
 pub fn decoder::DecodeConfig::get_strictness(&self) -> decoder::Strictness
-pub fn decoder::DecodeConfig::idct_method(self, decoder::IdctMethod) -> Self
 pub fn decoder::DecodeConfig::lenient(self) -> Self
 pub fn decoder::DecodeConfig::limits(self, encoder::Limits) -> Self
 pub fn decoder::DecodeConfig::max_memory(self, u64) -> Self
@@ -662,8 +701,6 @@ pub fn decoder::DecodeConfig::max_pixels(self, u64) -> Self
 pub fn decoder::DecodeConfig::new() -> Self
 pub fn decoder::DecodeConfig::num_threads(self, usize) -> Self
 pub fn decoder::DecodeConfig::orientation(self, decoder::OrientationHint) -> Self
-pub fn decoder::DecodeConfig::output_format(self, impl core::convert::Into<core::option::Option<decoder::PixelFormat>>) -> Self
-pub fn decoder::DecodeConfig::output_target(self, decoder::OutputTarget) -> Self
 pub fn decoder::DecodeConfig::parallel_strategy(self, decoder::ParallelStrategy) -> Self
 pub fn decoder::DecodeConfig::permissive(self) -> Self
 pub fn decoder::DecodeConfig::preserve(self, decoder::PreserveConfig) -> Self
@@ -671,21 +708,23 @@ pub fn decoder::DecodeConfig::preserve_all_metadata(self) -> Self
 pub fn decoder::DecodeConfig::preserve_no_metadata(self) -> Self
 pub fn decoder::DecodeConfig::read_info(&self, &[u8]) -> encoder::Result<decoder::JpegInfo>
 pub fn decoder::DecodeConfig::request<'a>(&'a self, &'a [u8]) -> decoder::DecodeRequest<'a>
+pub fn decoder::DecodeConfig::request_cow<'a>(&'a self, alloc::borrow::Cow<'a, [u8]>) -> decoder::DecodeRequest<'a>
 pub fn decoder::DecodeConfig::scanline_reader<'a>(&self, &'a [u8]) -> encoder::Result<decoder::ScanlineReader<'a>>
 pub fn decoder::DecodeConfig::scanline_reader_cow<'a>(&self, alloc::borrow::Cow<'a, [u8]>) -> encoder::Result<decoder::ScanlineReader<'a>>
 pub fn decoder::DecodeConfig::scanline_reader_with_pulse<'a>(&self, &'a [u8], core::option::Option<&'a dyn how_far::pulse::Pulse>) -> encoder::Result<decoder::ScanlineReader<'a>>
 pub fn decoder::DecodeConfig::strict(self) -> Self
 pub fn decoder::DecodeConfig::strictness(self, decoder::Strictness) -> Self
 pub fn decoder::DecodeConfig::transform(self, lossless::LosslessTransform) -> Self
+pub fn decoder::DecodeConfig::with_output(self, impl core::convert::Into<decoder::Output>) -> Self
 pub struct decoder::DecodePool
 pub fn decoder::DecodePool::active_count(&self) -> usize
 pub fn decoder::DecodePool::new() -> Self
 pub fn decoder::DecodePool::parallel_threshold(self, usize) -> Self
-pub struct decoder::DecodeRequest<'a, S: enough::Stop>
-pub fn decoder::DecodeRequest<'a, S>::decode(self) -> encoder::Result<decoder::DecodeResult>
-pub fn decoder::DecodeRequest<'a, S>::pool(self, &'a decoder::DecodePool) -> Self
-pub fn decoder::DecodeRequest<'a, S>::scanline_reader(self) -> encoder::Result<decoder::ScanlineReader<'a>>
-pub fn decoder::DecodeRequest<'a, S>::stop<S2: enough::Stop>(self, S2) -> decoder::DecodeRequest<'a, S2>
+pub struct decoder::DecodeRequest<'a>
+pub fn decoder::DecodeRequest<'a>::decode(self) -> encoder::Result<decoder::DecodeResult>
+pub fn decoder::DecodeRequest<'a>::pool(self, &'a decoder::DecodePool) -> Self
+pub fn decoder::DecodeRequest<'a>::scanline_reader(self) -> encoder::Result<decoder::ScanlineReader<'a>>
+pub fn decoder::DecodeRequest<'a>::stop(self, &'a dyn enough::Stop) -> Self
 #[non_exhaustive] pub struct decoder::DecodeResult
 pub fn decoder::DecodeResult::bytes_per_pixel(&self) -> usize
 pub fn decoder::DecodeResult::dimensions(&self) -> (u32, u32)
@@ -938,7 +977,6 @@ pub fn decoder::ScanlineReader<'a>::chroma_rows_per_mcu(&self) -> usize
 pub fn decoder::ScanlineReader<'a>::chroma_width(&self) -> u32
 pub fn decoder::ScanlineReader<'a>::component_ids(&self) -> &[u8]
 pub fn decoder::ScanlineReader<'a>::current_row(&self) -> usize
-pub fn decoder::ScanlineReader<'a>::enable_native_planar(&mut self) -> encoder::Result<()>
 pub fn decoder::ScanlineReader<'a>::height(&self) -> u32
 pub fn decoder::ScanlineReader<'a>::info(&self) -> decoder::ScanlineInfo
 pub fn decoder::ScanlineReader<'a>::is_buffered(&self) -> bool
@@ -947,6 +985,7 @@ pub fn decoder::ScanlineReader<'a>::is_grayscale(&self) -> bool
 pub fn decoder::ScanlineReader<'a>::luma_rows_per_mcu(&self) -> usize
 pub fn decoder::ScanlineReader<'a>::next_native_strip(&mut self) -> encoder::Result<core::option::Option<zenpixels::planar::PlanarView<'_>>>
 pub fn decoder::ScanlineReader<'a>::num_components(&self) -> u8
+pub fn decoder::ScanlineReader<'a>::output_format(&self) -> core::option::Option<&zenpixels::color::PixelFormat>
 pub fn decoder::ScanlineReader<'a>::read_rows_bgr8(&mut self, imgref::ImgRefMut<'_, u8>) -> encoder::Result<usize>
 pub fn decoder::ScanlineReader<'a>::read_rows_bgra8(&mut self, imgref::ImgRefMut<'_, u8>) -> encoder::Result<usize>
 pub fn decoder::ScanlineReader<'a>::read_rows_bgrx8(&mut self, imgref::ImgRefMut<'_, u8>) -> encoder::Result<usize>
@@ -958,6 +997,7 @@ pub fn decoder::ScanlineReader<'a>::read_rows_gray_f32(&mut self, imgref::ImgRef
 pub fn decoder::ScanlineReader<'a>::read_rows_gray_linear_f32(&mut self, imgref::ImgRefMut<'_, f32>) -> encoder::Result<usize>
 pub fn decoder::ScanlineReader<'a>::read_rows_rgb16(&mut self, imgref::ImgRefMut<'_, rgb::formats::rgb::Rgb<u16>>) -> encoder::Result<usize>
 pub fn decoder::ScanlineReader<'a>::read_rows_rgb8(&mut self, imgref::ImgRefMut<'_, u8>) -> encoder::Result<usize>
+pub fn decoder::ScanlineReader<'a>::read_rows_rgb_f32(&mut self, imgref::ImgRefMut<'_, f32>) -> encoder::Result<usize>
 pub fn decoder::ScanlineReader<'a>::read_rows_rgba8(&mut self, imgref::ImgRefMut<'_, u8>) -> encoder::Result<usize>
 pub fn decoder::ScanlineReader<'a>::read_rows_rgba_f32(&mut self, imgref::ImgRefMut<'_, f32>) -> encoder::Result<usize>
 pub fn decoder::ScanlineReader<'a>::read_rows_rgbx8(&mut self, imgref::ImgRefMut<'_, u8>) -> encoder::Result<usize>
@@ -1870,7 +1910,7 @@ pub fn target_quality::search_target<E, Err>(f64, &target_quality::TargetOptions
 pub macro profile_block!
 pub macro profile_scope!
 
-## trait impls (148 types)
+## trait impls (152 types)
 
 container::marker::MarkerIter<'a>: Iterator
 container::marker::MarkerKind: Clone, Copy, Debug, Eq, PartialEq
@@ -1907,6 +1947,7 @@ decoder::DecodedYCbCr: Clone, Debug
 decoder::DensityUnits: Clone, Copy, Debug, Default, Eq, PartialEq
 decoder::DepthMapData: Clone, Debug
 decoder::DepthSource: Clone, Copy, Debug, Eq, PartialEq
+decoder::Dequantization: Clone, Copy, Debug, Eq, PartialEq
 decoder::Dimensions: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
 decoder::GDepthFormat: Clone, Copy, Debug, Default, Eq, PartialEq
 decoder::GDepthMeasureType: Clone, Copy, Debug, Default, Eq, PartialEq
@@ -1924,6 +1965,7 @@ decoder::JpegMode: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
 decoder::MpfDirectory: Clone, Debug
 decoder::MpfEntry: Clone, Debug
 decoder::OrientationHint: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
+decoder::Output: Clone, Debug, Eq, From<decoder::PixelFormat>, From<decoder::Rows>, PartialEq
 decoder::OutputTarget: Clone, Copy, Debug, Default, Eq, PartialEq
 decoder::OwnedDecodedPixels: Clone, Debug
 decoder::ParallelStrategy: Clone, Copy, Debug, Default, Eq, PartialEq
@@ -1931,6 +1973,8 @@ decoder::PixelFormat: Clone, Copy, Debug, Default, Eq, From<encoder::PixelLayout
 decoder::PreserveConfig: Clone, Debug, Default
 decoder::PreservedMpfImage: Clone, Debug
 decoder::PreservedSegment: Clone, Debug
+decoder::Reconstruction: Clone, Copy, Debug, Eq, PartialEq
+decoder::Rows: Clone, Copy, Debug, Eq, PartialEq
 decoder::ScanlineInfo: Clone, Debug
 decoder::SegmentType: Clone, Copy, Debug, Eq, Hash, PartialEq
 decoder::StandardProfile: Clone, Copy, Debug, Eq, PartialEq
@@ -2023,10 +2067,10 @@ whereat::at::At<zencodec::error::CodecError>: From<encoder::Error>, From<encoder
 
 ## auto traits
 
-132 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+136 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 decoder::DecodeConfig: !RefUnwindSafe !UnwindSafe
 decoder::DecodePool: !Freeze
-decoder::DecodeRequest<'a, S>: !Freeze !RefUnwindSafe !Unpin !UnwindSafe
+decoder::DecodeRequest<'a>: !RefUnwindSafe !UnwindSafe
 decoder::DecodeResult: !Freeze
 decoder::DecodedExtras: !Freeze
 decoder::PreserveConfig: !RefUnwindSafe !UnwindSafe

@@ -69,9 +69,12 @@ Cost measured at 2048x1360 4:2:0, Q20-Q75, one thread: about 1.3 ms.
 ```rust
 // Path D4: dequant bias. +0.4 zensim at Q95, slower.
 let img = Decoder::new()
-    .dequant_bias(true) // forces f32 IDCT + Laplacian bias
+    .with_output(Output::Extended {
+        format: zenpixels::PixelFormat::RGBF32_SRGB,
+        dequant: Dequantization::Laplacian,
+    })
     .decode(&jpeg, stop)?;
-// Output is f32 [0,1]:
+// Float reconstruction preserves overshoot.
 let pixels: &[f32] = img.pixels_f32().unwrap();
 ```
 
@@ -82,9 +85,12 @@ Only helps at Q85+. Hurts at Q50 and below. 5-14x slower than default.
 ```rust
 // Path D1: f32 coefficient decode.
 let img = Decoder::new()
-    .output_target(OutputTarget::SrgbF32) // or LinearF32
+    .with_output(Output::Extended {
+        format: zenpixels::PixelFormat::RGBF32_SRGB,
+        dequant: Dequantization::Midpoint,
+    })
     .decode(&jpeg, stop)?;
-let pixels: &[f32] = img.pixels_f32().unwrap(); // [0.0, 1.0] range
+let pixels: &[f32] = img.pixels_f32().unwrap();
 ```
 
 ### XYB color space
@@ -144,13 +150,10 @@ Entropy decode runs for full image (DC predictor chain), but IDCT only runs for 
 
 | Method | Default | Effect on path |
 |--------|---------|---------------|
-| `.output_format(PixelFormat)` | `Rgb` | `Gray` is served for one- and three-component frames (on a YCbCr frame `decode` skips the RGB-only fused parallel path for the streaming luma path); `Cmyk` comes from four-component frames |
-| `.output_target(OutputTarget)` | `Srgb8` | `decode()`: f32 targets take Path D. Scanline readers keep their route but never the wave |
+| `.with_output(output)` | RGB8 rows | Select exact pixels with `Output::Bounded` or `Output::Extended`. Use `Rows` for source samples and native planes. |
 | `.chroma_upsampling(ChromaUpsampling)` | `Triangle` | `LibjpegCompat` auto-selects Libjpeg IDCT |
 | `.fancy_upsampling(bool)` | `true` | `false` → `NearestNeighbor` |
-| `.idct_method(IdctMethod)` | auto | Overrides IDCT selection |
 | `.deblock(DeblockMode)` | `Off` | Non-Off forces coefficient or streaming deblock |
-| `.dequant_bias(bool)` | `false` | `true` forces f32 precise output |
 | `.auto_orient(bool)` | `true` | EXIF rotation in DCT domain |
 | `.crop(CropRegion)` | none | Pixel-level crop of output |
 | `.num_threads(usize)` | `0` (auto) | `1` disables parallel |
@@ -359,19 +362,18 @@ point against `decode(Gray)`.
 
 Integer samples (gray, Y, RGB) linearize through the 8-bit table on every
 path; YCbCr frames' `read_rows_rgba_f32` converts the planes to RGB in f32
-first. Wave-only readers (`parallel`, nearest 4:2:2/4:2:0, MCU-row DRI,
->= 1024 MCUs, `Srgb8` target, deblock off) start on decoded RGB rows. On YCbCr
-frames the first read that needs the upsampled planes (`gray8`, `gray16`,
-`gray_f32`, `gray_linear_f32`, `ycbcr_f32`, `rgba_f32`, and
-`read_rows_components16` on any frame) moves the reader to its planar wave
-for the rest of the image and releases the RGB rows. Plane rows upsample
-chroma nearest-neighbour from the same IDCT samples as the strip and convert
-with the strip's matrix, so every read equals `num_threads(1)`
-(`colorspace_paths::wave_reader_f32_and_plane_reads`, which also alternates
-RGB and plane reads and crops). `read_rows_ycbcr_native_i16` is served from
-the planar wave; its chroma padding columns repeat the last real column, as
-the strip's do. `decode_rows(Gray)`, `decode_rows_f32` and the zencodec
-gray/f32 streaming decode start the reader on its planar wave.
+first. Restart waves choose their storage at construction. Packed color
+readers use RGB rows. Gray, component and native readers use planes. Each
+reader serves one format for the entire image, including after a crop.
+The native chroma padding columns repeat the last real column. Tests in
+`colorspace_paths::wave_reader_f32_and_plane_reads` compare each output to
+`num_threads(1)` across restart boundaries.
+
+Use `.with_output(Rows::Gray8)` for gray samples, `Rows::NativeI16` for
+unfiltered planes and `Rows::NativeStrip` for sequential strip lending.
+The latter requires an untransformed 8-bit gray or YCbCr image.
+A buffered gray reader reconstructs the Y plane directly on YCbCr input.
+The same input can back several readers when several formats are needed.
 
 ### Proving a test reaches a path
 

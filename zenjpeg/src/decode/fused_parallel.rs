@@ -2469,7 +2469,7 @@ impl WaveParallelState {
 
     /// Create wave state from parsed scan data and admitted offsets.
     pub fn new(
-        scan_data: &super::parser::ParsedScanData<'_>,
+        scan_data: &super::parser::ParsedScanData,
         seg_starts: Vec<usize>,
         seg_ends: Vec<usize>,
         strictness: super::Strictness,

@@ -34,7 +34,7 @@ pub(super) struct Rows {
     /// Gray of a colour frame: every pixel carries the collected decoder's
     /// gray sample (Y, or BT.601 luma of R, G, B) in all three channels.
     luma: bool,
-    /// Keep the sRGB-encoded samples instead of linearizing them.
+    /// Keep sRGB samples in their encoded transfer function.
     encoded: bool,
 }
 
@@ -52,16 +52,13 @@ impl ScanlineReader<'_> {
                 ))
     }
 
-    /// `encoded` keeps gray samples sRGB-encoded; RGB rows are always linear.
+    /// `encoded` keeps gray or RGB samples in the sRGB transfer function.
     pub(super) fn read_float_rows(
         &mut self,
         mut out: ImgRefMut<'_, f32>,
         channels: usize,
         encoded: bool,
     ) -> Result<usize> {
-        if self.fallback_failed {
-            return Err(Error::invalid_state("interrupted integer fallback"));
-        }
         let n = out.height().min(self.height() as usize - self.current_row);
         if n == 0 {
             return Ok(0);
@@ -73,16 +70,7 @@ impl ScanlineReader<'_> {
                 self.float = Some(rows);
                 return Err(Error::invalid_state("interrupted float reconstruction"));
             }
-            Some(rows) if (rows.luma, rows.encoded) != (luma, encoded) => {
-                self.float = Some(rows);
-                return Err(Error::invalid_state(
-                    "cannot switch float rows between gray, colour and transfers",
-                ));
-            }
             Some(rows) => rows,
-            None if self.current_row != 0 => {
-                return Err(Error::invalid_state("cannot switch to float rows"));
-            }
             None => Box::new(Rows::new(self, luma, encoded)?),
         };
 

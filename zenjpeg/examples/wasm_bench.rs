@@ -86,7 +86,7 @@ fn benchmark_size(width: u32, height: u32) {
     let jpeg = enc.finish().expect("encoding failed");
 
     // Benchmark decoding
-    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
 
     let start = Instant::now();
     for _ in 0..iterations {

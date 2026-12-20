@@ -63,7 +63,7 @@ fn fixtures() -> &'static Fixtures {
 
 fn decode(jpeg: &[u8], format: PixelFormat, auto_orient: bool) -> usize {
     Decoder::new()
-        .output_format(format)
+        .with_output(format)
         .auto_orient(auto_orient)
         .num_threads(1)
         .decode(jpeg, Unstoppable)

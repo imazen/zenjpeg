@@ -14,13 +14,13 @@
 
 #![no_main]
 
-use zenjpeg::decoder::{Decoder, PixelFormat, Strictness};
 use libfuzzer_sys::fuzz_target;
+use zenjpeg::decoder::{Decoder, PixelFormat, Strictness};
 
 fuzz_target!(|data: &[u8]| {
     // Decode with zenjpeg
     let zenjpeg_result = Decoder::new()
-        .output_format(PixelFormat::Rgb)
+        .with_output(PixelFormat::Rgb)
         .max_pixels(4_000_000)
         .decode(data, enough::Unstoppable);
 
@@ -36,14 +36,18 @@ fuzz_target!(|data: &[u8]| {
             };
             // Dimensions must match exactly
             assert_eq!(
-                zenjpeg_img.width(), zune_img.width,
+                zenjpeg_img.width(),
+                zune_img.width,
                 "Width mismatch: zenjpeg={} zune={}",
-                zenjpeg_img.width(), zune_img.width
+                zenjpeg_img.width(),
+                zune_img.width
             );
             assert_eq!(
-                zenjpeg_img.height(), zune_img.height,
+                zenjpeg_img.height(),
+                zune_img.height,
                 "Height mismatch: zenjpeg={} zune={}",
-                zenjpeg_img.height(), zune_img.height
+                zenjpeg_img.height(),
+                zune_img.height
             );
 
             let clean_stream = Decoder::new()

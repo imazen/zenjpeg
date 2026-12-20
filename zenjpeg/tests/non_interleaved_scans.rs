@@ -49,7 +49,7 @@ fn fixture(name: &str) -> Vec<u8> {
 }
 
 fn decode_rgb(data: &[u8]) -> (u32, u32, Vec<u8>) {
-    let decoder = Decoder::new().output_format(zenjpeg::types::PixelFormat::Rgb);
+    let decoder = Decoder::new().with_output(zenjpeg::types::PixelFormat::Rgb);
     let img = decoder.decode(data, Unstoppable).expect("decode");
     let px = img.pixels_u8().expect("u8 pixels").to_vec();
     (img.width(), img.height(), px)
@@ -149,7 +149,7 @@ fn non_interleaved_420_coefficient_path_agrees_with_decode() {
 
     // Force the buffered/coefficient path by asking for coefficients and
     // rendering them through the same decoder.
-    let decoder = Decoder::new().output_format(zenjpeg::types::PixelFormat::Rgb);
+    let decoder = Decoder::new().with_output(zenjpeg::types::PixelFormat::Rgb);
     let coeffs = decoder
         .decode_coefficients(&ni, Unstoppable)
         .expect("decode_coefficients");

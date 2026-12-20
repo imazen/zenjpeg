@@ -74,6 +74,7 @@ pub struct ScanlineInfo {
 /// processed before final pixels are available.
 pub struct ScanlineReader<'a> {
     output: Option<super::Output>,
+    pub(crate) row_method: Rows,
     pub(super) stop: &'a dyn enough::Stop,
     pub(super) progress: Option<&'a dyn how_far::Report>,
     // Raw JPEG data (unused in buffered mode).
@@ -89,11 +90,6 @@ pub struct ScanlineReader<'a> {
     // Buffered mode for progressive JPEGs
     // When Some, we serve from this buffer instead of decoding on-the-fly
     buffered_rgb: Option<Vec<u8>>,
-    /// Buffered readers of YCbCr frames: the decode that gives the frame's
-    /// gray output, its Y plane (the luma of `buffered_rgb` is not). It runs
-    /// on the first luma read, into `buffered_luma`.
-    luma_decode: Option<Box<super::DecodeConfig>>,
-    buffered_luma: Option<Vec<u8>>,
     precision: u8,
     component_rows: Option<super::parser::component_rows::ComponentRows>,
     component_ids: [u8; MAX_COMPONENTS],
@@ -149,7 +145,6 @@ pub struct ScanlineReader<'a> {
     stored_coeffs: Option<super::DecodedCoefficients>,
     float: Option<alloc::boxed::Box<float::Rows>>,
     pub(super) float_orientation: zenpixels::Orientation,
-    pub(super) integer_fallback: Option<alloc::boxed::Box<super::DecodeConfig>>,
 
     // Streaming bottom-boundary fixup state.
     // When the streaming decoder pre-decodes the next MCU row to provide
@@ -186,21 +181,10 @@ pub struct ScanlineReader<'a> {
     #[cfg(feature = "parallel")]
     wave_planar_chroma_rows: usize,
     #[cfg(feature = "parallel")]
-    wave_planar_next_seg: usize,
-    #[cfg(feature = "parallel")]
     wave_chroma_row: Vec<i16>,
-    /// True after a sequential strip reader with attached `wave_state` served
-    /// rows via `read_rows_planar_i16_wave`, so the next strip read must
-    /// resync sequential entropy and chroma boundary state to `current_mcu_row`.
-    #[cfg(feature = "parallel")]
-    strip_needs_wave_sync: bool,
-
     // Pool guard for adaptive threading. When Some, the pool slot is held
     // for the lifetime of this reader and released on drop.
     pub(super) pool_guard: Option<PoolGuard<'a>>,
-
-    /// Set when `leave_float_rows` failed after consuming fallback state.
-    fallback_failed: bool,
 
     /// Boundary 4-tap deblocking: the luma DC strength when the filter
     /// changes this image; None otherwise, and no deblock code runs. Rows are
@@ -230,35 +214,43 @@ pub struct Cmyk16 {
     pub k: u16,
 }
 
+use super::Rows;
+
 impl<'a> ScanlineReader<'a> {
     pub(super) fn bind_output(mut self, output: &super::Output) -> Result<Self> {
-        if output.format().layout().sample() == zenpixels::SampleType::F32
-            && !self.use_float_rows(false)
-        {
+        let format = output
+            .format()
+            .ok_or_else(|| Error::invalid_state("expected exact format"))?;
+        if format.layout().sample() == zenpixels::SampleType::F32 && !self.use_float_rows(false) {
             return Err(Error::unsupported_feature(
                 "reader cannot retain floating reconstruction",
             ));
         }
+        self.row_method = if *format == zenpixels::PixelFormat::GRAYF32_LINEAR {
+            Rows::GrayLinearF32
+        } else {
+            Rows::packed(format.layout())
+        };
         self.output = Some(output.clone());
         Ok(self)
     }
 
     /// Exact packed output selected by [`DecodeConfig::with_output`](super::DecodeConfig::with_output).
-    /// A legacy reader without a declaration accepts multiple row types.
+    /// Source sample requests have no asserted color space.
     pub fn output_format(&self) -> Option<&zenpixels::PixelFormat> {
-        self.output.as_ref().map(super::Output::format)
+        self.output.as_ref().and_then(super::Output::format)
     }
 
-    fn require_row(&self, layout: Option<zenpixels::SampleLayout>) -> Result<()> {
-        if let Some(format) = self.output_format() {
-            let expected = format.layout();
-            if !layout
-                .is_some_and(|l| l.order() == expected.order() && l.sample() == expected.sample())
-            {
-                return Err(Error::invalid_state(
-                    "row method does not match declared output",
-                ));
-            }
+    fn require_row(&self, method: Rows) -> Result<()> {
+        if self.native_output {
+            return Err(Error::invalid_state(
+                "native planar mode requires native strip reads",
+            ));
+        }
+        if self.row_method != method {
+            return Err(Error::invalid_state(
+                "row method does not match reader output",
+            ));
         }
         Ok(())
     }
@@ -267,32 +259,7 @@ impl<'a> ScanlineReader<'a> {
     ///
     /// This is called internally by `Decoder::scanline_reader()`.
     pub(crate) fn from_scan_data(
-        scan: super::parser::ParsedScanData<'a>,
-        chroma_upsampling: super::ChromaUpsampling,
-        idct_method: super::IdctMethod,
-        output_target: super::OutputTarget,
-        deblock_mode: DeblockMode,
-        alloc_pref: zencodec::resources::AllocPreference,
-    ) -> Result<Self> {
-        let data_cow = Cow::Borrowed(scan.data);
-        Self::from_scan_data_cow(
-            scan,
-            data_cow,
-            chroma_upsampling,
-            idct_method,
-            output_target,
-            deblock_mode,
-            alloc_pref,
-        )
-    }
-
-    /// Like [`from_scan_data`](Self::from_scan_data), but accepts a `Cow` for
-    /// the raw JPEG data. When `Cow::Owned`, the reader owns the data and can
-    /// be `'static`.
-    ///
-    /// `scan_data`'s `.data` field is ignored — `data_cow` is stored instead.
-    pub(crate) fn from_scan_data_cow(
-        scan: super::parser::ParsedScanData<'_>,
+        scan: super::parser::ParsedScanData,
         data_cow: Cow<'a, [u8]>,
         chroma_upsampling: super::ChromaUpsampling,
         idct_method: super::IdctMethod,
@@ -302,7 +269,6 @@ impl<'a> ScanlineReader<'a> {
     ) -> Result<Self> {
         let super::parser::ParsedScanData {
             precision,
-            data: _,
             width,
             height,
             num_components,
@@ -316,9 +282,8 @@ impl<'a> ScanlineReader<'a> {
             scan_data_start,
             restart_interval,
             color_model,
-            shape: _,
-            interleaved: _,
             strictness,
+            ..
         } = scan;
 
         let mut strip = StripProcessor::new(
@@ -355,12 +320,11 @@ impl<'a> ScanlineReader<'a> {
             height,
             num_components,
             buffered_rgb: None,
-            luma_decode: None,
-            buffered_luma: None,
             precision,
             stop: &enough::Unstoppable,
             progress: None,
             output: None,
+            row_method: Rows::Rgb8,
             predictive: None,
             component_rows: None,
             buffered_native: None,
@@ -391,7 +355,6 @@ impl<'a> ScanlineReader<'a> {
             stored_coeffs: None,
             float: None,
             float_orientation: zenpixels::Orientation::Identity,
-            integer_fallback: None,
             next_mcu_preloaded: false,
             crop: None,
             crop_skip_done: false,
@@ -414,13 +377,8 @@ impl<'a> ScanlineReader<'a> {
             #[cfg(feature = "parallel")]
             wave_planar_chroma_rows: 0,
             #[cfg(feature = "parallel")]
-            wave_planar_next_seg: 0,
-            #[cfg(feature = "parallel")]
             wave_chroma_row: Vec::new(),
-            #[cfg(feature = "parallel")]
-            strip_needs_wave_sync: false,
             pool_guard: None,
-            fallback_failed: false,
             deblock_strength,
             deblocked: None,
             deblock_mode,
@@ -506,12 +464,11 @@ impl<'a> ScanlineReader<'a> {
             height,
             num_components,
             buffered_rgb: None,
-            luma_decode: None,
-            buffered_luma: None,
             precision,
             stop: &enough::Unstoppable,
             progress: None,
             output: None,
+            row_method: Rows::Rgb8,
             predictive: None,
             component_rows: None,
             buffered_native: None,
@@ -542,7 +499,6 @@ impl<'a> ScanlineReader<'a> {
             stored_coeffs: Some(coeffs),
             float: None,
             float_orientation: zenpixels::Orientation::Identity,
-            integer_fallback: None,
             next_mcu_preloaded: false,
             crop: None,
             crop_skip_done: false,
@@ -565,13 +521,8 @@ impl<'a> ScanlineReader<'a> {
             #[cfg(feature = "parallel")]
             wave_planar_chroma_rows: 0,
             #[cfg(feature = "parallel")]
-            wave_planar_next_seg: 0,
-            #[cfg(feature = "parallel")]
             wave_chroma_row: Vec::new(),
-            #[cfg(feature = "parallel")]
-            strip_needs_wave_sync: false,
             pool_guard: None,
-            fallback_failed: false,
             deblock_strength,
             deblocked: None,
             deblock_mode,
@@ -583,28 +534,6 @@ impl<'a> ScanlineReader<'a> {
     /// In buffered mode, the image has already been decoded and we serve
     /// rows from the pre-decoded buffer.
     pub(crate) fn new_buffered(
-        data: &'a [u8],
-        width: u32,
-        height: u32,
-        num_components: u8,
-        subsampling: Subsampling,
-        pixels: Vec<u8>,
-        color_model: ColorModel,
-    ) -> Self {
-        Self::new_buffered_cow(
-            Cow::Borrowed(data),
-            width,
-            height,
-            num_components,
-            subsampling,
-            pixels,
-            color_model,
-        )
-    }
-
-    /// Like [`new_buffered`](Self::new_buffered), but accepts a `Cow` for the
-    /// raw JPEG data. When `Cow::Owned`, the reader owns the data.
-    pub(crate) fn new_buffered_cow(
         data: Cow<'a, [u8]>,
         width: u32,
         height: u32,
@@ -620,12 +549,11 @@ impl<'a> ScanlineReader<'a> {
             height,
             num_components,
             buffered_rgb: Some(pixels),
-            luma_decode: None,
-            buffered_luma: None,
             precision: 8,
             stop: &enough::Unstoppable,
             progress: None,
             output: None,
+            row_method: Rows::Rgb8,
             predictive: None,
             component_rows: None,
             buffered_native: None,
@@ -656,7 +584,6 @@ impl<'a> ScanlineReader<'a> {
             stored_coeffs: None,
             float: None,
             float_orientation: zenpixels::Orientation::Identity,
-            integer_fallback: None,
             next_mcu_preloaded: false,
             crop: None,
             crop_skip_done: false,
@@ -679,13 +606,8 @@ impl<'a> ScanlineReader<'a> {
             #[cfg(feature = "parallel")]
             wave_planar_chroma_rows: 0,
             #[cfg(feature = "parallel")]
-            wave_planar_next_seg: 0,
-            #[cfg(feature = "parallel")]
             wave_chroma_row: Vec::new(),
-            #[cfg(feature = "parallel")]
-            strip_needs_wave_sync: false,
             pool_guard: None,
-            fallback_failed: false,
             deblock_strength: None,
             deblocked: None,
             deblock_mode: DeblockMode::Off,
@@ -702,7 +624,7 @@ impl<'a> ScanlineReader<'a> {
         model: ColorModel,
         ids: [u8; MAX_COMPONENTS],
     ) -> Self {
-        let mut reader = Self::new_buffered_cow(
+        let mut reader = Self::new_buffered(
             data,
             width,
             height,
@@ -724,7 +646,7 @@ impl<'a> ScanlineReader<'a> {
     ) -> Result<Self> {
         let precision = result.sample_precision();
         let channels = result.format().num_channels() as u8;
-        let mut reader = Self::new_buffered_cow(
+        let mut reader = Self::new_buffered(
             data,
             result.width(),
             result.height(),
@@ -753,16 +675,12 @@ impl<'a> ScanlineReader<'a> {
         self.precision
     }
 
-    pub(super) fn replace_data(&mut self, data: Vec<u8>) {
-        self.data = Cow::Owned(data);
-    }
-
     pub(super) fn from_component_rows(
         data: Cow<'a, [u8]>,
         parser: &super::parser::JpegParser<'_>,
         source: super::parser::component_rows::ComponentRows,
     ) -> Self {
-        let mut reader = Self::new_buffered_cow(
+        let mut reader = Self::new_buffered(
             data,
             parser.width,
             parser.height,
@@ -797,8 +715,8 @@ impl<'a> ScanlineReader<'a> {
         &mut self,
         mut output: ImgRefMut<'_, [u16; N]>,
     ) -> Result<usize> {
-        self.require_row(None)?;
-        self.leave_float_rows()?;
+        self.require_row(Rows::Components16)?;
+        self.stop.check()?;
         let width = self.width() as usize;
         if N != self.num_components as usize {
             return Err(Error::unsupported_feature(
@@ -827,8 +745,8 @@ impl<'a> ScanlineReader<'a> {
     /// YCCK is converted to CMYK with the libjpeg matrix; no ICC conversion is done.
     /// Stride is measured in CMYK pixels.
     pub fn read_rows_cmyk16(&mut self, mut output: ImgRefMut<'_, Cmyk16>) -> Result<usize> {
-        self.require_row(None)?;
-        self.leave_float_rows()?;
+        self.require_row(Rows::Cmyk16)?;
+        self.stop.check()?;
         if !matches!(self.color_model, ColorModel::Cmyk | ColorModel::Ycck)
             || (self.predictive.is_none()
                 && self.component_rows.is_none()
@@ -865,7 +783,7 @@ impl<'a> ScanlineReader<'a> {
     /// Read RGB in the frame's native integer range (0–4095 for 12-bit JPEG).
     /// Retains source primaries and transfer function. Stride is in RGB pixels.
     pub fn read_rows_rgb16(&mut self, mut output: ImgRefMut<'_, rgb::RGB<u16>>) -> Result<usize> {
-        self.require_row(Some(zenpixels::SampleLayout::RGB16))?;
+        self.require_row(Rows::Rgb16)?;
         let width = self.width() as usize;
         if output.width() < width {
             return Err(Error::invalid_buffer_size(width, output.width()));
@@ -887,7 +805,7 @@ impl<'a> ScanlineReader<'a> {
     /// [`UnsupportedFeature`](crate::decoder::ErrorKind::UnsupportedFeature).
     /// Stride is in single-channel u16 samples.
     pub fn read_rows_gray16(&mut self, mut output: ImgRefMut<'_, u16>) -> Result<usize> {
-        self.require_row(Some(zenpixels::SampleLayout::GRAY16))?;
+        self.require_row(Rows::Gray16)?;
         let width = self.width() as usize;
         if output.width() < width {
             return Err(Error::invalid_buffer_size(width, output.width()));
@@ -916,18 +834,6 @@ impl<'a> ScanlineReader<'a> {
     /// serving 4:2:0 or 4:2:2 rows from a reusable, pre-admitted buffer.
     #[cfg(feature = "parallel")]
     pub(super) fn new_wave_parallel(
-        data: &'a [u8],
-        wave_state: super::fused_parallel::WaveParallelState,
-        layout: Option<zenpixels::SampleLayout>,
-    ) -> Result<Self> {
-        Self::new_wave_parallel_cow(Cow::Borrowed(data), wave_state, layout)
-    }
-
-    /// Like [`new_wave_parallel`](Self::new_wave_parallel), but accepts a `Cow`
-    /// for the raw JPEG data. When `Cow::Owned`, the reader owns the data.
-    /// Legacy mixed readers use planes for the entire frame.
-    #[cfg(feature = "parallel")]
-    pub(super) fn new_wave_parallel_cow(
         data: Cow<'a, [u8]>,
         mut wave_state: super::fused_parallel::WaveParallelState,
         layout: Option<zenpixels::SampleLayout>,
@@ -947,12 +853,11 @@ impl<'a> ScanlineReader<'a> {
             height,
             num_components: 3,
             buffered_rgb: None,
-            luma_decode: None,
-            buffered_luma: None,
             precision: 8,
             stop: &enough::Unstoppable,
             progress: None,
             output: None,
+            row_method: Rows::Rgb8,
             predictive: None,
             component_rows: None,
             buffered_native: None,
@@ -983,7 +888,6 @@ impl<'a> ScanlineReader<'a> {
             stored_coeffs: None,
             float: None,
             float_orientation: zenpixels::Orientation::Identity,
-            integer_fallback: None,
             next_mcu_preloaded: false,
             crop: None,
             crop_skip_done: false,
@@ -1004,13 +908,8 @@ impl<'a> ScanlineReader<'a> {
             #[cfg(feature = "parallel")]
             wave_planar_chroma_rows: 0,
             #[cfg(feature = "parallel")]
-            wave_planar_next_seg: 0,
-            #[cfg(feature = "parallel")]
             wave_chroma_row: Vec::new(),
-            #[cfg(feature = "parallel")]
-            strip_needs_wave_sync: false,
             pool_guard: None,
-            fallback_failed: false,
             deblock_strength: None,
             deblocked: None,
             deblock_mode: DeblockMode::Off,
@@ -2216,50 +2115,10 @@ impl<'a> ScanlineReader<'a> {
         Ok((bpp, src_row_bytes, crop_y))
     }
 
-    /// Serve luma reads of a buffered YCbCr frame from `config`, which must
-    /// decode the image `buffered_rgb` holds, with gray output.
-    pub(super) fn set_luma_decode(&mut self, config: super::DecodeConfig) {
-        self.luma_decode = Some(Box::new(config));
-    }
-
     /// Attach the JPEG a reader built from decoded coefficients reads from.
     pub(super) fn attach_data(&mut self, data: Cow<'a, [u8]>) {
         self.component_ids = frame_component_ids(&data);
         self.data = data;
-    }
-
-    /// Every read other than the float row reads starts here. Float rows read
-    /// ahead of the row cursor, so once one is read the others refuse. A
-    /// reader that reconstructs float rows in another orientation becomes
-    /// the ordinary post-IDCT transform reader on its first other read.
-    fn leave_float_rows(&mut self) -> Result<()> {
-        self.stop.check()?;
-        if self.float.is_some() {
-            return Err(Error::invalid_state("cannot switch from float rows"));
-        }
-        if self.fallback_failed {
-            return Err(Error::invalid_state("interrupted integer fallback"));
-        }
-        if let Some(config) = self.integer_fallback.take() {
-            self.stored_coeffs = None;
-            let data = core::mem::replace(&mut self.data, Cow::Borrowed(&[]));
-            let result = match data {
-                Cow::Borrowed(data) => config.scanline_reader_stopped(data, self.stop),
-                owned => config.scanline_reader_cow(owned),
-            };
-            let mut reader = match result {
-                Ok(reader) => reader,
-                Err(err) => {
-                    self.fallback_failed = true;
-                    return Err(err);
-                }
-            };
-            reader.stop = self.stop;
-            reader.progress = self.progress;
-            reader.pool_guard = self.pool_guard.take();
-            *self = reader;
-        }
-        Ok(())
     }
 
     /// Drive one `read_rows_*` call: for each of up to `max_rows` output
@@ -2276,12 +2135,6 @@ impl<'a> ScanlineReader<'a> {
         gray: bool,
         emit: impl FnMut(usize, RowSrc<'_>),
     ) -> Result<usize> {
-        self.leave_float_rows()?;
-        if self.native_output {
-            return Err(Error::invalid_state(
-                "native planar mode requires native strip reads",
-            ));
-        }
         // As decode(Gray), jpegli and libjpeg-turbo: CMYK has no luma short of
         // an unmanaged CMYK->RGB conversion.
         if gray && matches!(self.color_model, ColorModel::Cmyk | ColorModel::Ycck) {
@@ -2299,7 +2152,7 @@ impl<'a> ScanlineReader<'a> {
         kind: RowKind,
         mut emit: impl FnMut(usize, RowSrc<'_>),
     ) -> Result<usize> {
-        self.leave_float_rows()?;
+        self.stop.check()?;
         let raw = kind == RowKind::Components;
         if !raw && self.color_model == ColorModel::Unknown {
             return Err(Error::unsupported_feature(
@@ -2409,35 +2262,6 @@ impl<'a> ScanlineReader<'a> {
             return Ok(n);
         }
 
-        // A YCbCr frame's gray output is its Y plane, not the luma of the RGB
-        // held below: decode it the first time a luma read asks for it.
-        if kind == RowKind::Gray
-            && let Some(config) = &self.luma_decode
-        {
-            let rows = max_rows.min(out_height - self.current_row);
-            if rows > 0 && self.buffered_luma.is_none() {
-                let held = self.buffered_rgb.as_ref().map_or(0, Vec::len);
-                self.buffered_luma = Some(decode_luma(config, &self.data, self.stop, held)?);
-            }
-            let luma = self.buffered_luma.as_deref().unwrap_or_default();
-            let width = self.width as usize;
-            for _ in 0..rows {
-                self.stop.check()?;
-                let off = (crop_y + self.current_row) * width + crop_x;
-                let row = luma.get(off..off + out_width);
-                emit(
-                    n,
-                    RowSrc::Gray8(row.ok_or_else(|| Error::internal("luma rows short"))?),
-                );
-                n += 1;
-                self.current_row += 1;
-                if let Some(progress) = self.progress {
-                    progress.advance(1);
-                }
-            }
-            return Ok(n);
-        }
-
         // Buffered reader: the whole image, decoded up front.
         if let Some(buffer) = &self.buffered_rgb {
             let (bpp, row_bytes, _) = self.buffered_geometry(buffer.len(), out_height)?;
@@ -2463,10 +2287,6 @@ impl<'a> ScanlineReader<'a> {
         }
 
         // Streaming and coefficient readers: one strip (MCU row) of planes.
-        #[cfg(feature = "parallel")]
-        if self.strip_needs_wave_sync {
-            self.sync_strip_from_wave_planar()?;
-        }
         self.ensure_crop_initialized()?;
         let strip_cols = (self.width as usize).min(self.strip.strip_width);
         while n < max_rows && self.current_row < out_height {
@@ -2520,23 +2340,12 @@ impl<'a> ScanlineReader<'a> {
             Some(rows) if rows.failed => {
                 self.deblocked = Some(rows);
                 return Err(Error::invalid_state(
-                    "deblocked rows cannot resume after an error or a native read",
+                    "deblocked rows cannot resume after an error",
                 ));
             }
             Some(rows) => rows,
-            None if self.current_row == 0 => self.start_deblocked_rows(channels)?,
-            None => {
-                return Err(Error::invalid_state(
-                    "deblocked rows cannot resume after an error or a native read",
-                ));
-            }
+            None => self.start_deblocked_rows(channels)?,
         };
-        if rows.channels != channels {
-            self.deblocked = Some(rows);
-            return Err(Error::invalid_state(
-                "cannot switch deblocked rows between gray and colour reads",
-            ));
-        }
         let (out_width, out_height) = (self.width() as usize, self.height() as usize);
         let crop_x = self.crop.map_or(0, |c| c.x as usize) * channels;
         let crop_y = self.crop.map_or(0, |c| c.y as usize);
@@ -2616,22 +2425,8 @@ impl<'a> ScanlineReader<'a> {
         } else {
             Layout8::Rgb
         };
-        // A YCbCr frame's gray rows are its Y plane (`luma_decode`), filtered
-        // as one-shot gray output is, not the luma of the RGB held below.
-        if channels == 1
-            && self.buffered_luma.is_none()
-            && let Some(config) = &self.luma_decode
-        {
-            let held = self.buffered_rgb.as_ref().map_or(0, Vec::len);
-            self.buffered_luma = Some(decode_luma(config, &self.data, self.stop, held)?);
-        }
         let out = rows.row_mut(y);
-        if channels == 1
-            && let Some(luma) = &self.buffered_luma
-        {
-            let row = luma.get(y * width..(y + 1) * width);
-            out.copy_from_slice(row.ok_or_else(|| Error::internal("luma rows short"))?);
-        } else if let Some(buffer) = &self.buffered_rgb {
+        if let Some(buffer) = &self.buffered_rgb {
             // `set_deblock` readers hold the whole image (`new_buffered`).
             let bpp = if self.num_components == 1 { 1 } else { 3 };
             let src = &buffer[y * width * bpp..(y + 1) * width * bpp];
@@ -2666,7 +2461,7 @@ impl<'a> ScanlineReader<'a> {
 
     /// Whether this is a wave-parallel reader (RGB rows or planes), not a
     /// strip reader with an attached planar wave.
-    #[cfg(feature = "parallel")]
+    #[cfg(all(test, feature = "parallel"))]
     #[inline]
     fn is_wave_only(&self) -> bool {
         !matches!(self.wave_rows, WaveRows::Strip)
@@ -2690,7 +2485,7 @@ impl<'a> ScanlineReader<'a> {
         }
         self.ensure_wave_planes()?;
         let state = self.wave_state.as_ref().unwrap();
-        let (width, rows_per_seg) = (state.width, state.pixel_rows_per_seg);
+        let width = state.width;
         let chroma_width = state.chroma_width();
         let max_h = state.comp_h_samps.iter().copied().max().unwrap_or(1);
         let h_ratio = max_h / state.comp_h_samps[1].max(1);
@@ -2706,15 +2501,7 @@ impl<'a> ScanlineReader<'a> {
         while n < max_rows && self.current_row < out_height {
             self.stop.check()?;
             let image_row = crop_y + self.current_row;
-            let first = self.wave_planar_first_luma_row;
-            if !(first..first + self.wave_planar_luma_rows).contains(&image_row) {
-                self.wave_planar_next_seg = image_row / rows_per_seg;
-                self.decode_next_wave_planar()?;
-                let first = self.wave_planar_first_luma_row;
-                if !(first..first + self.wave_planar_luma_rows).contains(&image_row) {
-                    return Err(Error::internal("wave decode ended before the last row"));
-                }
-            }
+            self.ensure_planar_row(image_row)?;
             let y_row = (image_row - self.wave_planar_first_luma_row) * width;
             let c_row = (image_row / v_ratio - self.wave_planar_first_chroma_row)
                 .min(self.wave_planar_chroma_rows - 1)
@@ -2798,7 +2585,7 @@ impl<'a> ScanlineReader<'a> {
     /// Returns the number of rows actually written (may be less than requested
     /// if end of image is reached).
     pub fn read_rows_rgb8(&mut self, output: ImgRefMut<'_, u8>) -> Result<usize> {
-        self.require_row(Some(zenpixels::SampleLayout::RGB8))?;
+        self.require_row(Rows::Rgb8)?;
         self.read_rows_u8(output, Layout8::Rgb)
     }
 
@@ -2806,7 +2593,7 @@ impl<'a> ScanlineReader<'a> {
     ///
     /// Returns the number of rows actually written.
     pub fn read_rows_rgbx8(&mut self, output: ImgRefMut<'_, u8>) -> Result<usize> {
-        self.require_row(Some(zenpixels::SampleLayout::RGBX8))?;
+        self.require_row(Rows::Rgbx8)?;
         self.read_rows_u8(output, Layout8::Rgbx)
     }
 
@@ -2814,7 +2601,7 @@ impl<'a> ScanlineReader<'a> {
     ///
     /// Returns the number of rows actually written.
     pub fn read_rows_bgr8(&mut self, output: ImgRefMut<'_, u8>) -> Result<usize> {
-        self.require_row(Some(zenpixels::SampleLayout::BGR8))?;
+        self.require_row(Rows::Bgr8)?;
         self.read_rows_u8(output, Layout8::Bgr)
     }
 
@@ -2824,7 +2611,7 @@ impl<'a> ScanlineReader<'a> {
     /// Returns the number of rows actually written.
     #[inline]
     pub fn read_rows_rgba8(&mut self, output: ImgRefMut<'_, u8>) -> Result<usize> {
-        self.require_row(Some(zenpixels::SampleLayout::RGBA8))?;
+        self.require_row(Rows::Rgba8)?;
         self.read_rows_u8(output, Layout8::Rgbx)
     }
 
@@ -2832,7 +2619,7 @@ impl<'a> ScanlineReader<'a> {
     ///
     /// Returns the number of rows actually written.
     pub fn read_rows_bgra8(&mut self, output: ImgRefMut<'_, u8>) -> Result<usize> {
-        self.require_row(Some(zenpixels::SampleLayout::BGRA8))?;
+        self.require_row(Rows::Bgra8)?;
         self.read_rows_u8(output, Layout8::Bgrx)
     }
 
@@ -2842,7 +2629,7 @@ impl<'a> ScanlineReader<'a> {
     /// Returns the number of rows actually written.
     #[inline]
     pub fn read_rows_bgrx8(&mut self, output: ImgRefMut<'_, u8>) -> Result<usize> {
-        self.require_row(Some(zenpixels::SampleLayout::BGRX8))?;
+        self.require_row(Rows::Bgrx8)?;
         self.read_rows_u8(output, Layout8::Bgrx)
     }
 
@@ -2852,11 +2639,7 @@ impl<'a> ScanlineReader<'a> {
     /// RGB and XYB frames the BT.601 luma of the decoded R, G, B
     /// (libjpeg-turbo's `rgb_gray_convert`): the rows
     /// [`decode()`](crate::decoder::Decoder::decode) returns for
-    /// [`PixelFormat::Gray`](crate::types::PixelFormat::Gray). A reader that
-    /// holds decoded RGB (sampling shapes the strip does not serve,
-    /// orientation and deblock fallbacks) decodes those rows on its first
-    /// luma read when they are not the luma of its RGB: the Y plane of a
-    /// YCbCr frame, or a deblocked frame filtered as gray. CMYK and YCCK
+    /// [`PixelFormat::Gray`](crate::types::PixelFormat::Gray). CMYK and YCCK
     /// frames return
     /// [`UnsupportedFeature`](crate::decoder::ErrorKind::UnsupportedFeature),
     /// as `decode()` does: their luma would need an unmanaged CMYK to RGB step.
@@ -2864,13 +2647,12 @@ impl<'a> ScanlineReader<'a> {
     /// Returns the number of rows actually written (may be less than requested
     /// if end of image is reached).
     pub fn read_rows_gray8(&mut self, output: ImgRefMut<'_, u8>) -> Result<usize> {
-        self.require_row(Some(zenpixels::SampleLayout::GRAY8))?;
+        self.require_row(Rows::Gray8)?;
         self.read_rows_u8(output, Layout8::Gray)
     }
 
-    /// Read RGB floats using the declared transfer, or linear RGB on a legacy reader.
+    /// Read RGB floats using the declared transfer, or linear RGB for source rows.
     pub fn read_rows_rgb_f32(&mut self, output: ImgRefMut<'_, f32>) -> Result<usize> {
-        self.require_row(Some(zenpixels::SampleLayout::RGBF32))?;
         self.read_rgb_float(output, false)
     }
 
@@ -2891,7 +2673,6 @@ impl<'a> ScanlineReader<'a> {
     ///
     /// Returns the number of rows actually written.
     pub fn read_rows_rgba_f32(&mut self, output: ImgRefMut<'_, f32>) -> Result<usize> {
-        self.require_row(Some(zenpixels::SampleLayout::RGBAF32))?;
         self.read_rgb_float(output, true)
     }
 
@@ -2900,19 +2681,33 @@ impl<'a> ScanlineReader<'a> {
         mut output: ImgRefMut<'_, f32>,
         alpha: bool,
     ) -> Result<usize> {
+        self.require_row(if alpha { Rows::RgbaF32 } else { Rows::RgbF32 })?;
         let channels = 3 + usize::from(alpha);
         let row_len = self.width() as usize * channels;
         if output.width() < row_len {
             return Err(Error::invalid_buffer_size(row_len, output.width()));
         }
+        #[cfg(feature = "parallel")]
+        if let WaveRows::RgbaFloat(wave) = &mut self.wave_rows {
+            let state = self.wave_state.as_ref().unwrap();
+            let n = output
+                .height()
+                .min(self.crop.map_or(self.height, |c| c.height) as usize - self.current_row);
+            let (x, y) = self.crop.map_or((0, 0), |c| (c.x as usize, c.y as usize));
+            let width = row_len / 4;
+            let stride = output.stride();
+            for dst in output.buf_mut().chunks_mut(stride).take(n) {
+                let row = wave.row(state, &self.data, y + self.current_row, self.stop)?;
+                dst[..row_len].copy_from_slice(row[x..x + width].as_flattened());
+                self.current_row += 1;
+                if let Some(progress) = self.progress {
+                    progress.advance(1);
+                }
+            }
+            return Ok(n);
+        }
         if self.use_float_rows(false) {
-            let encoded = self.output_format().is_some_and(|f| {
-                [
-                    zenpixels::ColorSpace::SRGB,
-                    zenpixels::ColorSpace::SRGB_ALPHA,
-                ]
-                .contains(f.color())
-            });
+            let encoded = !self.strip.output_target.is_linear();
             return self.read_float_rows(output, channels, encoded);
         }
         // YCbCr frames convert their planes in f32, not rounded RGB rows.
@@ -3014,7 +2809,7 @@ impl<'a> ScanlineReader<'a> {
         stride: usize,
         max_rows: usize,
     ) -> Result<usize> {
-        self.require_row(None)?;
+        self.require_row(Rows::YcbcrF32)?;
         let out_width = self.width() as usize;
         if stride < out_width {
             return Err(Error::stride_too_small(self.width(), stride));
@@ -3157,13 +2952,7 @@ impl<'a> ScanlineReader<'a> {
     ///
     /// Returns the number of rows actually written.
     pub fn read_rows_gray_f32(&mut self, mut output: ImgRefMut<'_, f32>) -> Result<usize> {
-        self.require_row(Some(zenpixels::SampleLayout::GRAYF32))?;
-        if self
-            .output_format()
-            .is_some_and(|f| *f == zenpixels::PixelFormat::GRAYF32_LINEAR)
-        {
-            return Err(Error::invalid_state("wrong gray transfer"));
-        }
+        self.require_row(Rows::GrayF32)?;
         let out_width = self.width() as usize;
         if output.width() < out_width {
             return Err(Error::invalid_buffer_size(out_width, output.width()));
@@ -3233,13 +3022,7 @@ impl<'a> ScanlineReader<'a> {
     ///
     /// Returns the number of rows actually written.
     pub fn read_rows_gray_linear_f32(&mut self, mut output: ImgRefMut<'_, f32>) -> Result<usize> {
-        self.require_row(Some(zenpixels::SampleLayout::GRAYF32))?;
-        if self
-            .output_format()
-            .is_some_and(|f| *f != zenpixels::PixelFormat::GRAYF32_LINEAR)
-        {
-            return Err(Error::invalid_state("wrong gray transfer"));
-        }
+        self.require_row(Rows::GrayLinearF32)?;
         let out_width = self.width() as usize;
         if output.width() < out_width {
             return Err(Error::invalid_buffer_size(out_width, output.width()));
@@ -3310,10 +3093,8 @@ impl<'a> ScanlineReader<'a> {
             return Ok((0, 0));
         }
         self.ensure_wave_planes()?;
-        let needs_sync = !self.is_wave_only();
         let state = self.wave_state.as_ref().unwrap();
         let luma_width = state.width;
-        let rows_per_seg = state.pixel_rows_per_seg;
         let chroma_width = state.chroma_width();
         let luma_rows_per_mcu = state.mcu_pixel_height;
         let chroma_rows_per_mcu = if chroma_width > 0 {
@@ -3331,10 +3112,6 @@ impl<'a> ScanlineReader<'a> {
 
         let mut total_luma_rows = 0usize;
         let mut total_chroma_rows = 0usize;
-        // Row reads move only `current_row`. Serve the MCU row holding it, as
-        // the strip reader does, decoding its wave if another one is held.
-        self.current_mcu_row = self.current_row / luma_rows_per_mcu;
-
         for _ in 0..max_mcu_rows {
             self.stop.check()?;
             if self.current_mcu_row >= total_mcu_rows {
@@ -3344,15 +3121,7 @@ impl<'a> ScanlineReader<'a> {
             let luma_row_abs = self.current_mcu_row * luma_rows_per_mcu;
             let chroma_row_abs = self.current_mcu_row * chroma_rows_per_mcu;
 
-            let first = self.wave_planar_first_luma_row;
-            if !(first..first + self.wave_planar_luma_rows).contains(&luma_row_abs) {
-                self.wave_planar_next_seg = luma_row_abs / rows_per_seg;
-                self.decode_next_wave_planar()?;
-                let first = self.wave_planar_first_luma_row;
-                if !(first..first + self.wave_planar_luma_rows).contains(&luma_row_abs) {
-                    return Err(Error::internal("wave decode ended before the last row"));
-                }
-            }
+            self.ensure_planar_row(luma_row_abs)?;
 
             // Luma rows for this MCU
             let remaining_luma = out_height.saturating_sub(luma_row_abs);
@@ -3390,93 +3159,29 @@ impl<'a> ScanlineReader<'a> {
 
             total_luma_rows += luma_rows_this;
             total_chroma_rows += chroma_rows_this;
-            // The next row read starts after this MCU row, even when a row
-            // read left the cursor inside it.
-            let end = luma_row_abs + luma_rows_this;
             if let Some(progress) = self.progress {
-                progress.advance((end - self.current_row) as u64);
+                progress.advance(luma_rows_this as u64);
             }
-            self.current_row = end;
+            self.current_row += luma_rows_this;
             self.current_mcu_row += 1;
-            // A stop between MCU rows still leaves the cursor advanced.
-            self.strip_needs_wave_sync = needs_sync;
         }
 
         Ok((total_luma_rows, total_chroma_rows))
     }
 
-    /// Resync sequential strip entropy and chroma boundary state to
-    /// `self.current_mcu_row` after `read_rows_planar_i16_wave` advanced a
-    /// non-wave-only reader.
+    /// Decode the wave containing this row, unless it is already resident.
     #[cfg(feature = "parallel")]
-    fn sync_strip_from_wave_planar(&mut self) -> Result<()> {
-        self.row_in_mcu = 0;
-        self.mcu_row_decoded = false;
-        self.next_mcu_preloaded = false;
-        self.strip.has_deferred_bottom = false;
-        self.prev_coeff_counts = [64; 4];
-
-        let out_height = self.height as usize;
-        if self.current_row >= out_height {
-            self.strip_needs_wave_sync = false;
+    fn ensure_planar_row(&mut self, row: usize) -> Result<()> {
+        let first = self.wave_planar_first_luma_row;
+        if (first..first + self.wave_planar_luma_rows).contains(&row) {
             return Ok(());
         }
-
         let state = self.wave_state.as_ref().unwrap();
-        let luma_rows_per_mcu = state.mcu_pixel_height;
-        let mcu_rows_per_seg = (state.pixel_rows_per_seg / luma_rows_per_mcu).max(1);
-        let seg = self.current_mcu_row / mcu_rows_per_seg;
-        let rem_mcu_rows = self.current_mcu_row % mcu_rows_per_seg;
-        let ri = state.ri;
-        let rst_pos = (seg > 0).then(|| state.seg_starts[seg].saturating_sub(2));
-
-        if self.strip.needs_vertical_upsample() {
-            let chroma_width = state.chroma_width();
-            debug_assert!(self.current_mcu_row > 0);
-            let chroma_rows_per_mcu = state.chroma_rows_per_seg() / mcu_rows_per_seg;
-            let last_c_abs = self.current_mcu_row * chroma_rows_per_mcu - 1;
-            let first = self.wave_planar_first_chroma_row;
-            debug_assert!((first..first + self.wave_planar_chroma_rows).contains(&last_c_abs));
-            let off = (last_c_abs - first) * chroma_width;
-            self.strip.set_prev_chroma_row(
-                &self.wave_cb[off..off + chroma_width],
-                &self.wave_cr[off..off + chroma_width],
-                self.width as usize,
-            );
-        }
-
-        match rst_pos {
-            None => {
-                self.decoder_state = None;
-                self.mcu_count = 0;
-                self.next_restart_num = 0;
-            }
-            Some(pos) => {
-                self.decoder_state = Some(EntropyDecoderState::at_position(
-                    pos,
-                    self.strictness.recovers_data_errors(),
-                ));
-                self.mcu_count = (seg * ri) as u32;
-                self.next_restart_num = ((seg - 1) & 7) as u8;
-            }
-        }
-
-        for _ in 0..rem_mcu_rows {
-            self.decode_blocks(|_, _, _, _, _, _, _, _| {})?;
-        }
-        self.strip_needs_wave_sync = false;
-        Ok(())
-    }
-
-    /// Decode the next wave of segments into planar i16 buffers.
-    #[cfg(feature = "parallel")]
-    fn decode_next_wave_planar(&mut self) -> Result<()> {
-        let state = self.wave_state.as_ref().unwrap();
-        let seg_start = self.wave_planar_next_seg;
+        let seg_start = row / state.pixel_rows_per_seg;
         let seg_end = (seg_start + state.wave_size).min(state.num_segments);
 
         if seg_start >= seg_end {
-            return Ok(());
+            return Err(Error::internal("wave decode ended before the last row"));
         }
 
         let luma_rows_per_seg = state.pixel_rows_per_seg;
@@ -3496,7 +3201,7 @@ impl<'a> ScanlineReader<'a> {
         self.wave_planar_luma_rows = luma_rows;
         self.wave_planar_first_chroma_row = seg_start * chroma_rows_per_seg;
         self.wave_planar_chroma_rows = chroma_rows;
-        self.wave_planar_next_seg = seg_end;
+
         Ok(())
     }
 
@@ -3528,8 +3233,8 @@ impl<'a> ScanlineReader<'a> {
         c_stride: usize,
         max_mcu_rows: usize,
     ) -> Result<(usize, usize)> {
-        self.require_row(None)?;
-        self.leave_float_rows()?;
+        self.require_row(Rows::NativeI16)?;
+        self.stop.check()?;
         match self.color_model {
             ColorModel::Rgb => {
                 return Err(Error::unsupported_feature(
@@ -3566,12 +3271,6 @@ impl<'a> ScanlineReader<'a> {
                 "read_rows_ycbcr_native_i16 does not support crop",
             ));
         }
-        if self.deblocked.is_some() {
-            return Err(Error::invalid_state(
-                "read_rows_ycbcr_native_i16 cannot follow deblocked pixel reads",
-            ));
-        }
-
         // Native reads use the same planar storage throughout.
         #[cfg(feature = "parallel")]
         if self.wave_state.is_some() {
@@ -3584,9 +3283,9 @@ impl<'a> ScanlineReader<'a> {
     /// Enable native 8-bit Y/Cb/Cr lending before reading any rows. Only
     /// untransformed sequential YCbCr/Gray readers are admitted; interpretation
     /// stays in JPEG's full-range BT.601 code domain, with centered chroma.
-    pub fn enable_native_planar(&mut self) -> Result<()> {
-        self.require_row(None)?;
-        if self.current_row != 0
+    pub(crate) fn enable_native_planar(&mut self) -> Result<()> {
+        if self.output.is_some()
+            || self.current_row != 0
             || self.precision != 8
             || self.strip.output_target != crate::decode::OutputTarget::Srgb8
             || self.crop.is_some()
@@ -3614,14 +3313,18 @@ impl<'a> ScanlineReader<'a> {
     }
 
     /// Lend one native MCU strip, bypassing chroma upsampling and RGB conversion.
-    /// Returned bytes borrow reusable strip storage until the next mutable read.
+    /// Request [`Rows::NativeStrip`] at construction. The returned bytes
+    /// borrow reusable strip storage until the next mutable read.
     pub fn next_native_strip(&mut self) -> Result<Option<zenpixels::PlanarView<'_>>> {
+        if !self.native_output {
+            return Err(Error::invalid_state(
+                "native strip reads require Rows::NativeStrip",
+            ));
+        }
         if self.is_finished() {
             return Ok(None);
         }
-        if !self.native_output {
-            self.enable_native_planar()?;
-        }
+        self.stop.check()?;
         self.decode_mcu_row()?;
         self.take_decoded_native_strip().map(Some)
     }
@@ -3831,13 +3534,10 @@ impl<'a> ScanlineReader<'a> {
             total_luma_rows += luma_rows_this;
             total_chroma_rows += chroma_rows_this;
 
-            // The next row read starts after this MCU row, even when a row
-            // read left the cursor inside it.
-            let end = self.current_mcu_row * luma_rows_per_mcu + luma_rows_this;
             if let Some(progress) = self.progress {
-                progress.advance((end - self.current_row) as u64);
+                progress.advance(luma_rows_this as u64);
             }
-            self.current_row = end;
+            self.current_row += luma_rows_this;
             self.advance_mcu_row();
         }
 
@@ -3936,24 +3636,6 @@ pub(super) fn boundary_strength(
     );
     let strength = BoundaryStrength::from_dc_quant(luma_quant.map_or(1, |q| q[0]));
     (filters && !strength.skips(width as usize, height as usize)).then(|| Taps::new(&strength))
-}
-
-/// A buffered frame's gray output, from its `luma_decode`. The reader
-/// already holds `held` bytes of decoded RGB, so the gray decode gets what
-/// is left of the memory budget.
-fn decode_luma(
-    config: &super::DecodeConfig,
-    data: &[u8],
-    stop: &dyn enough::Stop,
-    held: usize,
-) -> Result<Vec<u8>> {
-    let mut config = config.clone();
-    if config.max_memory != 0 {
-        // 0 means unlimited, so the remainder is never 0.
-        config.max_memory = config.max_memory.saturating_sub(held as u64).max(1);
-    }
-    let gray = config.decode_dyn(data, stop)?.into_pixels_u8();
-    gray.ok_or_else(|| Error::internal("gray decode returned no 8-bit pixels"))
 }
 
 /// One output row's source data, cropped to the output columns.
@@ -4111,6 +3793,66 @@ fn frame_component_ids(data: &[u8]) -> [u8; MAX_COMPONENTS] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_rows_cannot_be_bound_as_exact_or_switched_to_native() {
+        use crate::decode::{DecodeConfig, IdctMethod, Output, Reconstruction};
+        let data = encode_rgb(16, 16, &[80; 16 * 16 * 3], 90.);
+        let cfg = DecodeConfig::new();
+        let source = Output::from(Rows::Rgb8);
+        assert!(source.format().is_none());
+        assert!(
+            cfg.prepare_output(&source, &data, &enough::Unstoppable)
+                .is_err()
+        );
+        assert!(
+            cfg.scanline_reader(&data)
+                .unwrap()
+                .bind_output(&source)
+                .is_err()
+        );
+        let exact = |via| Output::Bounded {
+            format: zenpixels::PixelFormat::RGB8_SRGB,
+            via,
+        };
+        assert!(
+            cfg.clone()
+                .with_output(exact(Reconstruction::Unclamped(IdctMethod::Libjpeg)))
+                .scanline_reader(&data)
+                .is_err()
+        );
+        let mut bound = cfg
+            .clone()
+            .with_output(exact(Reconstruction::Integer(IdctMethod::Libjpeg)))
+            .scanline_reader(&data)
+            .unwrap();
+        assert!(bound.enable_native_planar().is_err());
+        let mut plain = cfg.scanline_reader(&data).unwrap();
+        let mut row = [0; 48];
+        assert_eq!(
+            plain
+                .read_rows_rgb8(imgref::ImgRefMut::new(&mut row, 48, 1))
+                .unwrap(),
+            1
+        );
+        assert!(plain.enable_native_planar().is_err());
+        assert_eq!(plain.current_row(), 1);
+        let oriented = cfg
+            .with_output(Output::Source {
+                format: Rows::Rgb8,
+                via: Reconstruction::Unclamped(IdctMethod::Libjpeg),
+            })
+            .transform(crate::lossless::LosslessTransform::Rotate90);
+        let mut reader = oriented.scanline_reader(&data).unwrap();
+        let mut turned = [0; 48];
+        assert_eq!(
+            reader
+                .read_rows_rgb8(imgref::ImgRefMut::new(&mut turned, 48, 1))
+                .unwrap(),
+            1
+        );
+        assert_eq!(turned, row);
+    }
 
     #[test]
     fn converted_row_lengths_and_gray_rgb() {
@@ -4389,6 +4131,7 @@ mod tests {
             .expect("decode failed");
 
         let mut reader = decoder
+            .with_output(crate::decode::Rows::Rgbx8)
             .scanline_reader(&jpeg)
             .expect("scanline_reader failed");
         let mut rgbx_pixels = vec![0u8; (width * height * 4) as usize];
@@ -4469,6 +4212,7 @@ mod tests {
             .expect("decode failed");
 
         let mut reader = decoder
+            .with_output(crate::decode::Rows::RgbaF32)
             .scanline_reader(&jpeg)
             .expect("scanline_reader failed");
         let mut rgba_pixels = vec![0.0f32; (width * height * 4) as usize];
@@ -4565,6 +4309,7 @@ mod tests {
         let decoder = Decoder::new();
 
         let mut reader = decoder
+            .with_output(crate::decode::Rows::YcbcrF32)
             .scanline_reader(&jpeg)
             .expect("scanline_reader failed");
         let plane_size = (width * height) as usize;
@@ -4863,6 +4608,7 @@ mod tests {
 
         // Decode via scanline reader
         let mut reader = Decoder::new()
+            .with_output(crate::decode::Rows::Gray8)
             .scanline_reader(&jpeg)
             .expect("scanline_reader failed for grayscale");
         assert_eq!(reader.width(), width);
@@ -4930,6 +4676,7 @@ mod tests {
             .expect("decode failed");
 
         let mut reader = Decoder::new()
+            .with_output(crate::decode::Rows::Gray8)
             .scanline_reader(&jpeg)
             .expect("scanline_reader failed");
         assert!(reader.is_grayscale());
@@ -4971,6 +4718,7 @@ mod tests {
 
         let decoder = Decoder::new();
         let mut reader = decoder
+            .with_output(crate::decode::Rows::GrayF32)
             .scanline_reader(&jpeg)
             .expect("scanline_reader failed");
 
@@ -5014,6 +4762,7 @@ mod tests {
 
         let decoder = Decoder::new();
         let mut reader = decoder
+            .with_output(crate::decode::Rows::GrayLinearF32)
             .scanline_reader(&jpeg)
             .expect("scanline_reader failed");
 
@@ -5160,6 +4909,7 @@ mod tests {
         // Decode via scanline reader
         let decoder = crate::decode::Decoder::new();
         let mut reader = decoder
+            .with_output(crate::decode::Rows::Gray8)
             .scanline_reader(&progressive_jpeg)
             .expect("scanline_reader should support progressive grayscale");
 
@@ -5651,7 +5401,10 @@ mod tests {
 
         let _ = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
             // Full scanline decode + manual crop
-            let mut full_reader = DecodeConfig::new().scanline_reader(&jpeg).unwrap();
+            let mut full_reader = DecodeConfig::new()
+                .with_output(crate::decode::Rows::Gray8)
+                .scanline_reader(&jpeg)
+                .unwrap();
             let fw = full_reader.width() as usize;
             let fh = full_reader.height() as usize;
             let mut full_gray = vec![0u8; fw * fh];
@@ -5673,6 +5426,7 @@ mod tests {
             // Crop scanline decode
             let mut reader = DecodeConfig::new()
                 .crop(CropRegion::pixels(cx, cy, cw, ch))
+                .with_output(crate::decode::Rows::Gray8)
                 .scanline_reader(&jpeg)
                 .unwrap();
             let out_w = cw as usize;
@@ -5806,6 +5560,7 @@ mod native_reader_guards {
         // A broken internal channel invariant must fail rather than indexing
         // a three-channel pixel as CMYK. Public construction always sets four.
         reader.num_components = 3;
+        reader.row_method = super::Rows::Cmyk16;
         let mut pixel = [Cmyk16::default()];
         assert!(
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -5859,7 +5614,11 @@ mod native_reader_contract_tests {
             .encode_bytes(&[128; 256], 16, 16, PixelLayout::Gray8Srgb)
             .unwrap();
         let gray_pixels = independent(&gray, 16, 16, false);
-        let mut buffered = decoder.scanline_reader(&gray).unwrap();
+        let mut buffered = decoder
+            .clone()
+            .with_output(crate::decode::Rows::Gray8)
+            .scanline_reader(&gray)
+            .unwrap();
         assert!(buffered.buffered_rgb.is_some());
         admission_refusal(&mut buffered, REFUSAL);
         let mut row = [0xa5; 16];
@@ -5873,7 +5632,10 @@ mod native_reader_contract_tests {
 
         let mut buffered_native = decoder
             .clone()
-            .output_target(OutputTarget::Native16)
+            .with_output(crate::decode::Output::Source {
+                format: super::Rows::Gray16,
+                via: crate::decode::Reconstruction::Native,
+            })
             .transform(crate::lossless::LosslessTransform::FlipHorizontal)
             .scanline_reader(&gray)
             .unwrap();
@@ -5912,7 +5674,10 @@ mod native_reader_contract_tests {
         let jpeg = include_bytes!(
             "../../tests/crash_repro/lossless_progressive_chroma_above_luma_2x3.jpg"
         );
-        let config = decoder.output_target(OutputTarget::Native16);
+        let config = decoder.with_output(crate::decode::Output::Source {
+            format: super::Rows::Components16,
+            via: crate::decode::Reconstruction::Native,
+        });
         let mut components = config.scanline_reader(jpeg).unwrap();
         assert!(components.component_rows.is_some());
         let width = components.width() as usize;
@@ -5936,8 +5701,7 @@ mod native_reader_contract_tests {
         assert_eq!(actual, expected);
     }
 
-    /// Declared color output keeps RGB, and a mixed or gray reader keeps
-    /// its native planes even while serving RGB rows.
+    /// Color readers keep RGB storage. Gray readers keep native planes.
     #[cfg(feature = "parallel")]
     #[test]
     fn wave_route_and_plane_mode() {
@@ -5980,31 +5744,29 @@ mod native_reader_contract_tests {
                         .read_rows_rgb8(ImgRefMut::new(&mut rgb, width * 3, 1))
                         .unwrap();
                     assert_eq!(
-                        matches!(reader.wave_rows, super::WaveRows::Planar),
+                        matches!(reader.wave_rows, super::WaveRows::Rgb(_)),
                         wave,
                         "{label}"
                     );
                     let storage = reader.wave_y.as_ptr();
-                    // A filtering reader delivers gray or colour rows, not both.
-                    if reader.deblock_strength.is_some() {
-                        reader = config.scanline_reader(&jpeg).unwrap();
-                    }
-                    let mut gray = vec![0; width];
-                    reader
-                        .read_rows_gray8(ImgRefMut::new(&mut gray, width, 1))
-                        .unwrap();
-                    assert_eq!(
-                        matches!(reader.wave_rows, super::WaveRows::Planar),
-                        wave,
-                        "{label}"
+                    let mut gray = vec![93; width];
+                    assert!(
+                        reader
+                            .read_rows_gray8(ImgRefMut::new(&mut gray, width, 1))
+                            .is_err()
                     );
-                    assert_eq!(reader.is_wave_only(), wave, "{label}");
+                    assert_eq!(reader.current_row(), 1);
+                    assert!(gray.iter().all(|&v| v == 93));
                     assert_eq!(reader.wave_y.as_ptr(), storage);
-                    let planes = config
+                    assert_eq!(reader.is_wave_only(), wave, "{label}");
+                    let mut planes = config
                         .for_rows(zenpixels::SampleLayout::GRAY8)
                         .scanline_reader(&jpeg)
                         .unwrap();
                     assert_eq!(planes.is_wave_only(), wave, "{label}");
+                    planes
+                        .read_rows_gray8(ImgRefMut::new(&mut gray, width, 1))
+                        .unwrap();
                     assert_eq!(
                         matches!(planes.wave_rows, super::WaveRows::Planar),
                         wave,
@@ -6024,7 +5786,9 @@ mod native_reader_contract_tests {
                         .read_rows_rgb8(ImgRefMut::new(&mut packed_row, width * 3, 1))
                         .unwrap();
                     assert_eq!(packed_row, rgb);
-                    let mut native = config.scanline_reader(&jpeg).unwrap();
+                    let mut native_cfg = config.clone();
+                    native_cfg.rows = super::Rows::NativeI16;
+                    let mut native = native_cfg.scanline_reader(&jpeg).unwrap();
                     let (cw, lr) = (native.chroma_width() as usize, native.luma_rows_per_mcu());
                     let cr_rows = native.chroma_rows_per_mcu();
                     let mut y = vec![0i16; (width + 16) * lr];
@@ -6106,6 +5870,11 @@ mod native_reader_contract_tests {
             .unwrap();
         for read in ["gray", "rgb", "native"] {
             let mut reader = DecodeConfig::new()
+                .with_output(match read {
+                    "gray" => super::Rows::Gray8,
+                    "rgb" => super::Rows::Rgb8,
+                    _ => super::Rows::NativeI16,
+                })
                 .num_threads(2)
                 .chroma_upsampling(crate::decode::ChromaUpsampling::NearestNeighbor)
                 .scanline_reader(&jpeg)
@@ -6168,7 +5937,12 @@ mod native_reader_contract_tests {
 
     #[cfg(feature = "parallel")]
     fn wave_reader(jpeg: &[u8], threads: usize) -> ScanlineReader<'_> {
+        wave_for(jpeg, threads, super::Rows::Rgb8)
+    }
+    #[cfg(feature = "parallel")]
+    fn wave_for(jpeg: &[u8], threads: usize, format: super::Rows) -> ScanlineReader<'_> {
         DecodeConfig::new()
+            .with_output(format)
             .num_threads(threads)
             .chroma_upsampling(crate::decode::ChromaUpsampling::NearestNeighbor)
             .scanline_reader(jpeg)
@@ -6248,7 +6022,7 @@ mod native_reader_contract_tests {
     fn wave_plane_reads_stop_at_the_last_row() {
         let (jpeg, width, height) = wave_frame(8);
         let read = |threads| {
-            let mut reader = wave_reader(&jpeg, threads);
+            let mut reader = wave_for(&jpeg, threads, super::Rows::Gray8);
             assert_eq!(reader.is_wave_only(), threads != 1);
             let mut rows = Vec::new();
             for batch in [height - 5, 64, 64] {
@@ -6266,15 +6040,10 @@ mod native_reader_contract_tests {
         assert!(wave == read(1));
     }
 
-    /// Native i16 planes follow any row read from the MCU row holding the
-    /// next row, decoding that row's wave when another is held, and row reads
-    /// resume after the last MCU row served. Two threads make four-segment
-    /// waves, so every prefix past row 63 changes wave. The rows read add up
-    /// to the frame: before, a native read from row 63 left the strip reader
-    /// returning rows 96..1008 for a cursor at 111.
+    /// Reject a switch on either side of wave and MCU boundaries.
     #[cfg(feature = "parallel")]
     #[test]
-    fn wave_native_reads_follow_row_reads() {
+    fn wave_refuses_native_reads_without_changing_progress() {
         let (jpeg, width, height) = wave_frame(64);
         let two = rayon::ThreadPoolBuilder::new()
             .num_threads(2)
@@ -6299,15 +6068,13 @@ mod native_reader_contract_tests {
             rows(&mut reader, prefix, &mut out);
             let mut y = vec![0i16; width * 16 * mcus];
             let (mut cb, mut cr) = (vec![0i16; cw * 8 * mcus], vec![0i16; cw * 8 * mcus]);
-            let (ly, lc) = reader
-                .read_rows_ycbcr_native_i16(&mut y, width, &mut cb, &mut cr, cw, mcus)
-                .unwrap();
-            out.extend([ly as i32, lc as i32]);
-            let planes = y[..ly * width]
-                .iter()
-                .chain(&cb[..lc * cw])
-                .chain(&cr[..lc * cw]);
-            out.extend(planes.map(|&v| i32::from(v)));
+            assert!(
+                reader
+                    .read_rows_ycbcr_native_i16(&mut y, width, &mut cb, &mut cr, cw, mcus)
+                    .is_err()
+            );
+            assert_eq!(reader.current_row(), prefix);
+            assert!(y.iter().chain(&cb).chain(&cr).all(|&v| v == 0));
             rows(&mut reader, height, &mut out);
             out
         };
@@ -6322,15 +6089,20 @@ mod native_reader_contract_tests {
         for gray in [false, true] {
             for prefix in [0, 63, 64, 65, 769] {
                 let meters = [Meter::default(), Meter::default()];
-                let mut wave = two.install(|| wave_reader(&jpeg, 0));
+                let format = if gray {
+                    super::Rows::Gray8
+                } else {
+                    super::Rows::Rgb8
+                };
+                let mut wave = two.install(|| wave_for(&jpeg, 0, format));
                 assert_eq!(wave.wave_state.as_ref().unwrap().wave_size, 4);
                 wave.progress = Some(&meters[0]);
-                let mut strip = wave_reader(&jpeg, 1);
+                let mut strip = wave_for(&jpeg, 1, format);
                 strip.progress = Some(&meters[1]);
                 let want = read(strip, gray, prefix);
-                let served = prefix / 16 * 16 + 48;
+                let served = prefix;
                 let bpp = if gray { 1 } else { 3 };
-                let rest = 1 + prefix * width * bpp + 2 + 48 * width + 2 * 24 * cw;
+                let rest = 1 + prefix * width * bpp;
                 assert_eq!(want[0] as usize, prefix);
                 assert_eq!(want[rest] as usize, height - served, "{prefix} rows first");
                 assert!(
@@ -6358,10 +6130,12 @@ mod native_reader_contract_tests {
             vec![0; width * 4],
             vec![0; width * 4],
         );
-        let mut fresh = wave_reader(&jpeg, 2);
+        let mut fresh = wave_for(&jpeg, 2, super::Rows::Gray8);
         let mut none: Vec<u8> = Vec::new();
         let empty = fresh.read_rows_gray8(ImgRefMut::new(&mut none, width, 0));
         assert_eq!(empty.unwrap(), 0);
+        assert!(fresh.wave_y.is_empty());
+        let mut fresh = wave_for(&jpeg, 2, super::Rows::NativeI16);
         let native =
             fresh.read_rows_ycbcr_native_i16(&mut y, width, &mut cb, &mut cr, width / 2, 0);
         assert_eq!(native.unwrap(), (0, 0));
@@ -6373,13 +6147,21 @@ mod native_reader_contract_tests {
         let n = done.read_rows_rgb8(ImgRefMut::new(&mut all, width * 3, height));
         assert_eq!(n.unwrap(), height);
         let mut row = vec![0; width];
-        assert_eq!(
+        assert!(
             done.read_rows_gray8(ImgRefMut::new(&mut row, width, 1))
+                .is_err()
+        );
+        assert!(
+            done.read_rows_ycbcr_native_i16(&mut y, width, &mut cb, &mut cr, width / 2, 1)
+                .is_err()
+        );
+        assert_eq!(done.current_row(), height);
+        assert!(row.iter().all(|&v| v == 0));
+        assert_eq!(
+            done.read_rows_rgb8(ImgRefMut::new(&mut all, width * 3, 1))
                 .unwrap(),
             0
         );
-        let native = done.read_rows_ycbcr_native_i16(&mut y, width, &mut cb, &mut cr, width / 2, 1);
-        assert_eq!(native.unwrap(), (0, 0));
         assert_eq!((done.wave_y.len(), done.wave_cb.len()), (0, 0));
     }
 
@@ -6466,6 +6248,7 @@ mod native_reader_contract_tests {
             .unwrap();
         let expected = independent(&jpeg, width as u32, height as u32, false);
         let mut reader = DecodeConfig::new()
+            .chroma_upsampling(crate::decode::ChromaUpsampling::NearestNeighbor)
             .num_threads(2)
             .scanline_reader(&jpeg)
             .unwrap();
@@ -6600,6 +6383,11 @@ fn native_take_refuses_before_native_output_is_enabled() {
         }
     ));
     assert_eq!(reader.current_row(), 0);
+    assert!(reader.next_native_strip().is_err());
+    let mut reader = super::DecodeConfig::new()
+        .with_output(Rows::NativeStrip)
+        .scanline_reader(input)
+        .unwrap();
     assert_eq!(reader.next_native_strip().unwrap().unwrap().width(), 88);
 }
 
@@ -7109,9 +6897,14 @@ mod restart_strictness_parity_tests {
         let mut wrong = Vec::new();
         for (lossless, n) in [(false, 2u8), (true, 1), (true, 2)] {
             let read = |jpeg: &[u8], strictness| -> Result<Vec<u16>, String> {
-                let config = DecodeConfig::new()
+                let mut config = DecodeConfig::new()
                     .strictness(strictness)
                     .output_target(OutputTarget::Native16);
+                config.rows = if n == 1 {
+                    super::Rows::Gray16
+                } else {
+                    super::Rows::Components16
+                };
                 let mut reader = config.scanline_reader(jpeg).map_err(|e| e.to_string())?;
                 let mut out = vec![0u16; 16 * 32 * usize::from(n)];
                 let rows = if n == 1 {

@@ -246,7 +246,10 @@ fn unsupported_planning_still_reports_output_and_stops() {
 #[test]
 fn native_collected_last_row_report_can_stop() {
     let data = fixture(false);
-    let config = Decoder::new().output_target(zenjpeg::decoder::OutputTarget::Native16);
+    let config = Decoder::new().with_output(zenjpeg::decoder::Output::Pixels {
+        format: None,
+        target: zenjpeg::decoder::OutputTarget::Native16,
+    });
     let (trace, pulse) = token();
     let expected = config.decode(&data, Unstoppable).unwrap();
     let actual = config.decode_with_pulse(&data, Some(&pulse)).unwrap();
@@ -424,7 +427,10 @@ fn shared_checkpoint_conformance_preserves_jpeg_pixels_and_phases() {
 fn native_and_orientation_use_unpartitioned_pulse() {
     let data = fixture(false);
     for config in [
-        Decoder::new().output_target(zenjpeg::decoder::OutputTarget::Native16),
+        Decoder::new().with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: zenjpeg::decoder::OutputTarget::Native16,
+        }),
         Decoder::new().transform(zenjpeg::lossless::LosslessTransform::Transpose),
     ] {
         let (trace, pulse) = token();

@@ -1564,13 +1564,22 @@ fn run_decode(jpeg: &[u8], kind: &DecKind) -> Result<Vec<u8>, String> {
             threads,
         } => {
             let r = Decoder::new()
-                .output_format(*fmt)
+                .with_output(zenjpeg::decoder::Output::Source {
+                    format: match fmt {
+                        PixelFormat::Gray => zenjpeg::decoder::Rows::Gray8,
+                        PixelFormat::Rgba => zenjpeg::decoder::Rows::Rgba8,
+                        PixelFormat::Bgr => zenjpeg::decoder::Rows::Bgr8,
+                        PixelFormat::Bgra => zenjpeg::decoder::Rows::Bgra8,
+                        PixelFormat::Rgb16 => zenjpeg::decoder::Rows::Rgb16,
+                        _ => zenjpeg::decoder::Rows::Rgb8,
+                    },
+                    via: zenjpeg::decoder::Reconstruction::Integer(*idct),
+                })
                 .num_threads(*threads)
                 .chroma_upsampling(match up {
                     Ups::Fancy => ChromaUpsampling::Triangle,
                     Ups::Box => ChromaUpsampling::NearestNeighbor,
                 })
-                .idct_method(*idct)
                 .decode(jpeg, Unstoppable)
                 .map_err(|e| format!("{:?}", e.kind()))?;
             match r.pixels_u8() {
@@ -1585,7 +1594,10 @@ fn run_decode(jpeg: &[u8], kind: &DecKind) -> Result<Vec<u8>, String> {
         } => {
             let r = Decoder::new()
                 .num_threads(*threads)
-                .output_target(*target)
+                .with_output(zenjpeg::decoder::Output::Pixels {
+                    format: None,
+                    target: *target,
+                })
                 .chroma_upsampling(match up {
                     Ups::Fancy => ChromaUpsampling::Triangle,
                     Ups::Box => ChromaUpsampling::NearestNeighbor,

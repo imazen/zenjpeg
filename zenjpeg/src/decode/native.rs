@@ -75,6 +75,11 @@ impl DecodeConfig {
         } else {
             row_config.scanline_reader_stopped(data, stop)?
         };
+        reader.row_method = match row_format {
+            PixelFormat::Gray => super::Rows::Gray16,
+            PixelFormat::Cmyk => super::Rows::Cmyk16,
+            _ => super::Rows::Rgb16,
+        };
         reader.stop = stop;
         reader.progress = progress;
         let (width, height) = (reader.width(), reader.height());

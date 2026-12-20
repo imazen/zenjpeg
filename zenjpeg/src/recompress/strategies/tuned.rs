@@ -4,7 +4,7 @@
 //! fallback when the source has heavy block artifacts or chroma
 //! subsampling we want to keep stable.
 
-use crate::decoder::{DecodeConfig, OutputTarget, Subsampling};
+use crate::decoder::{DecodeConfig, Subsampling};
 use crate::encoder::{
     ChromaSubsampling, EncoderConfig, OptimizationPreset, PixelLayout,
     Unstoppable as EncUnstoppable,
@@ -27,7 +27,7 @@ pub fn run_tuned(
     crate::recompress::metadata::check_single_image(jpeg_bytes)?;
 
     // 1. Decode to RGB8.
-    let decode_cfg = DecodeConfig::new().output_target(OutputTarget::Srgb8);
+    let decode_cfg = DecodeConfig::new();
     let decoded = decode_cfg
         .decode(jpeg_bytes, Unstoppable)
         .map_err(|e| Error::Zenjpeg(format!("decode: {e}")))?;

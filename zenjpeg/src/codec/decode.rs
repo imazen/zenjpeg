@@ -626,7 +626,9 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
                 .as_ref()
                 .map_or(&enough::Unstoppable as &dyn enough::Stop, |s| s);
             stop.check().map_err(Error::from)?;
-            let reader = cfg.for_rows(descriptor.layout()).scanline_reader_cow_checked(data, stop)?;
+            let reader = cfg
+                .for_adapter(descriptor.layout(), header.precision)
+                .scanline_reader_cow_checked(data, stop)?;
             info.width = reader.width();
             info.height = reader.height();
             let mcu_height = reader.luma_rows_per_mcu();
@@ -933,7 +935,9 @@ fn push_decoder_native<'a>(
         cfg
     };
 
-    let mut reader = cfg.for_rows(descriptor.layout()).scanline_reader_checked(data_ref, stop)?;
+    let mut reader = cfg
+        .for_adapter(descriptor.layout(), header.precision)
+        .scanline_reader_cow_checked(alloc::borrow::Cow::Borrowed(data_ref), stop)?;
     stop.check().map_err(Error::from)?;
 
     let width = reader.width() as usize;

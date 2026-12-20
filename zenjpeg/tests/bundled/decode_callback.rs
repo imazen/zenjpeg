@@ -51,7 +51,7 @@ fn callback_rgb_matches_decode() {
 
     // Full decode
     let expected = Decoder::new()
-        .output_format(PixelFormat::Rgb)
+        .with_output(PixelFormat::Rgb)
         .decode(&jpeg, Unstoppable)
         .unwrap();
     let expected_pixels = expected.pixels_u8().unwrap();
@@ -84,7 +84,7 @@ fn callback_rgba_matches_decode() {
     let jpeg = encode_rgb(32, 32, 85.0, ChromaSubsampling::Quarter);
 
     let expected = Decoder::new()
-        .output_format(PixelFormat::Rgba)
+        .with_output(PixelFormat::Rgba)
         .decode(&jpeg, Unstoppable)
         .unwrap();
     let expected_pixels = expected.pixels_u8().unwrap();
@@ -113,7 +113,7 @@ fn callback_bgr_matches_decode() {
     let jpeg = encode_rgb(48, 32, 90.0, ChromaSubsampling::None);
 
     let expected = Decoder::new()
-        .output_format(PixelFormat::Bgr)
+        .with_output(PixelFormat::Bgr)
         .decode(&jpeg, Unstoppable)
         .unwrap();
     let expected_pixels = expected.pixels_u8().unwrap();
@@ -139,7 +139,7 @@ fn callback_bgra_matches_decode() {
     let jpeg = encode_rgb(32, 32, 90.0, ChromaSubsampling::Quarter);
 
     let expected = Decoder::new()
-        .output_format(PixelFormat::Bgra)
+        .with_output(PixelFormat::Bgra)
         .decode(&jpeg, Unstoppable)
         .unwrap();
     let expected_pixels = expected.pixels_u8().unwrap();
@@ -165,7 +165,7 @@ fn callback_bgrx_matches_decode() {
     let jpeg = encode_rgb(32, 32, 90.0, ChromaSubsampling::None);
 
     let expected = Decoder::new()
-        .output_format(PixelFormat::Bgrx)
+        .with_output(PixelFormat::Bgrx)
         .decode(&jpeg, Unstoppable)
         .unwrap();
     let expected_pixels = expected.pixels_u8().unwrap();
@@ -191,7 +191,7 @@ fn callback_gray_matches_decode() {
     let jpeg = encode_gray(64, 64, 90.0);
 
     let expected = Decoder::new()
-        .output_format(PixelFormat::Gray)
+        .with_output(PixelFormat::Gray)
         .decode(&jpeg, Unstoppable)
         .unwrap();
     let expected_pixels = expected.pixels_u8().unwrap();
@@ -226,7 +226,7 @@ fn callback_progressive_matches_decode() {
     let jpeg = encode_rgb_progressive(64, 48, 85.0);
 
     let expected = Decoder::new()
-        .output_format(PixelFormat::Rgb)
+        .with_output(PixelFormat::Rgb)
         .decode(&jpeg, Unstoppable)
         .unwrap();
     let expected_pixels = expected.pixels_u8().unwrap();
@@ -479,7 +479,7 @@ fn callback_non_mcu_aligned() {
     let jpeg = encode_rgb(13, 11, 90.0, ChromaSubsampling::None);
 
     let expected = Decoder::new()
-        .output_format(PixelFormat::Rgb)
+        .with_output(PixelFormat::Rgb)
         .decode(&jpeg, Unstoppable)
         .unwrap();
     let expected_pixels = expected.pixels_u8().unwrap();
@@ -512,7 +512,7 @@ fn callback_420_matches_decode() {
     let jpeg = encode_rgb(64, 64, 85.0, ChromaSubsampling::Quarter);
 
     let expected = Decoder::new()
-        .output_format(PixelFormat::Rgb)
+        .with_output(PixelFormat::Rgb)
         .decode(&jpeg, Unstoppable)
         .unwrap();
     let expected_pixels = expected.pixels_u8().unwrap();

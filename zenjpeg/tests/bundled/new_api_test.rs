@@ -186,7 +186,10 @@ fn test_decode_f32() {
     let config = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter);
     let jpeg = encode_rgb(width, height, &pixels, &config).expect("encode failed");
     let decoded = Decoder::new()
-        .output_target(OutputTarget::SrgbF32)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: OutputTarget::SrgbF32,
+        })
         .decode(&jpeg, Unstoppable)
         .expect("decode failed");
 
@@ -212,7 +215,7 @@ fn test_decode_to_format_rgb() {
     let config = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter);
     let jpeg = encode_rgb(width, height, &pixels, &config).expect("encode failed");
     let decoded = Decoder::new()
-        .output_format(PixelFormat::Rgb)
+        .with_output(PixelFormat::Rgb)
         .decode(&jpeg, Unstoppable)
         .expect("decode failed");
 
@@ -252,7 +255,7 @@ fn test_decoder_builder() {
     let jpeg = encode_rgb(width, height, &pixels, &config).expect("encode failed");
 
     let decoded = Decoder::new()
-        .output_format(PixelFormat::Rgb)
+        .with_output(PixelFormat::Rgb)
         .decode(&jpeg, Unstoppable)
         .expect("decode failed");
 

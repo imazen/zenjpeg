@@ -3,7 +3,7 @@ use enough::Unstoppable;
 use imgref::ImgRefMut;
 use std::borrow::Cow;
 use zenjpeg::decoder::{
-    ChromaUpsampling, DeblockMode, DecodeConfig, Dequantization, IdctMethod, Output, OutputTarget,
+    ChromaUpsampling, DeblockMode, DecodeConfig, Dequantization, IdctMethod, Output,
     PixelFormat as Legacy, Reconstruction,
 };
 use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout};
@@ -28,7 +28,7 @@ fn integer(format: PixelFormat) -> Output {
 }
 
 #[test]
-fn declaration_precedes_legacy_setters_and_binds_every_read() {
+fn last_declaration_binds_every_read() {
     let (w, h) = (513, 515);
     for sub in [
         ChromaSubsampling::Quarter,
@@ -47,13 +47,10 @@ fn declaration_precedes_legacy_setters_and_binds_every_read() {
             let cfg = base
                 .clone()
                 .with_output(integer(PixelFormat::BGR8_SRGB))
-                .with_output(integer(format.clone()))
-                .idct_method(IdctMethod::LibjpegFast)
-                .output_format(Legacy::Gray)
-                .output_target(OutputTarget::SrgbF32);
+                .with_output(integer(format.clone()));
             let want = base
                 .num_threads(1)
-                .output_format(legacy)
+                .with_output(legacy)
                 .decode(&jpeg, Unstoppable)
                 .unwrap()
                 .into_pixels_u8()
@@ -100,7 +97,7 @@ fn declaration_precedes_legacy_setters_and_binds_every_read() {
                         .read_rows_rgbx8(ImgRefMut::new(&mut untouched, w * 4, 1))
                         .is_err()
                 );
-                assert!(reader.enable_native_planar().is_err());
+                assert!(reader.next_native_strip().is_err());
                 assert_eq!(reader.current_row(), 0);
                 assert!(untouched.iter().all(|&v| v == 123));
                 dst.fill(0);
@@ -415,5 +412,208 @@ fn float_callbacks_preserve_every_sample_and_stop_in_order() {
         );
         assert!(result.is_err());
         assert_eq!(calls, 23);
+    }
+}
+
+#[test]
+fn construction_binds_channel_order_alpha_precision_and_transfer() {
+    use zenjpeg::decoder::ErrorKind;
+    let w = 35;
+    let jpeg = fixture(w, 39, ChromaSubsampling::Quarter);
+    let cfg = DecodeConfig::new();
+    let mut reader = cfg
+        .clone()
+        .with_output(zenjpeg::decoder::Rows::Rgba8)
+        .scanline_reader(&jpeg)
+        .unwrap();
+    let mut buf = vec![0; w * 4];
+    // Validation failures and empty calls do not consume a row.
+    assert!(
+        reader
+            .read_rows_rgb8(ImgRefMut::new(&mut buf, w, 1))
+            .is_err()
+    );
+    assert_eq!(
+        reader
+            .read_rows_rgba8(ImgRefMut::new(&mut [], w * 4, 0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        reader
+            .read_rows_rgba8(ImgRefMut::new(&mut buf, w * 4, 1))
+            .unwrap(),
+        1
+    );
+    buf.fill(0x5a);
+    let mut wide = vec![rgb::RGB::new(42u16, 42, 42); w];
+    for error in [
+        reader
+            .read_rows_rgbx8(ImgRefMut::new(&mut buf, w * 4, 1))
+            .unwrap_err(),
+        reader
+            .read_rows_bgra8(ImgRefMut::new(&mut buf, w * 4, 1))
+            .unwrap_err(),
+        reader
+            .read_rows_rgb16(ImgRefMut::new(&mut wide, w, 1))
+            .unwrap_err(),
+    ] {
+        assert!(
+            matches!(error.kind(), ErrorKind::InvalidState { .. }),
+            "{error}"
+        );
+    }
+    assert_eq!(reader.current_row(), 1);
+    assert!(buf.iter().all(|&v| v == 0x5a));
+    assert!(wide.iter().all(|&p| p == rgb::RGB::new(42, 42, 42)));
+    assert_eq!(
+        reader
+            .read_rows_rgba8(ImgRefMut::new(&mut buf, w * 4, 1))
+            .unwrap(),
+        1
+    );
+    let expected = cfg
+        .clone()
+        .with_output(Legacy::Rgba)
+        .decode(&jpeg, Unstoppable)
+        .unwrap();
+    assert_eq!(buf, expected.pixels_u8().unwrap()[w * 4..w * 8]);
+    drop(reader);
+
+    let mut gray = vec![0.; w];
+    let mut reader = cfg
+        .with_output(zenjpeg::decoder::Rows::GrayF32)
+        .scanline_reader_cow(Cow::Owned(jpeg))
+        .unwrap();
+    assert_eq!(
+        reader
+            .read_rows_gray_f32(ImgRefMut::new(&mut gray, w, 1))
+            .unwrap(),
+        1
+    );
+    gray.fill(-42.);
+    assert!(
+        reader
+            .read_rows_gray_linear_f32(ImgRefMut::new(&mut gray, w, 1))
+            .is_err()
+    );
+    assert_eq!(reader.current_row(), 1);
+    assert!(gray.iter().all(|&v| v == -42.));
+}
+
+#[test]
+fn requests_retain_cancellation_and_pool_for_both_input_owners() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use zenjpeg::decoder::{DecodePool, ErrorKind};
+    struct Pause(AtomicBool);
+    impl enough::Stop for Pause {
+        fn check(&self) -> Result<(), enough::StopReason> {
+            if self.0.load(Ordering::Relaxed) {
+                Err(enough::StopReason::Cancelled)
+            } else {
+                Ok(())
+            }
+        }
+    }
+    let jpeg = fixture(513, 257, ChromaSubsampling::HalfHorizontal);
+    let cfg = DecodeConfig::new().with_output(integer(PixelFormat::RGB8_SRGB));
+    let pool = DecodePool::new();
+    let pause = Pause(AtomicBool::new(false));
+    let expected = cfg
+        .decode(&jpeg, Unstoppable)
+        .unwrap()
+        .into_pixels_u8()
+        .unwrap();
+    for input in [Cow::Borrowed(&jpeg[..]), Cow::Owned(jpeg.clone())] {
+        pause.0.store(true, Ordering::Relaxed);
+        let err = cfg
+            .request_cow(input.clone())
+            .stop(&pause)
+            .pool(&pool)
+            .scanline_reader()
+            .err()
+            .unwrap();
+        assert!(matches!(
+            err.kind(),
+            ErrorKind::Cancelled(enough::StopReason::Cancelled)
+        ));
+        assert_eq!(pool.active_count(), 0);
+        pause.0.store(false, Ordering::Relaxed);
+        let mut reader = cfg
+            .request_cow(input)
+            .stop(&pause)
+            .pool(&pool)
+            .scanline_reader()
+            .unwrap();
+        assert_eq!(pool.active_count(), 1);
+        let stride = 513 * 3;
+        let mut buf = vec![85; stride * 257];
+        assert_eq!(
+            reader
+                .read_rows_rgb8(ImgRefMut::new(&mut buf, stride, 1))
+                .unwrap(),
+            1
+        );
+        pause.0.store(true, Ordering::Relaxed);
+        let err = reader
+            .read_rows_rgb8(ImgRefMut::new(&mut buf[stride..], stride, 256))
+            .unwrap_err();
+        assert!(matches!(
+            err.kind(),
+            ErrorKind::Cancelled(enough::StopReason::Cancelled)
+        ));
+        assert_eq!(reader.current_row(), 1);
+        assert!(buf[stride..].iter().all(|&v| v == 85));
+        pause.0.store(false, Ordering::Relaxed);
+        assert_eq!(
+            reader
+                .read_rows_rgb8(ImgRefMut::new(&mut buf[stride..], stride, 256))
+                .unwrap(),
+            256
+        );
+        assert_eq!(buf, expected);
+        drop(reader);
+        assert_eq!(pool.active_count(), 0);
+    }
+}
+
+#[test]
+fn source_rgb_transfer_matches_collected_pixels() {
+    use zenjpeg::decoder::OutputTarget;
+    let (w, h) = (83, 109);
+    let jpeg = fixture(w, h, ChromaSubsampling::Quarter);
+    for target in [
+        OutputTarget::SrgbF32,
+        OutputTarget::SrgbF32Precise,
+        OutputTarget::LinearF32,
+        OutputTarget::LinearF32Precise,
+    ] {
+        let cfg = DecodeConfig::new().with_output(Output::Pixels {
+            format: Some(Legacy::Rgb),
+            target,
+        });
+        let want = cfg
+            .decode(&jpeg, Unstoppable)
+            .unwrap()
+            .into_pixels_f32()
+            .unwrap();
+        let mut got = vec![f32::NAN; w * h * 3];
+        let mut rows = cfg.scanline_reader(&jpeg).unwrap();
+        let mut y = 0;
+        while y < h {
+            let n = rows
+                .read_rows_rgb_f32(ImgRefMut::new(&mut got[y * w * 3..], w * 3, h - y))
+                .unwrap();
+            assert!(n > 0);
+            y += n;
+        }
+        assert_eq!(got.len(), want.len());
+        assert_eq!(
+            got.iter()
+                .zip(want)
+                .position(|(a, b)| a.to_bits() != b.to_bits()),
+            None,
+            "{target:?}"
+        );
     }
 }

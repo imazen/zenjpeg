@@ -110,18 +110,17 @@ fn compare(jpeg: &[u8], bits: u8, label: &str, nearest: bool) {
     };
     let oracle = tool("djpeg-static", &args, jpeg);
     let (w, h, ch, expected) = samples(&oracle);
+    let layout = (ch == 1).then_some(PixelFormat::Gray);
     let config = Decoder::new()
-        .output_target(OutputTarget::Native16)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: layout,
+            target: OutputTarget::Native16,
+        })
         .chroma_upsampling(if nearest {
             zenjpeg::decoder::ChromaUpsampling::NearestNeighbor
         } else {
             zenjpeg::decoder::ChromaUpsampling::Triangle
         });
-    let config = if ch == 1 {
-        config.output_format(PixelFormat::Gray)
-    } else {
-        config
-    };
     let result = config
         .decode(jpeg, Unstoppable)
         .unwrap_or_else(|e| panic!("{label}: {e}"));
@@ -144,12 +143,20 @@ fn compare(jpeg: &[u8], bits: u8, label: &str, nearest: bool) {
     let max = ((1u32 << bits) - 1) as f32;
     let floats = config
         .clone()
-        .output_target(OutputTarget::SrgbF32)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: layout,
+            target: OutputTarget::SrgbF32,
+        })
         .decode(jpeg, Unstoppable)
         .unwrap();
     let expected_float: Vec<f32> = expected.iter().map(|&v| v as f32 / max).collect();
     assert_eq!(floats.pixels_f32().unwrap(), expected_float, "f32 {label}");
-    let linear = config.clone().output_target(OutputTarget::LinearF32);
+    let linear = config
+        .clone()
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: layout,
+            target: OutputTarget::LinearF32,
+        });
     let full = linear.decode(jpeg, Unstoppable).unwrap();
     let mut rows = Vec::new();
     let format = if ch == 1 {
@@ -183,7 +190,10 @@ fn compare(jpeg: &[u8], bits: u8, label: &str, nearest: bool) {
     }
     let bytes = config
         .clone()
-        .output_target(OutputTarget::Srgb8)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: layout,
+            target: OutputTarget::Srgb8,
+        })
         .decode(jpeg, Unstoppable)
         .unwrap();
     let max = (1u32 << bits) - 1;
@@ -380,7 +390,9 @@ fn native_samples_and_converted_outputs() {
 #[test]
 fn native_strip_admission_refuses_predictive_gray_without_consuming_samples() {
     let jpeg = constant_jpeg(8, true, 1, 0);
-    let reader = Decoder::new().scanline_reader(&jpeg);
+    let reader = Decoder::new()
+        .with_output(zenjpeg::decoder::Rows::Gray16)
+        .scanline_reader(&jpeg);
     if !cfg!(feature = "extended-jpeg") {
         let error = reader.err().expect("core-only JPEG must refuse SOF3");
         assert!(
@@ -397,7 +409,11 @@ fn native_strip_admission_refuses_predictive_gray_without_consuming_samples() {
     let mut reader = reader.unwrap();
     assert_eq!(reader.sample_precision(), 8);
     assert_eq!(reader.current_row(), 0);
-    let error = reader.enable_native_planar().unwrap_err();
+    let error = Decoder::new()
+        .with_output(zenjpeg::decoder::Rows::NativeStrip)
+        .scanline_reader(&jpeg)
+        .err()
+        .unwrap();
     assert!(
         matches!(
             error.kind(),
@@ -419,11 +435,14 @@ fn native_strip_admission_refuses_predictive_gray_without_consuming_samples() {
 }
 
 fn check_constant_outputs(jpeg: &[u8], bits: u8) {
-    let config = Decoder::new().output_format(PixelFormat::Gray);
+    let config = Decoder::new().with_output(PixelFormat::Gray);
     let value = 1u16 << (bits - 1);
     let result = config
         .clone()
-        .output_target(OutputTarget::Native16)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: Some(PixelFormat::Gray),
+            target: OutputTarget::Native16,
+        })
         .decode(jpeg, Unstoppable)
         .unwrap();
     assert_eq!(result.pixels_u16().unwrap(), vec![value; 17 * 19]);
@@ -440,7 +459,11 @@ fn check_constant_outputs(jpeg: &[u8], bits: u8) {
         } else {
             Cow::Borrowed(jpeg)
         };
-        let mut reader = config.scanline_reader_cow(input).unwrap();
+        let mut reader = config
+            .clone()
+            .with_output(zenjpeg::decoder::Rows::Gray16)
+            .scanline_reader_cow(input)
+            .unwrap();
         let mut rows = vec![65535; 23 * 20];
         assert_eq!(
             reader
@@ -515,7 +538,10 @@ fn separate_lossless_scans_match_turbo() {
 
 fn compare_transformed(jpeg: &[u8]) {
     use zenjpeg::lossless::LosslessTransform as T;
-    let config = Decoder::new().output_target(OutputTarget::Native16);
+    let config = Decoder::new().with_output(zenjpeg::decoder::Output::Pixels {
+        format: None,
+        target: OutputTarget::Native16,
+    });
     let source = config.decode(jpeg, Unstoppable).unwrap();
     let (w, h) = (source.width() as usize, source.height() as usize);
     let input = source.pixels_u16().unwrap();
@@ -534,7 +560,11 @@ fn compare_transformed(jpeg: &[u8]) {
         expected_crop
     );
     for data in [Cow::Borrowed(jpeg), Cow::Owned(jpeg.to_vec())] {
-        let mut reader = cropped.scanline_reader_cow(data).unwrap();
+        let mut reader = cropped
+            .clone()
+            .with_output(zenjpeg::decoder::Rows::Rgb16)
+            .scanline_reader_cow(data)
+            .unwrap();
         let mut row = vec![rgb::RGB::new(0, 0, 0); 7];
         let mut actual = Vec::new();
         while !reader.is_finished() {
@@ -578,7 +608,11 @@ fn compare_transformed(jpeg: &[u8]) {
         }
         assert_eq!(actual.pixels_u16().unwrap(), expected, "{transform:?}");
         for data in [Cow::Borrowed(jpeg), Cow::Owned(jpeg.to_vec())] {
-            let mut reader = cfg.scanline_reader_cow(data).unwrap();
+            let mut reader = cfg
+                .clone()
+                .with_output(zenjpeg::decoder::Rows::Rgb16)
+                .scanline_reader_cow(data)
+                .unwrap();
             let mut output = vec![rgb::RGB::new(0, 0, 0); ow * oh];
             assert_eq!(
                 reader
@@ -655,9 +689,10 @@ fn lossless_category_sixteen_and_tables_before_frame() {
             }
         }
         jpeg.extend_from_slice(&[255, 217]);
-        let config = Decoder::new()
-            .output_target(OutputTarget::Native16)
-            .output_format(PixelFormat::Gray);
+        let config = Decoder::new().with_output(zenjpeg::decoder::Output::Pixels {
+            format: Some(PixelFormat::Gray),
+            target: OutputTarget::Native16,
+        });
         assert_eq!(
             config
                 .decode(&jpeg, Unstoppable)
@@ -736,7 +771,10 @@ fn native_metadata_is_preserved_once_before_and_after_scans() {
             jpeg.splice(at..at, app.iter().copied());
             let result = Decoder::new()
                 .preserve_all_metadata()
-                .output_target(OutputTarget::Native16)
+                .with_output(zenjpeg::decoder::Output::Pixels {
+                    format: None,
+                    target: OutputTarget::Native16,
+                })
                 .decode(&jpeg, Unstoppable)
                 .unwrap();
             assert_eq!(result.extras().unwrap().xmp(), Some(xml));
@@ -761,10 +799,24 @@ fn native_eight_bit_reads_preserve_configured_rounding() {
         let jpeg = encoder.finish().unwrap();
         for idct in [IdctMethod::Libjpeg, IdctMethod::Jpegli] {
             for format in [PixelFormat::Rgb, PixelFormat::Gray] {
-                let config = Decoder::new().idct_method(idct).output_format(format);
+                let config = Decoder::new().with_output(zenjpeg::decoder::Output::Source {
+                    format: if format == PixelFormat::Gray {
+                        zenjpeg::decoder::Rows::Gray8
+                    } else {
+                        zenjpeg::decoder::Rows::Rgb8
+                    },
+                    via: zenjpeg::decoder::Reconstruction::Integer(idct),
+                });
                 let bytes = config.decode(&jpeg, Unstoppable).unwrap();
                 let native = config
-                    .output_target(OutputTarget::Native16)
+                    .with_output(zenjpeg::decoder::Output::Source {
+                        format: if format == PixelFormat::Gray {
+                            zenjpeg::decoder::Rows::Gray16
+                        } else {
+                            zenjpeg::decoder::Rows::Rgb16
+                        },
+                        via: zenjpeg::decoder::Reconstruction::Integer(idct),
+                    })
                     .decode(&jpeg, Unstoppable)
                     .unwrap();
                 let expected: Vec<u16> = bytes
@@ -842,7 +894,10 @@ fn twelve_bit_native_planes_retain_sample_range_and_stride() {
         Cow::Borrowed(jpeg.as_slice()),
         Cow::Owned(assemble_tiff_jpeg(&jpeg)),
     ] {
-        let mut reader = Decoder::new().scanline_reader_cow(data).unwrap();
+        let mut reader = Decoder::new()
+            .with_output(zenjpeg::decoder::Rows::NativeI16)
+            .scanline_reader_cow(data)
+            .unwrap();
         assert_eq!(reader.sample_precision(), 12);
         let mut y = vec![-1; 13 * 8];
         let mut cb = y.clone();
@@ -875,7 +930,7 @@ fn compare_components<const N: usize>(jpeg: &[u8], precision: u8) {
     .collect();
     for data in [Cow::Borrowed(jpeg), Cow::Owned(jpeg.to_vec())] {
         let mut reader = Decoder::new()
-            .output_target(OutputTarget::Native16)
+            .with_output(zenjpeg::decoder::Rows::Components16)
             .scanline_reader_cow(data)
             .unwrap();
         assert_eq!(reader.sample_precision(), precision);
@@ -911,6 +966,7 @@ fn compare_components<const N: usize>(jpeg: &[u8], precision: u8) {
     }
     let mut cropped = Decoder::new()
         .crop(zenjpeg::decoder::CropRegion::pixels(3, 2, 7, 9))
+        .with_output(zenjpeg::decoder::Rows::Components16)
         .scanline_reader(jpeg)
         .unwrap();
     let mut crop = vec![[0u16; N]; 7 * 9];
@@ -938,16 +994,21 @@ fn compare_components<const N: usize>(jpeg: &[u8], precision: u8) {
         .iter()
         .map(|p| u16::from_be_bytes([p[0], p[1]]))
         .collect();
-        let cfg = Decoder::new()
-            .output_target(OutputTarget::Native16)
-            .output_format(PixelFormat::Cmyk);
+        let cfg = Decoder::new().with_output(zenjpeg::decoder::Output::Pixels {
+            format: Some(PixelFormat::Cmyk),
+            target: OutputTarget::Native16,
+        });
         let decoded = cfg.decode(jpeg, Unstoppable).unwrap();
         assert_eq!(
             decoded.pixels_u16().unwrap(),
             expected,
             "CMYK precision={precision}"
         );
-        let mut reader = cfg.scanline_reader(jpeg).unwrap();
+        let mut reader = cfg
+            .clone()
+            .with_output(zenjpeg::decoder::Rows::Cmyk16)
+            .scanline_reader(jpeg)
+            .unwrap();
         let (w, h) = (reader.width() as usize, reader.height() as usize);
         let mut pixels = vec![zenjpeg::decoder::Cmyk16::default(); (w + 2) * h];
         assert_eq!(
@@ -964,7 +1025,11 @@ fn compare_components<const N: usize>(jpeg: &[u8], precision: u8) {
         let cfg = cfg
             .transform(zenjpeg::lossless::LosslessTransform::Transpose)
             .crop(zenjpeg::decoder::CropRegion::pixels(2, 3, 7, 5));
-        let mut reader = cfg.scanline_reader(jpeg).unwrap();
+        let mut reader = cfg
+            .clone()
+            .with_output(zenjpeg::decoder::Rows::Cmyk16)
+            .scanline_reader(jpeg)
+            .unwrap();
         let mut pixels = vec![zenjpeg::decoder::Cmyk16::default(); 7 * 5];
         assert_eq!(
             reader
@@ -1074,7 +1139,14 @@ fn component_rows_preserve_order_precision_and_padding() {
         for n in [2, 4] {
             let jpeg = constant_components(bits, n, lossless);
             for data in [Cow::Borrowed(jpeg.as_slice()), Cow::Owned(jpeg.clone())] {
-                let mut reader = Decoder::new().scanline_reader_cow(data).unwrap();
+                let mut reader = Decoder::new()
+                    .with_output(if n == 2 {
+                        zenjpeg::decoder::Rows::Components16
+                    } else {
+                        zenjpeg::decoder::Rows::Cmyk16
+                    })
+                    .scanline_reader_cow(data)
+                    .unwrap();
                 assert_eq!(
                     reader.component_ids(),
                     if n == 2 {
@@ -1117,8 +1189,10 @@ fn component_rows_preserve_order_precision_and_padding() {
                         assert_eq!(row[17..], [zenjpeg::decoder::Cmyk16::default(); 3]);
                     }
                     let decoded = Decoder::new()
-                        .output_target(OutputTarget::Native16)
-                        .output_format(PixelFormat::Cmyk)
+                        .with_output(zenjpeg::decoder::Output::Pixels {
+                            format: Some(PixelFormat::Cmyk),
+                            target: OutputTarget::Native16,
+                        })
                         .decode(&jpeg, Unstoppable)
                         .unwrap();
                     assert_eq!(decoded.pixels_u16().unwrap(), vec![center; 17 * 19 * 4]);
@@ -1359,7 +1433,10 @@ fn native_component_readers_reject_bad_inputs_without_panicking() {
         assert!(Decoder::new().max_memory(1).scanline_reader(&jpeg).is_err());
         for end in 0..jpeg.len() {
             let attempt = std::panic::catch_unwind(|| {
-                if let Ok(mut reader) = Decoder::new().scanline_reader(&jpeg[..end]) {
+                if let Ok(mut reader) = Decoder::new()
+                    .with_output(zenjpeg::decoder::Rows::Components16)
+                    .scanline_reader(&jpeg[..end])
+                {
                     let mut pixels = vec![[0u16; 4]; 17 * 19];
                     let _ = reader.read_rows_components16(ImgRefMut::new(&mut pixels, 17, 19));
                 }
@@ -1372,7 +1449,10 @@ fn native_component_readers_reject_bad_inputs_without_panicking() {
         assert!(Decoder::new().scanline_reader(&malformed).is_err());
     }
     let jpeg = constant_components(12, 2, false);
-    let mut reader = Decoder::new().scanline_reader(&jpeg).unwrap();
+    let mut reader = Decoder::new()
+        .with_output(zenjpeg::decoder::Rows::Rgb16)
+        .scanline_reader(&jpeg)
+        .unwrap();
     let mut pixels = vec![rgb::RGB::new(0, 0, 0); 17];
     assert!(
         reader
@@ -1387,14 +1467,20 @@ fn cmyk_crop_and_pixel_transforms_preserve_native_channels() {
     for lossless in [false, true] {
         let jpeg = constant_components(12, 4, lossless);
         let cfg = Decoder::new()
-            .output_target(OutputTarget::Native16)
-            .output_format(PixelFormat::Cmyk)
+            .with_output(zenjpeg::decoder::Output::Pixels {
+                format: Some(PixelFormat::Cmyk),
+                target: OutputTarget::Native16,
+            })
             .transform(LosslessTransform::Transpose)
             .crop(zenjpeg::decoder::CropRegion::pixels(2, 3, 7, 5));
         let result = cfg.decode(&jpeg, Unstoppable).unwrap();
         assert_eq!(result.pixels_u16().unwrap(), vec![2048; 7 * 5 * 4]);
         for data in [Cow::Borrowed(jpeg.as_slice()), Cow::Owned(jpeg.clone())] {
-            let mut reader = cfg.scanline_reader_cow(data).unwrap();
+            let mut reader = cfg
+                .clone()
+                .with_output(zenjpeg::decoder::Rows::Cmyk16)
+                .scanline_reader_cow(data)
+                .unwrap();
             assert_eq!((reader.width(), reader.height()), (7, 5));
             let mut pixels = vec![zenjpeg::decoder::Cmyk16::default(); 9 * 5];
             assert_eq!(

@@ -183,7 +183,7 @@ fn passthrough_eight_bit_preserves_inks_and_icc_across_paths() {
     let icc = minimal_cmyk_icc();
     let with_icc_rot = inject_markers(&base, &icc);
     let raw_oracle = zenjpeg::decoder::Decoder::new()
-        .output_format(zenjpeg::decoder::PixelFormat::Cmyk)
+        .with_output(zenjpeg::decoder::PixelFormat::Cmyk)
         .decode(&base, enough::Unstoppable)
         .unwrap()
         .into_pixels_u8()
@@ -337,8 +337,10 @@ fn passthrough_deep_preserves_f32_inks_icc_and_cmyk8_narrowing() {
         let data = seed(name);
         use zenjpeg::decoder::{Decoder, OutputTarget, PixelFormat as Pf};
         let dec = Decoder::new()
-            .output_target(OutputTarget::Native16)
-            .output_format(Pf::Cmyk)
+            .with_output(zenjpeg::decoder::Output::Pixels {
+                format: Some(Pf::Cmyk),
+                target: OutputTarget::Native16,
+            })
             .decode(&data, enough::Unstoppable)
             .unwrap();
         let codes = dec.pixels_u16().unwrap();

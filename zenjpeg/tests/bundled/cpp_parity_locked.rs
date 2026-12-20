@@ -498,7 +498,7 @@ fn test_regression_s444_optimized() {
 
         // Check DSSIM regression
         let decoded = Decoder::new()
-            .output_format(PixelFormat::Rgb)
+            .with_output(PixelFormat::Rgb)
             .decode(&jpeg, Unstoppable)
             .expect("Decoding failed");
         let dssim = compute_dssim(
@@ -563,7 +563,7 @@ fn test_regression_s444_fixed() {
         );
 
         let decoded = Decoder::new()
-            .output_format(PixelFormat::Rgb)
+            .with_output(PixelFormat::Rgb)
             .decode(&jpeg, Unstoppable)
             .expect("Decoding failed");
         let dssim = compute_dssim(
@@ -628,7 +628,7 @@ fn test_regression_s420() {
         );
 
         let decoded = Decoder::new()
-            .output_format(PixelFormat::Rgb)
+            .with_output(PixelFormat::Rgb)
             .decode(&jpeg, Unstoppable)
             .expect("Decoding failed");
         let dssim = compute_dssim(
@@ -693,7 +693,7 @@ fn test_regression_s422() {
         );
 
         let decoded = Decoder::new()
-            .output_format(PixelFormat::Rgb)
+            .with_output(PixelFormat::Rgb)
             .decode(&jpeg, Unstoppable)
             .expect("Decoding failed");
         let dssim = compute_dssim(
@@ -764,7 +764,7 @@ fn print_current_values() {
             let jpeg = encode_jpeg(&rgb, width, height, q as f32, subsampling, optimize);
 
             let decoded = Decoder::new()
-                .output_format(PixelFormat::Rgb)
+                .with_output(PixelFormat::Rgb)
                 .decode(&jpeg, Unstoppable)
                 .expect("Decoding failed");
             let rgba_dec = rgb_to_rgba(decoded.pixels_u8().unwrap());

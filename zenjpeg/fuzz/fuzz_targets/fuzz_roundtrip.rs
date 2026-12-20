@@ -10,9 +10,9 @@
 
 use arbitrary::Arbitrary;
 use enough::Unstoppable;
+use libfuzzer_sys::fuzz_target;
 use zenjpeg::decoder::{Decoder, PixelFormat};
 use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout};
-use libfuzzer_sys::fuzz_target;
 
 /// Structured input for roundtrip fuzzing.
 #[derive(Debug, Arbitrary)]
@@ -54,8 +54,7 @@ fuzz_target!(|input: RoundtripInput| {
     pixels.resize(pixel_count, 128); // Pad with gray if too short
 
     // Build encoder config
-    let config = EncoderConfig::ycbcr(quality_val, subsampling)
-        .progressive(input.progressive);
+    let config = EncoderConfig::ycbcr(quality_val, subsampling).progressive(input.progressive);
 
     // Create encoder and encode
     let mut enc = match config.encode_from_bytes(width, height, PixelLayout::Rgb8Srgb) {
@@ -74,7 +73,7 @@ fuzz_target!(|input: RoundtripInput| {
 
     // Decode
     let decoder = Decoder::new()
-        .output_format(PixelFormat::Rgb)
+        .with_output(PixelFormat::Rgb)
         .max_pixels(4_000_000);
     let decoded = match decoder.decode(&encoded, Unstoppable) {
         Ok(img) => img,
@@ -88,14 +87,18 @@ fuzz_target!(|input: RoundtripInput| {
 
     // Verify dimensions match
     assert_eq!(
-        decoded.width(), width,
+        decoded.width(),
+        width,
         "Width mismatch: encoded {} but decoded {}",
-        width, decoded.width()
+        width,
+        decoded.width()
     );
     assert_eq!(
-        decoded.height(), height,
+        decoded.height(),
+        height,
         "Height mismatch: encoded {} but decoded {}",
-        height, decoded.height()
+        height,
+        decoded.height()
     );
 
     // Verify pixel count matches

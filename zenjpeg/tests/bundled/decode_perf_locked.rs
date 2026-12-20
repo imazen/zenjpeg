@@ -85,7 +85,7 @@ fn create_test_jpeg(width: u32, height: u32, progressive: bool) -> Vec<u8> {
 }
 
 fn decode_and_measure(jpeg_data: &[u8]) -> (std::time::Duration, usize) {
-    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
     let start = std::time::Instant::now();
     let result = decoder
         .decode(jpeg_data, Unstoppable)
@@ -97,7 +97,7 @@ fn decode_and_measure(jpeg_data: &[u8]) -> (std::time::Duration, usize) {
 
 /// Hash decode output for correctness verification.
 fn hash_pixels(jpeg_data: &[u8]) -> u64 {
-    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
     let result = decoder
         .decode(jpeg_data, Unstoppable)
         .expect("decode failed");

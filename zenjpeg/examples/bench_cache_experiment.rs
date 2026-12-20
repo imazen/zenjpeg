@@ -363,7 +363,7 @@ mod bench {
             for (_n, pool) in &pools {
                 let mut avg = 0.0;
                 for jpeg in &this_jpegs {
-                    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+                    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
                     let mut times = Vec::with_capacity(decode_iters);
 
                     // Warmup
@@ -428,7 +428,7 @@ mod bench {
             let pool_1t = &pools[0].1;
             let mut t_1t_avg = 0.0;
             for jpeg in &this_jpegs {
-                let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+                let decoder = Decoder::new().with_output(PixelFormat::Rgb);
                 let mut times = Vec::with_capacity(decode_iters);
                 for _ in 0..decode_warmup {
                     pool_1t.install(|| {
@@ -449,7 +449,7 @@ mod bench {
             // 8T decode
             let mut t_8t_avg = 0.0;
             for jpeg in &this_jpegs {
-                let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+                let decoder = Decoder::new().with_output(PixelFormat::Rgb);
                 let mut times = Vec::with_capacity(decode_iters);
                 for _ in 0..decode_warmup {
                     pool_8t.install(|| {
@@ -537,7 +537,7 @@ mod bench {
 
             for (dri, jpegs) in &dri_jpegs {
                 // Count restart segments by checking file
-                let decoder_probe = Decoder::new().output_format(PixelFormat::Rgb);
+                let decoder_probe = Decoder::new().with_output(PixelFormat::Rgb);
                 let _probe = decoder_probe.decode(&jpegs[0], Unstoppable).unwrap();
 
                 // Decode with 1T, 4T, 8T
@@ -552,7 +552,7 @@ mod bench {
 
                     let mut avg = 0.0;
                     for jpeg in jpegs {
-                        let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+                        let decoder = Decoder::new().with_output(PixelFormat::Rgb);
                         let mut times = Vec::with_capacity(dri_iters);
 
                         for _ in 0..dri_warmup {

@@ -40,7 +40,7 @@ fn main() {
 
         use zenjpeg::decode::Decoder;
         use zenjpeg::decoder::PixelFormat;
-        let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+        let decoder = Decoder::new().with_output(PixelFormat::Rgb);
         let _ = decoder.decode(&jpeg, Unstoppable).unwrap();
     }
 
@@ -69,7 +69,7 @@ fn main() {
     for _ in 0..iterations {
         use zenjpeg::decode::Decoder;
         use zenjpeg::decoder::PixelFormat;
-        let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+        let decoder = Decoder::new().with_output(PixelFormat::Rgb);
         let _ = black_box(decoder.decode(&jpeg, Unstoppable).unwrap());
     }
     let jpegli_elapsed = start.elapsed();

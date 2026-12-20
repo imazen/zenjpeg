@@ -31,7 +31,7 @@ fn test_grayscale_decode_basic() {
         panic!("missing test prerequisite: {GRAY_TEST_IMAGE} not found");
     };
 
-    let decoder = Decoder::new().output_format(PixelFormat::Gray);
+    let decoder = Decoder::new().with_output(PixelFormat::Gray);
     let decoded = decoder
         .decode(&data, Unstoppable)
         .expect("decode grayscale image");
@@ -64,7 +64,7 @@ fn test_grayscale_decode_to_rgb() {
     };
 
     // Decode grayscale as RGB (should expand gray to R=G=B)
-    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
     let decoded = decoder
         .decode(&data, Unstoppable)
         .expect("decode grayscale as RGB");
@@ -176,7 +176,7 @@ fn test_ultrahdr_gainmap_extraction() {
 
             // Decode the gain map
             let gm_decoded = Decoder::new()
-                .output_format(PixelFormat::Gray)
+                .with_output(PixelFormat::Gray)
                 .decode(gainmap_jpeg, Unstoppable)
                 .expect("decode gain map");
 
@@ -273,7 +273,7 @@ fn test_gainmap_grayscale_decode_streaming() {
 
     // Non-streaming decode should always work
     let gm_decoded = Decoder::new()
-        .output_format(PixelFormat::Gray)
+        .with_output(PixelFormat::Gray)
         .decode(gainmap_jpeg, Unstoppable)
         .expect("non-streaming decode should work");
 

@@ -67,7 +67,7 @@ fn encode(w: u32, h: u32, subsampling: ChromaSubsampling, quality: f32) -> Vec<u
 fn assert_parity(decoder: &Decoder, jpeg: &[u8], format: PixelFormat, label: &str) {
     let via_decode = decoder
         .clone()
-        .output_format(format)
+        .with_output(format)
         .decode(jpeg, Unstoppable)
         .unwrap_or_else(|e| panic!("{label}: decode() failed: {e:?}"));
     let expect = via_decode
@@ -271,7 +271,7 @@ fn decode_into_matches_decode_on_restart_marked_subsampled_files() {
         enc.push_packed(&px, Unstoppable).unwrap();
         let jpeg = enc.finish().unwrap();
         for format in [PixelFormat::Rgb, PixelFormat::Rgba, PixelFormat::Bgra] {
-            let dec = Decoder::new().output_format(format);
+            let dec = Decoder::new().with_output(format);
             let want = dec.decode(&jpeg, Unstoppable).unwrap();
             let mut buf = vec![0u8; want.pixels_u8().unwrap().len()];
             dec.decode_into(&jpeg, format, &mut buf, Unstoppable)

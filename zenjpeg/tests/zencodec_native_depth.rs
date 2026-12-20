@@ -39,13 +39,15 @@ fn decode(data: &[u8], preferred: &[PixelFormat]) -> DecodeOutput {
 fn native_codes(data: &[u8], gray: bool, rgba: bool) -> Vec<u16> {
     use zenjpeg::decoder::{Decoder, OutputTarget, PixelFormat as Native};
     Decoder::new()
-        .output_target(OutputTarget::Native16)
-        .output_format(if gray {
-            Native::Gray
-        } else if rgba {
-            Native::Rgba
-        } else {
-            Native::Rgb
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: Some(if gray {
+                Native::Gray
+            } else if rgba {
+                Native::Rgba
+            } else {
+                Native::Rgb
+            }),
+            target: OutputTarget::Native16,
         })
         .decode(data, enough::Unstoppable)
         .unwrap()
@@ -300,6 +302,19 @@ fn orientation_applies_to_u16_exits_on_every_path() {
 }
 
 #[test]
+fn rgba16_widens_eight_bit_rows_and_fills_alpha() {
+    let data = seed("10-p8-c3-sof30-mode0-s1");
+    let (descriptor, rgba) = check_paths(&data, &[PixelFormat::RGBA16_SRGB]);
+    assert_eq!(descriptor, PixelFormat::RGBA16_SRGB);
+    let (_, rgb) = check_paths(&data, &[PixelFormat::RGB16_SRGB]);
+    assert_eq!(rgba.len() * 3, rgb.len() * 4);
+    for (px, expected) in rgba.as_chunks::<4>().0.iter().zip(rgb.as_chunks::<3>().0) {
+        assert_eq!(&px[..3], expected);
+        assert_eq!(px[3], u16::MAX);
+    }
+}
+
+#[test]
 fn rgba_exit_adds_opaque_alpha_without_touching_color() {
     let data = corpus_12_bit();
     let (descriptor, rgba) = check_paths(&data, &[PixelFormat::RGBA16_SRGB]);
@@ -423,8 +438,10 @@ fn deep_raw_cmyk_leaves_as_f32_unless_cmyk8_is_named() {
             "{name}"
         );
         let codes = zenjpeg::decoder::Decoder::new()
-            .output_target(zenjpeg::decoder::OutputTarget::Native16)
-            .output_format(zenjpeg::decoder::PixelFormat::Cmyk)
+            .with_output(zenjpeg::decoder::Output::Pixels {
+                format: Some(zenjpeg::decoder::PixelFormat::Cmyk),
+                target: zenjpeg::decoder::OutputTarget::Native16,
+            })
             .decode(&data, enough::Unstoppable)
             .unwrap()
             .pixels_u16()

@@ -1,6 +1,22 @@
 # JPEG pixels in 0.10
 
-**Implementation status.** The decoder now accepts `DecodeConfig::with_output` for untagged gray, RGB and YCbCr images. It checks the complete request before pixel delivery. `ScanlineReader::output_format()` returns the exact declared format. Use the matching typed row method, such as `read_rows_rgb_f32` for RGB floats. A mismatched method leaves the cursor and destination unchanged. Existing configurations without a request retain their row methods.
+**Implementation status.** Select one destination with `DecodeConfig::with_output`.
+Readers default to RGB8. A mismatched read leaves the cursor and destination
+unchanged, including on the first call. Open separate readers for separate formats.
+Borrowed data and an owned `Vec` now follow the same preparation path. A stop
+token passed through `request` or `request_cow` stays live until the reader drops.
+
+| Request | Use |
+| --- | --- |
+| `Output::Bounded` or `Output::Extended` | Exact untagged RGB, YCbCr or gray conversion. `ScanlineReader::output_format()` returns the declared format. |
+| `Rows::Gray8`, `Rows::NativeI16`, `Rows::NativeStrip` | Read JPEG Y, native planes, or sequential borrowed strips. Choose `Output::Source` for a specific reconstruction method. |
+| `Output::Pixels` | Select channel layout and output target together for source-space decoding, including tagged input and raw CMYK. A bare `PixelFormat` selects byte output. |
+
+The separate `output_format`, `output_target`, `idct_method` and `dequant_bias`
+setters have been retired. For precise floating reconstruction, use
+`Dequantization::Laplacian`. For a specific integer kernel, use
+`Reconstruction::Integer(method)`. Use `Reconstruction::Unclamped(method)`
+for source rows that need the signed integer IDCT values before conversion.
 
 Integer output supports sRGB gray, RGB, BGR, RGBA, BGRA and BGRX. Float output supports encoded or linear gray, RGB and RGBA with deblocking off. Native gray and RGB codes require U16 words with packing matching the source precision. The decoder refuses a request that would need a profile conversion, unsupported reconstruction or another layout.
 

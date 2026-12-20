@@ -86,20 +86,29 @@ fn check_target(
     target: OutputTarget,
 ) {
     let mut decoder = Decoder::new()
-        .output_target(target)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: Some(if gray.is_some() {
+                PixelFormat::Gray
+            } else {
+                PixelFormat::Rgb
+            }),
+            target,
+        })
         .transform(transform)
-        .chroma_upsampling(ups)
-        .output_format(if gray.is_some() {
-            PixelFormat::Gray
-        } else {
-            PixelFormat::Rgb
-        });
+        .chroma_upsampling(ups);
     if crop {
         decoder = decoder.crop(CropRegion::pixels(3, 5, 43, 47));
     }
     let full = decoder
         .clone()
-        .output_target(with_transfer(target, gray.unwrap_or(true)))
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: Some(if gray.is_some() {
+                PixelFormat::Gray
+            } else {
+                PixelFormat::Rgb
+            }),
+            target: with_transfer(target, gray.unwrap_or(true)),
+        })
         .decode(jpeg, Unstoppable)
         .unwrap();
     let (w, h) = (full.width() as usize, full.height() as usize);
@@ -107,7 +116,24 @@ fn check_target(
     let channels = if gray.is_some() { 1 } else { 4 };
     let stride = w * channels + 5;
     let mut rows = vec![f32::NAN; stride * 19];
-    let mut reader = decoder.scanline_reader(jpeg).unwrap();
+    use zenjpeg::decoder::{Dequantization, Output, Reconstruction, Rows};
+    let format = match gray {
+        Some(true) => Rows::GrayLinearF32,
+        Some(false) => Rows::GrayF32,
+        None => Rows::RgbaF32,
+    };
+    let mut reader = decoder
+        .clone()
+        .with_output(Output::Source {
+            format,
+            via: Reconstruction::Float(if target.is_precise() {
+                Dequantization::Laplacian
+            } else {
+                Dequantization::Midpoint
+            }),
+        })
+        .scanline_reader(jpeg)
+        .unwrap();
     assert_eq!((reader.width() as usize, reader.height() as usize), (w, h));
     let mut y = 0;
     for batch in [1, 7, 3, 19, 2].into_iter().cycle() {
@@ -329,7 +355,10 @@ fn ordinary_float_samples_are_independent_of_bias_windows() {
     ] {
         let decode = |jpeg: &[u8], target| {
             Decoder::new()
-                .output_target(target)
+                .with_output(zenjpeg::decoder::Output::Pixels {
+                    format: None,
+                    target,
+                })
                 .decode(jpeg, Unstoppable)
                 .unwrap()
                 .into_pixels_f32()
@@ -359,10 +388,23 @@ fn rgb_components_keep_their_identity_and_read_mode() {
         check(&data, false, transform, true, ChromaUpsampling::Triangle);
         // Gray of an RGB frame is the BT.601 luma of R, G, B in both transfers.
         check(&data, true, transform, true, ChromaUpsampling::Triangle);
-        let cfg = Decoder::new()
-            .transform(transform)
-            .output_target(OutputTarget::LinearF32);
-        let mut reader = cfg.scanline_reader(&data).unwrap();
+        let cfg =
+            Decoder::new()
+                .transform(transform)
+                .with_output(zenjpeg::decoder::Output::Pixels {
+                    format: None,
+                    target: OutputTarget::LinearF32,
+                });
+        let mut reader = cfg
+            .clone()
+            .with_output(zenjpeg::decoder::Output::Source {
+                format: zenjpeg::decoder::Rows::RgbaF32,
+                via: zenjpeg::decoder::Reconstruction::Float(
+                    zenjpeg::decoder::Dequantization::Midpoint,
+                ),
+            })
+            .scanline_reader(&data)
+            .unwrap();
         let w = reader.width() as usize;
         let mut pixels = vec![0.; w * 4];
         reader
@@ -374,7 +416,11 @@ fn rgb_components_keep_their_identity_and_read_mode() {
                 .read_rows_rgb8(ImgRefMut::new(&mut bytes, w * 3, 1))
                 .is_err()
         );
-        let mut integer = cfg.scanline_reader(&data).unwrap();
+        let mut integer = cfg
+            .clone()
+            .with_output(zenjpeg::decoder::Rows::Rgb8)
+            .scanline_reader(&data)
+            .unwrap();
         assert_eq!(
             integer
                 .read_rows_rgb8(ImgRefMut::new(&mut bytes, w * 3, 1))
@@ -389,7 +435,10 @@ fn rgb_components_keep_their_identity_and_read_mode() {
             );
         }
         let full = cfg
-            .output_target(OutputTarget::Srgb8)
+            .with_output(zenjpeg::decoder::Output::Pixels {
+                format: None,
+                target: OutputTarget::Srgb8,
+            })
             .decode(&data, Unstoppable)
             .unwrap();
         assert_eq!(bytes, &full.pixels_u8().unwrap()[..w * 3]);
@@ -400,7 +449,10 @@ fn rgb_components_keep_their_identity_and_read_mode() {
 fn float_reader_preserves_alternate_modes() {
     use zenjpeg::decode::DeblockMode;
     let data = fixture(97, 65, Sub::Quarter, false, false, true);
-    let linear = Decoder::new().output_target(OutputTarget::LinearF32);
+    let linear = Decoder::new().with_output(zenjpeg::decoder::Output::Pixels {
+        format: None,
+        target: OutputTarget::LinearF32,
+    });
     let filtered = linear.clone().deblock(DeblockMode::Boundary4Tap);
     // Deblocking filters integer pixels, so a deblocked reader serves those
     // pixels. A rotation no longer refuses: its rows equal the collected
@@ -411,7 +463,12 @@ fn float_reader_preserves_alternate_modes() {
         let (w, h) = (bytes.width() as usize, bytes.height() as usize);
         let mut rows = vec![f32::NAN; w * 4 * h];
         let mut reader = cfg
-            .output_target(OutputTarget::LinearF32)
+            .with_output(zenjpeg::decoder::Output::Source {
+                format: zenjpeg::decoder::Rows::RgbaF32,
+                via: zenjpeg::decoder::Reconstruction::Float(
+                    zenjpeg::decoder::Dequantization::Midpoint,
+                ),
+            })
             .scanline_reader(&data)
             .unwrap();
         let mut y = 0;
@@ -435,7 +492,16 @@ fn float_reader_preserves_alternate_modes() {
         }
     }
     for cfg in [Decoder::new(), filtered] {
-        let mut reader = cfg.scanline_reader(&data).unwrap();
+        let mut reader = cfg
+            .clone()
+            .with_output(zenjpeg::decoder::Output::Source {
+                format: zenjpeg::decoder::Rows::RgbaF32,
+                via: zenjpeg::decoder::Reconstruction::Float(
+                    zenjpeg::decoder::Dequantization::Midpoint,
+                ),
+            })
+            .scanline_reader(&data)
+            .unwrap();
         let mut rgba = [f32::NAN; 97 * 4];
         assert_eq!(
             reader
@@ -446,7 +512,16 @@ fn float_reader_preserves_alternate_modes() {
         assert!(rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 1.0));
     }
     let mut gray = [f32::NAN; 97];
-    let mut reader = linear.scanline_reader(&data).unwrap();
+    let mut reader = linear
+        .clone()
+        .with_output(zenjpeg::decoder::Output::Source {
+            format: zenjpeg::decoder::Rows::GrayLinearF32,
+            via: zenjpeg::decoder::Reconstruction::Float(
+                zenjpeg::decoder::Dequantization::Midpoint,
+            ),
+        })
+        .scanline_reader(&data)
+        .unwrap();
     assert_eq!(
         reader
             .read_rows_gray_linear_f32(ImgRefMut::new(&mut gray, 97, 1))
@@ -465,11 +540,19 @@ fn float_reader_preserves_alternate_modes() {
         }
     };
     for (first, second) in [(0, 1), (1, 2), (2, 0)] {
-        let mut reader = linear.scanline_reader(&data).unwrap();
+        use zenjpeg::decoder::{Dequantization, Output, Reconstruction, Rows};
+        let mut reader = linear
+            .clone()
+            .with_output(Output::Source {
+                format: [Rows::RgbaF32, Rows::GrayF32, Rows::GrayLinearF32][first],
+                via: Reconstruction::Float(Dequantization::Midpoint),
+            })
+            .scanline_reader(&data)
+            .unwrap();
         assert_eq!(read(&mut reader, first).unwrap(), 1);
         let err = read(&mut reader, second).unwrap_err();
         assert!(
-            err.to_string().contains("cannot switch float rows"),
+            matches!(err.kind(), zenjpeg::decoder::ErrorKind::InvalidState { .. }),
             "{err}"
         );
         assert_eq!(read(&mut reader, first).unwrap(), 1);
@@ -483,8 +566,20 @@ fn alternate_precision_and_component_models_keep_their_routes() {
     let deep = include_bytes!("../fuzz/seeds/native/11-p12-c3-sof30-mode0-s1.jpg");
     let cmyk = include_bytes!("../fuzz/seeds/native/15-p8-c4-sof30-mode0-s1.jpg");
     let lossless = include_bytes!("../fuzz/seeds/native/46-p8-c1-sof31-mode0-s1.jpg");
-    let linear = Decoder::new().output_target(OutputTarget::LinearF32);
-    let mut reader = linear.scanline_reader(deep).unwrap();
+    let linear = Decoder::new().with_output(zenjpeg::decoder::Output::Pixels {
+        format: None,
+        target: OutputTarget::LinearF32,
+    });
+    let mut reader = linear
+        .clone()
+        .with_output(zenjpeg::decoder::Output::Source {
+            format: zenjpeg::decoder::Rows::RgbaF32,
+            via: zenjpeg::decoder::Reconstruction::Float(
+                zenjpeg::decoder::Dequantization::Midpoint,
+            ),
+        })
+        .scanline_reader(deep)
+        .unwrap();
     let w = reader.width() as usize * 4;
     let mut row = vec![0.; w];
     assert_eq!(
@@ -524,7 +619,10 @@ fn float_bias_excludes_xyb_and_knusperli_still_reconstructs_bytes() {
         .unwrap();
     let decode = |target| {
         Decoder::new()
-            .output_target(target)
+            .with_output(zenjpeg::decoder::Output::Pixels {
+                format: None,
+                target,
+            })
             .decode(&data, Unstoppable)
             .unwrap()
             .into_pixels_f32()
@@ -545,7 +643,10 @@ fn float_bias_excludes_xyb_and_knusperli_still_reconstructs_bytes() {
     let decoder = Decoder::new().deblock(DeblockMode::Knusperli);
     let bytes = decoder.decode(&data, Unstoppable).unwrap();
     let floats = decoder
-        .output_target(OutputTarget::SrgbF32)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: OutputTarget::SrgbF32,
+        })
         .decode(&data, Unstoppable)
         .unwrap();
     for (&b, &v) in bytes
@@ -579,9 +680,10 @@ fn gray_float_callbacks_respect_transfer_and_native_precision() {
         (OutputTarget::LinearF32Precise, &inputs[3..]),
     ] {
         for data in cases {
-            let cfg = Decoder::new()
-                .output_format(PixelFormat::Gray)
-                .output_target(target);
+            let cfg = Decoder::new().with_output(zenjpeg::decoder::Output::Pixels {
+                format: Some(PixelFormat::Gray),
+                target,
+            });
             let full = cfg.decode(data, Unstoppable).unwrap();
             let mut samples = Vec::new();
             cfg.decode_rows_f32(

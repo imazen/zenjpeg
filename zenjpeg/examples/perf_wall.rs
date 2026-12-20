@@ -268,13 +268,13 @@ fn main() {
         // ST reference pixels for decode self-checks (baseline + progressive).
         let st_ref = Decoder::new()
             .num_threads(1)
-            .output_format(PixelFormat::Rgb)
+            .with_output(PixelFormat::Rgb)
             .decode(&jpeg_base, Unstoppable)
             .unwrap();
         let st_ref_px = st_ref.pixels_u8().unwrap().to_vec();
         let st_ref_prog_px = Decoder::new()
             .num_threads(1)
-            .output_format(PixelFormat::Rgb)
+            .with_output(PixelFormat::Rgb)
             .decode(&jpeg_prog, Unstoppable)
             .unwrap()
             .pixels_u8()
@@ -296,7 +296,7 @@ fn main() {
             let warm = encode_once(&enc_cfg, &inp.rgb, w, h);
             let warm_dec = Decoder::new()
                 .num_threads(if *mt { 0 } else { 1 })
-                .output_format(PixelFormat::Rgb)
+                .with_output(PixelFormat::Rgb)
                 .decode(&jpeg_base, Unstoppable)
                 .unwrap();
             assert_eq!(
@@ -340,7 +340,7 @@ fn main() {
             };
             let decoder = Decoder::new()
                 .num_threads(if *mt { 0 } else { 1 })
-                .output_format(PixelFormat::Rgb);
+                .with_output(PixelFormat::Rgb);
             for it in 1..=iters {
                 let t = Instant::now();
                 let e = black_box(encode_once(&enc_cfg, black_box(&inp.rgb), w, h));

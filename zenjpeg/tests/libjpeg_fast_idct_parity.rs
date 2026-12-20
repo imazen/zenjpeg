@@ -93,7 +93,10 @@ fn encode_gray(px: &[u8], w: u32, h: u32, progressive: bool) -> Vec<u8> {
 
 fn decoder(method: IdctMethod, threads: usize) -> Decoder {
     Decoder::new()
-        .idct_method(method)
+        .with_output(zenjpeg::decoder::Output::Source {
+            format: zenjpeg::decoder::Rows::Rgb8,
+            via: zenjpeg::decoder::Reconstruction::Integer(method),
+        })
         .chroma_upsampling(ChromaUpsampling::Triangle)
         .auto_orient(false)
         .num_threads(threads)

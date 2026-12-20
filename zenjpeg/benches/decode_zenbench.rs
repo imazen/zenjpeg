@@ -218,7 +218,12 @@ fn bench_decode(suite: &mut Suite) {
         g.bench("zenjpeg LibjpegCompat + Jpegli IDCT", |b| {
             let dec = Decoder::new()
                 .chroma_upsampling(ChromaUpsampling::Triangle)
-                .idct_method(zenjpeg::decode::IdctMethod::Jpegli);
+                .with_output(zenjpeg::decoder::Output::Source {
+                    format: zenjpeg::decoder::Rows::Rgb8,
+                    via: zenjpeg::decoder::Reconstruction::Integer(
+                        zenjpeg::decode::IdctMethod::Jpegli,
+                    ),
+                });
             b.iter(|| {
                 for img in get_images() {
                     dec.decode(&img.baseline_q85, Unstoppable).unwrap();
@@ -228,7 +233,12 @@ fn bench_decode(suite: &mut Suite) {
 
         // Isolate: Triangle upsample but Libjpeg IDCT
         g.bench("zenjpeg Triangle + Libjpeg IDCT", |b| {
-            let dec = Decoder::new().idct_method(zenjpeg::decode::IdctMethod::Libjpeg);
+            let dec = Decoder::new().with_output(zenjpeg::decoder::Output::Source {
+                format: zenjpeg::decoder::Rows::Rgb8,
+                via: zenjpeg::decoder::Reconstruction::Integer(
+                    zenjpeg::decode::IdctMethod::Libjpeg,
+                ),
+            });
             b.iter(|| {
                 for img in get_images() {
                     dec.decode(&img.baseline_q85, Unstoppable).unwrap();
@@ -413,7 +423,10 @@ fn bench_decode(suite: &mut Suite) {
         });
 
         g.bench("zenjpeg dequant_bias", |b| {
-            let dec = Decoder::new().dequant_bias(true);
+            let dec = Decoder::new().with_output(zenjpeg::decoder::Output::Pixels {
+                format: None,
+                target: zenjpeg::decoder::OutputTarget::SrgbF32Precise,
+            });
             b.iter(|| {
                 for img in get_images() {
                     dec.decode(&img.baseline_q85, Unstoppable).unwrap();

@@ -176,8 +176,10 @@ fn residual_native_reader_mode_and_scanline_refusals_preserve_rows() -> Result<(
     let expected = oracle.decode()?;
     assert_eq!(expected.len(), (width * height * 3) as usize);
     let config = Decoder::new().num_threads(1);
-    let mut reader = config.scanline_reader(&jpeg)?;
-    reader.enable_native_planar()?;
+    let mut reader = config
+        .clone()
+        .with_output(zenjpeg::decoder::Rows::NativeStrip)
+        .scanline_reader(&jpeg)?;
     let mut row = vec![0xa5; (width * 3) as usize];
     let error = reader
         .read_rows_rgb8(imgref::ImgRefMut::new(&mut row, (width * 3) as usize, 1))
@@ -215,9 +217,9 @@ fn residual_native_reader_mode_and_scanline_refusals_preserve_rows() -> Result<(
         1
     );
     let first = row.clone();
-    let error = reader.enable_native_planar().unwrap_err();
+    let error = reader.next_native_strip().unwrap_err();
     assert!(
-        matches!(error.kind(), ErrorKind::UnsupportedFeature { .. }),
+        matches!(error.kind(), ErrorKind::InvalidState { .. }),
         "{error}"
     );
     assert_eq!(reader.current_row(), 1);
@@ -226,8 +228,12 @@ fn residual_native_reader_mode_and_scanline_refusals_preserve_rows() -> Result<(
     let rgb_jpeg = make_jpeg(EncoderConfig::rgb(90.0))?;
     let mut independent = jpeg_decoder::Decoder::new(rgb_jpeg.as_slice());
     assert_eq!(independent.decode()?.len(), rgb.len());
-    let mut reader = config.scanline_reader(&rgb_jpeg)?;
-    let error = reader.enable_native_planar().unwrap_err();
+    let reader = config.clone().scanline_reader(&rgb_jpeg)?;
+    let error = config
+        .with_output(zenjpeg::decoder::Rows::NativeStrip)
+        .scanline_reader(&rgb_jpeg)
+        .err()
+        .unwrap();
     assert!(
         matches!(error.kind(), ErrorKind::UnsupportedFeature { .. }),
         "{error}"
@@ -242,7 +248,10 @@ fn residual_native_serial_gray_restart_and_strict_restart_error() -> Result<(), 
     let expected = independent_gray(&jpeg, GRAY_WIDTH, GRAY_HEIGHT)?;
     let restarts = restart_offsets(&jpeg);
     assert_eq!(restarts.len(), 37);
-    let mut reader = Decoder::new().num_threads(1).scanline_reader(&jpeg)?;
+    let mut reader = Decoder::new()
+        .num_threads(1)
+        .with_output(zenjpeg::decoder::Rows::NativeStrip)
+        .scanline_reader(&jpeg)?;
     let mut seen = Vec::new();
     while let Some(planes) = reader.next_native_strip()? {
         let y = planes.plane_by_role(PlaneRole::Y).unwrap();
@@ -257,6 +266,7 @@ fn residual_native_serial_gray_restart_and_strict_restart_error() -> Result<(), 
     let mut reader = Decoder::new()
         .num_threads(1)
         .strictness(zenjpeg::decoder::Strictness::Strict)
+        .with_output(zenjpeg::decoder::Rows::NativeStrip)
         .scanline_reader(&malformed)?;
     let first = reader.next_native_strip()?.expect("first restart segment");
     let y = first.plane_by_role(PlaneRole::Y).unwrap();
@@ -473,7 +483,10 @@ fn residual_incremental_compacts_entropy_and_waits_for_eoi() -> Result<(), Error
     let _ = independent_gray(&jpeg, width, height)?;
     assert!(jpeg.ends_with(&[0xff, 0xd9]));
 
-    let mut scanline = Decoder::new().num_threads(1).scanline_reader(&jpeg)?;
+    let mut scanline = Decoder::new()
+        .num_threads(1)
+        .with_output(zenjpeg::decoder::Rows::Gray8)
+        .scanline_reader(&jpeg)?;
     let mut expected = vec![0; (width * height) as usize];
     assert_eq!(
         scanline.read_rows_gray8(imgref::ImgRefMut::new(
@@ -625,7 +638,10 @@ fn residual_native_decoder_reservations_are_fallible_before_output() -> Result<(
     let strip_bytes = stride * 8;
 
     if locus.as_deref().is_none_or(|locus| locus == "native-strip") {
-        let mut reader = Decoder::new().num_threads(1).scanline_reader(&jpeg)?;
+        let mut reader = Decoder::new()
+            .num_threads(1)
+            .with_output(zenjpeg::decoder::Rows::NativeStrip)
+            .scanline_reader(&jpeg)?;
         let strip = reader.next_native_strip();
         if locus.is_some() {
             assert_eq!(
@@ -647,7 +663,10 @@ fn residual_native_decoder_reservations_are_fallible_before_output() -> Result<(
     }
 
     if locus.as_deref().is_none_or(|locus| locus == "native-tls") {
-        let mut reader = Decoder::new().num_threads(2).scanline_reader(&jpeg)?;
+        let mut reader = Decoder::new()
+            .num_threads(2)
+            .with_output(zenjpeg::decoder::Rows::NativeI16)
+            .scanline_reader(&jpeg)?;
         let mut destination = vec![i16::MIN; (stride + 1) * 8];
         let result =
             reader.read_rows_ycbcr_native_i16(&mut destination, stride + 1, &mut [], &mut [], 0, 1);
@@ -667,7 +686,10 @@ fn residual_native_decoder_reservations_are_fallible_before_output() -> Result<(
             assert!(destination.iter().all(|&value| value == i16::MIN));
         } else {
             assert_eq!(result?, (8, 0));
-            let mut serial = Decoder::new().num_threads(1).scanline_reader(&jpeg)?;
+            let mut serial = Decoder::new()
+                .num_threads(1)
+                .with_output(zenjpeg::decoder::Rows::NativeI16)
+                .scanline_reader(&jpeg)?;
             let mut expected = vec![i16::MIN; destination.len()];
             assert_eq!(
                 serial.read_rows_ycbcr_native_i16(
@@ -904,8 +926,15 @@ fn residual_native_reader_refuses_twelve_bit_without_consuming_samples() -> Resu
     }
     jpeg.extend_from_slice(&[0x3f, 0xff, 0xd9]);
 
-    let mut reader = Decoder::new().num_threads(1).scanline_reader(&jpeg)?;
-    let error = reader.enable_native_planar().unwrap_err();
+    let mut reader = Decoder::new()
+        .num_threads(1)
+        .with_output(zenjpeg::decoder::Rows::Components16)
+        .scanline_reader(&jpeg)?;
+    let error = Decoder::new()
+        .with_output(zenjpeg::decoder::Rows::NativeStrip)
+        .scanline_reader(&jpeg)
+        .err()
+        .unwrap();
     assert!(
         matches!(error.kind(), ErrorKind::UnsupportedFeature { .. }),
         "{error}"

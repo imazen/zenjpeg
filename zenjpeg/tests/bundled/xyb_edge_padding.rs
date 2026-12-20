@@ -70,7 +70,7 @@ fn xyb_bottom_strip_padding_no_edge_error() {
                 .encode_bytes(&src, w as u32, h as u32, PixelLayout::Rgb8Srgb)
                 .unwrap_or_else(|e| panic!("{w}x{h} {mode} encode failed: {e}"));
             let decoded = Decoder::new()
-                .output_format(PixelFormat::Rgb)
+                .with_output(PixelFormat::Rgb)
                 .decode(&encoded, enough::Unstoppable)
                 .unwrap_or_else(|e| panic!("{w}x{h} {mode} decode failed: {e}"));
             let pixels = decoded.pixels_u8().expect("u8 pixels");

@@ -18,7 +18,7 @@ pub(crate) struct IncrementalNativeWave {
 }
 impl IncrementalNativeWave {
     pub fn new(
-        scan: &ParsedScanData<'_>,
+        scan: &ParsedScanData,
         threads: usize,
         idct: IdctMethod,
         strictness: Strictness,
@@ -74,7 +74,7 @@ impl IncrementalNativeWave {
     }
     /// Upper bound for owned wave pixels, worker strips and geometry tables.
     /// Huffman ownership is charged by the incremental reader's common plan.
-    pub fn working_memory_bytes(scan: &ParsedScanData<'_>, threads: usize) -> u64 {
+    pub fn working_memory_bytes(scan: &ParsedScanData, threads: usize) -> u64 {
         let cols = (scan.width as u64).div_ceil(scan.h_samp[0] as u64 * 8);
         let ri = scan.restart_interval as u64;
         if threads < 2 || ri == 0 || ri % cols != 0 || ri / cols > 8 {

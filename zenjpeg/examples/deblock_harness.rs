@@ -119,7 +119,10 @@ impl DeblockStrategy for DequantBiasDecode {
         use zenjpeg::decoder::Decoder;
 
         let decoded = Decoder::new()
-            .dequant_bias(true)
+            .with_output(zenjpeg::decoder::Output::Pixels {
+                format: None,
+                target: zenjpeg::decoder::OutputTarget::SrgbF32Precise,
+            })
             .decode(jpeg_bytes, Unstoppable)
             .ok()?;
 

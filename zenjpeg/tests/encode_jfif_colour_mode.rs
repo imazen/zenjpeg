@@ -97,7 +97,7 @@ fn encode(config: EncoderConfig) -> Vec<u8> {
 
 fn decode_rgb(jpeg: &[u8]) -> Vec<u8> {
     Decoder::new()
-        .output_format(PixelFormat::Rgb)
+        .with_output(PixelFormat::Rgb)
         .decode(jpeg, Unstoppable)
         .expect("decode")
         .into_pixels_u8()

@@ -93,7 +93,7 @@ fn components(jpeg: &[u8]) -> u8 {
 
 fn gray(jpeg: &[u8]) -> Vec<u8> {
     Decoder::new()
-        .output_format(PixelFormat::Gray)
+        .with_output(PixelFormat::Gray)
         .decode(jpeg, Unstoppable)
         .unwrap()
         .pixels_u8()

@@ -256,7 +256,7 @@ fn bench_set(suite: &mut Suite, set: &'static EncodedSet) {
         g.throughput(Throughput::Bytes(total_bytes));
 
         g.bench("zenjpeg", |b| {
-            let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+            let decoder = Decoder::new().with_output(PixelFormat::Rgb);
             b.iter(|| {
                 for (_, jpeg, _) in &set.images {
                     decoder.decode(jpeg, Unstoppable).unwrap();
@@ -273,7 +273,7 @@ fn bench_set(suite: &mut Suite, set: &'static EncodedSet) {
             g.bench("zenjpeg", {
                 let jpeg = jpeg.clone();
                 move |b| {
-                    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+                    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
                     b.iter(|| {
                         decoder.decode(&jpeg, Unstoppable).unwrap();
                     });

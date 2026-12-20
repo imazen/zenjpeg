@@ -941,21 +941,6 @@ impl StripProcessor {
         self.has_prev_context = true;
     }
 
-    /// Populate `prev_cb_row`/`prev_cr_row` from raw chroma samples (such as a
-    /// planar wave) and replicate horizontal padding to match
-    /// [`Self::truncate_chroma_padding`].
-    #[cfg(feature = "parallel")]
-    pub(super) fn set_prev_chroma_row(&mut self, cb: &[i16], cr: &[i16], image_width: usize) {
-        let w = self.chroma_strip_width;
-        self.prev_cb_row[..w].copy_from_slice(&cb[..w]);
-        self.prev_cr_row[..w].copy_from_slice(&cr[..w]);
-        let h_ratio = (self.h_samp[0] / self.h_samp[1].max(1)).max(1) as usize;
-        let downsampled_w = image_width.div_ceil(h_ratio);
-        replicate_last_column(&mut self.prev_cb_row[..w], downsampled_w);
-        replicate_last_column(&mut self.prev_cr_row[..w], downsampled_w);
-        self.has_prev_context = true;
-    }
-
     /// Fix output row 0 of the upsampled buffers using previous strip context.
     ///
     /// The normal upsampling duplicates the top chroma row as its own vertical

@@ -68,7 +68,7 @@ fn encode(pixels: &[u8], w: u32, h: u32, config: &EncoderConfig) -> Vec<u8> {
 }
 
 fn decode_rgb(jpeg: &[u8]) -> (Vec<u8>, u32, u32) {
-    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
     let result = decoder.decode(jpeg, Unstoppable).expect("decode failed");
     let w = result.width();
     let h = result.height();
@@ -134,7 +134,7 @@ mod encoder_config_tests {
         enc.push_packed(&pixels, Unstoppable).expect("push");
         let jpeg = enc.finish().expect("finish");
 
-        let decoder = Decoder::new().output_format(PixelFormat::Gray);
+        let decoder = Decoder::new().with_output(PixelFormat::Gray);
         let result = decoder.decode(&jpeg, Unstoppable).expect("decode");
         assert_eq!(result.width(), 64);
         assert_eq!(result.height(), 64);
@@ -320,7 +320,7 @@ mod decoder_config_tests {
     fn decoder_rgb_format() {
         let jpeg = make_jpeg_420();
         let result = Decoder::new()
-            .output_format(PixelFormat::Rgb)
+            .with_output(PixelFormat::Rgb)
             .decode(&jpeg, Unstoppable)
             .expect("decode");
         assert_eq!(result.format(), PixelFormat::Rgb);
@@ -331,7 +331,7 @@ mod decoder_config_tests {
     fn decoder_rgba_format() {
         let jpeg = make_jpeg_420();
         let result = Decoder::new()
-            .output_format(PixelFormat::Rgba)
+            .with_output(PixelFormat::Rgba)
             .decode(&jpeg, Unstoppable)
             .expect("decode");
         assert_eq!(result.format(), PixelFormat::Rgba);
@@ -342,7 +342,7 @@ mod decoder_config_tests {
     fn decoder_bgra_format() {
         let jpeg = make_jpeg_420();
         let result = Decoder::new()
-            .output_format(PixelFormat::Bgra)
+            .with_output(PixelFormat::Bgra)
             .decode(&jpeg, Unstoppable)
             .expect("decode");
         assert_eq!(result.format(), PixelFormat::Bgra);
@@ -361,7 +361,7 @@ mod decoder_config_tests {
         let jpeg = enc.finish().expect("finish");
 
         let result = Decoder::new()
-            .output_format(PixelFormat::Gray)
+            .with_output(PixelFormat::Gray)
             .decode(&jpeg, Unstoppable)
             .expect("decode");
         assert_eq!(result.format(), PixelFormat::Gray);
@@ -372,12 +372,12 @@ mod decoder_config_tests {
     fn decoder_fancy_upsampling_toggle() {
         let jpeg = make_jpeg_420();
         let fancy = Decoder::new()
-            .output_format(PixelFormat::Rgb)
+            .with_output(PixelFormat::Rgb)
             .decode(&jpeg, Unstoppable)
             .expect("fancy");
         let box_filter = Decoder::new()
             .chroma_upsampling(ChromaUpsampling::NearestNeighbor)
-            .output_format(PixelFormat::Rgb)
+            .with_output(PixelFormat::Rgb)
             .decode(&jpeg, Unstoppable)
             .expect("box");
 
@@ -400,7 +400,7 @@ mod decoder_config_tests {
         ] {
             let result = Decoder::new()
                 .chroma_upsampling(method)
-                .output_format(PixelFormat::Rgb)
+                .with_output(PixelFormat::Rgb)
                 .decode(&jpeg, Unstoppable)
                 .unwrap_or_else(|e| panic!("decode with {:?} failed: {}", method, e));
             assert_eq!(result.width(), 64);
@@ -419,7 +419,7 @@ mod decoder_config_tests {
         ] {
             let result = Decoder::new()
                 .strictness(strictness)
-                .output_format(PixelFormat::Rgb)
+                .with_output(PixelFormat::Rgb)
                 .decode(&jpeg, Unstoppable);
             assert!(
                 result.is_ok(),
@@ -471,7 +471,7 @@ mod decoder_config_tests {
         let jpeg = make_jpeg_420();
         let result = Decoder::new()
             .num_threads(1)
-            .output_format(PixelFormat::Rgb)
+            .with_output(PixelFormat::Rgb)
             .decode(&jpeg, Unstoppable);
         assert!(result.is_ok());
     }
@@ -486,7 +486,7 @@ mod decoder_config_tests {
     #[test]
     fn decoder_is_clone() {
         let d = Decoder::new()
-            .output_format(PixelFormat::Rgb)
+            .with_output(PixelFormat::Rgb)
             .chroma_upsampling(ChromaUpsampling::NearestNeighbor)
             .max_pixels(1_000_000);
         let d2 = d.clone();
@@ -517,7 +517,7 @@ mod decoder_config_tests {
     fn decode_result_accessors() {
         let jpeg = make_jpeg_420();
         let result = Decoder::new()
-            .output_format(PixelFormat::Rgb)
+            .with_output(PixelFormat::Rgb)
             .decode(&jpeg, Unstoppable)
             .expect("decode");
 
@@ -533,7 +533,7 @@ mod decoder_config_tests {
     fn decode_result_into_pixels() {
         let jpeg = make_jpeg_420();
         let result = Decoder::new()
-            .output_format(PixelFormat::Rgb)
+            .with_output(PixelFormat::Rgb)
             .decode(&jpeg, Unstoppable)
             .expect("decode");
 
@@ -931,7 +931,7 @@ mod scanline_reader_tests {
         let jpeg = encode(&pixels, 64, 64, &config);
 
         let decoder = Decoder::new()
-            .output_format(PixelFormat::Rgb)
+            .with_output(PixelFormat::Rgb)
             .chroma_upsampling(ChromaUpsampling::NearestNeighbor);
         let mut reader = decoder.scanline_reader(&jpeg).expect("scanline_reader");
 
@@ -962,7 +962,7 @@ mod scanline_reader_tests {
         let jpeg = encode(&pixels, 32, 32, &config);
 
         let decoder = Decoder::new()
-            .output_format(PixelFormat::Rgb)
+            .with_output(PixelFormat::Rgb)
             .chroma_upsampling(ChromaUpsampling::NearestNeighbor);
         let mut reader = decoder.scanline_reader(&jpeg).expect("scanline_reader");
 

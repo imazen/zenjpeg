@@ -104,7 +104,7 @@ fn test_wasm_decode_grayscale_gainmap() {
 #[wasm_bindgen_test]
 fn test_wasm_decode_grayscale_explicit_format() {
     setup();
-    let decoder = Decoder::new().output_format(PixelFormat::Gray);
+    let decoder = Decoder::new().with_output(PixelFormat::Gray);
 
     let decoded = decoder
         .decode(GAINMAP_GRAY_64X64, Unstoppable)
@@ -145,7 +145,7 @@ fn test_wasm_grayscale_roundtrip() {
     let jpeg_data = enc.finish().expect("finish encode");
 
     // Decode - this may crash in browser WASM
-    let decoder = Decoder::new().output_format(PixelFormat::Gray);
+    let decoder = Decoder::new().with_output(PixelFormat::Gray);
     let decoded = decoder
         .decode(&jpeg_data, Unstoppable)
         .expect("Synthetic grayscale roundtrip should work");

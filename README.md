@@ -333,11 +333,8 @@ where `Limits` is `zenjpeg::encoder::Limits` built via
 | Method | Default | Effect |
 |--------|---------|--------|
 | `.chroma_upsampling(method)` | `Triangle` | `NearestNeighbor` for speed. Default matches libjpeg-turbo within max_diff ≤ 3 |
-| `.idct_method(method)` | `Jpegli` | `Libjpeg` for pixel-exact mozjpeg match (adds ~37% overhead) |
 | `.deblock(mode)` | `Off` | Reduce block artifacts (see [Deblocking](#deblocking)) |
-| `.dequant_bias(true)` | `false` | f32 IDCT + Laplacian bias for max reconstruction quality |
-| `.output_target(target)` | `Srgb8` | f32 output: `SrgbF32`, `LinearF32`, `SrgbF32Precise` |
-| `.output_format(fmt)` | `Rgb` | Pixel format: `Rgb`, `Rgba`, `Bgr`, `Bgra`, `Bgrx`, `Gray` |
+| `.with_output(output)` | RGB8 rows | Select exact pixels with `Output::Bounded` or `Output::Extended`. Use `Rows` for source samples and native planes. |
 | `.auto_orient(bool)` | `true` | Apply EXIF orientation in DCT domain |
 | `.transform(t)` | none | Lossless rotation/flip during decode |
 | `.crop(region)` | none | Pixel-level crop (IDCT skipped outside region) |

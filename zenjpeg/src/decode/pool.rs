@@ -13,7 +13,7 @@
 //!
 //! // Built once at server startup
 //! let decoder = Decoder::new()
-//!     .output_format(PixelFormat::Rgb)
+//!     .with_output(PixelFormat::Rgb)
 //!     .chroma_upsampling(ChromaUpsampling::NearestNeighbor);
 //!
 //! let pool = DecodePool::new();

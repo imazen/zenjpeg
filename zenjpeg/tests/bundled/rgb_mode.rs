@@ -50,7 +50,7 @@ fn noise_image(width: usize, height: usize) -> Vec<u8> {
 
 fn decode_zen(encoded: &[u8]) -> (Vec<u8>, u32, u32) {
     let decoded = Decoder::new()
-        .output_format(PixelFormat::Rgb)
+        .with_output(PixelFormat::Rgb)
         .decode(encoded, enough::Unstoppable)
         .expect("decode failed");
     let (w, h) = (decoded.width(), decoded.height());

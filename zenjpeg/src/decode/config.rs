@@ -128,7 +128,7 @@ pub enum ChromaUpsampling {
 ///
 /// The default is `Libjpeg` (since 2026-07-15): it is both the more accurate
 /// integer kernel and byte-exact with libjpeg-turbo/mozjpeg/djpeg. Set
-/// `.idct_method(IdctMethod::Jpegli)` explicitly to opt into the faster 12-bit
+/// `Reconstruction::Integer(IdctMethod::Jpegli)` to opt into the faster 12-bit
 /// kernel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -1037,7 +1037,7 @@ pub(crate) struct ResolvedCrop {
 ///
 /// // f32 sRGB with unclamped IDCT
 /// let result = Decoder::new()
-///     .output_target(OutputTarget::SrgbF32)
+///     .with_output(zenjpeg::decoder::Output::Pixels { format: None, target: zenjpeg::decoder::OutputTarget::SrgbF32 })
 ///     .decode(&jpeg_data, enough::Unstoppable)?;
 /// let pixels: &[f32] = result.pixels_f32().unwrap();
 /// ```
@@ -1115,6 +1115,7 @@ pub struct DecodeConfig {
     pub(crate) alloc_pref: zencodec::resources::AllocPreference,
 
     pub(super) output: Option<super::Output>,
+    pub(crate) rows: super::Rows,
     pub(super) row_layout: Option<zenpixels::SampleLayout>,
     #[cfg(feature = "fast-restoration")]
     pub(crate) restoration: Option<crate::restoration::Restoration>,
@@ -1166,6 +1167,7 @@ impl Default for DecodeConfig {
             deblock_mode: DeblockMode::default(),
             alloc_pref: zencodec::resources::AllocPreference::CodecDefault,
             output: None,
+            rows: super::Rows::Rgb8,
             row_layout: None,
             #[cfg(feature = "fast-restoration")]
             restoration: None,

@@ -164,6 +164,7 @@ fn row_plan_and_tiny_native_header_agree_with_ordinary_jpeg_output() -> Result<(
         )?;
     let mut reader = zenjpeg::decoder::Decoder::new()
         .num_threads(1)
+        .with_output(zenjpeg::decoder::Rows::NativeStrip)
         .scanline_reader(&data)?;
     let provisional = zenpixels::ColorSpace::gray(
         zenpixels::Transfer::Unknown,
@@ -676,6 +677,7 @@ fn header_bound_rejects_wrong_width_color_and_invalid_batch_atomically() -> Resu
 
     let mut reader = zenjpeg::decoder::Decoder::new()
         .num_threads(1)
+        .with_output(zenjpeg::decoder::Rows::NativeStrip)
         .scanline_reader(&input)?;
     let strip = reader.next_native_strip()?.expect("first native strip");
     let wrong_width = strip.crop(zenpixels::PixelRect::new(
@@ -735,13 +737,16 @@ fn native_reader_cannot_change_delivery_mode_after_a_row_or_with_a_crop() -> Res
         reader.read_rows_rgb8(imgref::ImgRefMut::new(&mut row, WIDTH as usize * 3, 1))?,
         1
     );
-    assert!(reader.enable_native_planar().is_err());
+    assert!(reader.next_native_strip().is_err());
 
     for config in [
         config
             .clone()
             .crop(CropRegion::pixels(0, 0, WIDTH - 1, HEIGHT)),
-        config.output_target(OutputTarget::SrgbF32),
+        config.with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: OutputTarget::SrgbF32,
+        }),
     ] {
         let mut reader = config.scanline_reader(&input)?;
         assert!(reader.next_native_strip().is_err());

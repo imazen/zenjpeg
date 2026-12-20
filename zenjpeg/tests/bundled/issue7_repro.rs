@@ -170,7 +170,10 @@ fn issue7_libjpeg_idct_delta() {
     let (mw, mh, moz_pixels) = decode_mozjpeg(&jpeg);
 
     let result = Decoder::new()
-        .idct_method(IdctMethod::Libjpeg)
+        .with_output(zenjpeg::decoder::Output::Source {
+            format: zenjpeg::decoder::Rows::Rgb8,
+            via: zenjpeg::decoder::Reconstruction::Integer(IdctMethod::Libjpeg),
+        })
         .decode(&jpeg, Unstoppable)
         .expect("zenjpeg decode failed");
     let zen_pixels = result.into_pixels_u8().expect("u8 pixels");
@@ -254,7 +257,10 @@ fn issue7_coefficient_path() {
     // Force coefficient path by requesting f32 output
     let result = Decoder::new()
         .chroma_upsampling(ChromaUpsampling::Triangle)
-        .output_target(OutputTarget::SrgbF32)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: OutputTarget::SrgbF32,
+        })
         .decode(&jpeg, Unstoppable)
         .expect("decode failed");
     let w = result.width();
@@ -300,7 +306,10 @@ fn issue7_dequant_bias_path() {
 
     // Decode with dequant_bias — forces f32 IDCT
     let result = Decoder::new()
-        .dequant_bias(true)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: zenjpeg::decoder::OutputTarget::SrgbF32Precise,
+        })
         .chroma_upsampling(ChromaUpsampling::Triangle)
         .decode(&jpeg, Unstoppable)
         .expect("decode failed");

@@ -57,7 +57,7 @@ fn encode_gray_with_deringing(
 }
 
 fn decode_gray(jpeg: &[u8]) -> Vec<u8> {
-    let decoder = Decoder::new().output_format(PixelFormat::Gray);
+    let decoder = Decoder::new().with_output(PixelFormat::Gray);
     let decoded = decoder.decode(jpeg, Unstoppable).expect("decode failed");
     decoded.into_pixels_u8().unwrap()
 }

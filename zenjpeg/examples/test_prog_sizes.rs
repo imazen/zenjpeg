@@ -11,7 +11,7 @@ fn test_file(path: &str) {
 
     use zenjpeg::decode::Decoder;
     use zenjpeg::decoder::PixelFormat;
-    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
     let result = match decoder.decode(&data, Unstoppable) {
         Ok(r) => r,
         Err(e) => {

@@ -44,7 +44,10 @@ fn auto_matches_boundary_on_pixels_and_rows() {
             let decode = |mode, target| {
                 Decoder::new()
                     .deblock(mode)
-                    .output_target(target)
+                    .with_output(zenjpeg::decoder::Output::Pixels {
+                        format: None,
+                        target,
+                    })
                     .decode(&jpeg, Unstoppable)
                     .unwrap()
             };

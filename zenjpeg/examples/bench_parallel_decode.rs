@@ -51,7 +51,7 @@ mod bench {
     }
 
     fn bench_decode(data: &[u8], pool: &rayon::ThreadPool, iterations: usize) -> f64 {
-        let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+        let decoder = Decoder::new().with_output(PixelFormat::Rgb);
 
         // Warmup
         for _ in 0..3 {

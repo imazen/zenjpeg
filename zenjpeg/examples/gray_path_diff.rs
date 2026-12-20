@@ -14,12 +14,12 @@ fn main() {
     let data = std::fs::read(&path).unwrap();
 
     let gray = zenjpeg::decoder::Decoder::new()
-        .output_format(zenjpeg::decoder::PixelFormat::Gray)
+        .with_output(zenjpeg::decoder::PixelFormat::Gray)
         .auto_orient(false)
         .decode(&data, Unstoppable)
         .expect("gray decode");
     let rgb = zenjpeg::decoder::Decoder::new()
-        .output_format(zenjpeg::decoder::PixelFormat::Rgb)
+        .with_output(zenjpeg::decoder::PixelFormat::Rgb)
         .auto_orient(false)
         .decode(&data, Unstoppable)
         .expect("rgb decode");

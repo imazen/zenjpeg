@@ -1,4 +1,4 @@
-//! Exact packed output requests. The legacy API leaves row selection open.
+//! Output requests for packed pixels and source samples.
 use super::{
     ColorSpace, DeblockMode, DecodeConfig, Error, IdctMethod, JpegMode, OutputTarget, PixelFormat,
     Result, Stop,
@@ -23,18 +23,147 @@ pub enum Dequantization {
 pub enum Reconstruction {
     /// Integer IDCT for eight-bit output.
     Integer(IdctMethod),
+    /// Preserve integer IDCT overshoot in source planes until row conversion.
+    /// Available for source rows only.
+    Unclamped(IdctMethod),
     /// Floating-point IDCT, clamped only at delivery.
     Float(Dequantization),
     /// Retain the source precision in a U16 word.
     Native,
 }
 
-/// Exact packed output, including transfer, packing and nominal range.
+/// Typed row destinations without a color-space assertion. Use these to
+/// preserve source values on tagged input, for native planes, or to request
+/// integer reconstruction followed by conversion. RGB floats are linear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Rows {
+    /// Use `read_rows_rgb8`.
+    Rgb8,
+    /// Use `read_rows_bgr8`.
+    Bgr8,
+    /// Use `read_rows_rgbx8`.
+    Rgbx8,
+    /// Use `read_rows_rgba8`.
+    Rgba8,
+    /// Use `read_rows_bgra8`.
+    Bgra8,
+    /// Use `read_rows_bgrx8`.
+    Bgrx8,
+    /// Use `read_rows_gray8`.
+    Gray8,
+    /// Use `read_rows_rgb16`.
+    Rgb16,
+    /// Use `read_rows_gray16`.
+    Gray16,
+    /// Use `read_rows_rgb_f32`.
+    RgbF32,
+    /// Use `read_rows_rgba_f32`.
+    RgbaF32,
+    /// Use `read_rows_gray_f32`.
+    GrayF32,
+    /// Use `read_rows_gray_linear_f32`.
+    GrayLinearF32,
+    /// Use `read_rows_ycbcr_f32`.
+    YcbcrF32,
+    /// Use `read_rows_ycbcr_native_i16`.
+    NativeI16,
+    /// Lend sequential MCU strips with `next_native_strip`.
+    NativeStrip,
+    /// Use `read_rows_components16`.
+    Components16,
+    /// Use `read_rows_cmyk16`.
+    Cmyk16,
+}
+
+impl Rows {
+    pub(super) fn layout(self) -> Option<SampleLayout> {
+        match self {
+            Self::Rgb8 => Some(SampleLayout::RGB8),
+            Self::Bgr8 => Some(SampleLayout::BGR8),
+            Self::Rgbx8 => Some(SampleLayout::RGBX8),
+            Self::Rgba8 => Some(SampleLayout::RGBA8),
+            Self::Bgra8 => Some(SampleLayout::BGRA8),
+            Self::Bgrx8 => Some(SampleLayout::BGRX8),
+            Self::Gray8 => Some(SampleLayout::GRAY8),
+            Self::Rgb16 => Some(SampleLayout::RGB16),
+            Self::Gray16 => Some(SampleLayout::GRAY16),
+            Self::RgbF32 => Some(SampleLayout::RGBF32),
+            Self::RgbaF32 => Some(SampleLayout::RGBAF32),
+            Self::GrayF32 => Some(SampleLayout::GRAYF32),
+            Self::GrayLinearF32 => Some(SampleLayout::GRAYF32),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn packed(layout: SampleLayout) -> Self {
+        match (layout.order(), layout.sample()) {
+            (ChannelOrder::Rgb, SampleType::U8) => Self::Rgb8,
+            (ChannelOrder::Bgr, SampleType::U8) => Self::Bgr8,
+            (ChannelOrder::Rgbx, SampleType::U8) => Self::Rgbx8,
+            (ChannelOrder::Rgba, SampleType::U8) => Self::Rgba8,
+            (ChannelOrder::Bgra, SampleType::U8) => Self::Bgra8,
+            (ChannelOrder::Bgrx, SampleType::U8) => Self::Bgrx8,
+            (ChannelOrder::Gray, SampleType::U8) => Self::Gray8,
+            (ChannelOrder::Rgb, SampleType::U16) => Self::Rgb16,
+            (ChannelOrder::Gray, SampleType::U16) => Self::Gray16,
+            (ChannelOrder::Rgb, SampleType::F32) => Self::RgbF32,
+            (ChannelOrder::Rgba, SampleType::F32) => Self::RgbaF32,
+            (ChannelOrder::Gray, SampleType::F32) => Self::GrayF32,
+            _ => Self::Components16,
+        }
+    }
+
+    fn pixel(self) -> PixelFormat {
+        match self {
+            Self::Bgr8 => PixelFormat::Bgr,
+            Self::Bgra8 => PixelFormat::Bgra,
+            Self::Bgrx8 => PixelFormat::Bgrx,
+            Self::Cmyk16 => PixelFormat::Cmyk,
+            Self::Gray8 | Self::Gray16 | Self::GrayF32 | Self::GrayLinearF32 => PixelFormat::Gray,
+            Self::Rgb8
+            | Self::Rgb16
+            | Self::RgbF32
+            | Self::YcbcrF32
+            | Self::NativeI16
+            | Self::NativeStrip
+            | Self::Components16 => PixelFormat::Rgb,
+            Self::Rgbx8 | Self::Rgba8 | Self::RgbaF32 => PixelFormat::Rgba,
+        }
+    }
+}
+
+impl From<Rows> for Output {
+    fn from(format: Rows) -> Self {
+        Self::Source {
+            format,
+            via: Reconstruction::Integer(IdctMethod::Libjpeg),
+        }
+    }
+}
+
+/// Source samples or exact packed output, including transfer, packing and nominal range.
 /// Unsupported combinations fail during preparation. No color management
 /// or implicit precision conversion is performed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Output {
+    /// Decode in the source color space, preserving embedded profiles.
+    /// A missing layout uses the frame default for whole-image decode.
+    /// Readers use RGB when no layout is specified.
+    Pixels {
+        /// Packed channel layout, including CMYK for unmanaged passthrough.
+        format: Option<PixelFormat>,
+        /// Sample precision, transfer and dequantization.
+        target: OutputTarget,
+    },
+    /// Select one typed reader method, without asserting an untagged source.
+    Source {
+        /// Sample layout or native delivery method.
+        format: Rows,
+        /// Reconstruction to perform before delivery.
+        via: Reconstruction,
+    },
     /// Keep finite undershoot and overshoot on a floating-point route.
     Extended {
         /// Destination layout and color space.
@@ -51,18 +180,26 @@ pub enum Output {
     },
 }
 
-impl Output {
-    /// The exact format supplied by the caller.
-    pub fn format(&self) -> &Format {
-        match self {
-            Self::Bounded { format, .. } | Self::Extended { format, .. } => format,
+impl From<PixelFormat> for Output {
+    fn from(format: PixelFormat) -> Self {
+        Self::Pixels {
+            format: Some(format),
+            target: OutputTarget::Srgb8,
         }
     }
+}
 
-    fn reconstruction(&self) -> Reconstruction {
-        match *self {
-            Self::Bounded { via, .. } => via,
-            Self::Extended { dequant, .. } => Reconstruction::Float(dequant),
+impl Output {
+    /// The exact format supplied by the caller.
+    pub fn format(&self) -> Option<&Format> {
+        self.exact().map(|(format, _)| format)
+    }
+
+    fn exact(&self) -> Option<(&Format, Reconstruction)> {
+        match self {
+            Self::Bounded { format, via } => Some((format, *via)),
+            Self::Extended { format, dequant } => Some((format, Reconstruction::Float(*dequant))),
+            Self::Source { .. } | Self::Pixels { .. } => None,
         }
     }
 
@@ -74,9 +211,9 @@ impl Output {
 impl DecodeConfig {
     /// Fix the packed pixel format and reconstruction before decoding.
     ///
-    /// Replaces any earlier request. Takes precedence over the legacy
-    /// format, target, bias and IDCT setters regardless of setter order.
-    /// The initial implementation accepts untagged gray, YCbCr and RGB
+    /// Replaces any earlier request. Pass a [`Rows`] value directly for
+    /// source samples using integer reconstruction. Exact packed output
+    /// accepts untagged gray, YCbCr and RGB
     /// frames. Gray uses JPEG Y, or BT.601 luma for RGB frames.
     ///
     /// Integer output supports sRGB RGB, BGR, RGBA, BGRA, BGRX and gray.
@@ -92,9 +229,78 @@ impl DecodeConfig {
     ///     via: Reconstruction::Integer(IdctMethod::Libjpeg),
     /// });
     /// ```
-    pub fn with_output(mut self, output: Output) -> Self {
-        self.output = Some(output);
+    pub fn with_output(mut self, output: impl Into<Output>) -> Self {
+        let output = output.into();
+        self.row_layout = None;
+        if let Output::Pixels { format, target } = output {
+            self.output = None;
+            self.output_target = target;
+            self.idct_method = None;
+            self.output_format = format;
+            self.rows = match (format.unwrap_or(PixelFormat::Rgb), target) {
+                (PixelFormat::Cmyk, _) => Rows::Cmyk16,
+                (PixelFormat::Gray | PixelFormat::GrayF32, t) if t.is_f32() => {
+                    if t.is_linear() {
+                        Rows::GrayLinearF32
+                    } else {
+                        Rows::GrayF32
+                    }
+                }
+                (PixelFormat::Rgba | PixelFormat::RgbaF32, t) if t.is_f32() => Rows::RgbaF32,
+                (_, t) if t.is_f32() => Rows::RgbF32,
+                (PixelFormat::Gray, OutputTarget::Native16) => Rows::Gray16,
+                (_, OutputTarget::Native16) => Rows::Rgb16,
+                (PixelFormat::Gray, _) => Rows::Gray8,
+                (PixelFormat::Bgr, _) => Rows::Bgr8,
+                (PixelFormat::Rgba, _) => Rows::Rgba8,
+                (PixelFormat::Bgra, _) => Rows::Bgra8,
+                (PixelFormat::Bgrx, _) => Rows::Bgrx8,
+                _ => Rows::Rgb8,
+            };
+        } else if let Output::Source { format, via } = output {
+            self.output = None;
+            self.rows = format;
+            self.output_format = Some(format.pixel());
+            self.idct_method = None;
+            self.output_target = match via {
+                Reconstruction::Integer(method) => {
+                    self.idct_method = Some(method);
+                    OutputTarget::Srgb8
+                }
+                Reconstruction::Unclamped(method) => {
+                    self.idct_method = Some(method);
+                    target(
+                        matches!(format, Rows::GrayLinearF32 | Rows::RgbF32 | Rows::RgbaF32),
+                        Dequantization::Midpoint,
+                    )
+                }
+                Reconstruction::Native => OutputTarget::Native16,
+                Reconstruction::Float(dequant) => {
+                    let linear =
+                        matches!(format, Rows::GrayLinearF32 | Rows::RgbF32 | Rows::RgbaF32);
+                    target(linear, dequant)
+                }
+            };
+        } else {
+            self.output = Some(output);
+        }
         self
+    }
+
+    #[cfg(feature = "zencodec")]
+    pub(crate) fn for_adapter(&self, layout: SampleLayout, precision: u8) -> Self {
+        let mut cfg = self.for_rows(layout);
+        // Widening and opaque alpha are applied after the native row read.
+        cfg.rows = match (layout.sample(), layout.order(), precision) {
+            (SampleType::F32, ChannelOrder::Gray, _) => Rows::GrayLinearF32,
+            (SampleType::U16, ChannelOrder::Gray, 8) => Rows::Gray8,
+            (SampleType::U16, ChannelOrder::Rgb, 8) => Rows::Rgb8,
+            (SampleType::U16, _, 8) => Rows::Rgba8,
+            (SampleType::U16, ChannelOrder::Gray, _) => Rows::Gray16,
+            (SampleType::U16, _, _) => Rows::Rgb16,
+            _ => cfg.rows,
+        };
+        cfg
     }
 
     /// Keep negotiated layouts (including adapter-specific conversions)
@@ -102,6 +308,7 @@ impl DecodeConfig {
     pub(crate) fn for_rows(&self, layout: SampleLayout) -> Self {
         let mut cfg = self.clone();
         cfg.row_layout = Some(layout);
+        cfg.rows = Rows::packed(layout);
         cfg
     }
 
@@ -135,14 +342,17 @@ impl DecodeConfig {
                 "exact output requires an untagged RGB, YCbCr or gray source",
             ));
         }
-        let format = output.format();
+        let (format, via) = output
+            .exact()
+            .ok_or_else(|| Error::invalid_state("expected exact format"))?;
         let layout = format.layout();
         let mut cfg = self.for_rows(layout);
         cfg.output = None;
         let dct8 = info.precision == 8 && info.mode != JpegMode::Lossless;
         let unsupported =
             || Error::unsupported_feature("unsupported JPEG reconstruction and destination format");
-        let (target, pixel) = match output.reconstruction() {
+        let (target, pixel) = match via {
+            Reconstruction::Unclamped(_) => return Err(unsupported()),
             Reconstruction::Integer(idct) => {
                 if !dct8 {
                     return Err(unsupported());
@@ -181,12 +391,7 @@ impl DecodeConfig {
                 if format.color() != &encoded && format.color() != &linear {
                     return Err(unsupported());
                 }
-                let target = match (format.color() == &linear, dequant) {
-                    (false, Dequantization::Midpoint) => OutputTarget::SrgbF32,
-                    (false, Dequantization::Laplacian) => OutputTarget::SrgbF32Precise,
-                    (true, Dequantization::Midpoint) => OutputTarget::LinearF32,
-                    (true, Dequantization::Laplacian) => OutputTarget::LinearF32Precise,
-                };
+                let target = target(format.color() == &linear, dequant);
                 (target, pixel)
             }
             Reconstruction::Native => {
@@ -209,5 +414,14 @@ impl DecodeConfig {
         cfg.output_target = target;
         cfg.output_format = Some(pixel);
         Ok(cfg)
+    }
+}
+
+fn target(linear: bool, dequant: Dequantization) -> OutputTarget {
+    match (linear, dequant) {
+        (false, Dequantization::Midpoint) => OutputTarget::SrgbF32,
+        (false, Dequantization::Laplacian) => OutputTarget::SrgbF32Precise,
+        (true, Dequantization::Midpoint) => OutputTarget::LinearF32,
+        (true, Dequantization::Laplacian) => OutputTarget::LinearF32Precise,
     }
 }

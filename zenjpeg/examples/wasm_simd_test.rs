@@ -38,7 +38,7 @@ fn main() {
     println!("Encoded to {} bytes", jpeg.len());
 
     println!("Decoding JPEG...");
-    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
     let decoded = decoder.decode(&jpeg, Unstoppable).expect("decoding failed");
 
     let pixels = decoded.pixels_u8().unwrap();

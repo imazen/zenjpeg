@@ -38,7 +38,7 @@ fn test_s440_progressive_roundtrip() {
         height
     );
 
-    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
     let decoded = decoder
         .decode(&encoded, Unstoppable)
         .expect("decode should succeed");
@@ -74,7 +74,7 @@ fn test_all_subsampling_progressive() {
             Err(e) => panic!("{} encode failed: {:?}", name, e),
         };
 
-        let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+        let decoder = Decoder::new().with_output(PixelFormat::Rgb);
         match decoder.decode(&encoded, Unstoppable) {
             Ok(img) => {
                 assert_eq!(img.width(), width, "{} width mismatch", name);
@@ -116,7 +116,7 @@ fn test_progressive_subsampling_various_sizes() {
                 .finish()
                 .unwrap_or_else(|e| panic!("{}x{} {} encode failed: {:?}", width, height, name, e));
 
-            let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+            let decoder = Decoder::new().with_output(PixelFormat::Rgb);
             let decoded = decoder
                 .decode(&encoded, Unstoppable)
                 .unwrap_or_else(|e| panic!("{}x{} {} decode failed: {:?}", width, height, name, e));

@@ -4,7 +4,7 @@ use zenjpeg::decoder::PixelFormat;
 
 fn main() {
     let data = std::fs::read("/tmp/orig64_trunc1.jpg").expect("read");
-    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
     let result = decoder.decode(&data, Unstoppable).expect("decode");
     let pixels = result.into_pixels_u8().expect("pixels");
 

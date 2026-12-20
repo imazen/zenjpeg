@@ -274,7 +274,7 @@ fn test_dssim_parity() {
             };
 
             // Decode and compute DSSIM
-            let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+            let decoder = Decoder::new().with_output(PixelFormat::Rgb);
             let decoded = match decoder.decode(&rust_jpeg, Unstoppable) {
                 Ok(img) => img,
                 Err(_) => continue,

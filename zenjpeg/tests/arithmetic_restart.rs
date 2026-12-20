@@ -36,7 +36,7 @@ fn gray_pair(boundary: &[u8]) -> Vec<u8> {
 
 #[test]
 fn arithmetic_restart_consumes_exactly_one_marker() {
-    let decoder = Decoder::new().output_format(PixelFormat::Gray);
+    let decoder = Decoder::new().with_output(PixelFormat::Gray);
     for tail in [&[][..], &[0], &[0, 0], &[0, 0, 0, 0xff, 0, 0xff]] {
         let data = gray_pair(&[tail, &[0xff, 0xd0]].concat());
         let coeffs = decoder.decode_coefficients(&data, Unstoppable).unwrap();
@@ -124,7 +124,7 @@ fn arithmetic_restart_across_scan_types() {
     let expected = [[96; 24], [192; 24]].concat().repeat(8);
     for data in [color, progressive(1), progressive(3)] {
         let pixels = Decoder::new()
-            .output_format(PixelFormat::Rgb)
+            .with_output(PixelFormat::Rgb)
             .decode(&data, Unstoppable)
             .unwrap();
         assert_eq!(pixels.pixels_u8().unwrap(), expected);
@@ -218,7 +218,7 @@ fn arithmetic_restart_matches_libjpeg_turbo_with_padded_markers() {
             PixelFormat::Rgb
         };
         let oracle_pixels = Decoder::new()
-            .output_format(format)
+            .with_output(format)
             .decode(&huff, Unstoppable)
             .unwrap();
         for pad in [&[][..], &[0], &[0, 0, 0], &[0xff, 0xff], &[0, 0, 0xff]] {
@@ -253,7 +253,7 @@ fn arithmetic_restart_matches_libjpeg_turbo_with_padded_markers() {
                 }
                 let pixels = decoder
                     .clone()
-                    .output_format(format)
+                    .with_output(format)
                     .decode(&data, Unstoppable)
                     .unwrap_or_else(|e| panic!("{what}: {e}"));
                 assert!(

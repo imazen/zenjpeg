@@ -10,14 +10,14 @@
 ## summary
 #
 #   pub modules                                86
-#   pub types (struct/enum/trait/alias)       322
+#   pub types (struct/enum/trait/alias)       326
 #   pub consts/statics                        322
 #   free functions                            374
-#   inherent methods                         1233
-#   struct fields                             787
-#   enum variants                             535
+#   inherent methods                         1237
+#   struct fields                             796
+#   enum variants                             563
 #   re-exports                                 14
-#   trait roster entries (type × trait)       682
+#   trait roster entries (type × trait)       686
 #   auto-trait-complete types                 135
 #   auto-trait exceptions                       8
 #
@@ -26,8 +26,8 @@
 #   alloc                             1
 #   color                            99
 #   container                        31
-#   decode                          384
-#   decoder                          45
+#   decode                          424
+#   decoder                          50
 #   detect                           46
 #   encode                         1476
 #   encoder                         186
@@ -45,7 +45,7 @@
 #   types                           138
 #   ultrahdr                         11
 
-## items (3483 lines)
+## items (3528 lines)
 
 #[non_exhaustive] #[repr(u8)] pub enum types::ColorSpace [also: decode]
 #[non_exhaustive] pub enum decode::ChromaUpsampling
@@ -53,16 +53,20 @@
 #[non_exhaustive] pub enum decode::DeblockMode
 #[non_exhaustive] pub enum decode::DecodeWarning
 #[non_exhaustive] pub enum decode::DecodedPixels<'a>
+#[non_exhaustive] pub enum decode::Dequantization
 #[non_exhaustive] pub enum decode::EncoderFamily
 #[non_exhaustive] pub enum decode::GainMapHandling
 #[non_exhaustive] pub enum decode::GainMapMemory
 #[non_exhaustive] pub enum decode::IdctMethod
 #[non_exhaustive] pub enum decode::MpfImageType [also: encode::extras]
 #[non_exhaustive] pub enum decode::OrientationHint
+#[non_exhaustive] pub enum decode::Output
 #[non_exhaustive] pub enum decode::OutputTarget
 #[non_exhaustive] pub enum decode::OwnedDecodedPixels
 #[non_exhaustive] pub enum decode::ParallelStrategy
 #[non_exhaustive] pub enum decode::QualityScale
+#[non_exhaustive] pub enum decode::Reconstruction
+#[non_exhaustive] pub enum decode::Rows
 #[non_exhaustive] pub enum decode::Strictness
 #[non_exhaustive] pub enum decode::UltraHdrMode
 #[non_exhaustive] pub enum encode::BoundaryRd [also: encode::encoder_config, encode::v2, encoder]
@@ -581,7 +585,6 @@ pub fn decoder::DecodeConfig::decode_rows<F>(&self, &[u8], types::PixelFormat, F
 pub fn decoder::DecodeConfig::decode_rows_f32<F>(&self, &[u8], types::PixelFormat, F, impl enough::Stop) -> encoder::Result<decoder::ScanlineInfo> where F: core::ops::function::FnMut(decoder::RowSliceF32<'_>) -> encoder::Result<()>
 pub fn decoder::DecodeConfig::get_output_format(&self) -> core::option::Option<types::PixelFormat>
 pub fn decoder::DecodeConfig::limits(self, types::Limits) -> Self
-pub fn decoder::DecodeConfig::output_format(self, impl core::convert::Into<core::option::Option<types::PixelFormat>>) -> Self
 pub fn decoder::DecodeResult::format(&self) -> types::PixelFormat
 pub fn decoder::DecodeResult::into_parts(self) -> (core::option::Option<alloc::vec::Vec<u8>>, core::option::Option<alloc::vec::Vec<f32>>, u32, u32, types::PixelFormat, core::option::Option<decoder::DecodedExtras>)
 pub fn decoder::DecodeWarning::assert_fields_are_eq(&self)
@@ -592,6 +595,7 @@ pub fn decoder::DecodedExtras::segments_by_type(&self, encode::extras::SegmentTy
 pub fn decoder::DecodedExtras::to_encoder_segments(&self) -> encode::extras::EncoderSegments
 pub fn decoder::DecodedExtras::to_encoder_segments_filtered<F>(&self, F) -> encode::extras::EncoderSegments where F: core::ops::function::Fn(&decoder::PreservedSegment) -> bool
 pub fn decoder::DepthSource::assert_fields_are_eq(&self)
+pub fn decoder::Dequantization::assert_fields_are_eq(&self)
 pub fn decoder::GDepthFormat::assert_fields_are_eq(&self)
 pub fn decoder::GDepthMeasureType::assert_fields_are_eq(&self)
 pub fn decoder::GDepthUnits::assert_fields_are_eq(&self)
@@ -604,10 +608,14 @@ pub fn decoder::JpegInfo::jfif(&self) -> core::option::Option<&encode::extras::J
 pub fn decoder::JpegInfo::mode(&self) -> types::JpegMode
 pub fn decoder::JpegInfo::subsampling(&self) -> types::Subsampling
 pub fn decoder::OrientationHint::assert_fields_are_eq(&self)
+pub fn decoder::Output::assert_fields_are_eq(&self)
+pub fn decoder::Output::from(types::PixelFormat) -> Self
 pub fn decoder::OutputTarget::assert_fields_are_eq(&self)
 pub fn decoder::ParallelStrategy::assert_fields_are_eq(&self)
+pub fn decoder::Reconstruction::assert_fields_are_eq(&self)
 pub fn decoder::RowSlice<'a>::format(&self) -> types::PixelFormat
 pub fn decoder::RowSliceF32<'a>::format(&self) -> types::PixelFormat
+pub fn decoder::Rows::assert_fields_are_eq(&self)
 pub fn decoder::ScanlineReader<'a>::subsampling(&self) -> types::Subsampling
 pub fn decoder::StandardProfile::assert_fields_are_eq(&self)
 pub fn decoder::Strictness::assert_fields_are_eq(&self)
@@ -2081,7 +2089,7 @@ pub struct decode::CoefficientComparison
 pub struct decode::ComponentCoefficients
 pub struct decode::DecodeConfig
 pub struct decode::DecodePool
-pub struct decode::DecodeRequest<'a, S: enough::Stop>
+pub struct decode::DecodeRequest<'a>
 pub struct decode::DecodedCoefficients
 pub struct decode::DecodedExtras
 pub struct decode::DepthMapData
@@ -2304,6 +2312,8 @@ pub decode::DepthMapData::source: decoder::DepthSource
 pub decode::DepthSource::DynamicDepth
 pub decode::DepthSource::GDepthXmp
 pub decode::DepthSource::MpfDisparity
+pub decode::Dequantization::Laplacian
+pub decode::Dequantization::Midpoint
 pub decode::Dimensions::height: u32
 pub decode::Dimensions::width: u32
 pub decode::DqtTable::index: u8
@@ -2388,6 +2398,18 @@ pub decode::OrientationHint::Correct
 pub decode::OrientationHint::CorrectAndTransform(zenpixels::orientation::Orientation)
 pub decode::OrientationHint::ExactTransform(zenpixels::orientation::Orientation)
 pub decode::OrientationHint::Preserve
+pub decode::Output::Bounded
+pub decode::Output::Bounded::format: zenpixels::color::PixelFormat
+pub decode::Output::Bounded::via: decoder::Reconstruction
+pub decode::Output::Extended
+pub decode::Output::Extended::dequant: decoder::Dequantization
+pub decode::Output::Extended::format: zenpixels::color::PixelFormat
+pub decode::Output::Pixels
+pub decode::Output::Pixels::format: core::option::Option<types::PixelFormat>
+pub decode::Output::Pixels::target: decoder::OutputTarget
+pub decode::Output::Source
+pub decode::Output::Source::format: decoder::Rows
+pub decode::Output::Source::via: decoder::Reconstruction
 pub decode::OutputTarget::LinearF32
 pub decode::OutputTarget::LinearF32Precise
 pub decode::OutputTarget::Native16
@@ -2441,6 +2463,28 @@ pub decode::QualityScale::ButteraugliDistance
 pub decode::QualityScale::IjgQuality
 pub decode::QualityScale::MozjpegQuality
 pub decode::QualityScale::WindowsQuality
+pub decode::Reconstruction::Float(decoder::Dequantization)
+pub decode::Reconstruction::Integer(decoder::IdctMethod)
+pub decode::Reconstruction::Native
+pub decode::Reconstruction::Unclamped(decoder::IdctMethod)
+pub decode::Rows::Bgr8
+pub decode::Rows::Bgra8
+pub decode::Rows::Bgrx8
+pub decode::Rows::Cmyk16
+pub decode::Rows::Components16
+pub decode::Rows::Gray16
+pub decode::Rows::Gray8
+pub decode::Rows::GrayF32
+pub decode::Rows::GrayLinearF32
+pub decode::Rows::NativeI16
+pub decode::Rows::NativeStrip
+pub decode::Rows::Rgb16
+pub decode::Rows::Rgb8
+pub decode::Rows::RgbF32
+pub decode::Rows::Rgba8
+pub decode::Rows::RgbaF32
+pub decode::Rows::Rgbx8
+pub decode::Rows::YcbcrF32
 pub decode::ScanlineInfo::color_space: types::ColorSpace
 pub decode::ScanlineInfo::dimensions: types::Dimensions
 pub decode::ScanlineInfo::is_xyb: bool
@@ -2475,6 +2519,7 @@ pub decode::upsample::H2v2Bias::Turbo
 pub decoder::AdobeInfo::color_transform: encode::extras::AdobeColorTransform
 pub decoder::ErrorKind::UnsupportedPixelFormat::format: types::PixelFormat
 pub decoder::JfifInfo::density_units: encode::extras::DensityUnits
+pub decoder::Output::Pixels::format: core::option::Option<types::PixelFormat>
 pub decoder::PreservedSegment::segment_type: encode::extras::SegmentType
 pub decoder::ScanlineInfo::color_space: types::ColorSpace
 pub decoder::ScanlineInfo::dimensions: types::Dimensions
@@ -3531,7 +3576,7 @@ pub types::Subsampling::S422
 pub types::Subsampling::S440
 pub types::Subsampling::S444
 
-## trait impls (227 types)
+## trait impls (231 types)
 
 CmykHandling: TrivialClone
 alloc::vec::Vec<T>: From<foundation::instrumented_vec::InstrumentedVec<T>>
@@ -3570,6 +3615,7 @@ decoder::CropRegion: TrivialClone
 decoder::DeblockMode: TrivialClone
 decoder::DecodedPixels<'a>: TrivialClone
 decoder::DepthSource: TrivialClone
+decoder::Dequantization: TrivialClone
 decoder::GDepthFormat: TrivialClone
 decoder::GDepthMeasureType: TrivialClone
 decoder::GDepthUnits: TrivialClone
@@ -3577,8 +3623,11 @@ decoder::GainMapHandling: TrivialClone
 decoder::IccPreserve: TrivialClone
 decoder::IdctMethod: TrivialClone
 decoder::OrientationHint: TrivialClone
+decoder::Output: From<types::PixelFormat>
 decoder::OutputTarget: TrivialClone
 decoder::ParallelStrategy: TrivialClone
+decoder::Reconstruction: TrivialClone
+decoder::Rows: TrivialClone
 decoder::StandardProfile: TrivialClone
 decoder::Strictness: TrivialClone
 detect::Confidence: TrivialClone

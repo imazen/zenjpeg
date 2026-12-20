@@ -6,7 +6,7 @@ fn main() {
     // Decode with zenjpeg
     use zenjpeg::decode::Decoder;
     use zenjpeg::decoder::PixelFormat;
-    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
     let result = decoder.decode(&data, Unstoppable).expect("decode");
     let zen = result.into_pixels_u8().expect("pixels");
 

@@ -64,9 +64,13 @@ impl how_far::Pulse for TestPulse {
         Err(how_far::PlanError::Unsupported)
     }
 }
+use zenjpeg::decoder::Rows;
 fn read_with_pulse(data: &[u8], pulse: &dyn how_far::Pulse) -> zenjpeg::decoder::Result<()> {
     let mut reader = Decoder::new()
-        .output_target(OutputTarget::Native16)
+        .with_output(zenjpeg::decoder::Output::Source {
+            format: Rows::Components16,
+            via: zenjpeg::decoder::Reconstruction::Native,
+        })
         .scanline_reader_with_pulse(data, Some(pulse))?;
     fn read<const N: usize>(
         reader: &mut zenjpeg::decoder::ScanlineReader<'_>,
@@ -102,7 +106,10 @@ fn every_native_checkpoint_preserves_timeout_and_reports_completed_rows() {
         }
         let data = std::fs::read(&path).unwrap();
         for collected in [false, true] {
-            let config = Decoder::new().output_target(OutputTarget::Native16);
+            let config = Decoder::new().with_output(zenjpeg::decoder::Output::Pixels {
+                format: None,
+                target: OutputTarget::Native16,
+            });
             let n = config.scanline_reader(&data).unwrap().component_ids().len();
             if collected && (n == 2 || n > 4) {
                 continue;
@@ -186,8 +193,10 @@ fn native_output_formats_and_precision_options() {
                     continue;
                 }
                 let config = Decoder::new()
-                    .output_target(target)
-                    .output_format(format)
+                    .with_output(zenjpeg::decoder::Output::Pixels {
+                        format: Some(format),
+                        target,
+                    })
                     .gain_map(GainMapHandling::PreserveRaw);
                 let result = config.decode(&data, enough::Unstoppable);
                 // Float pixel layouts require a float target; CMYK has no implicit EOTF.
@@ -216,14 +225,20 @@ fn native_output_formats_and_precision_options() {
         for limit in [0, u64::MAX] {
             Decoder::new()
                 .max_memory(limit)
-                .output_target(OutputTarget::Native16)
+                .with_output(zenjpeg::decoder::Output::Pixels {
+                    format: None,
+                    target: OutputTarget::Native16,
+                })
                 .decode(&data, enough::Unstoppable)
                 .unwrap();
         }
         if reader.width() > 1 {
             let pulse = TestPulse::new(u64::MAX);
             let config = Decoder::new()
-                .output_target(OutputTarget::Native16)
+                .with_output(zenjpeg::decoder::Output::Pixels {
+                    format: None,
+                    target: OutputTarget::Native16,
+                })
                 .transform(zenjpeg::lossless::LosslessTransform::Transpose)
                 .crop(CropRegion::pixels(1, 1, 3, 3));
             let result = config.decode_with_pulse(&data, Some(&pulse)).unwrap();
@@ -232,6 +247,10 @@ fn native_output_formats_and_precision_options() {
                 u64::from(result.height())
             );
             let mut transformed = config
+                .with_output(zenjpeg::decoder::Output::Source {
+                    format: Rows::Rgb16,
+                    via: zenjpeg::decoder::Reconstruction::Native,
+                })
                 .scanline_reader_with_pulse(&data, Some(&pulse))
                 .unwrap();
             let mut row = vec![rgb::RGB::new(0, 0, 0); 3 * 4];
@@ -250,7 +269,10 @@ fn native_row_formats_report_and_check_buffers() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/native");
     for entry in std::fs::read_dir(root).unwrap() {
         let data = std::fs::read(entry.unwrap().path()).unwrap();
-        let cfg = Decoder::new().output_target(OutputTarget::Native16);
+        let cfg = Decoder::new().with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: OutputTarget::Native16,
+        });
         let info = cfg.scanline_reader(&data).unwrap();
         let (w, h, n) = (
             info.width() as usize,
@@ -262,7 +284,24 @@ fn native_row_formats_report_and_check_buffers() {
         }
         for method in 0..10 {
             let pulse = TestPulse::new(u64::MAX);
-            let mut reader = cfg.scanline_reader_with_pulse(&data, Some(&pulse)).unwrap();
+            let mut reader = cfg
+                .clone()
+                .with_output(
+                    [
+                        Rows::Rgb8,
+                        Rows::Rgba8,
+                        Rows::Bgr8,
+                        Rows::Gray8,
+                        Rows::RgbaF32,
+                        Rows::GrayF32,
+                        Rows::GrayLinearF32,
+                        Rows::YcbcrF32,
+                        Rows::Rgb16,
+                        Rows::Gray16,
+                    ][method],
+                )
+                .scanline_reader_with_pulse(&data, Some(&pulse))
+                .unwrap();
             let mut bytes = vec![0; w * (h + 1) * 4];
             let mut floats = vec![0.0; bytes.len()];
             let rows = match method {
@@ -367,9 +406,15 @@ fn native_component_options_never_silently_drop_processing() {
         .unwrap();
         for (index, config) in [
             Decoder::new()
-                .output_target(OutputTarget::Native16)
+                .with_output(zenjpeg::decoder::Output::Pixels {
+                    format: None,
+                    target: OutputTarget::Native16,
+                })
                 .deblock(DeblockMode::Boundary4Tap),
-            Decoder::new().output_target(OutputTarget::SrgbF32Precise),
+            Decoder::new().with_output(zenjpeg::decoder::Output::Pixels {
+                format: None,
+                target: OutputTarget::SrgbF32Precise,
+            }),
         ]
         .into_iter()
         .enumerate()
@@ -412,13 +457,24 @@ fn native_color_markers_and_planar_guards() {
         b"JFIF\0\x01\x01\0\0\x01\0\x01\0\0",
     );
     for data in [&rgb, &ycbcr] {
-        let cfg = Decoder::new().output_target(OutputTarget::Native16);
-        let mut raw = cfg.scanline_reader(data).unwrap();
+        let cfg = Decoder::new().with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: OutputTarget::Native16,
+        });
+        let mut raw = cfg
+            .clone()
+            .with_output(Rows::Components16)
+            .scanline_reader(data)
+            .unwrap();
         let mut channels = [[0u16; 3]; 9];
         raw.read_rows_components16(ImgRefMut::new(&mut channels, 9, 1))
             .unwrap();
         for method in 0..3 {
-            let mut reader = cfg.scanline_reader(data).unwrap();
+            let mut reader = cfg
+                .clone()
+                .with_output([Rows::YcbcrF32, Rows::GrayF32, Rows::GrayLinearF32][method])
+                .scanline_reader(data)
+                .unwrap();
             let mut y = [0.0; 9];
             let mut cb = [0.0; 9];
             let mut cr = [0.0; 9];
@@ -441,21 +497,27 @@ fn native_color_markers_and_planar_guards() {
     }
     let gray = seed("01-p12-c1-sof30-mode0-s1");
     let cmyk = seed("15-p8-c4-sof30-mode0-s1");
-    let mut reader = Decoder::new().scanline_reader(&gray).unwrap();
+    let mut reader = Decoder::new()
+        .with_output(Rows::Cmyk16)
+        .scanline_reader(&gray)
+        .unwrap();
     let mut ink = [Cmyk16::default(); 9];
     assert!(
         reader
             .read_rows_cmyk16(ImgRefMut::new(&mut ink, 9, 1))
             .is_err()
     );
-    let mut reader = Decoder::new().scanline_reader(&cmyk).unwrap();
+    let mut reader = Decoder::new()
+        .with_output(Rows::Cmyk16)
+        .scanline_reader(&cmyk)
+        .unwrap();
     assert!(
         reader
             .read_rows_cmyk16(ImgRefMut::new(&mut ink, 9, 1))
             .is_err()
     );
     let mut reader = Decoder::new()
-        .output_target(OutputTarget::Native16)
+        .with_output(Rows::Cmyk16)
         .scanline_reader(&cmyk)
         .unwrap();
     assert!(
@@ -471,7 +533,10 @@ fn native_color_markers_and_planar_guards() {
         seed("05-p8-c2-sof30-mode0-s1"),
     ] {
         for transformed in [false, true] {
-            let mut config = Decoder::new().output_target(OutputTarget::Native16);
+            let mut config = Decoder::new().with_output(zenjpeg::decoder::Output::Pixels {
+                format: None,
+                target: OutputTarget::Native16,
+            });
             if transformed {
                 config = config.transform(zenjpeg::lossless::LosslessTransform::Transpose);
             }
@@ -479,7 +544,18 @@ fn native_color_markers_and_planar_guards() {
             if transformed && data == seed("05-p8-c2-sof30-mode0-s1") {
                 continue;
             }
-            let mut reader = config.scanline_reader(&data).unwrap();
+            let mut reader = config
+                .clone()
+                .with_output(zenjpeg::decoder::Output::Source {
+                    format: if transformed || data != seed("01-p12-c1-sof30-mode0-s1") {
+                        Rows::NativeI16
+                    } else {
+                        Rows::Components16
+                    },
+                    via: zenjpeg::decoder::Reconstruction::Native,
+                })
+                .scanline_reader(&data)
+                .unwrap();
             let mut y = [0i16; 9 * 16];
             let mut cb = y;
             let mut cr = y;
@@ -504,8 +580,10 @@ fn native_color_markers_and_planar_guards() {
     for target in [OutputTarget::Srgb8, OutputTarget::SrgbF32] {
         let pulse = TestPulse::new(u64::MAX);
         let result = Decoder::new()
-            .output_target(target)
-            .output_format(PixelFormat::Gray)
+            .with_output(zenjpeg::decoder::Output::Pixels {
+                format: Some(PixelFormat::Gray),
+                target,
+            })
             .transform(zenjpeg::lossless::LosslessTransform::Transpose)
             .crop(CropRegion::pixels(1, 1, 3, 3))
             .decode_with_pulse(&rgb, Some(&pulse))
@@ -520,6 +598,7 @@ fn planar_pulse_counts_partial_mcu_rows() {
     let data = seed("00-p8-c1-sof30-mode0-s1");
     let pulse = TestPulse::new(u64::MAX);
     let mut reader = Decoder::new()
+        .with_output(Rows::NativeI16)
         .scanline_reader_with_pulse(&data, Some(&pulse))
         .unwrap();
     let mut y = [0i16; 9 * 16];
@@ -611,9 +690,10 @@ fn absent_native_pulse_matches_ordinary_decode_and_strided_rows() {
         .encode_bytes(&pixels, 9, 9, PixelLayout::Gray8Srgb)
         .unwrap();
     for data in [buffered, seed("01-p12-c1-sof30-mode0-s1")] {
-        let config = Decoder::new()
-            .output_target(OutputTarget::Native16)
-            .output_format(PixelFormat::Gray);
+        let config = Decoder::new().with_output(zenjpeg::decoder::Output::Pixels {
+            format: Some(PixelFormat::Gray),
+            target: OutputTarget::Native16,
+        });
         let expected = config.decode(&data, enough::Unstoppable).unwrap();
         let absent = config.decode_with_pulse(&data, None).unwrap();
         assert_eq!(absent.dimensions(), expected.dimensions());
@@ -623,7 +703,14 @@ fn absent_native_pulse_matches_ordinary_decode_and_strided_rows() {
         let height = height as usize;
         let expected = expected.pixels_u16().unwrap();
         for pulse in [None, Some(&how_far::NoPulse as &dyn how_far::Pulse)] {
-            let mut reader = config.scanline_reader_with_pulse(&data, pulse).unwrap();
+            let mut reader = config
+                .clone()
+                .with_output(zenjpeg::decoder::Output::Source {
+                    format: Rows::Gray16,
+                    via: zenjpeg::decoder::Reconstruction::Native,
+                })
+                .scanline_reader_with_pulse(&data, pulse)
+                .unwrap();
             let stride = width + 2;
             let mut rows = vec![0xa5a5u16; stride * height];
             let mut y = 0;
@@ -667,8 +754,38 @@ fn wave_pulse_reports_pixel_and_planar_rows() {
     let config = Decoder::new()
         .chroma_upsampling(zenjpeg::decoder::ChromaUpsampling::NearestNeighbor)
         .num_threads(2);
+    let float_pulse = TestPulse::new(u64::MAX);
+    let mut floats = config
+        .clone()
+        .with_output(Rows::RgbaF32)
+        .scanline_reader_with_pulse(&data, Some(&float_pulse))
+        .unwrap();
+    let mut rgba = vec![f32::NAN; w * 4 * 3];
+    assert_eq!(
+        floats
+            .read_rows_rgba_f32(ImgRefMut::new(&mut rgba, w * 4, 3))
+            .unwrap(),
+        3
+    );
+    assert_eq!(float_pulse.rows.load(Ordering::Relaxed), 3);
+    let mut sequential = config
+        .clone()
+        .num_threads(1)
+        .with_output(Rows::RgbaF32)
+        .scanline_reader(&data)
+        .unwrap();
+    let mut expected = vec![f32::NAN; rgba.len()];
+    assert_eq!(
+        sequential
+            .read_rows_rgba_f32(ImgRefMut::new(&mut expected, w * 4, 3))
+            .unwrap(),
+        3
+    );
+    assert_eq!(rgba, expected);
     let pulse = TestPulse::new(u64::MAX);
     let mut reader = config
+        .clone()
+        .with_output(Rows::Components16)
         .scanline_reader_with_pulse(&data, Some(&pulse))
         .unwrap();
     // Readers without progress observers use the same parallel row paths.
@@ -680,7 +797,11 @@ fn wave_pulse_reports_pixel_and_planar_rows() {
             .unwrap(),
         1
     );
-    let mut ordinary = config.scanline_reader(&data).unwrap();
+    let mut ordinary = config
+        .clone()
+        .with_output(Rows::NativeI16)
+        .scanline_reader(&data)
+        .unwrap();
     let mut y = vec![0i16; w * 16];
     let mut cb = vec![0i16; w / 2 * 8];
     let mut cr = cb.clone();
@@ -705,6 +826,8 @@ fn wave_pulse_reports_pixel_and_planar_rows() {
     for planar in [false, true] {
         let stopped = TestPulse::new(construction_checks + 2);
         let mut cancelled = config
+            .clone()
+            .with_output(if planar { Rows::NativeI16 } else { Rows::Rgb8 })
             .scanline_reader_with_pulse(&data, Some(&stopped))
             .unwrap();
         let error = if planar {
@@ -726,11 +849,10 @@ fn wave_pulse_reports_pixel_and_planar_rows() {
         ));
         assert_eq!(stopped.rows.load(Ordering::Relaxed), 0);
     }
-    // A component read moves the wave reader to its planar wave. It and the
-    // RGB rows after it equal the strip reader's, and each row is reported
-    // once.
+    // Each reader delivers only its declared rows and counts every row once.
     let mut strip = config
         .clone()
+        .with_output(Rows::Components16)
         .num_threads(1)
         .scanline_reader(&data)
         .unwrap();
@@ -750,7 +872,24 @@ fn wave_pulse_reports_pixel_and_planar_rows() {
     );
     assert_eq!(components, expected_components);
     let (mut row, mut expected_row) = (vec![0u8; w * 3], vec![0u8; w * 3]);
-    for y in 1..h {
+    assert!(
+        reader
+            .read_rows_rgb8(ImgRefMut::new(&mut row, w * 3, 1))
+            .is_err()
+    );
+    assert_eq!(reader.current_row(), 1);
+    assert_eq!(pulse.rows.load(Ordering::Relaxed), 1);
+    assert!(row.iter().all(|&v| v == 0));
+    let pulse = TestPulse::new(u64::MAX);
+    let mut reader = config
+        .scanline_reader_with_pulse(&data, Some(&pulse))
+        .unwrap();
+    let mut strip = config
+        .clone()
+        .num_threads(1)
+        .scanline_reader(&data)
+        .unwrap();
+    for y in 0..h {
         assert_eq!(
             reader
                 .read_rows_rgb8(ImgRefMut::new(&mut row, w * 3, 1))
@@ -768,6 +907,8 @@ fn wave_pulse_reports_pixel_and_planar_rows() {
     assert_eq!(pulse.rows.load(Ordering::Relaxed), h as u64);
     let pulse = TestPulse::new(u64::MAX);
     let mut reader = config
+        .clone()
+        .with_output(Rows::NativeI16)
         .scanline_reader_with_pulse(&data, Some(&pulse))
         .unwrap();
     let mut y = vec![0i16; w * 16];
@@ -789,7 +930,10 @@ fn wave_pulse_reports_pixel_and_planar_rows() {
 fn grayscale_sampling_factors_preserve_pixels() {
     for name in ["00-p8-c1-sof30-mode0-s1", "01-p12-c1-sof30-mode0-s1"] {
         let original = seed(name);
-        let config = Decoder::new().output_target(OutputTarget::Native16);
+        let config = Decoder::new().with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: OutputTarget::Native16,
+        });
         let expected = config.decode(&original, enough::Unstoppable).unwrap();
         for factor in [0x21, 0x12, 0x44] {
             let mut data = original.clone();
@@ -876,10 +1020,13 @@ fn decode_into_agrees_with_collected_native_frames() {
             (PixelFormat::Gray, 1),
             (PixelFormat::Rgba, 4),
         ] {
-            let config = Decoder::new().output_format(format);
+            let config = Decoder::new().with_output(format);
             let expected = config.decode(&data, enough::Unstoppable);
             let info = Decoder::new()
-                .output_target(OutputTarget::Native16)
+                .with_output(zenjpeg::decoder::Output::Pixels {
+                    format: None,
+                    target: OutputTarget::Native16,
+                })
                 .scanline_reader(&data)
                 .unwrap();
             let mut actual = vec![0; info.width() as usize * info.height() as usize * channels];
@@ -896,7 +1043,7 @@ fn decode_into_agrees_with_collected_native_frames() {
 fn uncommon_ycbcr_refuses_strip_planes() {
     let data = seed("45-p12-c3-sof30-mode0-s3");
     let mut reader = Decoder::new()
-        .output_target(OutputTarget::Native16)
+        .with_output(Rows::NativeI16)
         .scanline_reader(&data)
         .unwrap();
     let mut y = [0i16; 9 * 16];
@@ -953,9 +1100,21 @@ fn crop_skipping_preserves_every_timeout_and_pixels() {
 #[test]
 fn linear_rows_report_delivery_and_stop_after_interrupted_entropy() {
     let data = include_bytes!("../fuzz/seeds/native/10-p8-c3-sof30-mode0-s1.jpg");
-    let cfg = Decoder::new().output_target(OutputTarget::LinearF32);
+    let cfg = Decoder::new().with_output(zenjpeg::decoder::Output::Pixels {
+        format: None,
+        target: OutputTarget::LinearF32,
+    });
     let pulse = TestPulse::new(u64::MAX);
-    let mut reader = cfg.scanline_reader_with_pulse(data, Some(&pulse)).unwrap();
+    let mut reader = cfg
+        .clone()
+        .with_output(zenjpeg::decoder::Output::Source {
+            format: Rows::RgbaF32,
+            via: zenjpeg::decoder::Reconstruction::Float(
+                zenjpeg::decoder::Dequantization::Midpoint,
+            ),
+        })
+        .scanline_reader_with_pulse(data, Some(&pulse))
+        .unwrap();
     let w = reader.width() as usize * 4;
     let mut row = vec![0.; w];
     reader
@@ -964,6 +1123,12 @@ fn linear_rows_report_delivery_and_stop_after_interrupted_entropy() {
     assert_eq!(pulse.rows.load(Ordering::Relaxed), 1);
     let deadline = TestPulse::new(pulse.checks.load(Ordering::Relaxed) - 1);
     let mut reader = cfg
+        .with_output(zenjpeg::decoder::Output::Source {
+            format: Rows::RgbaF32,
+            via: zenjpeg::decoder::Reconstruction::Float(
+                zenjpeg::decoder::Dequantization::Midpoint,
+            ),
+        })
         .scanline_reader_with_pulse(data, Some(&deadline))
         .unwrap();
     assert!(

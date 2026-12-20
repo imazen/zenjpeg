@@ -21,7 +21,7 @@ fn main() {
 
     // Warmup + first run to capture dimensions.
     let warm = Decoder::new()
-        .output_format(PixelFormat::Rgb)
+        .with_output(PixelFormat::Rgb)
         .decode(&jpeg, Unstoppable)
         .expect("decode");
     eprintln!(
@@ -35,7 +35,7 @@ fn main() {
         // Warmup
         for _ in 0..5 {
             let d = Decoder::new()
-                .output_format(fmt)
+                .with_output(fmt)
                 .decode(black_box(&jpeg), Unstoppable)
                 .unwrap();
             black_box(&d);
@@ -43,7 +43,7 @@ fn main() {
         let t = Instant::now();
         for _ in 0..reps {
             let d = Decoder::new()
-                .output_format(fmt)
+                .with_output(fmt)
                 .decode(black_box(&jpeg), Unstoppable)
                 .unwrap();
             black_box(&d);

@@ -15,7 +15,7 @@ fn main() {
 
     // decode() — the working path (returns Vec)
     let result = Decoder::new()
-        .output_format(PixelFormat::Bgra)
+        .with_output(PixelFormat::Bgra)
         .decode(&jpeg, Unstoppable)
         .unwrap();
     let decode_pixels = result.into_pixels_u8().unwrap();
@@ -28,7 +28,7 @@ fn main() {
     // decode_into() — the direct path
     let mut dst = vec![0xCCu8; 64 * 64 * 4];
     let written = Decoder::new()
-        .output_format(PixelFormat::Bgra)
+        .with_output(PixelFormat::Bgra)
         .decode_into(&jpeg, PixelFormat::Bgra, &mut dst, Unstoppable)
         .unwrap();
     eprintln!("decode_into(): wrote {written} bytes");

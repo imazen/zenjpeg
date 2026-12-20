@@ -47,7 +47,15 @@ mod comparison {
     }
 
     fn decode_zenjpeg(data: &[u8], bias: bool) -> Vec<u8> {
-        let decoder = zenjpeg::decoder::Decoder::new().dequant_bias(bias);
+        let decoder =
+            zenjpeg::decoder::Decoder::new().with_output(zenjpeg::decoder::Output::Pixels {
+                format: None,
+                target: if bias {
+                    zenjpeg::decoder::OutputTarget::SrgbF32Precise
+                } else {
+                    zenjpeg::decoder::OutputTarget::Srgb8
+                },
+            });
         let img = decoder.decode(data, Unstoppable).expect("zenjpeg decode");
         img.into_pixels_u8().unwrap()
     }

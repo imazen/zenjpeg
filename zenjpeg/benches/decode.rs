@@ -42,7 +42,7 @@ fn bench_decode(c: &mut Criterion) {
             BenchmarkId::new("sequential", format!("{}x{}", size, size)),
             &jpeg_data,
             |b, data| {
-                let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+                let decoder = Decoder::new().with_output(PixelFormat::Rgb);
                 b.iter(|| decoder.decode(black_box(data), Unstoppable));
             },
         );
@@ -56,7 +56,7 @@ fn bench_decode(c: &mut Criterion) {
             BenchmarkId::new("progressive", format!("{}x{}", size, size)),
             &jpeg_data,
             |b, data| {
-                let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+                let decoder = Decoder::new().with_output(PixelFormat::Rgb);
                 b.iter(|| decoder.decode(black_box(data), Unstoppable));
             },
         );
@@ -70,7 +70,7 @@ fn bench_decode(c: &mut Criterion) {
         BenchmarkId::new("sequential", "4K"),
         &jpeg_4k_seq,
         |b, data| {
-            let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+            let decoder = Decoder::new().with_output(PixelFormat::Rgb);
             b.iter(|| decoder.decode(black_box(data), Unstoppable));
         },
     );
@@ -79,7 +79,7 @@ fn bench_decode(c: &mut Criterion) {
         BenchmarkId::new("progressive", "4K"),
         &jpeg_4k_prog,
         |b, data| {
-            let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+            let decoder = Decoder::new().with_output(PixelFormat::Rgb);
             b.iter(|| decoder.decode(black_box(data), Unstoppable));
         },
     );

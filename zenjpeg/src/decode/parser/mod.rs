@@ -142,9 +142,8 @@ pub(in crate::decode) fn empty_huffman_tables() -> Result<HuffmanTables> {
 ///
 /// Bundles the parser fields that `ScanlineReader` needs, replacing
 /// the previous 16-parameter constructor. Created via `JpegParser::into_scan_data()`.
-pub(crate) struct ParsedScanData<'a> {
+pub(crate) struct ParsedScanData {
     pub precision: u8,
-    pub data: &'a [u8],
     pub width: u32,
     pub height: u32,
     pub num_components: u8,
@@ -159,42 +158,14 @@ pub(crate) struct ParsedScanData<'a> {
     pub restart_interval: u16,
     /// The frame's colour model and sampling shape, decided at SOF.
     pub color_model: ColorModel,
+    #[cfg(feature = "parallel")]
     pub shape: FrameShape,
     /// Whether the first scan carries every component (see
     /// [`PathPlan::interleaved`]).
+    #[cfg(any(feature = "parallel", feature = "zencodec"))]
     pub interleaved: bool,
     /// Preserve both restart and entropy recovery when extracting a scan.
     pub strictness: Strictness,
-}
-
-impl<'a> ParsedScanData<'a> {
-    /// Release the borrow on the underlying data by replacing it with an
-    /// empty slice, returning a `ParsedScanData<'static>`.
-    ///
-    /// All non-data fields are preserved. This is used when the caller will
-    /// supply owned data separately (via `ScanlineReader::from_scan_data_cow`).
-    pub(super) fn into_owned(self) -> ParsedScanData<'static> {
-        ParsedScanData {
-            precision: self.precision,
-            data: &[],
-            width: self.width,
-            height: self.height,
-            num_components: self.num_components,
-            h_samp: self.h_samp,
-            v_samp: self.v_samp,
-            quant_tables: self.quant_tables,
-            quant_indices: self.quant_indices,
-            dc_tables: self.dc_tables,
-            ac_tables: self.ac_tables,
-            table_mapping: self.table_mapping,
-            scan_data_start: self.scan_data_start,
-            restart_interval: self.restart_interval,
-            color_model: self.color_model,
-            shape: self.shape,
-            interleaved: self.interleaved,
-            strictness: self.strictness,
-        }
-    }
 }
 
 /// Controls which decode path the parser uses.
@@ -1373,7 +1344,7 @@ impl<'a> JpegParser<'a> {
     ///
     /// This bundles all the parser fields needed by `ScanlineReader::new()`,
     /// including the colour model decided at SOF.
-    pub(crate) fn into_scan_data(mut self, is_grayscale: bool) -> Result<ParsedScanData<'a>> {
+    pub(crate) fn into_scan_data(mut self, is_grayscale: bool) -> Result<ParsedScanData> {
         let scan = self.find_scan_info()?;
         self.into_parsed_scan_data(is_grayscale, scan)
     }
@@ -1383,7 +1354,7 @@ impl<'a> JpegParser<'a> {
         mut self,
         is_grayscale: bool,
         require_stable_color: bool,
-    ) -> Result<(ParsedScanData<'a>, JpegInfo)> {
+    ) -> Result<(ParsedScanData, JpegInfo)> {
         let scan = self.find_scan_info()?;
         if require_stable_color {
             let components = &self.components[..self.num_components as usize];
@@ -1406,7 +1377,7 @@ impl<'a> JpegParser<'a> {
         self,
         is_grayscale: bool,
         scan_info: ScanInfo,
-    ) -> Result<ParsedScanData<'a>> {
+    ) -> Result<ParsedScanData> {
         // Extract sampling factors
         let h_samp = if is_grayscale {
             [
@@ -1468,7 +1439,6 @@ impl<'a> JpegParser<'a> {
 
         Ok(ParsedScanData {
             precision: self.precision,
-            data: self.data,
             width: self.width,
             height: self.height,
             num_components: self.num_components,
@@ -1482,7 +1452,9 @@ impl<'a> JpegParser<'a> {
             scan_data_start: scan_info.data_start,
             restart_interval: self.restart_interval,
             color_model: self.color_model,
+            #[cfg(feature = "parallel")]
             shape: self.shape,
+            #[cfg(any(feature = "parallel", feature = "zencodec"))]
             interleaved: self.interleaved,
             strictness: self.strictness,
         })

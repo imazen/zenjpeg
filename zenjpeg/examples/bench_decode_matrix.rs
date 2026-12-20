@@ -211,7 +211,7 @@ mod bench {
     }
 
     fn decode_with_zenjpeg(data: &[u8], pool: &rayon::ThreadPool) -> Vec<u8> {
-        let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+        let decoder = Decoder::new().with_output(PixelFormat::Rgb);
         pool.install(|| {
             decoder
                 .decode(data, Unstoppable)
@@ -223,7 +223,7 @@ mod bench {
 
     fn decode_with_zenjpeg_box(data: &[u8], pool: &rayon::ThreadPool) -> Vec<u8> {
         let decoder = Decoder::new()
-            .output_format(PixelFormat::Rgb)
+            .with_output(PixelFormat::Rgb)
             .chroma_upsampling(ChromaUpsampling::NearestNeighbor);
         pool.install(|| {
             decoder

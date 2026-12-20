@@ -75,6 +75,7 @@ fn gray_coefficients_preserve_eight_bit_precision() {
         8,
     )
     .unwrap();
+    reader.row_method = crate::decode::Rows::Gray16;
     let mut row = [0u16; 9];
     assert_eq!(
         reader

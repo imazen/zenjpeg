@@ -28,7 +28,7 @@ fn create_test_jpeg(width: u32, height: u32, quality: f32) -> Vec<u8> {
 }
 
 fn bench_decode_rgb(jpeg_data: &[u8], iterations: usize) -> Duration {
-    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
 
     // Warmup
     for _ in 0..3 {

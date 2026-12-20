@@ -6,9 +6,7 @@
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
-use zenjpeg::decoder::{
-    ChromaUpsampling, Decoder, OutputTarget, PixelFormat, Strictness,
-};
+use zenjpeg::decoder::{ChromaUpsampling, Decoder, OutputTarget, PixelFormat, Strictness};
 
 #[derive(Debug, Arbitrary)]
 struct FuzzInput {
@@ -52,15 +50,22 @@ fuzz_target!(|input: FuzzInput| {
     };
 
     let config = Decoder::new()
-        .output_format(pixel_format)
-        .output_target(output_target)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: Some(pixel_format),
+            target: output_target,
+        })
         .strictness(strictness)
         .chroma_upsampling(upsampling)
         .auto_orient(input.auto_orient)
         .max_pixels(4_000_000);
 
     if input.use_decode_rows {
-        let _ = config.decode_rows(&input.data, pixel_format, |_row| Ok(()), enough::Unstoppable);
+        let _ = config.decode_rows(
+            &input.data,
+            pixel_format,
+            |_row| Ok(()),
+            enough::Unstoppable,
+        );
     } else {
         let _ = config.decode(&input.data, enough::Unstoppable);
     }

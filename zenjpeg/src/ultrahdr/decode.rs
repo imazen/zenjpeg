@@ -645,7 +645,7 @@ pub(crate) fn decode_gainmap_jpeg_with_stop(
         // conversion"); those fall through to the RGB path below, but
         // cancellation must always propagate immediately.
         match Decoder::new()
-            .output_format(JpegPixelFormat::Gray)
+            .with_output(JpegPixelFormat::Gray)
             .auto_orient(false)
             .decode(jpeg_data, stop)
         {
@@ -669,7 +669,7 @@ pub(crate) fn decode_gainmap_jpeg_with_stop(
     }
 
     let decoded = Decoder::new()
-        .output_format(JpegPixelFormat::Rgb)
+        .with_output(JpegPixelFormat::Rgb)
         .auto_orient(false)
         .decode(jpeg_data, stop)?;
     let width = decoded.width();
@@ -1192,7 +1192,7 @@ mod tests {
 
         // decode_result_to_pixel_buffer covers Rgba, Gray, and unsupported output formats.
         let dec_rgba = Decoder::new()
-            .output_format(JpegPixelFormat::Rgba)
+            .with_output(JpegPixelFormat::Rgba)
             .decode(&plain_sdr, Unstoppable)
             .unwrap();
         let buf_rgba = decode_result_to_pixel_buffer(dec_rgba).unwrap();
@@ -1202,7 +1202,7 @@ mod tests {
             .encode_bytes(&[128u8; 16], 4, 4, crate::encoder::PixelLayout::Gray8Srgb)
             .unwrap();
         let dec_gray = Decoder::new()
-            .output_format(JpegPixelFormat::Gray)
+            .with_output(JpegPixelFormat::Gray)
             .decode(&gray_jpeg, Unstoppable)
             .unwrap();
         let buf_gray = decode_result_to_pixel_buffer(dec_gray).unwrap();

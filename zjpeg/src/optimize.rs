@@ -164,10 +164,13 @@ fn optimize_inner(
     if decode_to_f32 {
         // The encoder's f32 paths expect linear light. With a profile to
         // convert, decode encoded samples and let the conversion linearize.
-        decoder = decoder.output_target(if source_icc.is_some() {
-            OutputTarget::SrgbF32
-        } else {
-            OutputTarget::LinearF32
+        decoder = decoder.with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: if source_icc.is_some() {
+                OutputTarget::SrgbF32
+            } else {
+                OutputTarget::LinearF32
+            },
         });
     }
     // `DecodeConfig` auto-orients by default; without `--auto-orient` the

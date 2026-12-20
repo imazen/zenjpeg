@@ -67,7 +67,7 @@ fn decode_fused(jpeg: &[u8], upsampling: ChromaUpsampling) -> Vec<u8> {
         .unwrap();
     pool.install(|| {
         Decoder::new()
-            .output_format(PixelFormat::Rgb)
+            .with_output(PixelFormat::Rgb)
             .chroma_upsampling(upsampling)
             .decode(jpeg, Unstoppable)
             .expect("fused decode failed")
@@ -85,7 +85,7 @@ fn decode_sequential(jpeg: &[u8], upsampling: ChromaUpsampling) -> Vec<u8> {
         .unwrap();
     pool.install(|| {
         Decoder::new()
-            .output_format(PixelFormat::Rgb)
+            .with_output(PixelFormat::Rgb)
             .chroma_upsampling(upsampling)
             .decode(jpeg, Unstoppable)
             .expect("sequential decode failed")
@@ -485,7 +485,7 @@ fn test_debug_stride_comparison() {
 
         let stride1 = pool.install(|| {
             Decoder::new()
-                .output_format(PixelFormat::Rgb)
+                .with_output(PixelFormat::Rgb)
                 .chroma_upsampling(upsampling)
                 .parallel_strategy(ParallelStrategy::PerSegment)
                 .decode(&jpeg, Unstoppable)
@@ -496,7 +496,7 @@ fn test_debug_stride_comparison() {
 
         let stride2 = pool.install(|| {
             Decoder::new()
-                .output_format(PixelFormat::Rgb)
+                .with_output(PixelFormat::Rgb)
                 .chroma_upsampling(upsampling)
                 .parallel_strategy(ParallelStrategy::FixedStride(2))
                 .decode(&jpeg, Unstoppable)
@@ -744,6 +744,7 @@ fn decode_planar_i16_seq(jpeg: &[u8]) -> (Vec<i16>, Vec<i16>, Vec<i16>, u32, u32
         let mut reader = Decoder::new()
             .chroma_upsampling(ChromaUpsampling::NearestNeighbor)
             .num_threads(1)
+            .with_output(zenjpeg::decoder::Rows::NativeI16)
             .scanline_reader(jpeg)
             .expect("scanline_reader failed");
 
@@ -798,6 +799,7 @@ fn decode_planar_i16_wave(jpeg: &[u8]) -> (Vec<i16>, Vec<i16>, Vec<i16>, u32, u3
     pool.install(|| {
         let mut reader = Decoder::new()
             .chroma_upsampling(ChromaUpsampling::NearestNeighbor)
+            .with_output(zenjpeg::decoder::Rows::NativeI16)
             .scanline_reader(jpeg)
             .expect("scanline_reader failed");
 
@@ -981,7 +983,7 @@ fn test_planar_to_rgb_reconstruction_420() {
             Decoder::new()
                 .chroma_upsampling(ChromaUpsampling::NearestNeighbor)
                 .num_threads(1)
-                .output_format(PixelFormat::Rgb)
+                .with_output(PixelFormat::Rgb)
                 .decode(&jpeg, Unstoppable)
                 .expect("decode failed")
                 .into_pixels_u8()
