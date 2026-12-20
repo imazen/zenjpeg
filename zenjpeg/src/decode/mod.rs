@@ -983,17 +983,17 @@ impl DecodeConfig {
     /// `analysis_offers` (use [`decode`](Self::decode) /
     /// [`DecodeRequest::decode`] for those).
     ///
-    /// With `--features parallel`, wave-parallel decode activates
-    /// automatically for files with restart markers on MCU-row boundaries and
-    /// at least 1024 MCUs, under the default [`OutputTarget::Srgb8`] and
-    /// [`DeblockMode::Off`]: restart segments are decoded in parallel via
-    /// rayon into a reusable wave buffer of about 6 MB. A frame whose single
-    /// restart segment exceeds that, or whose wave exceeds
-    /// [`max_memory`](Self::max_memory), keeps the sequential reader. With
-    /// nearest-neighbour 4:2:2 or 4:2:0 upsampling the reader holds decoded
-    /// RGB rows until a read needs planes (gray, YCbCr or float reads), then
-    /// decodes the rest of the frame as planes; every read is served, with
-    /// the rows the sequential reader returns. Use
+    /// [`Self::with_output`] fixes the destination before the first row.
+    /// A mismatched read fails without consuming a row. Without a declaration,
+    /// the reader retains the legacy choice of row methods.
+    ///
+    /// With `parallel`, integer decoding can use restart waves on frames
+    /// with at least 1024 MCUs and four or more segments of one to eight
+    /// complete MCU rows. Nearest-neighbor 4:2:2 and 4:2:0 use packed RGB
+    /// waves for declared byte color output and planes for gray or mixed
+    /// reads. The output buffer targets 6 MiB. When a segment exceeds that
+    /// size or the wave exceeds [`Self::max_memory`], decoding stays sequential.
+    /// Use
     /// [`num_threads(1)`](Self::num_threads) to force sequential decode.
     ///
     /// # Example
@@ -2090,7 +2090,8 @@ impl DecodeConfig {
             * (0..num_comps)
                 .map(|i| scan_data.h_samp[i] as usize * scan_data.v_samp[i] as usize)
                 .sum::<usize>();
-        let seg_bytes = (ri / mcu_cols) * strip_bytes.max(3 * width * 8 * max_v);
+        let packed = self.row_layout.map_or(0, |l| l.bytes_per_pixel());
+        let seg_bytes = (ri / mcu_cols) * strip_bytes.max(packed * width * 8 * max_v);
         let Some(wave_size) = wave_size_within(
             seg_bytes,
             rayon::current_num_threads(),
@@ -2777,10 +2778,16 @@ impl DecodeConfig {
         let output_format = self.output_format.unwrap_or(PixelFormat::Rgb);
 
         let mut result = if self.output_target.is_f32() {
-            // f32 output path
-            #[allow(unused_mut)]
+            // Reconstruct color before adding opaque alpha, so the transfer
+            // and any orientation operate on exactly the same RGB samples.
+            let rgba = self.row_layout == Some(zenpixels::SampleLayout::RGBAF32);
+            let render = if rgba {
+                PixelFormat::Rgb
+            } else {
+                output_format
+            };
             let mut pixels = parser.render_pixels_f32(
-                output_format,
+                render,
                 self.chroma_upsampling,
                 self.deblock_mode,
                 self.output_target,
@@ -2809,13 +2816,31 @@ impl DecodeConfig {
                     resolved.y as usize,
                     resolved.width as usize,
                     resolved.height as usize,
-                    output_format.num_channels(),
+                    render.num_channels(),
                 );
                 (resolved.width, resolved.height)
             } else {
                 (visible_w, visible_h)
             };
 
+            if rgba {
+                let len = crate::foundation::alloc::checked_size_2d(pixels.len() / 3, 4)?;
+                parser.charge_memory(len.saturating_mul(4), "opaque float RGBA")?;
+                let mut out =
+                    crate::foundation::alloc::try_alloc_zeroed_f32(len, "opaque float RGBA")?;
+                for (dst, src) in out.chunks_mut(16384).zip(pixels.chunks(12288)) {
+                    stop.check()?;
+                    for (to, &[r, g, b]) in dst
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src.as_chunks::<3>().0)
+                    {
+                        *to = [r, g, b, 1.];
+                    }
+                }
+                pixels = out;
+            }
             let extras = finalize_extras(parser.take_extras(), data, forced_exif);
             let warnings = parser.take_warnings();
             DecodeResult::new_f32(
@@ -3266,8 +3291,9 @@ impl DecodeConfig {
     ///
     /// The callback receives a [`RowSliceF32`] borrowing the decoder's internal buffer.
     ///
-    /// Supported formats: [`PixelFormat::RgbaF32`], [`GrayF32`](PixelFormat::GrayF32).
-    /// RGBA rows are linear. Gray rows use the encoded transfer unless the
+    /// Supports [`PixelFormat::RgbF32`], [`PixelFormat::RgbaF32`] and [`PixelFormat::GrayF32`].
+    /// A declared output fixes the transfer. Otherwise RGB and RGBA rows
+    /// are linear. Gray rows use the encoded transfer unless the
     /// output target requests linear light. With an f32
     /// [`OutputTarget`] on 8-bit DCT frames without deblocking, rows equal
     /// [`decode`](Self::decode) to [`PixelFormat::Rgb`] or
@@ -3310,21 +3336,23 @@ impl DecodeConfig {
         callback: &mut dyn FnMut(RowSliceF32<'_>) -> Result<()>,
         stop: &dyn Stop,
     ) -> Result<ScanlineInfo> {
-        // Validate format is f32-based
-        let floats_per_pixel = match format {
-            PixelFormat::RgbaF32 => 4,
-            PixelFormat::GrayF32 => 1,
+        let (layout, floats_per_pixel) = match format {
+            PixelFormat::RgbaF32 => (zenpixels::SampleLayout::RGBAF32, 4),
+            PixelFormat::RgbF32 => (zenpixels::SampleLayout::RGBF32, 3),
+            PixelFormat::GrayF32 => (zenpixels::SampleLayout::GRAYF32, 1),
             _ => {
                 return Err(Error::unsupported_feature(
-                    "decode_rows_f32() only supports f32 formats (RgbaF32, GrayF32). \
+                    "decode_rows_f32() only supports f32 formats (RgbF32, RgbaF32, GrayF32). \
                      For u8 formats use decode_rows().",
                 ));
             }
         };
-
-        // f32 reads of YCbCr frames read the planes.
-        let mut reader = self.scanline_reader_stopped(data, stop)?;
+        let mut reader = self.for_rows(layout).scanline_reader_stopped(data, stop)?;
         let info = reader.info();
+        #[cfg(feature = "parallel")]
+        if reader.deliver_float_wave(callback)? {
+            return Ok(info);
+        }
         let width = reader.width() as usize;
         let row_floats = width * floats_per_pixel;
 
@@ -3339,6 +3367,7 @@ impl DecodeConfig {
             // Wrap as 1-row ImgRefMut (width = stride in f32 elements)
             let img = ImgRefMut::new(&mut row_buf, row_floats, 1);
             let read = match format {
+                PixelFormat::RgbF32 => reader.read_rows_rgb_f32(img)?,
                 PixelFormat::RgbaF32 => reader.read_rows_rgba_f32(img)?,
                 PixelFormat::GrayF32
                     if reader
@@ -3949,6 +3978,32 @@ fn wave_size_within(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn wave_admission_requires_an_aligned_and_supported_frame() {
+        use crate::decode::color_model::ColorModel;
+        let jpeg = EncoderConfig::ycbcr(90., ChromaSubsampling::Quarter)
+            .progressive(false)
+            .restart_mcu_rows_exact(1)
+            .encode_bytes(&vec![128; 512 * 512 * 3], 512, 512, PixelLayout::Rgb8Srgb)
+            .unwrap();
+        let mut parser = JpegParser::new(&jpeg, u64::MAX, None).unwrap();
+        parser.read_header().unwrap();
+        let mut scan = parser.into_scan_data(false).unwrap();
+        let config = DecodeConfig::new().chroma_upsampling(ChromaUpsampling::NearestNeighbor);
+        assert!(config.compute_wave_state(&scan, 16).unwrap().is_some());
+        scan.restart_interval -= 1;
+        assert!(config.compute_wave_state(&scan, 16).unwrap().is_none());
+        scan.restart_interval += 1;
+        scan.color_model = ColorModel::Rgb;
+        assert!(
+            DecodeConfig::new()
+                .compute_wave_state(&scan, 16)
+                .unwrap()
+                .is_none()
+        );
+    }
 
     /// One segment over the ~6 MB wave buffer, or a wave over a nonzero
     /// `max_memory`, keeps the strip reader.

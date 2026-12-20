@@ -2542,11 +2542,8 @@ impl WaveParallelState {
         let num_segments = seg_starts.len();
 
         let strip_len = |i: usize| mcu_cols * comp_h_samps[i] * comp_v_samps[i] * 64;
-        let workers = wave_workers(
-            wave_size,
-            strip_len(0),
-            if num_comps >= 3 { strip_len(1) } else { 0 },
-        )?;
+        let chroma = if num_comps >= 3 { strip_len(1) } else { 0 };
+        let workers = wave_workers(wave_size, strip_len(0), chroma)?;
         Ok(WaveParallelState {
             workers,
             scan_data_start: scan_data.scan_data_start,
@@ -2586,12 +2583,13 @@ impl WaveParallelState {
     /// segment writing to its corresponding chunk in `wave_buf`.
     ///
     /// Returns the number of valid pixel rows written.
-    pub fn decode_wave_box(
+    pub fn decode_wave_box<T: Send>(
         &self,
         jpeg_data: &[u8],
         seg_range_start: usize,
         seg_range_end: usize,
-        wave_buf: &mut [u8],
+        wave_buf: &mut [T],
+        render: fn(RowKernel, &[i16], &[i16], &[i16], &mut [T]),
         stop: &dyn enough::Stop,
     ) -> Result<usize> {
         let wave_count = seg_range_end - seg_range_start;
@@ -2600,8 +2598,8 @@ impl WaveParallelState {
         }
 
         let scan_data = &jpeg_data[self.scan_data_start..];
-        let rgb_row_bytes = self.width * 3;
-        let seg_rgb_bytes = self.pixel_rows_per_seg * rgb_row_bytes;
+        let row_pixels = self.width;
+        let seg_pixels = self.pixel_rows_per_seg * row_pixels;
         let total_mcus = self.mcu_cols * self.mcu_rows;
 
         let y_h = self.comp_h_samps[0];
@@ -2616,8 +2614,8 @@ impl WaveParallelState {
             IdctMethod::LibjpegFast => idct_int_tiered_libjpeg,
         };
 
-        wave_buf[..wave_count * seg_rgb_bytes]
-            .par_chunks_mut(seg_rgb_bytes)
+        wave_buf[..wave_count * seg_pixels]
+            .par_chunks_mut(seg_pixels)
             .enumerate()
             .try_for_each(|(i, rgb_chunk)| {
                 let raw_idx = seg_range_start + i;
@@ -2625,13 +2623,10 @@ impl WaveParallelState {
                 let seg_end = self.seg_ends[raw_idx];
                 let seg_data = &scan_data[seg_start..seg_end];
 
-                let (mcu_start, mcu_end) = JpegParser::segment_mcu_range(
-                    raw_idx,
-                    self.num_segments,
-                    self.ri,
-                    1,
-                    total_mcus,
-                );
+                // One restart interval per slot. A shortened index must
+                // never extend the last slot to the remaining frame height.
+                let mcu_start = raw_idx * self.ri;
+                let mcu_end = (mcu_start + self.ri).min(total_mcus);
 
                 let mut decoder = JpegParser::setup_segment_decoder(
                     seg_data,
@@ -2665,7 +2660,8 @@ impl WaveParallelState {
                                      y_strip: &[i16],
                                      cb_strip: &[i16],
                                      cr_strip: &[i16],
-                                     rgb_chunk: &mut [u8]| {
+                                     rgb_chunk: &mut [T]|
+                 -> Result<()> {
                     let pixel_row_start = (current_mcu_row * self.mcu_pixel_height)
                         .saturating_sub(seg_first_pixel_row);
                     let pixel_rows_this = self.mcu_pixel_height.min(
@@ -2675,20 +2671,20 @@ impl WaveParallelState {
                     let cols_this = self.width.min(y_strip_width);
 
                     for py in 0..pixel_rows_this {
+                        stop.check()?;
                         let y_off = py * y_strip_width;
                         let c_row = py / (self.max_v_samp / self.comp_v_samps[1].max(1));
                         let c_off = c_row * c_strip_width;
-                        let rgb_off = (pixel_row_start + py) * rgb_row_bytes;
-                        if rgb_off + cols_this * 3 > rgb_chunk.len() {
-                            break;
-                        }
-                        self.kernel.row_h2(
+                        let rgb_off = (pixel_row_start + py) * row_pixels;
+                        render(
+                            self.kernel,
                             &y_strip[y_off..y_off + cols_this],
                             &cb_strip[c_off..],
                             &cr_strip[c_off..],
-                            &mut rgb_chunk[rgb_off..rgb_off + cols_this * 3],
+                            &mut rgb_chunk[rgb_off..rgb_off + cols_this],
                         );
                     }
+                    Ok(())
                 };
 
                 for mcu_idx in mcu_start..mcu_end {
@@ -2697,7 +2693,7 @@ impl WaveParallelState {
                     let mcu_col = mcu_idx % self.mcu_cols;
 
                     if mcu_row != current_mcu_row {
-                        flush_mcu_row(current_mcu_row, y_strip, cb_strip, cr_strip, rgb_chunk);
+                        flush_mcu_row(current_mcu_row, y_strip, cb_strip, cr_strip, rgb_chunk)?;
                         current_mcu_row = mcu_row;
                     }
 
@@ -2806,7 +2802,7 @@ impl WaveParallelState {
                 }
 
                 // Flush last MCU row
-                flush_mcu_row(current_mcu_row, y_strip, cb_strip, cr_strip, rgb_chunk);
+                flush_mcu_row(current_mcu_row, y_strip, cb_strip, cr_strip, rgb_chunk)?;
 
                 SegmentWarnings {
                     had_ac_overflow: decoder.had_ac_overflow,
@@ -2911,13 +2907,10 @@ impl WaveParallelState {
                 let seg_end = self.seg_ends[raw_idx];
                 let seg_data = &scan_data[seg_start..seg_end];
 
-                let (mcu_start, mcu_end) = JpegParser::segment_mcu_range(
-                    raw_idx,
-                    self.num_segments,
-                    self.ri,
-                    1,
-                    total_mcus,
-                );
+                // One restart interval per slot. A shortened index must
+                // never extend the last slot to the remaining frame height.
+                let mcu_start = raw_idx * self.ri;
+                let mcu_end = (mcu_start + self.ri).min(total_mcus);
 
                 let mut decoder = JpegParser::setup_segment_decoder(
                     seg_data,
@@ -3254,16 +3247,16 @@ fn flush_planar_chroma(
 /// Copy only the tables used by this scan. Both variable-size fields
 /// must be fallible, including the boxed fast AC lookup.
 fn copy_wave_table(table: &HuffmanDecodeTable) -> Result<HuffmanDecodeTable> {
-    let fast_ac = table
-        .fast_ac
-        .as_ref()
-        .map(|lookup| {
-            try_clone_slice(&lookup[..], "wave AC lookup")?
-                .into_boxed_slice()
+    let fast_ac = if let Some(lookup) = &table.fast_ac {
+        let copy = try_clone_slice(&lookup[..], "wave AC lookup")?;
+        Some(
+            copy.into_boxed_slice()
                 .try_into()
-                .map_err(|_| Error::internal("AC lookup size"))
-        })
-        .transpose()?;
+                .expect("fixed-size lookup copy"),
+        )
+    } else {
+        None
+    };
     Ok(HuffmanDecodeTable {
         fast_ac,
         values: try_clone_slice(&table.values, "wave symbols")?,

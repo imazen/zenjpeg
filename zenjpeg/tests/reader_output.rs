@@ -48,7 +48,7 @@ fn declaration_precedes_legacy_setters_and_binds_every_read() {
                 .clone()
                 .with_output(integer(PixelFormat::BGR8_SRGB))
                 .with_output(integer(format.clone()))
-                .idct_method(IdctMethod::Jpegli)
+                .idct_method(IdctMethod::LibjpegFast)
                 .output_format(Legacy::Gray)
                 .output_target(OutputTarget::SrgbF32);
             let want = base
@@ -128,6 +128,12 @@ fn exact_float_transfer_and_range_survive_row_boundaries() {
     let jpeg = fixture(w, h, ChromaSubsampling::Quarter);
     for (format, channels, linear) in [
         (PixelFormat::RGBF32_LINEAR, 3, true),
+        (PixelFormat::RGBAF32_LINEAR, 4, true),
+        (
+            PixelFormat::new(SampleLayout::RGBAF32, ColorSpace::SRGB_ALPHA).unwrap(),
+            4,
+            false,
+        ),
         (
             PixelFormat::new(SampleLayout::RGBF32, ColorSpace::SRGB).unwrap(),
             3,
@@ -173,6 +179,31 @@ fn exact_float_transfer_and_range_survive_row_boundaries() {
                             .all(|(&v, &r)| v.to_bits() == r.clamp(0., 1.).to_bits())
                     );
                 }
+                if channels == 4 {
+                    assert!(want.as_chunks::<4>().0.iter().all(|p| p[3] == 1.));
+                }
+                if channels >= 3 {
+                    let mut pushed = Vec::new();
+                    cfg.decode_rows_f32(
+                        &jpeg,
+                        if channels == 3 {
+                            Legacy::RgbF32
+                        } else {
+                            Legacy::RgbaF32
+                        },
+                        |row| {
+                            pushed.extend_from_slice(row.as_slice());
+                            Ok(())
+                        },
+                        Unstoppable,
+                    )
+                    .unwrap();
+                    assert_eq!(pushed, want);
+                    assert!(
+                        cfg.decode_into(&jpeg, Legacy::Rgb, &mut [], Unstoppable)
+                            .is_err()
+                    );
+                }
                 let mut reader = cfg.scanline_reader_with_pulse(&jpeg, None).unwrap();
                 let stride = w * channels;
                 let mut got = vec![0.; stride * h];
@@ -201,7 +232,9 @@ fn exact_float_transfer_and_range_survive_row_boundaries() {
                 for chunk in got.chunks_mut(stride * 7) {
                     let n = chunk.len() / stride;
                     let img = ImgRefMut::new(chunk, stride, n);
-                    let read = if channels == 3 {
+                    let read = if channels == 4 {
+                        reader.read_rows_rgba_f32(img)
+                    } else if channels == 3 {
                         reader.read_rows_rgb_f32(img)
                     } else if linear {
                         reader.read_rows_gray_linear_f32(img)
@@ -223,7 +256,18 @@ fn exact_float_transfer_and_range_survive_row_boundaries() {
 
 #[test]
 fn native_packing_and_unsupported_requests() {
+    assert!(DecodeConfig::new().estimate_memory_usage(512, 512) > 0);
     let ordinary = fixture(35, 39, ChromaSubsampling::Quarter);
+    assert!(
+        DecodeConfig::new()
+            .decode_rows_f32(
+                &ordinary,
+                Legacy::Rgb,
+                |_| panic!("byte layout accepted"),
+                Unstoppable
+            )
+            .is_err()
+    );
     let deep = include_bytes!("../fuzz/seeds/native/11-p12-c3-sof30-mode0-s1.jpg");
     let gray = include_bytes!("../fuzz/seeds/native/01-p12-c1-sof30-mode0-s1.jpg");
     let cmyk = include_bytes!("../fuzz/seeds/native/15-p8-c4-sof30-mode0-s1.jpg");
@@ -242,6 +286,11 @@ fn native_packing_and_unsupported_requests() {
         let layout = layout.try_with_packing(BitPacking::U12_LSB).unwrap();
         let format = PixelFormat::new(layout, space).unwrap();
         let cfg = DecodeConfig::new().with_output(native(format.clone()));
+        if !cfg!(feature = "extended-jpeg") {
+            assert!(cfg.scanline_reader(source).is_err());
+            assert!(cfg.decode(source, Unstoppable).is_err());
+            continue;
+        }
         let mut reader = cfg.scanline_reader(source).unwrap();
         assert_eq!(reader.output_format(), Some(&format));
         let (w, h) = (reader.width() as usize, reader.height() as usize);
@@ -265,6 +314,14 @@ fn native_packing_and_unsupported_requests() {
                 .pixels_u16()
                 .unwrap()
         );
+    }
+    for (layout, color) in [
+        (SampleLayout::GRAY16, ColorSpace::GRAY_LINEAR),
+        (SampleLayout::RGB16, ColorSpace::DISPLAY_P3),
+    ] {
+        let layout = layout.try_with_packing(BitPacking::U12_LSB).unwrap();
+        let cfg = DecodeConfig::new().with_output(native(PixelFormat::new(layout, color).unwrap()));
+        assert!(cfg.scanline_reader(deep).is_err());
     }
     let mut tagged = vec![255, 216, 255, 226, 0, 17];
     tagged.extend_from_slice(b"ICC_PROFILE\0\x01\x01x");
@@ -295,4 +352,68 @@ fn native_packing_and_unsupported_requests() {
             .scanline_reader(&ordinary)
             .is_err()
     );
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn float_callbacks_preserve_every_sample_and_stop_in_order() {
+    use zenjpeg::decoder::CropRegion;
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap();
+    for sub in [
+        ChromaSubsampling::Quarter,
+        ChromaSubsampling::HalfHorizontal,
+    ] {
+        let jpeg = fixture(513, 519, sub);
+        let read = |threads, budget, format| {
+            let mut out = Vec::new();
+            let mut n = 0;
+            let cfg = DecodeConfig::new()
+                .chroma_upsampling(ChromaUpsampling::NearestNeighbor)
+                .num_threads(threads)
+                .max_memory(budget)
+                .crop(CropRegion::pixels(7, 19, 503, 499));
+            cfg.decode_rows_f32(
+                &jpeg,
+                format,
+                |row| {
+                    assert_eq!(row.row_index(), n);
+                    out.extend(row.as_slice().iter().map(|f| f.to_bits()));
+                    n += 1;
+                    Ok(())
+                },
+                Unstoppable,
+            )
+            .unwrap();
+            assert_eq!(n, 499);
+            out
+        };
+        for format in [Legacy::RgbaF32, Legacy::GrayF32] {
+            let want = read(1, 0, format);
+            for budget in [0, 120_000] {
+                assert!(
+                    pool.install(|| read(0, budget, format)) == want,
+                    "{format:?} {sub:?} {budget}"
+                );
+            }
+        }
+        let mut calls = 0;
+        let cfg = DecodeConfig::new().chroma_upsampling(ChromaUpsampling::NearestNeighbor);
+        let result = cfg.decode_rows_f32(
+            &jpeg,
+            Legacy::RgbaF32,
+            |_| {
+                calls += 1;
+                if calls == 23 {
+                    return Err(cfg.read_info(&[]).unwrap_err());
+                }
+                Ok(())
+            },
+            Unstoppable,
+        );
+        assert!(result.is_err());
+        assert_eq!(calls, 23);
+    }
 }
