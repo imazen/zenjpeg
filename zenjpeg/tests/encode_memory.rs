@@ -115,8 +115,8 @@ fn scan_search_stores_no_tokens_for_the_scripts_it_prices() {
         use ProgressiveScanMode as S;
         for (fixed, searched) in [
             (
-                base.clone().scan_mode(S::Progressive),
-                base.clone().scan_mode(S::ProgressiveSearch),
+                base.clone().progressive(S::Progressive),
+                base.clone().progressive(S::ProgressiveSearch),
             ),
             (
                 base.clone().optimization(P::HybridProgressive),

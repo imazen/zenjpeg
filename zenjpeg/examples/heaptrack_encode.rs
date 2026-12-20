@@ -46,7 +46,7 @@ fn main() {
                 "baseline-fixed",
                 EncoderConfig::ycbcr(85, ChromaSubsampling::Quarter)
                     .progressive(false)
-                    .optimize_huffman(false),
+                    .huffman(false),
             ),
             (
                 "baseline-optimized",
@@ -79,7 +79,7 @@ fn main() {
             eprintln!("Using: Baseline + Fixed Huffman (no optimization)");
             EncoderConfig::ycbcr(85, ChromaSubsampling::Quarter)
                 .progressive(false)
-                .optimize_huffman(false)
+                .huffman(false)
         }
         "progressive" => {
             eprintln!("Using: Progressive + Optimized Huffman");

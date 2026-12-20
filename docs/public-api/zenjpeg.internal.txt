@@ -13,7 +13,7 @@
 #   pub types (struct/enum/trait/alias)       326
 #   pub consts/statics                        322
 #   free functions                            374
-#   inherent methods                         1237
+#   inherent methods                         1233
 #   struct fields                             796
 #   enum variants                             563
 #   re-exports                                 14
@@ -22,14 +22,14 @@
 #   auto-trait exceptions                       8
 #
 # per-module pub lines:
-#   (root)                           76
+#   (root)                           78
 #   alloc                             1
 #   color                            99
 #   container                        31
 #   decode                          424
 #   decoder                          50
 #   detect                           46
-#   encode                         1476
+#   encode                         1470
 #   encoder                         186
 #   entropy                         100
 #   foundation                      352
@@ -45,7 +45,7 @@
 #   types                           138
 #   ultrahdr                         11
 
-## items (3528 lines)
+## items (3524 lines)
 
 #[non_exhaustive] #[repr(u8)] pub enum types::ColorSpace [also: decode]
 #[non_exhaustive] pub enum decode::ChromaUpsampling
@@ -423,7 +423,9 @@ pub fn alloc::vec::Vec<T>::from(foundation::instrumented_vec::InstrumentedVec<T>
 pub fn CmykHandling::assert_fields_are_eq(&self)
 pub fn JpegEncoderConfig::inner(&self) -> &encode::encoder_config::EncoderConfig
 pub fn JpegEncoderConfig::inner_mut(&mut self) -> &mut encode::encoder_config::EncoderConfig
+pub fn JpegEncoderConfig::with_downsampling_method(self, encode::encoder_types::DownsamplingMethod) -> Self
 pub fn JpegEncoderConfig::with_huffman(self, impl core::convert::Into<encode::encoder_types::HuffmanStrategy>) -> Self
+pub fn JpegEncoderConfig::with_progressive(self, impl core::convert::Into<encode::encoder_types::ProgressiveScanMode>) -> Self
 pub fn JpegEncoderConfig::with_subsampling(self, encode::encoder_types::ChromaSubsampling) -> Self
 pub fn JpegEncoderConfig::ycbcr(f32, encode::encoder_types::ChromaSubsampling) -> Self
 pub fn color::cmyk_adobe_to_rgb(u8, u8, u8, u8) -> (u8, u8, u8) [also: color::ycbcr]
@@ -783,13 +785,10 @@ pub fn encode::encoder_config::EncoderConfig::is_optimize_huffman(&self) -> bool
 pub fn encode::encoder_config::EncoderConfig::is_progressive(&self) -> bool
 pub fn encode::encoder_config::EncoderConfig::is_separate_chroma_tables(&self) -> bool
 pub fn encode::encoder_config::EncoderConfig::optimization(self, encode::encoder_types::OptimizationPreset) -> Self
-pub fn encode::encoder_config::EncoderConfig::optimize_huffman(self, bool) -> Self
-pub fn encode::encoder_config::EncoderConfig::optimize_scans(self, bool) -> Self
 pub fn encode::encoder_config::EncoderConfig::parallel(self, encode::encoder_types::ParallelEncoding) -> Self
 pub fn encode::encoder_config::EncoderConfig::pre_blur(self, f32) -> Self
 pub fn encode::encoder_config::EncoderConfig::progressive(self, impl core::convert::Into<encode::encoder_types::ProgressiveScanMode>) -> Self
 pub fn encode::encoder_config::EncoderConfig::quality(self, impl core::convert::Into<encode::encoder_types::Quality>) -> Self
-pub fn encode::encoder_config::EncoderConfig::quant_source(self, encode::encoder_types::QuantTableSource) -> Self
 pub fn encode::encoder_config::EncoderConfig::quant_table_config(self, encode::encoder_types::QuantTableConfig) -> Self
 pub fn encode::encoder_config::EncoderConfig::record_history(self, alloc::vec::Vec<detect::record::EncodeEntry>) -> Self
 pub fn encode::encoder_config::EncoderConfig::request(&self) -> encode::request::EncodeRequest<'_>
@@ -797,10 +796,7 @@ pub fn encode::encoder_config::EncoderConfig::resolve_plan(&self, u32, u32) -> e
 pub fn encode::encoder_config::EncoderConfig::restart_mcu_rows(self, u16) -> Self
 pub fn encode::encoder_config::EncoderConfig::restart_mcu_rows_exact(self, u16) -> Self
 pub fn encode::encoder_config::EncoderConfig::rgb(impl core::convert::Into<encode::encoder_types::Quality>) -> Self
-pub fn encode::encoder_config::EncoderConfig::scan_mode(self, encode::encoder_types::ProgressiveScanMode) -> Self
-pub fn encode::encoder_config::EncoderConfig::scan_strategy(self, encode::encoder_types::ScanStrategy) -> Self
 pub fn encode::encoder_config::EncoderConfig::separate_chroma_tables(self, bool) -> Self
-pub fn encode::encoder_config::EncoderConfig::sharp_yuv(self, bool) -> Self
 pub fn encode::encoder_config::EncoderConfig::tables(self, alloc::boxed::Box<encode::tuning::EncodingTables>) -> Self
 pub fn encode::encoder_config::EncoderConfig::tiny_file_mode(self, encode::encoder_types::TinyFileMode) -> Self
 pub fn encode::encoder_config::EncoderConfig::trellis(self, encode::trellis::compat::TrellisConfig) -> Self

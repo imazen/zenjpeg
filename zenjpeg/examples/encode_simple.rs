@@ -36,7 +36,7 @@ fn main() {
     // Use baseline mode with no Huffman optimization for fair comparison with C++ cjpegli -p 0
     let config = EncoderConfig::ycbcr(quality, ChromaSubsampling::Quarter)
         .progressive(false)
-        .optimize_huffman(false);
+        .huffman(false);
 
     let mut encoder = config
         .encode_from_bytes(width, height, PixelLayout::Rgb8Srgb)

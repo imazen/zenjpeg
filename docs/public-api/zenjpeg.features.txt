@@ -545,9 +545,9 @@ pub fn JpegEncoderConfig::inner(&self) -> &encoder::EncoderConfig
 pub fn JpegEncoderConfig::inner_mut(&mut self) -> &mut encoder::EncoderConfig
 pub fn JpegEncoderConfig::new() -> Self
 pub fn JpegEncoderConfig::with_calibrated_quality(self, f32) -> Self
+pub fn JpegEncoderConfig::with_downsampling_method(self, encoder::DownsamplingMethod) -> Self
 pub fn JpegEncoderConfig::with_huffman(self, impl core::convert::Into<encoder::HuffmanStrategy>) -> Self
-pub fn JpegEncoderConfig::with_progressive(self, bool) -> Self
-pub fn JpegEncoderConfig::with_sharp_yuv(self, bool) -> Self
+pub fn JpegEncoderConfig::with_progressive(self, impl core::convert::Into<encoder::ProgressiveScanMode>) -> Self
 pub fn JpegEncoderConfig::with_subsampling(self, encoder::ChromaSubsampling) -> Self
 pub fn JpegEncoderConfig::ycbcr(f32, encoder::ChromaSubsampling) -> Self
 pub struct JpegHeaderBoundNativeEncoder

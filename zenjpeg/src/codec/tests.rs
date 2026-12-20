@@ -3182,7 +3182,7 @@ mod incremental_decode_tests {
     fn with_subsampling_preserves_other_settings() {
         let cfg = JpegEncoderConfig::new()
             .with_calibrated_quality(82.0)
-            .with_sharp_yuv(true)
+            .with_downsampling_method(crate::encoder::DownsamplingMethod::GammaAwareIterative)
             .with_progressive(false)
             .with_huffman(crate::encode::encoder_types::HuffmanStrategy::Fixed)
             .with_subsampling(ChromaSubsampling::None);

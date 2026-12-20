@@ -80,7 +80,7 @@ fn main() {
             progressive = false;
         }
         1 => {
-            cfg = cfg.progressive(true).optimize_huffman(true);
+            cfg = cfg.progressive(true).huffman(true);
             progressive = true;
         }
         _ => {

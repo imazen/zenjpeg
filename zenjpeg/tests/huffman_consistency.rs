@@ -54,7 +54,7 @@ fn xyb_restart_intervals_roundtrip() {
                 };
                 let mut enc = EncoderConfig::xyb(q, sub)
                     .progressive(false)
-                    .optimize_huffman(true)
+                    .huffman(true)
                     .restart_mcu_rows(rows)
                     .encode_from_bytes(w, h, PixelLayout::Rgb8Srgb)
                     .unwrap();
@@ -76,7 +76,7 @@ fn ycbcr_restart_intervals_roundtrip() {
                 let ctx = format!("ycbcr/{ss:?}/opt{opt}/restart_rows{rows}");
                 let mut enc = EncoderConfig::ycbcr(30.0, ss)
                     .progressive(false)
-                    .optimize_huffman(opt)
+                    .huffman(opt)
                     .restart_mcu_rows(rows)
                     .encode_from_bytes(w, h, PixelLayout::Rgb8Srgb)
                     .unwrap();
@@ -106,7 +106,7 @@ fn parallel_with_restart_zero_stays_consistent() {
     let (w, h) = (512u32, 512u32);
     let mut enc = EncoderConfig::ycbcr(50.0, ChromaSubsampling::Quarter)
         .progressive(false)
-        .optimize_huffman(true)
+        .huffman(true)
         .restart_mcu_rows(0)
         .parallel(ParallelEncoding::Auto)
         .encode_from_bytes(w, h, PixelLayout::Rgb8Srgb)

@@ -331,7 +331,7 @@ fn encode_jpeg(
     let config = EncoderConfig::ycbcr(quality, subsampling)
         .optimization(preset)
         .progressive(optimize_huffman) // progressive when optimized
-        .optimize_huffman(optimize_huffman)
+        .huffman(optimize_huffman)
         .restart_mcu_rows(0); // Disable restart markers for parity comparison with C++
     let mut enc = config
         .encode_from_bytes(width, height, PixelLayout::Rgb8Srgb)

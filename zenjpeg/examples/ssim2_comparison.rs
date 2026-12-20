@@ -59,7 +59,7 @@ fn encode_rust(
     };
     let config = JpegliEncoderConfig::ycbcr(Quality::ApproxButteraugli(distance), sub)
         .progressive(progressive)
-        .optimize_huffman(true);
+        .huffman(true);
     let mut enc = config
         .encode_from_bytes(
             image.width as u32,

@@ -37,7 +37,7 @@ fn encode_rust(
         ChromaSubsampling::Quarter,
     )
     .progressive(progressive)
-    .optimize_huffman(true);
+    .huffman(true);
     let mut encoder = config
         .encode_from_bytes(width, height, PixelLayout::Rgb8Srgb)
         .expect("encoder creation failed");

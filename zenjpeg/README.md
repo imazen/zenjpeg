@@ -245,7 +245,7 @@ an RGB conversion. HTTP transport/framing remains in the caller.
 | `.deringing(bool)` | `true` | Overshoot deringing for documents/graphics |
 | `.separate_chroma_tables(bool)` | `true` | 3 quant tables (Y, Cb, Cr) vs 2 |
 | `.huffman(strategy)` | `Optimize` | Huffman table strategy |
-| `.sharp_yuv(bool)` | `false` | SharpYUV chroma downsampling |
+| `.downsampling_method(method)` | `Box` | Choose `GammaAwareIterative` for SharpYUV chroma downsampling. |
 
 ### Quality Options
 

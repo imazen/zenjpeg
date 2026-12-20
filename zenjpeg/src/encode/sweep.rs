@@ -1500,7 +1500,7 @@ mod tests {
             .aq_enabled(false);
         let pricey = EncoderConfig::ycbcr(85, ChromaSubsampling::Quarter)
             .trellis(TrellisConfig::default())
-            .scan_mode(ProgressiveScanMode::ProgressiveSearch)
+            .progressive(ProgressiveScanMode::ProgressiveSearch)
             .aq_enabled(true);
         assert_eq!(compute_tier(&cheap), 0, "baseline+no-aq is the cheap floor");
         assert!(

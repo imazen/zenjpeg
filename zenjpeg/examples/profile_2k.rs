@@ -27,7 +27,7 @@ fn main() {
     eprintln!("Running 50 encode iterations (q90 4:4:4 YCbCr for profiling...");
     let config_444 = EncoderConfig::ycbcr(90.0, ChromaSubsampling::None)
         .progressive(false)
-        .optimize_huffman(true);
+        .huffman(true);
     for i in 0..50 {
         let mut enc = config_444
             .encode_from_bytes(width, height, PixelLayout::Rgb8Srgb)

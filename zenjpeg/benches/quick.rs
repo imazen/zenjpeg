@@ -51,7 +51,7 @@ fn quick_bench(c: &mut Criterion) {
         b.iter(|| {
             let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
                 .progressive(true)
-                .optimize_huffman(true);
+                .huffman(true);
             let mut enc = config
                 .encode_from_bytes(WIDTH, HEIGHT, PixelLayout::Rgb8Srgb)
                 .unwrap();
@@ -65,7 +65,7 @@ fn quick_bench(c: &mut Criterion) {
         b.iter(|| {
             let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
                 .progressive(false)
-                .optimize_huffman(true);
+                .huffman(true);
             let mut enc = config
                 .encode_from_bytes(WIDTH, HEIGHT, PixelLayout::Rgb8Srgb)
                 .unwrap();
@@ -79,7 +79,7 @@ fn quick_bench(c: &mut Criterion) {
         b.iter(|| {
             let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::None)
                 .progressive(true)
-                .optimize_huffman(true);
+                .huffman(true);
             let mut enc = config
                 .encode_from_bytes(WIDTH, HEIGHT, PixelLayout::Rgb8Srgb)
                 .unwrap();
@@ -93,7 +93,7 @@ fn quick_bench(c: &mut Criterion) {
         b.iter(|| {
             let config = EncoderConfig::xyb(90.0, XybSubsampling::Full)
                 .progressive(true)
-                .optimize_huffman(true);
+                .huffman(true);
             let mut enc = config
                 .encode_from_bytes(WIDTH, HEIGHT, PixelLayout::Rgb8Srgb)
                 .unwrap();

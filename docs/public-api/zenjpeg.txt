@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjpeg.txt 2036 lines (supported surface) | zenjpeg.features.txt 617 added (features: controlled-decode,extended-jpeg,extended-metadata,fast-restoration,inventory,layout,metadata,metadata-rewrite,parallel,recompress,smart-restoration,ultrahdr,zencodec) | zenjpeg.internal.txt 3768 lines (1043 hidden + 7510 excluded-feature)
+# files: zenjpeg.txt 2034 lines (supported surface) | zenjpeg.features.txt 617 added (features: controlled-decode,extended-jpeg,extended-metadata,fast-restoration,inventory,layout,metadata,metadata-rewrite,parallel,recompress,smart-restoration,ultrahdr,zencodec) | zenjpeg.internal.txt 3764 lines (1039 hidden + 7506 excluded-feature)
 
 ## summary
 #
@@ -15,7 +15,7 @@
 #   pub consts/statics                        113
 #   pub macros                                  2
 #   free functions                             68
-#   inherent methods                          621
+#   inherent methods                          619
 #   struct fields                             433
 #   enum variants                             490
 #   re-exports                                  2
@@ -30,14 +30,14 @@
 #   deblock                          16
 #   decoder                         627
 #   detect                          145
-#   encoder                         666
+#   encoder                         664
 #   heuristics                       24
 #   lossless                         43
 #   profile                           7
 #   streaming                         7
 #   target_quality                   18
 
-## items (1870 lines)
+## items (1868 lines)
 
 pub mod zenjpeg
 pub mod blur
@@ -1525,7 +1525,6 @@ pub fn encoder::EncoderConfig::is_separate_chroma_tables(&self) -> bool
 pub fn encoder::EncoderConfig::pre_blur(self, f32) -> Self
 pub fn encoder::EncoderConfig::progressive(self, impl core::convert::Into<encoder::ProgressiveScanMode>) -> Self
 pub fn encoder::EncoderConfig::quality(self, impl core::convert::Into<encoder::Quality>) -> Self
-pub fn encoder::EncoderConfig::quant_source(self, encoder::QuantTableSource) -> Self
 pub fn encoder::EncoderConfig::quant_table_config(self, encoder::QuantTableConfig) -> Self
 pub fn encoder::EncoderConfig::record_history(self, alloc::vec::Vec<detect::record::EncodeEntry>) -> Self
 pub fn encoder::EncoderConfig::request(&self) -> encoder::EncodeRequest<'_>
@@ -1533,7 +1532,6 @@ pub fn encoder::EncoderConfig::restart_mcu_rows(self, u16) -> Self
 pub fn encoder::EncoderConfig::restart_mcu_rows_exact(self, u16) -> Self
 pub fn encoder::EncoderConfig::rgb(impl core::convert::Into<encoder::Quality>) -> Self
 pub fn encoder::EncoderConfig::separate_chroma_tables(self, bool) -> Self
-pub fn encoder::EncoderConfig::sharp_yuv(self, bool) -> Self
 pub fn encoder::EncoderConfig::tables(self, alloc::boxed::Box<encoder::EncodingTables>) -> Self
 pub fn encoder::EncoderConfig::tiny_file_mode(self, encoder::TinyFileMode) -> Self
 pub fn encoder::EncoderConfig::trellis(self, encoder::TrellisConfig) -> Self

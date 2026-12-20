@@ -75,7 +75,7 @@ fn test_q100_rust_vs_cpp() {
     let rust_start = Instant::now();
     let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
         .quality(100.0)
-        .optimize_huffman(true)
+        .huffman(true)
         .progressive(false); // Baseline
     let mut enc = config
         .encode_from_bytes(width, height, PixelLayout::Rgb8Srgb)

@@ -174,7 +174,7 @@ fn test_progressive_optimized_smaller() {
     let config_no_opt = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
         .quality(85.0)
         .progressive(true)
-        .optimize_huffman(false);
+        .huffman(false);
 
     let result = encode_rgb(width, height, &data, &config_no_opt);
     assert!(result.is_err(), "Progressive + fixed Huffman should fail");
@@ -183,7 +183,7 @@ fn test_progressive_optimized_smaller() {
     let config_opt = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
         .quality(85.0)
         .progressive(true)
-        .optimize_huffman(true);
+        .huffman(true);
 
     let opt_data = encode_rgb(width, height, &data, &config_opt)
         .expect("Progressive with optimized Huffman should succeed");
@@ -195,7 +195,7 @@ fn test_progressive_optimized_smaller() {
     let config_baseline = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
         .quality(85.0)
         .progressive(false)
-        .optimize_huffman(true);
+        .huffman(true);
 
     let baseline_data =
         encode_rgb(width, height, &data, &config_baseline).expect("Baseline should succeed");
@@ -277,7 +277,7 @@ fn test_progressive_optimized_larger_image() {
     let config_prog = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
         .quality(85.0)
         .progressive(true)
-        .optimize_huffman(true);
+        .huffman(true);
     let prog_data = encode_rgb(width, height, &data, &config_prog)
         .expect("Progressive encoding should succeed");
 
@@ -285,7 +285,7 @@ fn test_progressive_optimized_larger_image() {
     let config_baseline = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
         .quality(85.0)
         .progressive(false)
-        .optimize_huffman(true);
+        .huffman(true);
     let baseline_data = encode_rgb(width, height, &data, &config_baseline)
         .expect("Baseline encoding should succeed");
 
@@ -324,7 +324,7 @@ fn test_progressive_optimized_solid_color() {
     let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
         .quality(90.0)
         .progressive(true)
-        .optimize_huffman(true);
+        .huffman(true);
     let jpeg_data = encode_rgb(width, height, &data, &config).expect("Encoding should succeed");
 
     // Solid colors should compress very well
@@ -355,7 +355,7 @@ fn test_progressive_optimized_high_frequency() {
     let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
         .quality(85.0)
         .progressive(true)
-        .optimize_huffman(true);
+        .huffman(true);
     let jpeg_data = encode_rgb(width, height, &data, &config).expect("Encoding should succeed");
 
     // Verify decode with zune-jpeg
@@ -386,7 +386,7 @@ fn test_progressive_optimized_quality_levels() {
         let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
             .quality(quality)
             .progressive(true)
-            .optimize_huffman(true);
+            .huffman(true);
         let jpeg_data = encode_rgb(width, height, &data, &config)
             .unwrap_or_else(|_| panic!("Q{} encoding should succeed", quality));
 
@@ -417,7 +417,7 @@ fn test_progressive_optimized_single_block() {
     let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
         .quality(90.0)
         .progressive(true)
-        .optimize_huffman(true);
+        .huffman(true);
     let jpeg_data = encode_rgb(width, height, &data, &config).expect("Single block should encode");
 
     // Should still be valid
@@ -440,7 +440,7 @@ fn test_progressive_optimized_grayscale_sizes() {
 
         let config = EncoderConfig::grayscale(85.0)
             .progressive(true)
-            .optimize_huffman(true);
+            .huffman(true);
         let jpeg_data = encode_gray(size, size, &data, &config)
             .unwrap_or_else(|_| panic!("{}x{} gray should encode", size, size));
 
@@ -462,7 +462,7 @@ fn test_progressive_optimized_scan_structure() {
     let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
         .quality(85.0)
         .progressive(true)
-        .optimize_huffman(true);
+        .huffman(true);
     let jpeg_data = encode_rgb(width, height, &data, &config).expect("Encoding should succeed");
 
     // Count markers
@@ -512,7 +512,7 @@ fn test_progressive_optimized_non_square() {
     let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
         .quality(85.0)
         .progressive(true)
-        .optimize_huffman(true);
+        .huffman(true);
     let jpeg_data = encode_rgb(width, height, &data, &config).expect("Wide image should encode");
 
     let decoded = decode_with_zune(&jpeg_data).expect("Wide image should decode");
@@ -542,7 +542,7 @@ fn test_progressive_optimized_odd_dimensions() {
     let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
         .quality(85.0)
         .progressive(true)
-        .optimize_huffman(true);
+        .huffman(true);
 
     for (width, height) in [(17u32, 23u32), (33, 41), (65, 70), (100, 99)] {
         let mut data = Vec::with_capacity((width * height * 3) as usize);
@@ -629,7 +629,7 @@ fn test_progressive_all_quality_levels() {
         let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
             .quality(q as f32)
             .progressive(true)
-            .optimize_huffman(true);
+            .huffman(true);
         let jpeg_data = encode_rgb(width, height, &data, &config)
             .unwrap_or_else(|_| panic!("Q{} encoding should succeed", q));
 
@@ -744,7 +744,7 @@ fn test_progressive_quality_various_content() {
             let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
                 .quality(q)
                 .progressive(true)
-                .optimize_huffman(true);
+                .huffman(true);
             let jpeg_data = encode_rgb(tc.width, tc.height, &data, &config)
                 .unwrap_or_else(|_| panic!("{} Q{} encoding should succeed", tc.name, q));
 
@@ -785,7 +785,7 @@ fn test_progressive_extreme_low_quality() {
         let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
             .quality(q)
             .progressive(true)
-            .optimize_huffman(true);
+            .huffman(true);
         let jpeg_data = encode_rgb(width, height, &data, &config)
             .unwrap_or_else(|_| panic!("Q{} encoding should succeed", q));
 
@@ -839,7 +839,7 @@ fn test_cpp_pixel_parity() {
     let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
         .quality(50.0)
         .progressive(true)
-        .optimize_huffman(true);
+        .huffman(true);
     let rust_jpeg = encode_rgb(width, height, &data, &config).expect("Encoding should succeed");
 
     // Decode with zune-jpeg

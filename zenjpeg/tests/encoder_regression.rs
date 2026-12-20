@@ -47,7 +47,7 @@ impl Config {
         let cfg = EncoderConfig::ycbcr(quality, self.subsampling)
             .progressive(self.progressive)
             .downsampling_method(self.downsampling)
-            .optimize_huffman(self.optimize_huffman);
+            .huffman(self.optimize_huffman);
         let mut enc = cfg.encode_from_bytes(w, h, PixelLayout::Rgb8Srgb).unwrap();
         enc.push_packed(rgb, Unstoppable).unwrap();
         let jpeg = enc.finish().unwrap();

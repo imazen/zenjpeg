@@ -436,9 +436,13 @@ fn build_config(opts: &EncodeOptions) -> Result<EncoderConfig, JsValue> {
     let mut config = config
         .aq_enabled(opts.aq_enabled)
         .deringing(opts.deringing)
-        .optimize_huffman(opts.optimize_huffman)
-        .scan_mode(scan_mode)
-        .sharp_yuv(opts.sharp_yuv)
+        .huffman(opts.optimize_huffman)
+        .progressive(scan_mode)
+        .downsampling_method(if opts.sharp_yuv {
+            zenjpeg::encoder::DownsamplingMethod::GammaAwareIterative
+        } else {
+            zenjpeg::encoder::DownsamplingMethod::Box
+        })
         .pre_blur(opts.pre_blur)
         .quant_table_config(QuantTableConfig::jpegli_chroma_scale(
             opts.chroma_distance_scale,

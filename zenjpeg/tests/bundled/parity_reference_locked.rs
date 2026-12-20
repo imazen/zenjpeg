@@ -208,7 +208,7 @@ fn encode_rust(
     // Use JpegliBaseline mode for C++ parity tests - reference values were generated with baseline jpegli
     let config = EncoderConfig::ycbcr(quality as f32, subsampling)
         .optimization(OptimizationPreset::JpegliBaseline)
-        .optimize_huffman(optimize_huffman);
+        .huffman(optimize_huffman);
     let mut enc = config
         .encode_from_bytes(width, height, PixelLayout::Rgb8Srgb)
         .expect("encoder setup");

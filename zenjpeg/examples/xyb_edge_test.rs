@@ -18,7 +18,7 @@ fn create_test_image(width: usize, height: usize) -> Vec<u8> {
 }
 
 fn encode_xyb(rgb: &[u8], width: u32, height: u32, quality: f32) -> Vec<u8> {
-    let config = EncoderConfig::xyb(quality, XybSubsampling::Full).optimize_huffman(true);
+    let config = EncoderConfig::xyb(quality, XybSubsampling::Full).huffman(true);
     let mut enc = config
         .encode_from_bytes(width, height, PixelLayout::Rgb8Srgb)
         .expect("encoder setup");

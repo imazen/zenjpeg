@@ -7,8 +7,8 @@
 
 use arbitrary::Arbitrary;
 use enough::Unstoppable;
-use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout, XybSubsampling};
 use libfuzzer_sys::fuzz_target;
+use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout, XybSubsampling};
 
 /// Structured input for encoder fuzzing.
 #[derive(Debug, Arbitrary)]
@@ -67,14 +67,15 @@ fuzz_target!(|input: EncodeInput| {
     // Grayscale has highest priority, then XYB (only for RGB), then YCbCr
     let config = if matches!(pixel_layout, PixelLayout::Gray8Srgb) {
         EncoderConfig::grayscale(quality_val)
-    } else if input.use_xyb && matches!(pixel_layout, PixelLayout::Rgb8Srgb | PixelLayout::Rgbx8Srgb)
+    } else if input.use_xyb
+        && matches!(pixel_layout, PixelLayout::Rgb8Srgb | PixelLayout::Rgbx8Srgb)
     {
         EncoderConfig::xyb(quality_val, XybSubsampling::BQuarter)
     } else {
         EncoderConfig::ycbcr(quality_val, subsampling)
     }
     .progressive(input.progressive)
-    .optimize_huffman(input.optimize_huffman);
+    .huffman(input.optimize_huffman);
 
     // Create encoder and encode - we just want to ensure no panics
     let enc = config.encode_from_bytes(width, height, pixel_layout);

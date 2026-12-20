@@ -469,18 +469,6 @@ impl StreamingEncoderBuilder {
         StreamingEncoder::from_builder(self)
     }
 
-    /// Convenience: set `HuffmanStrategy::Optimize` or `HuffmanStrategy::Fixed`.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn optimize_huffman(mut self, enable: bool) -> Self {
-        self.huffman = if enable {
-            HuffmanStrategy::Optimize
-        } else {
-            HuffmanStrategy::Fixed
-        };
-        self
-    }
-
     /// Convenience: wrap a `HuffmanTableSet` in `HuffmanStrategy::Custom`.
     #[cfg(test)]
     #[must_use]

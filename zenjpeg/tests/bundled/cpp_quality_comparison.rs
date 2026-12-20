@@ -9,7 +9,7 @@ fn encode_rgb_progressive(width: u32, height: u32, data: &[u8], quality: f32) ->
     let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
         .quality(quality)
         .progressive(true)
-        .optimize_huffman(true);
+        .huffman(true);
     let mut enc = config
         .encode_from_bytes(width, height, PixelLayout::Rgb8Srgb)
         .expect("create encoder");

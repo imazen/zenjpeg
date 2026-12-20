@@ -135,7 +135,7 @@ pub struct InternalParams {
     pub quant_table_config: Option<QuantTableConfig>,
 
     /// Convenience axis: maps `Jpegli` → keep current jpegli config,
-    /// `MozjpegDefault` → `MozjpegRobidoux`. Applied **after**
+    /// `MozjpegDefault` → `MozjpegRobidoux`. Applied before
     /// [`Self::quant_table_config`], so the latter wins when both are
     /// set.
     pub quant_source: Option<QuantTableSource>,
@@ -148,7 +148,7 @@ pub struct InternalParams {
     pub optimization: Option<OptimizationPreset>,
 
     /// Convenience: `true` → [`HuffmanStrategy::Optimize`], `false` →
-    /// fixed Annex K tables. Applied before [`Self::huffman`] so the
+    /// fixed tables. Applied before [`Self::huffman`] so the
     /// latter wins when both are set.
     pub optimize_huffman: Option<bool>,
 
@@ -263,26 +263,41 @@ impl EncoderConfig {
                 ColorPath::Rgb => self.color_mode(super::encoder_types::ColorMode::Rgb),
             };
         }
-        if let Some(qs) = params.quant_source {
-            self = self.quant_source(qs);
-        }
-        if let Some(qtc) = params.quant_table_config {
-            self = self.quant_table_config(qtc);
-        }
-        if let Some(strategy) = params.scan_strategy {
-            self = self.scan_strategy(strategy);
-        }
-        if let Some(enable) = params.optimize_scans {
-            self = self.optimize_scans(enable);
+        // Resolve the optional picker axes before applying each setting once.
+        if let Some(tables) = params.quant_table_config {
+            self = self.quant_table_config(tables);
+        } else if let Some(source) = params.quant_source {
+            match source {
+                QuantTableSource::MozjpegDefault => {
+                    self = self.quant_table_config(QuantTableConfig::MozjpegRobidoux {
+                        chroma_quality: None,
+                    });
+                }
+                QuantTableSource::Jpegli => {
+                    if matches!(
+                        self.quant_table_config,
+                        QuantTableConfig::MozjpegRobidoux { .. } | QuantTableConfig::Custom(_)
+                    ) {
+                        self = self.quant_table_config(QuantTableConfig::default());
+                    }
+                }
+            }
         }
         if let Some(mode) = params.progressive {
             self = self.progressive(mode);
-        }
-        if let Some(opt) = params.optimize_huffman {
-            self = self.optimize_huffman(opt);
+        } else if params.optimize_scans == Some(true) {
+            self = self.progressive(ProgressiveScanMode::ProgressiveSearch);
+        } else if let Some(strategy) = params.scan_strategy {
+            self = self.progressive(match strategy {
+                ScanStrategy::Default => ProgressiveScanMode::Progressive,
+                ScanStrategy::Search => ProgressiveScanMode::ProgressiveSearch,
+                ScanStrategy::Mozjpeg => ProgressiveScanMode::ProgressiveMozjpeg,
+            });
         }
         if let Some(strategy) = params.huffman {
             self = self.huffman(strategy);
+        } else if let Some(opt) = params.optimize_huffman {
+            self = self.huffman(opt);
         }
         if let Some(b) = params.allow_16bit_quant_tables {
             self = self.allow_16bit_quant_tables(b);
@@ -540,6 +555,93 @@ mod tests {
             cfg.downsampling_method,
             DownsamplingMethod::GammaAware
         ));
+    }
+
+    #[test]
+    fn picker_scan_axes_preserve_scripts_and_explicit_overrides() {
+        use crate::encoder::PixelLayout;
+        let pixels = (0..32 * 32 * 3).map(|i| (i * 17) as u8).collect::<Vec<_>>();
+        let encode = |cfg: EncoderConfig| {
+            cfg.encode_bytes(&pixels, 32, 32, PixelLayout::Rgb8Srgb)
+                .unwrap()
+        };
+        for (strategy, mode) in [
+            (ScanStrategy::Default, ProgressiveScanMode::Progressive),
+            (ScanStrategy::Search, ProgressiveScanMode::ProgressiveSearch),
+            (
+                ScanStrategy::Mozjpeg,
+                ProgressiveScanMode::ProgressiveMozjpeg,
+            ),
+        ] {
+            let cfg = baseline().with_internal_params(InternalParams {
+                scan_strategy: Some(strategy),
+                optimize_scans: Some(false),
+                ..Default::default()
+            });
+            assert_eq!(cfg.get_scan_mode(), mode);
+            assert_eq!(encode(cfg), encode(baseline().progressive(mode)));
+        }
+        let cfg = baseline()
+            .progressive(false)
+            .with_internal_params(InternalParams {
+                optimize_scans: Some(false),
+                ..Default::default()
+            });
+        assert!(!cfg.is_progressive());
+        let cfg = baseline().with_internal_params(InternalParams {
+            scan_strategy: Some(ScanStrategy::Mozjpeg),
+            optimize_scans: Some(true),
+            ..Default::default()
+        });
+        assert_eq!(cfg.get_scan_mode(), ProgressiveScanMode::ProgressiveSearch);
+        let cfg = baseline().with_internal_params(InternalParams {
+            progressive: Some(ProgressiveScanMode::Baseline),
+            optimize_scans: Some(true),
+            optimize_huffman: Some(true),
+            huffman: Some(HuffmanStrategy::FixedAnnexK),
+            ..Default::default()
+        });
+        assert_eq!(
+            encode(cfg),
+            encode(
+                baseline()
+                    .progressive(false)
+                    .huffman(HuffmanStrategy::FixedAnnexK)
+            )
+        );
+    }
+
+    #[test]
+    fn picker_quant_source_retains_layout_until_overridden() {
+        let shared = QuantTableConfig::JpegliSharedChroma {
+            chroma_distance_scales: [0.8, 1.2],
+        };
+        let jpegli = || InternalParams {
+            quant_source: Some(QuantTableSource::Jpegli),
+            ..Default::default()
+        };
+        let cfg = baseline()
+            .quant_table_config(shared.clone())
+            .with_internal_params(jpegli());
+        assert_eq!(cfg.get_quant_table_config(), &shared);
+        let moz = || InternalParams {
+            quant_source: Some(QuantTableSource::MozjpegDefault),
+            ..Default::default()
+        };
+        let cfg = cfg.with_internal_params(moz());
+        assert_eq!(
+            cfg.get_quant_table_config(),
+            &QuantTableConfig::MozjpegRobidoux {
+                chroma_quality: None
+            }
+        );
+        let cfg = cfg.with_internal_params(jpegli());
+        assert_eq!(cfg.get_quant_table_config(), &QuantTableConfig::default());
+        let cfg = cfg.with_internal_params(InternalParams {
+            quant_table_config: Some(shared.clone()),
+            ..moz()
+        });
+        assert_eq!(cfg.get_quant_table_config(), &shared);
     }
 
     #[test]

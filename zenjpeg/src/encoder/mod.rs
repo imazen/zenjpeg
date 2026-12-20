@@ -33,8 +33,8 @@
 //! // YCbCr (standard JPEG) - reusable config
 //! let config = EncoderConfig::ycbcr(85, ChromaSubsampling::Quarter)
 //!     .progressive(true)                        // Progressive JPEG (~3% smaller)
-//!     .optimize_huffman(true)                   // Optimal Huffman tables (default)
-//!     .sharp_yuv(true)                          // Better color edges (~3x slower)
+//!     .huffman(true)                            // Optimal Huffman tables (default)
+//!     .downsampling_method(zenjpeg::encoder::DownsamplingMethod::GammaAwareIterative)
 //!     .restart_mcu_rows(4);                      // MCU rows between restart markers (default)
 //!
 //! // XYB (perceptual color space)

@@ -35,7 +35,7 @@ pub fn encode_noise() -> Vec<u8> {
         .quality(50.0)
         .encode_record(false)
         .progressive(true)
-        .optimize_huffman(true);
+        .huffman(true);
     let mut enc = config
         .encode_from_bytes(WIDTH, HEIGHT, PixelLayout::Rgb8Srgb)
         .unwrap();

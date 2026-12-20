@@ -82,7 +82,7 @@ pub fn encode_cases() -> Vec<EncodeCase> {
             layout: PixelLayout::Rgb8Srgb,
             config: EncoderConfig::ycbcr(85.0, sampling)
                 .progressive(false)
-                .optimize_huffman(false),
+                .huffman(false),
         });
     }
     cases.push(EncodeCase {
@@ -93,7 +93,7 @@ pub fn encode_cases() -> Vec<EncodeCase> {
         layout: PixelLayout::Rgb8Srgb,
         config: EncoderConfig::xyb(85.0, XybSubsampling::Full)
             .progressive(false)
-            .optimize_huffman(false),
+            .huffman(false),
     });
     for (name, layout, channels, float) in [
         ("linear_rgb16", PixelLayout::Rgb16Linear, 3, false),
@@ -124,7 +124,7 @@ pub fn encode_cases() -> Vec<EncodeCase> {
             width,
             height,
             layout,
-            config: config.progressive(false).optimize_huffman(false),
+            config: config.progressive(false).huffman(false),
         });
     }
     cases

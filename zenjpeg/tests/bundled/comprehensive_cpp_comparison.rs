@@ -39,7 +39,7 @@ fn encode_rust_progressive(
         ChromaSubsampling::Quarter,
     )
     .progressive(true)
-    .optimize_huffman(true);
+    .huffman(true);
     let mut enc = config.encode_from_bytes(width, height, PixelLayout::Rgb8Srgb)?;
     enc.push_packed(data, enough::Unstoppable)?;
     enc.finish()

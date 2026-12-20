@@ -134,7 +134,7 @@ fn test_config(
         EncoderConfig::ycbcr(quality, subsampling)
     }
     .progressive(progressive)
-    .optimize_huffman(optimize_huffman);
+    .huffman(optimize_huffman);
 
     let encode_result = if is_grayscale {
         encode_gray(width, height, &data, &config)
@@ -375,7 +375,7 @@ fn test_common_configurations() {
             EncoderConfig::ycbcr(85.0, subsampling)
         }
         .progressive(progressive)
-        .optimize_huffman(optimize_huffman);
+        .huffman(optimize_huffman);
 
         let result = encode_rgb(width as u32, height as u32, &data, &config);
 
@@ -408,7 +408,7 @@ fn test_progressive_fixed_huffman_errors() {
 
     let config = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
         .progressive(true)
-        .optimize_huffman(false); // Fixed Huffman
+        .huffman(false); // Fixed Huffman
 
     let result = encode_rgb(64, 64, &data, &config);
 

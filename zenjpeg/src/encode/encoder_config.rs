@@ -3,8 +3,7 @@
 use super::byte_encoders::{BytesEncoder, RgbEncoder, YCbCrPlanarEncoder};
 use super::encoder_types::{
     AqMode, ChromaSubsampling, ColorMode, DownsamplingMethod, HuffmanStrategy, PixelLayout,
-    ProgressiveScanMode, Quality, QuantTableConfig, QuantTableSource, ScanStrategy, TinyFileMode,
-    XybSubsampling,
+    ProgressiveScanMode, Quality, QuantTableConfig, ScanStrategy, TinyFileMode, XybSubsampling,
 };
 use super::trellis::TrellisConfig;
 use crate::error::Result;
@@ -791,32 +790,6 @@ impl EncoderConfig {
         self
     }
 
-    #[doc(hidden)]
-    #[must_use]
-    pub fn scan_mode(self, mode: ProgressiveScanMode) -> Self {
-        self.progressive(mode)
-    }
-
-    #[doc(hidden)]
-    #[must_use]
-    pub fn scan_strategy(self, strategy: ScanStrategy) -> Self {
-        self.progressive(match strategy {
-            ScanStrategy::Default => ProgressiveScanMode::Progressive,
-            ScanStrategy::Search => ProgressiveScanMode::ProgressiveSearch,
-            ScanStrategy::Mozjpeg => ProgressiveScanMode::ProgressiveMozjpeg,
-        })
-    }
-
-    #[doc(hidden)]
-    #[must_use]
-    pub fn optimize_scans(self, enable: bool) -> Self {
-        if enable {
-            self.progressive(ProgressiveScanMode::ProgressiveSearch)
-        } else {
-            self
-        }
-    }
-
     /// Set the quantization table configuration.
     ///
     /// This is the preferred way to configure quantization tables.
@@ -834,35 +807,6 @@ impl EncoderConfig {
     #[must_use]
     pub fn quant_table_config(mut self, config: QuantTableConfig) -> Self {
         self.quant_table_config = config;
-        self
-    }
-
-    /// Set the quantization table source.
-    ///
-    /// Convenience method. Prefer [`quant_table_config()`](Self::quant_table_config)
-    /// for full control — it bundles table source, chroma layout, and custom
-    /// tables into one type-safe enum.
-    ///
-    /// - `QuantTableSource::Jpegli` → preserves current chroma table layout
-    /// - `QuantTableSource::MozjpegDefault` → sets `MozjpegRobidoux` (always 2 tables)
-    #[must_use]
-    pub fn quant_source(mut self, source: QuantTableSource) -> Self {
-        match source {
-            QuantTableSource::Jpegli => {
-                // Preserve current config if already jpegli; otherwise default to Jpegli
-                if matches!(
-                    self.quant_table_config,
-                    QuantTableConfig::MozjpegRobidoux { .. } | QuantTableConfig::Custom(_)
-                ) {
-                    self.quant_table_config = QuantTableConfig::default();
-                }
-            }
-            QuantTableSource::MozjpegDefault => {
-                self.quant_table_config = QuantTableConfig::MozjpegRobidoux {
-                    chroma_quality: None,
-                };
-            }
-        }
         self
     }
 
@@ -972,17 +916,6 @@ impl EncoderConfig {
         }
     }
 
-    /// Enable or disable Huffman table optimization.
-    ///
-    /// When enabled (default), a two-pass encode computes optimal Huffman tables
-    /// from the image data. This produces the smallest files.
-    ///
-    #[doc(hidden)]
-    #[must_use]
-    pub fn optimize_huffman(self, enable: bool) -> Self {
-        self.huffman(enable)
-    }
-
     /// Set the Huffman table strategy.
     ///
     /// Accepts `bool`, `HuffmanStrategy`, or `HuffmanTableSet`.
@@ -999,7 +932,7 @@ impl EncoderConfig {
     /// ```rust,ignore
     /// use zenjpeg::encoder::{EncoderConfig, HuffmanStrategy, HuffmanTableSet};
     ///
-    /// // Boolean (same as old optimize_huffman)
+    /// // Boolean
     /// let config = EncoderConfig::ycbcr(85, sub).huffman(true);
     ///
     /// // Explicit strategy
@@ -1370,7 +1303,7 @@ impl EncoderConfig {
     }
 
     /// Update the color mode to YCbCr with the given subsampling, preserving all
-    /// other configured fields (quality, sharp_yuv, deringing, trellis, huffman, etc.).
+    /// other configured fields (quality, downsampling, deringing, trellis, Huffman tables, etc.).
     #[cfg(feature = "zencodec")]
     pub(crate) fn set_ycbcr_subsampling(&mut self, subsampling: ChromaSubsampling) {
         self.color_mode = ColorMode::YCbCr { subsampling };
@@ -1381,19 +1314,6 @@ impl EncoderConfig {
     #[must_use]
     pub fn custom_huffman_tables(self, tables: crate::huffman::optimize::HuffmanTableSet) -> Self {
         self.huffman(tables)
-    }
-
-    /// Enable or disable SharpYUV (GammaAwareIterative) downsampling.
-    ///
-    /// SharpYUV produces better color preservation on edges and thin lines,
-    /// at the cost of ~3x slower encoding.
-    #[must_use]
-    pub fn sharp_yuv(self, enable: bool) -> Self {
-        self.downsampling_method(if enable {
-            DownsamplingMethod::GammaAwareIterative
-        } else {
-            DownsamplingMethod::Box
-        })
     }
 
     /// Enable or disable overshoot deringing (enabled by default).
@@ -2341,7 +2261,7 @@ mod tests {
     fn test_builder_pattern() {
         let config = EncoderConfig::ycbcr(85, ChromaSubsampling::None)
             .progressive(true)
-            .sharp_yuv(true);
+            .downsampling_method(crate::encoder::DownsamplingMethod::GammaAwareIterative);
 
         assert!(matches!(config.quality, Quality::ApproxJpegli(85.0)));
         assert!(config.scan_mode.is_progressive());
@@ -2360,11 +2280,11 @@ mod tests {
 
     #[test]
     fn test_progressive_preserves_explicit_huffman_and_validates() {
-        // Explicit `optimize_huffman(false)` is NOT silently overwritten by `progressive(true)`,
-        // so both call orders (`optimize_huffman(false).progressive(true)` and
-        // `progressive(true).optimize_huffman(false)`) fail `validate()` identically.
+        // Explicit `huffman(false)` is NOT silently overwritten by `progressive(true)`,
+        // so both call orders (`huffman(false).progressive(true)` and
+        // `progressive(true).huffman(false)`) fail `validate()` identically.
         let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::None)
-            .optimize_huffman(false)
+            .huffman(false)
             .progressive(true);
         assert!(matches!(config.huffman, HuffmanStrategy::Fixed));
         assert!(config.validate().is_err());

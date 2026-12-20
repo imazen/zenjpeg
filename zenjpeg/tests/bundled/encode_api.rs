@@ -294,13 +294,13 @@ fn test_encode_progressive_smaller_than_baseline() {
 fn test_encode_optimized_huffman() {
     let img = generate_gradient_d(256, 256, 3);
 
-    let config_opt = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter).optimize_huffman(true);
+    let config_opt = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter).huffman(true);
     let jpeg_opt = encode_rgb(256, 256, &img.pixels, &config_opt).expect("optimized failed");
 
     // Fixed Huffman requires baseline mode (progressive needs optimized tables)
     let config_fixed = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
         .progressive(false)
-        .optimize_huffman(false);
+        .huffman(false);
     let jpeg_fixed = encode_rgb(256, 256, &img.pixels, &config_fixed).expect("fixed failed");
 
     // Optimized should be smaller or equal
@@ -562,7 +562,7 @@ fn test_ycbcr_no_app14_marker() {
 #[test]
 fn test_xyb_optimized_huffman_decodable() {
     let img = generate_gradient_d(64, 64, 3);
-    let config = EncoderConfig::xyb(90.0, XybSubsampling::BQuarter).optimize_huffman(true);
+    let config = EncoderConfig::xyb(90.0, XybSubsampling::BQuarter).huffman(true);
     let jpeg = encode_rgb(64, 64, &img.pixels, &config).expect("encode failed");
 
     // Should be decodable by our decoder
@@ -580,7 +580,7 @@ fn test_xyb_standard_huffman_decodable() {
     // Standard Huffman requires baseline mode (progressive needs optimized tables)
     let config = EncoderConfig::xyb(90.0, XybSubsampling::BQuarter)
         .progressive(false)
-        .optimize_huffman(false);
+        .huffman(false);
     let jpeg = encode_rgb(64, 64, &img.pixels, &config).expect("encode failed");
 
     // Should be decodable by our decoder
@@ -595,7 +595,7 @@ fn test_xyb_standard_huffman_decodable() {
 #[test]
 fn test_ycbcr_optimized_huffman_decodable() {
     let img = generate_gradient_d(64, 64, 3);
-    let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::None).optimize_huffman(true);
+    let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::None).huffman(true);
     let jpeg = encode_rgb(64, 64, &img.pixels, &config).expect("encode failed");
 
     // Should be decodable by our decoder
@@ -613,7 +613,7 @@ fn test_ycbcr_standard_huffman_decodable() {
     // Standard Huffman requires baseline mode (progressive needs optimized tables)
     let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::None)
         .progressive(false)
-        .optimize_huffman(false);
+        .huffman(false);
     let jpeg = encode_rgb(64, 64, &img.pixels, &config).expect("encode failed");
 
     // Should be decodable by our decoder
@@ -1008,23 +1008,23 @@ fn test_all_huffman_colorspace_combinations_with_zune() {
     // Standard Huffman requires baseline mode (progressive needs optimized tables)
     let configs: Vec<(EncoderConfig, &str)> = vec![
         (
-            EncoderConfig::xyb(90.0, XybSubsampling::BQuarter).optimize_huffman(true),
+            EncoderConfig::xyb(90.0, XybSubsampling::BQuarter).huffman(true),
             "XYB + optimized",
         ),
         (
             EncoderConfig::xyb(90.0, XybSubsampling::BQuarter)
                 .progressive(false)
-                .optimize_huffman(false),
+                .huffman(false),
             "XYB + standard",
         ),
         (
-            EncoderConfig::ycbcr(90.0, ChromaSubsampling::None).optimize_huffman(true),
+            EncoderConfig::ycbcr(90.0, ChromaSubsampling::None).huffman(true),
             "YCbCr + optimized",
         ),
         (
             EncoderConfig::ycbcr(90.0, ChromaSubsampling::None)
                 .progressive(false)
-                .optimize_huffman(false),
+                .huffman(false),
             "YCbCr + standard",
         ),
     ];

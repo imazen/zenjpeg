@@ -1,4 +1,4 @@
-# Progressive Scan Optimization (`optimize_scans`)
+# Progressive Scan Optimization (`ProgressiveScanMode::ProgressiveSearch`)
 
 Lossless optimization that searches for the progressive scan script producing the
 smallest file. Decoded pixels are bit-identical; only the scan structure changes.
@@ -7,7 +7,7 @@ smallest file. Decoded pixels are bit-identical; only the scan structure changes
 
 ```rust
 let config = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
-    .optimize_scans(true);  // auto-enables progressive + optimize_huffman
+    .progressive(ProgressiveScanMode::ProgressiveSearch);
 ```
 
 ## Background: Progressive JPEG Scan Scripts
@@ -46,7 +46,7 @@ search or trial encoding.
 
 ### mozjpeg
 
-**Extensive trial-encode optimization.** When `optimize_scans` is enabled:
+**Extensive trial-encode optimization.** When `ProgressiveScanMode::ProgressiveSearch` is enabled:
 
 1. **Generate 64 candidate scans** (YCbCr; 23 for grayscale):
    - 1 DC scan

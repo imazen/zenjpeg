@@ -75,7 +75,7 @@ fn zen_default(rgb: &[u8], w: u32, h: u32, q: u8) -> Vec<u8> {
     let cfg = EncoderConfig::ycbcr(q, ChromaSubsampling::Quarter)
         .progressive(false)
         .deringing(true)
-        .sharp_yuv(true);
+        .downsampling_method(zenjpeg::encoder::DownsamplingMethod::GammaAwareIterative);
     let mut e = cfg.encode_from_bytes(w, h, PixelLayout::Rgb8Srgb).unwrap();
     e.push_packed(rgb, Unstoppable).unwrap();
     e.finish().unwrap()
@@ -85,7 +85,7 @@ fn zen_auto(rgb: &[u8], w: u32, h: u32, q: u8) -> Vec<u8> {
     let cfg = EncoderConfig::ycbcr(q, ChromaSubsampling::Quarter)
         .auto_optimize(true)
         .deringing(true)
-        .sharp_yuv(true);
+        .downsampling_method(zenjpeg::encoder::DownsamplingMethod::GammaAwareIterative);
     let mut e = cfg.encode_from_bytes(w, h, PixelLayout::Rgb8Srgb).unwrap();
     e.push_packed(rgb, Unstoppable).unwrap();
     e.finish().unwrap()
@@ -98,7 +98,7 @@ fn zen_auto_dc(rgb: &[u8], w: u32, h: u32, q: u8) -> Vec<u8> {
     let mut cfg = EncoderConfig::ycbcr(q, ChromaSubsampling::Quarter)
         .progressive(true)
         .deringing(true)
-        .sharp_yuv(true);
+        .downsampling_method(zenjpeg::encoder::DownsamplingMethod::GammaAwareIterative);
     if should_use_trellis {
         cfg = cfg.trellis(TrellisConfig {
             lambda_log_scale1: 14.5,
@@ -116,7 +116,7 @@ fn zen_xyb(rgb: &[u8], w: u32, h: u32, q: u8) -> Vec<u8> {
     let cfg = EncoderConfig::xyb(q, XybSubsampling::BQuarter)
         .progressive(true)
         .deringing(true)
-        .sharp_yuv(true);
+        .downsampling_method(zenjpeg::encoder::DownsamplingMethod::GammaAwareIterative);
     let mut e = cfg.encode_from_bytes(w, h, PixelLayout::Rgb8Srgb).unwrap();
     e.push_packed(rgb, Unstoppable).unwrap();
     e.finish().unwrap()
@@ -133,7 +133,7 @@ fn zen_xyb_bcoarse(rgb: &[u8], w: u32, h: u32, q: u8, b_factor: f32) -> Vec<u8> 
     let cfg = EncoderConfig::xyb(q, XybSubsampling::BQuarter)
         .progressive(true)
         .deringing(true)
-        .sharp_yuv(true)
+        .downsampling_method(zenjpeg::encoder::DownsamplingMethod::GammaAwareIterative)
         .tables(Box::new(tables));
     let mut e = cfg.encode_from_bytes(w, h, PixelLayout::Rgb8Srgb).unwrap();
     e.push_packed(rgb, Unstoppable).unwrap();
@@ -145,7 +145,7 @@ fn zen_xyb444(rgb: &[u8], w: u32, h: u32, q: u8) -> Vec<u8> {
     let cfg = EncoderConfig::xyb(q, XybSubsampling::Full)
         .progressive(true)
         .deringing(true)
-        .sharp_yuv(true);
+        .downsampling_method(zenjpeg::encoder::DownsamplingMethod::GammaAwareIterative);
     let mut e = cfg.encode_from_bytes(w, h, PixelLayout::Rgb8Srgb).unwrap();
     e.push_packed(rgb, Unstoppable).unwrap();
     e.finish().unwrap()
@@ -158,7 +158,7 @@ fn zen_xyb444_bcoarse(rgb: &[u8], w: u32, h: u32, q: u8, b_factor: f32) -> Vec<u
     let cfg = EncoderConfig::xyb(q, XybSubsampling::Full)
         .progressive(true)
         .deringing(true)
-        .sharp_yuv(true)
+        .downsampling_method(zenjpeg::encoder::DownsamplingMethod::GammaAwareIterative)
         .tables(Box::new(tables));
     let mut e = cfg.encode_from_bytes(w, h, PixelLayout::Rgb8Srgb).unwrap();
     e.push_packed(rgb, Unstoppable).unwrap();

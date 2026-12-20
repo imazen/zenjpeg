@@ -133,7 +133,7 @@ fn quality_and_entropy_modes_preserve_planar_partition_identity() {
                 for (w, h) in [(1, 2), (9, 17), (33, 49)] {
                     let cfg = EncoderConfig::ycbcr(q, sub)
                         .progressive(progressive)
-                        .optimize_huffman(optimized);
+                        .huffman(optimized);
                     let p = Planes::new(w, h, sub, 3);
                     let expected = p.encode(&cfg, &[h]);
                     for parts in [&[1][..], &[15, 2, 1, 17][..]] {

@@ -256,7 +256,7 @@ fn encode_jpeg(
     subsampling: ChromaSubsampling,
 ) -> Vec<u8> {
     let config = EncoderConfig::ycbcr(quality as f32, subsampling)
-        .optimize_huffman(true)
+        .huffman(true)
         .progressive(progressive)
         .restart_mcu_rows(0) // Disable restart markers to match locked hashes
         .encode_record(false); // Metadata record is not part of the locked bitstream
