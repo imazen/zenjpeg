@@ -1412,3 +1412,16 @@ fn cmyk_crop_and_pixel_transforms_preserve_native_channels() {
         }
     }
 }
+
+#[test]
+fn declared_full_u16_requires_sixteen_bit_codes() {
+    use zenjpeg::decoder::{DecodeConfig, Output, Reconstruction};
+    let cfg = DecodeConfig::new().with_output(Output::Bounded {
+        format: zenpixels::PixelFormat::GRAY16_SRGB,
+        via: Reconstruction::Native,
+    });
+    let jpeg = constant_jpeg(16, true, 1, 0);
+    let got = cfg.decode(&jpeg, enough::Unstoppable).unwrap();
+    assert_eq!(got.pixels_u16().unwrap(), &[32768; 17 * 19]);
+    assert!(cfg.scanline_reader(&constant_jpeg(12, true, 1, 0)).is_err());
+}

@@ -68,10 +68,10 @@ pub use crate::error::ErrorKind;
 pub use crate::decode::{
     ChromaUpsampling, Cmyk16, CoefficientComparison, ComponentCoefficients, CropRegion,
     DeblockMode, DecodeConfig, DecodePool, DecodeRequest, DecodeResult, DecodeWarning,
-    DecodedCoefficients, DecodedPixels, DecodedYCbCr, Decoder, GainMapHandling, GainMapResult,
-    IdctMethod, JbrdMetadata, JbrdScanInfo, JpegInfo, OrientationHint, OutputTarget,
-    OwnedDecodedPixels, ParallelStrategy, RowSlice, RowSliceF32, ScanlineInfo, ScanlineReader,
-    Strictness,
+    DecodedCoefficients, DecodedPixels, DecodedYCbCr, Decoder, Dequantization, GainMapHandling,
+    GainMapResult, IdctMethod, JbrdMetadata, JbrdScanInfo, JpegInfo, OrientationHint, Output,
+    OutputTarget, OwnedDecodedPixels, ParallelStrategy, Reconstruction, RowSlice, RowSliceF32,
+    ScanlineInfo, ScanlineReader, Strictness,
 };
 #[cfg(feature = "fast-restoration")]
 pub use crate::restoration::Restoration;

@@ -133,6 +133,15 @@ impl ScanlineReader<'_> {
                     }
                 }
             }
+            if self
+                .output
+                .as_ref()
+                .is_some_and(super::super::Output::bounded)
+            {
+                for sample in dest {
+                    *sample = sample.clamp(0., 1.);
+                }
+            }
             self.current_row += 1;
             if let Some(progress) = self.progress {
                 progress.advance(1);
@@ -346,7 +355,11 @@ impl Rows {
                     ),
                 }
                 if !self.encoded {
-                    crate::color::icc::srgb_to_linear_inplace(rgb);
+                    if r.output.is_some() {
+                        linear_srgb::default::srgb_to_linear_extended_slice(rgb);
+                    } else {
+                        crate::color::icc::srgb_to_linear_inplace(rgb);
+                    }
                 }
                 if orient == Orientation::Identity {
                     for (j, row) in rgb.chunks_exact(w * 3).enumerate() {

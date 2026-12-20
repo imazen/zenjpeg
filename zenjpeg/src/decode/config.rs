@@ -1114,14 +1114,8 @@ pub struct DecodeConfig {
     /// See [`crate::foundation::alloc`].
     pub(crate) alloc_pref: zencodec::resources::AllocPreference,
 
-    /// Whether a wave-parallel scanline reader (`parallel`, nearest-neighbour
-    /// 4:2:2 / 4:2:0, MCU-row DRI) starts on its planar wave rather than RGB
-    /// rows. Internal callers that will read luma, f32 or YCbCr set it
-    /// ([`DecodeConfig::for_plane_reads`]); otherwise the reader moves to the
-    /// planes on the first such read. Always `false` through the public API.
-    pub(crate) wave_planes: bool,
-
-    /// Optional `zensr` neural JPEG artifact restoration settings.
+    pub(super) output: Option<super::Output>,
+    pub(super) row_layout: Option<zenpixels::SampleLayout>,
     #[cfg(feature = "fast-restoration")]
     pub(crate) restoration: Option<crate::restoration::Restoration>,
 }
@@ -1145,7 +1139,7 @@ impl core::fmt::Debug for DecodeConfig {
             .field("idct_method", &self.idct_method)
             .field("deblock_mode", &self.deblock_mode)
             .field("alloc_pref", &self.alloc_pref)
-            .field("wave_planes", &self.wave_planes);
+            .field("output", &self.output);
         #[cfg(feature = "fast-restoration")]
         s.field("restoration", &self.restoration);
         s.finish()
@@ -1171,7 +1165,8 @@ impl Default for DecodeConfig {
             idct_method: None,
             deblock_mode: DeblockMode::default(),
             alloc_pref: zencodec::resources::AllocPreference::CodecDefault,
-            wave_planes: false,
+            output: None,
+            row_layout: None,
             #[cfg(feature = "fast-restoration")]
             restoration: None,
         }
@@ -1244,7 +1239,7 @@ pub struct DecodeResult {
     pub(crate) format: crate::types::PixelFormat,
     output_target: OutputTarget,
     pixels_u8: Option<Vec<u8>>,
-    pixels_f32: Option<Vec<f32>>,
+    pub(super) pixels_f32: Option<Vec<f32>>,
     pixels_u16: Option<Vec<u16>>,
     sample_precision: u8,
     /// Gain map from UltraHDR images. `None` for regular JPEGs or Discard mode.

@@ -1,6 +1,10 @@
 # JPEG pixels in 0.10
 
-**Design for review.** No runtime or public API changes in this proposal. The baseline is 0.9.1 plus changes through `9fab7144`. Names in examples are proposed. Changing sample values or removing public types needs a separate decision before implementation.
+**Implementation status.** The decoder now accepts `DecodeConfig::with_output` for untagged gray, RGB and YCbCr images. It checks the complete request before pixel delivery. `ScanlineReader::output_format()` returns the exact declared format. Use the matching typed row method, such as `read_rows_rgb_f32` for RGB floats. A mismatched method leaves the cursor and destination unchanged. Existing configurations without a request retain their row methods.
+
+Integer output supports sRGB gray, RGB, BGR, RGBA, BGRA and BGRX. Float output supports encoded or linear gray, RGB and RGBA with deblocking off. Native gray and RGB codes require U16 words with packing matching the source precision. The decoder refuses a request that would need a profile conversion, unsupported reconstruction or another layout.
+
+The rest of this document describes the proposed 0.10 design. The `StripSource` and `pipe_into` examples, general color conversion, encoder migration and removal of legacy types remain proposals.
 
 Keep JPEG reconstruction, the meaning of each sample and the output guarantee independent. A proxy should be able to request linear RGB with headroom, process it, and clip once on SDR encode. A display client should still get the fast integer path. Neither should have to know which row kernel ran.
 
