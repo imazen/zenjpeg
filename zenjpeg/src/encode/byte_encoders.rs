@@ -17,7 +17,6 @@ use crate::foundation::consts::MAX_ICC_BYTES_PER_MARKER;
 ///
 /// This encoder wraps `StreamingEncoder` and accepts rows incrementally.
 pub struct BytesEncoder {
-    /// v2 config (no longer holds metadata)
     config: EncoderConfig,
     /// Pixel layout
     layout: PixelLayout,
@@ -26,12 +25,7 @@ pub struct BytesEncoder {
     height: u32,
     /// Inner streaming encoder.
     inner: StreamingEncoder,
-    /// ICC profile (per-image metadata)
-    icc_profile: Option<alloc::vec::Vec<u8>>,
-    /// EXIF data (per-image metadata)
-    exif_data: Option<super::exif::Exif>,
-    /// XMP data (per-image metadata)
-    xmp_data: Option<alloc::vec::Vec<u8>>,
+    output: OutputPlan,
 }
 
 // Validate before allocating the pixel encoder or writing any output.
@@ -98,11 +92,8 @@ impl BytesEncoder {
         width: u32,
         height: u32,
         layout: PixelLayout,
-        icc_profile: Option<alloc::vec::Vec<u8>>,
-        exif_data: Option<super::exif::Exif>,
-        xmp_data: Option<alloc::vec::Vec<u8>>,
+        output: OutputPlan,
     ) -> Result<Self> {
-        validate_metadata(&config, exif_data.as_ref())?;
         // Validate dimensions
         if width == 0 || height == 0 {
             return Err(Error::invalid_dimensions(
@@ -130,9 +121,7 @@ impl BytesEncoder {
             width,
             height,
             inner,
-            icc_profile,
-            exif_data,
-            xmp_data,
+            output,
         })
     }
 
@@ -496,37 +485,23 @@ impl BytesEncoder {
     /// encoder.finish_into(&mut output)?;
     /// // output now contains the JPEG data
     /// ```
-    pub fn finish_into(mut self, output: &mut Vec<u8>) -> Result<()> {
+    pub fn finish_into(self, output: &mut Vec<u8>) -> Result<()> {
         let rows_pushed = self.inner.rows_pushed() as u32;
         if rows_pushed != self.height {
             return Err(Error::incomplete_image(self.height, rows_pushed));
         }
 
-        // Finish streaming encoder directly into output
-        self.inner.finish_into(output)?;
-        // With streaming output the metadata went into the header at
-        // `start_output`, and this injects nothing.
-        // The record goes in before the other metadata so an MPF index
-        // written by `inject_metadata` measures the primary with it included.
-        let record = self.config.record_payload(output);
-        inject_record_inplace(output, record.as_deref());
-        inject_metadata(
-            self.config.color_mode,
-            &mut self.config.segments,
-            &mut self.exif_data,
-            &mut self.xmp_data,
-            &mut self.icc_profile,
-            output,
-        )
+        self.output.finish(self.inner, self.config, output)
     }
 
     /// Whether this encode can hand out bytes before `finish`: stream-through
     /// mode (fixed or custom Huffman tables, sequential, not XYB or RGB),
-    /// no target-quality loop, and no MPF index (which records the primary
+    /// no output size limit, no target-quality loop, and no MPF index (which records the primary
     /// image's length).
     #[cfg(feature = "zencodec")]
     pub(crate) fn can_stream_output(&self) -> bool {
         self.inner.is_streaming()
+            && self.output.max_output.is_none()
             && !self
                 .config
                 .segments
@@ -547,16 +522,7 @@ impl BytesEncoder {
             ));
         }
         let mut header = self.inner.take_header()?;
-        let record = self.config.record_payload(&header);
-        inject_record_inplace(&mut header, record.as_deref());
-        inject_metadata(
-            self.config.color_mode,
-            &mut self.config.segments,
-            &mut self.exif_data,
-            &mut self.xmp_data,
-            &mut self.icc_profile,
-            &mut header,
-        )?;
+        self.output.apply(&mut self.config, &mut header)?;
         // The record is in the streamed header now; `finish_into` must not add a second.
         self.config.encode_record = false;
         self.inner.start_output(header)
@@ -598,7 +564,7 @@ impl BytesEncoder {
     /// Returns `None` for counts if streaming-through mode was used (no buffered
     /// blocks to count from).
     pub fn finish_with_huffman_frequencies(
-        self,
+        mut self,
     ) -> Result<(
         Vec<u8>,
         Option<Box<super::blocks::HuffmanSymbolFrequencies>>,
@@ -607,7 +573,9 @@ impl BytesEncoder {
         if rows_pushed != self.height {
             return Err(Error::incomplete_image(self.height, rows_pushed));
         }
-        self.inner.finish_with_huffman_frequencies()
+        let (mut data, frequencies) = self.inner.finish_with_huffman_frequencies()?;
+        self.output.apply(&mut self.config, &mut data)?;
+        Ok((data, frequencies))
     }
 
     /// Finish encoding to Write destination.
@@ -701,60 +669,10 @@ fn build_icc_markers(icc_data: &[u8]) -> Result<Vec<u8>> {
     Ok(markers)
 }
 
-/// EXIF signature for APP1 marker.
-const EXIF_SIGNATURE: &[u8; 6] = b"Exif\0\0";
-
 /// Maximum EXIF data bytes per APP1 marker segment.
 /// APP1 max length is 65535, minus 2 (length) - 6 (signature) = 65527.
 const MAX_EXIF_BYTES: usize = 65527;
 
-/// XMP namespace signature for APP1 marker.
-#[allow(dead_code)] // Used by inject_xmp (consuming variant, not currently called)
-const XMP_NAMESPACE: &[u8; 29] = b"http://ns.adobe.com/xap/1.0/\0";
-
-/// Maximum XMP data bytes per APP1 marker segment.
-/// APP1 max length is 65535, minus 2 (length) - 29 (namespace) = 65504.
-#[allow(dead_code)] // Used by inject_xmp (consuming variant, not currently called)
-const MAX_XMP_BYTES: usize = 65504;
-
-/// Inject XMP data into a JPEG as APP1 marker.
-///
-/// Inserts after SOI and any existing APP1 (EXIF) markers.
-#[allow(dead_code)] // Consuming variant; _inplace version is used instead
-fn inject_xmp(mut jpeg: Vec<u8>, xmp_data: &[u8]) -> Vec<u8> {
-    inject_xmp_inplace(&mut jpeg, xmp_data);
-    jpeg
-}
-
-/// Find the position to insert XMP marker (after SOI and EXIF APP1).
-fn find_xmp_insert_position(jpeg: &[u8]) -> usize {
-    // Start after SOI marker (2 bytes)
-    let mut pos = 2;
-
-    // Skip any existing EXIF APP1 markers
-    while pos + 4 <= jpeg.len() {
-        if jpeg[pos] != 0xFF {
-            break;
-        }
-
-        let marker = jpeg[pos + 1];
-        // APP1 = 0xE1
-        if marker == 0xE1 {
-            // Check if it's EXIF (not XMP)
-            if pos + 10 <= jpeg.len() && &jpeg[pos + 4..pos + 10] == b"Exif\0\0" {
-                // Get segment length (big-endian, includes length bytes)
-                let length = ((jpeg[pos + 2] as usize) << 8) | (jpeg[pos + 3] as usize);
-                pos += 2 + length;
-                continue;
-            }
-        }
-        break;
-    }
-
-    pos
-}
-
-// ============================================================================
 #[cfg(not(feature = "metadata"))]
 fn inject_record_inplace(_jpeg: &mut Vec<u8>, _payload: Option<&[u8]>) {}
 
@@ -797,70 +715,6 @@ fn inject_icc_profile_inplace(jpeg: &mut Vec<u8>, icc_data: &[u8]) -> Result<()>
     Ok(())
 }
 
-/// Inject EXIF data into a JPEG in-place using splice.
-fn inject_exif_inplace(jpeg: &mut Vec<u8>, exif_data: &[u8]) -> Result<()> {
-    if exif_data.is_empty() {
-        return Ok(());
-    }
-
-    let exif_len = exif_data.len();
-    if exif_len > MAX_EXIF_BYTES {
-        return Err(Error::invalid_config(
-            "EXIF exceeds the JPEG APP1 carrier".into(),
-        ));
-    }
-
-    // Build EXIF APP1 marker
-    let mut marker = Vec::with_capacity(4 + 6 + exif_len);
-    marker.push(0xFF);
-    marker.push(0xE1); // APP1
-
-    // Length: 2 (length field) + 6 (signature) + data
-    let segment_length = 2 + 6 + exif_len;
-    marker.push((segment_length >> 8) as u8);
-    marker.push(segment_length as u8);
-
-    // EXIF signature
-    marker.extend_from_slice(EXIF_SIGNATURE);
-
-    // EXIF data
-    marker.extend_from_slice(&exif_data[..exif_len]);
-
-    // Insert after SOI (2 bytes) using splice
-    jpeg.splice(2..2, marker);
-    Ok(())
-}
-
-/// Inject XMP data into a JPEG in-place using splice.
-fn inject_xmp_inplace(jpeg: &mut Vec<u8>, xmp_data: &[u8]) {
-    if xmp_data.is_empty() {
-        return;
-    }
-
-    // Delegate to EncoderSegments for proper extended XMP handling
-    let segments = super::extras::EncoderSegments::new();
-    let xmp_str = core::str::from_utf8(xmp_data).unwrap_or("");
-    let segments = segments.set_xmp(xmp_str);
-
-    // Build all APP1 markers from segments
-    let insert_pos = find_xmp_insert_position(jpeg);
-    let mut markers = Vec::new();
-    for seg in segments.segments() {
-        if seg.segment_type == super::extras::SegmentType::Xmp
-            || seg.segment_type == super::extras::SegmentType::XmpExtended
-        {
-            let seg_len = 2 + seg.data.len();
-            markers.push(0xFF);
-            markers.push(0xE1);
-            markers.push((seg_len >> 8) as u8);
-            markers.push(seg_len as u8);
-            markers.extend_from_slice(&seg.data);
-        }
-    }
-
-    jpeg.splice(insert_pos..insert_pos, markers);
-}
-
 /// Drop the caller-supplied segments that would contradict the colour model
 /// this encode writes, however they were added (`EncoderSegments::set_jfif`,
 /// `set_printer_dpi`, `add_segment`, or preserved `DecodedExtras`):
@@ -889,84 +743,97 @@ fn drop_caller_colour_signals(
     })
 }
 
-/// Inject encoder segments into a JPEG in-place.
-fn inject_encoder_segments_inplace(jpeg: &mut Vec<u8>, segments: &super::extras::EncoderSegments) {
-    // For now, use the existing function and replace contents
-    // This is still more efficient than the old finish_to_vec which allocated twice
-    let new_jpeg = inject_encoder_segments(core::mem::take(jpeg), segments);
-    *jpeg = new_jpeg;
+/// Metadata is normalized once, before encoding. Only an ICC profile without
+/// an MPF directory uses the direct, fallible APP2 writer. MPF needs every
+/// marker in the segment list when computing its image offsets.
+pub(crate) struct OutputPlan {
+    direct_icc: Option<Vec<u8>>,
+    max_output: Option<u64>,
 }
 
-/// Insert the metadata segments (encoder segments, EXIF, XMP, ICC)
-/// after SOI. Every insertion point is among the leading APPn
-/// segments, so `output` may be the whole file or only its header
-/// (SOI through SOS); the bytes are the same either way. Consumes the
-/// metadata: a second call inserts nothing.
-fn inject_metadata(
-    mode: super::encoder_types::ColorMode,
-    segments_slot: &mut Option<super::extras::EncoderSegments>,
-    exif_data: &mut Option<super::exif::Exif>,
-    xmp_data: &mut Option<alloc::vec::Vec<u8>>,
-    icc_profile: &mut Option<alloc::vec::Vec<u8>>,
-    output: &mut Vec<u8>,
-) -> Result<()> {
-    if let Some(segments) = segments_slot.take() {
-        *segments_slot = Some(drop_caller_colour_signals(segments, mode));
-    }
-    if matches!(mode, super::encoder_types::ColorMode::Xyb { .. }) {
-        // XYB writes its own ICC profile (the XYB transform); a caller's
-        // would be a second, contradicting profile set.
-        *icc_profile = None;
-    }
-    // When using EncoderSegments with MPF images, we need to merge individual
-    // metadata fields (xmp_data, exif_data, icc_profile) into segments BEFORE
-    // calling inject_encoder_segments. This ensures the MPF offset calculation
-    // includes all metadata that will be in the final output.
-    if let Some(mut segments) = segments_slot.take() {
-        // Merge individual metadata into segments if MPF is present
-        // (MPF offset calculation needs all data to be accounted for)
-        if segments.has_mpf_images() {
-            // Taking each field marks it handled.
-            if let Some(xmp) = xmp_data.take()
-                && !xmp.is_empty()
-            {
-                // Convert raw XMP bytes to string for set_xmp
-                if let Ok(xmp_str) = core::str::from_utf8(&xmp) {
-                    segments = segments.set_xmp(xmp_str);
-                }
-            }
-            if let Some(exif) = exif_data.take()
-                && let Some(exif_bytes) = exif.to_bytes()
-            {
-                segments.set_exif_mut(exif_bytes);
-            }
-            if let Some(icc) = icc_profile.take()
-                && !icc.is_empty()
-            {
-                segments = segments.set_icc(icc);
+impl OutputPlan {
+    pub(super) fn new(
+        config: &mut EncoderConfig,
+        exif: Option<super::exif::Exif>,
+        xmp: Option<&[u8]>,
+        icc: Option<Vec<u8>>,
+        max_output: Option<u64>,
+    ) -> Result<Self> {
+        validate_metadata(config, exif.as_ref())?;
+        let mode = config.color_mode;
+        let mut segments =
+            drop_caller_colour_signals(config.segments.take().unwrap_or_default(), mode);
+        if let Some(data) = exif.and_then(|value| value.to_bytes()) {
+            segments.set_exif_mut(data);
+        }
+        if let Some(data) = xmp {
+            segments = segments.set_xmp(
+                core::str::from_utf8(data)
+                    .map_err(|_| Error::invalid_config("XMP must be UTF-8".into()))?,
+            );
+        }
+        let mut direct_icc = None;
+        if let Some(profile) = icc
+            && !matches!(mode, super::encoder_types::ColorMode::Xyb { .. })
+        {
+            icc_marker_len(profile.len())?;
+            if segments.has_mpf_images() {
+                segments = segments.set_icc(profile);
+            } else {
+                segments = segments.remove_icc();
+                direct_icc = Some(profile);
             }
         }
-        inject_encoder_segments_inplace(output, &segments);
+        if !segments.is_empty() {
+            config.segments = Some(segments);
+        }
+        Ok(Self {
+            direct_icc,
+            max_output,
+        })
     }
 
-    // Fall back to individual metadata fields for backwards compatibility
-    // These are applied after EncoderSegments if both are provided
-    // (allows override of specific fields while keeping bulk segments)
-    if let Some(exif) = exif_data.take()
-        && let Some(exif_bytes) = exif.to_bytes()
-    {
-        inject_exif_inplace(output, &exif_bytes)?;
+    fn apply(&mut self, config: &mut EncoderConfig, output: &mut Vec<u8>) -> Result<()> {
+        let record = config.record_payload(output);
+        inject_record_inplace(output, record.as_deref());
+        if let Some(segments) = config.segments.take() {
+            *output = inject_encoder_segments(core::mem::take(output), &segments);
+        }
+        if let Some(profile) = self.direct_icc.take() {
+            inject_icc_profile_inplace(output, &profile)?;
+        }
+        let actual = output.len() as u64;
+        if let Some(max) = self.max_output
+            && actual > max
+        {
+            return Err(Error::resource_limit_exceeded(
+                zencodec::errors::LimitKind::OutputSize,
+                actual,
+                max,
+            ));
+        }
+        Ok(())
     }
 
-    if let Some(xmp_data) = xmp_data.take() {
-        inject_xmp_inplace(output, &xmp_data);
+    fn finish(
+        mut self,
+        inner: StreamingEncoder,
+        mut config: EncoderConfig,
+        output: &mut Vec<u8>,
+    ) -> Result<()> {
+        let mut staged = Vec::new();
+        let dest = if self.max_output.is_some() {
+            &mut staged
+        } else {
+            &mut *output
+        };
+        inner.finish_into(dest)?;
+        self.apply(&mut config, dest)?;
+        if self.max_output.is_some() {
+            *output = staged;
+        }
+        Ok(())
     }
-
-    if let Some(icc_data) = icc_profile.take() {
-        inject_icc_profile_inplace(output, &icc_data)?;
-    }
-
-    Ok(())
 }
 
 /// Marker trait for supported rgb crate pixel types.
@@ -1026,19 +893,9 @@ impl<P: Pixel> RgbEncoder<P> {
         config: EncoderConfig,
         width: u32,
         height: u32,
-        icc_profile: Option<alloc::vec::Vec<u8>>,
-        exif_data: Option<super::exif::Exif>,
-        xmp_data: Option<alloc::vec::Vec<u8>>,
+        output: OutputPlan,
     ) -> Result<Self> {
-        let inner = BytesEncoder::new(
-            config,
-            width,
-            height,
-            P::LAYOUT,
-            icc_profile,
-            exif_data,
-            xmp_data,
-        )?;
+        let inner = BytesEncoder::new(config, width, height, P::LAYOUT, output)?;
         Ok(Self {
             inner,
             _marker: PhantomData,
@@ -1138,7 +995,6 @@ impl<P: Pixel> RgbEncoder<P> {
 /// Data can be pushed in any row count - the encoder buffers partial strips
 /// internally and flushes when a complete strip is accumulated.
 pub struct YCbCrPlanarEncoder {
-    /// v2 config (no longer holds metadata)
     config: EncoderConfig,
     /// Image width
     width: u32,
@@ -1162,12 +1018,7 @@ pub struct YCbCrPlanarEncoder {
     buffered_subsampled: bool,
     /// Inner streaming encoder (handles actual encoding)
     inner: StreamingEncoder,
-    /// ICC profile (per-image metadata)
-    icc_profile: Option<alloc::vec::Vec<u8>>,
-    /// EXIF data (per-image metadata)
-    exif_data: Option<super::exif::Exif>,
-    /// XMP data (per-image metadata)
-    xmp_data: Option<alloc::vec::Vec<u8>>,
+    output: OutputPlan,
 }
 
 impl YCbCrPlanarEncoder {
@@ -1175,11 +1026,8 @@ impl YCbCrPlanarEncoder {
         config: EncoderConfig,
         width: u32,
         height: u32,
-        icc_profile: Option<alloc::vec::Vec<u8>>,
-        exif_data: Option<super::exif::Exif>,
-        xmp_data: Option<alloc::vec::Vec<u8>>,
+        output: OutputPlan,
     ) -> Result<Self> {
-        validate_metadata(&config, exif_data.as_ref())?;
         // Validate dimensions
         if width == 0 || height == 0 {
             return Err(Error::invalid_dimensions(
@@ -1226,15 +1074,19 @@ impl YCbCrPlanarEncoder {
             subsampling,
             strip_height,
             total_rows_pushed: 0,
-            y_buffer: vec![0.0f32; buffer_size],
-            cb_buffer: vec![0.0f32; buffer_size],
-            cr_buffer: vec![0.0f32; buffer_size],
+            y_buffer: crate::foundation::alloc::try_alloc_vec(buffer_size, "planar encoder strip")?,
+            cb_buffer: crate::foundation::alloc::try_alloc_vec(
+                buffer_size,
+                "planar encoder strip",
+            )?,
+            cr_buffer: crate::foundation::alloc::try_alloc_vec(
+                buffer_size,
+                "planar encoder strip",
+            )?,
             buffered_rows: 0,
             buffered_subsampled: false,
             inner,
-            icc_profile,
-            exif_data,
-            xmp_data,
+            output,
         })
     }
 
@@ -1617,62 +1469,7 @@ impl YCbCrPlanarEncoder {
         // Flush any remaining buffered rows
         self.flush_buffer()?;
 
-        // Finish streaming encoder directly into output
-        self.inner.finish_into(output)?;
-        // Include the record before metadata injection computes MPF offsets.
-        let record = self.config.record_payload(output);
-        inject_record_inplace(output, record.as_deref());
-
-        // When using EncoderSegments with MPF images, we need to merge individual
-        // metadata fields (xmp_data, exif_data, icc_profile) into segments BEFORE
-        // calling inject_encoder_segments. This ensures the MPF offset calculation
-        // includes all metadata that will be in the final output.
-        if let Some(mut segments) = self.config.segments.take() {
-            segments = drop_caller_colour_signals(segments, self.config.color_mode);
-            // Merge individual metadata into segments if MPF is present
-            // (MPF offset calculation needs all data to be accounted for)
-            if segments.has_mpf_images() {
-                if let Some(ref xmp_data) = self.xmp_data {
-                    if !xmp_data.is_empty() {
-                        // Convert raw XMP bytes to string for set_xmp
-                        if let Ok(xmp_str) = core::str::from_utf8(xmp_data) {
-                            segments = segments.set_xmp(xmp_str);
-                        }
-                    }
-                    self.xmp_data = None; // Mark as handled
-                }
-                if let Some(ref exif) = self.exif_data {
-                    if let Some(exif_bytes) = exif.to_bytes() {
-                        segments.set_exif_mut(exif_bytes);
-                    }
-                    self.exif_data = None; // Mark as handled
-                }
-                if let Some(ref icc_data) = self.icc_profile {
-                    if !icc_data.is_empty() {
-                        segments = segments.set_icc(icc_data.clone());
-                    }
-                    self.icc_profile = None; // Mark as handled
-                }
-            }
-            inject_encoder_segments_inplace(output, &segments);
-        }
-
-        // Fall back to individual metadata fields for backwards compatibility
-        if let Some(ref exif) = self.exif_data
-            && let Some(exif_bytes) = exif.to_bytes()
-        {
-            inject_exif_inplace(output, &exif_bytes)?;
-        }
-
-        if let Some(ref xmp_data) = self.xmp_data {
-            inject_xmp_inplace(output, xmp_data);
-        }
-
-        if let Some(ref icc_data) = self.icc_profile {
-            inject_icc_profile_inplace(output, icc_data)?;
-        }
-
-        Ok(())
+        self.output.finish(self.inner, self.config, output)
     }
 
     /// Finish encoding to Write destination.
@@ -1691,6 +1488,35 @@ mod tests {
     use crate::error::ErrorKind;
     use enough::Unstoppable;
     use rgb::RGB;
+
+    #[cfg(feature = "zencodec")]
+    #[test]
+    fn output_limit_prevents_early_header_delivery() {
+        let cfg = EncoderConfig::ycbcr(85, ChromaSubsampling::Quarter)
+            .progressive(false)
+            .huffman(false);
+        let plain = cfg
+            .encode_from_bytes(16, 16, PixelLayout::Rgb8Srgb)
+            .unwrap();
+        assert!(plain.can_stream_output());
+        let mut limited = cfg
+            .request()
+            .limits(crate::types::Limits::default().max_output(1))
+            .encode_from_bytes(16, 16, PixelLayout::Rgb8Srgb)
+            .unwrap();
+        assert!(!limited.can_stream_output());
+        assert!(limited.start_output().is_err());
+        limited
+            .push_packed(&[77; 16 * 16 * 3], Unstoppable)
+            .unwrap();
+        assert!(matches!(
+            limited.finish().unwrap_err().kind(),
+            ErrorKind::ResourceLimitExceeded {
+                kind: zencodec::errors::LimitKind::OutputSize,
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn test_bytes_encoder_basic() {

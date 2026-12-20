@@ -1833,7 +1833,7 @@ impl EncoderConfig {
         layout: PixelLayout,
     ) -> Result<BytesEncoder> {
         self.validate()?;
-        BytesEncoder::new(self.clone(), width, height, layout, None, None, None)
+        self.request().encode_from_bytes(width, height, layout)
     }
 
     /// Create an encoder from rgb crate pixel types.
@@ -1860,7 +1860,7 @@ impl EncoderConfig {
         height: u32,
     ) -> Result<RgbEncoder<P>> {
         self.validate()?;
-        RgbEncoder::new(self.clone(), width, height, None, None, None)
+        self.request().encode_from_rgb(width, height)
     }
 
     /// Create an encoder from planar YCbCr data.
@@ -1905,7 +1905,7 @@ impl EncoderConfig {
             ));
         }
 
-        YCbCrPlanarEncoder::new(self.clone(), width, height, None, None, None)
+        self.request().encode_from_ycbcr_planar(width, height)
     }
 
     // === One-shot Convenience ===
