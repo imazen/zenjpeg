@@ -61,21 +61,6 @@ pub(super) fn wave_overhead(
         + 4 * width) as u64
 }
 
-/// Scratch belongs to a segment slot in this request. A later wave reuses
-/// the slot, even if Rayon schedules that segment on a different thread.
-fn wave_workers(count: usize, y: usize, c: usize) -> Result<Vec<Worker>> {
-    use crate::foundation::alloc::try_alloc_vec;
-    let mut workers = try_with_capacity(count, "native workers")?;
-    for _ in 0..count {
-        workers.push(Worker::new(NativeWaveScratch {
-            y: try_alloc_vec(y, "wave worker luma")?,
-            cb: try_alloc_vec(c, "wave worker chroma")?,
-            cr: try_alloc_vec(c, "wave worker chroma")?,
-        }));
-    }
-    Ok(workers)
-}
-
 /// Max chroma strip width for stack-allocated scratch in triangle upsampling.
 /// Covers images up to 8192px wide (chroma width 4096 at 4:2:0).
 const MAX_UPSAMPLE_SCRATCH: usize = 4096;
@@ -2457,6 +2442,31 @@ impl WaveParallelState {
             ChromaLayout::Gray | ChromaLayout::S444 | ChromaLayout::Other => Subsampling::S444,
         }
     }
+    /// Allocate scratch together with the admitted wave's pixel storage.
+    /// Each segment slot can be reused even if Rayon moves it to another
+    /// thread. A strip reader that never requests planes needs no slots.
+    pub(super) fn allocate_workers(&mut self) -> Result<()> {
+        use crate::foundation::alloc::try_alloc_vec;
+        debug_assert!(self.workers.is_empty());
+        let strip_len = |i: usize| self.mcu_cols * self.comp_h_samps[i] * self.comp_v_samps[i] * 64;
+        let y = strip_len(0);
+        let c = if self.scan_comps.len() >= 3 {
+            strip_len(1)
+        } else {
+            0
+        };
+        let mut workers = try_with_capacity(self.wave_size, "native workers")?;
+        for _ in 0..self.wave_size {
+            workers.push(Worker::new(NativeWaveScratch {
+                y: try_alloc_vec(y, "native worker scratch")?,
+                cb: try_alloc_vec(c, "native worker scratch")?,
+                cr: try_alloc_vec(c, "native worker scratch")?,
+            }));
+        }
+        self.workers = workers;
+        Ok(())
+    }
+
     /// Create wave state from parsed scan data and admitted offsets.
     pub fn new(
         scan_data: &super::parser::ParsedScanData<'_>,
@@ -2541,11 +2551,8 @@ impl WaveParallelState {
 
         let num_segments = seg_starts.len();
 
-        let strip_len = |i: usize| mcu_cols * comp_h_samps[i] * comp_v_samps[i] * 64;
-        let chroma = if num_comps >= 3 { strip_len(1) } else { 0 };
-        let workers = wave_workers(wave_size, strip_len(0), chroma)?;
         Ok(WaveParallelState {
-            workers,
+            workers: Vec::new(),
             scan_data_start: scan_data.scan_data_start,
             seg_starts,
             seg_ends,

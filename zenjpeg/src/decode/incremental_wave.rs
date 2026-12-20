@@ -49,6 +49,7 @@ impl IncrementalNativeWave {
             kernel,
             threads,
         )?;
+        state.allocate_workers()?;
         state.scan_data_start = 0;
         #[cfg(test)]
         let planned_charge = Self::working_memory_bytes(scan, threads);

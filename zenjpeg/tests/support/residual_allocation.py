@@ -38,7 +38,7 @@ def main():
             (native, "native-batch", 2_104, 2),
             # Request-owned scratch has three Vec descriptors in an 80-byte mutex.
             (native, "native-wave-workers", 4_240, 1),
-            # The fourth padded luma allocation is the cold Rayon TLS scratch.
+            # The fourth padded luma allocation is the first request-owned worker strip.
             (native, "native-tls", 4_224, 4),
             # Seventeen tuples of a BitWriter and StreamingEntropyState.
             (encoder, "entropy-workers", 952, 1),

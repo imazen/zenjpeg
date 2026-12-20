@@ -929,13 +929,16 @@ impl<'a> ScanlineReader<'a> {
     #[cfg(feature = "parallel")]
     pub(super) fn new_wave_parallel_cow(
         data: Cow<'a, [u8]>,
-        wave_state: super::fused_parallel::WaveParallelState,
+        mut wave_state: super::fused_parallel::WaveParallelState,
         layout: Option<zenpixels::SampleLayout>,
     ) -> Result<Self> {
         let width = wave_state.width as u32;
         let height = wave_state.height as u32;
 
         let wave_rows = WaveRows::new(&wave_state, layout)?;
+        if !matches!(wave_rows, WaveRows::Planar) {
+            wave_state.allocate_workers()?;
+        }
 
         Ok(Self {
             component_ids: frame_component_ids(&data),
@@ -2748,17 +2751,17 @@ impl<'a> ScanlineReader<'a> {
         if !self.wave_y.is_empty() {
             return Ok(());
         }
-        let state = self.wave_state.as_ref().unwrap();
+        let state = self.wave_state.as_mut().unwrap();
         let luma = state.wave_size * state.pixel_rows_per_seg * state.width;
         let chroma = state.wave_size * state.chroma_rows_per_seg() * state.chroma_width();
         // All or nothing: a nonempty luma plane marks the planes allocated.
         let y = try_alloc_vec(luma, "wave luma plane")?;
-        if chroma > 0 {
-            let cb = try_alloc_vec(chroma, "wave chroma plane")?;
-            self.wave_cr = try_alloc_vec(chroma, "wave chroma plane")?;
-            self.wave_cb = cb;
-        }
+        let cb = try_alloc_vec(chroma, "wave chroma plane")?;
+        let cr = try_alloc_vec(chroma, "wave chroma plane")?;
+        state.allocate_workers()?;
         self.wave_y = y;
+        self.wave_cb = cb;
+        self.wave_cr = cr;
         Ok(())
     }
 
@@ -6363,6 +6366,7 @@ mod native_reader_contract_tests {
             fresh.read_rows_ycbcr_native_i16(&mut y, width, &mut cb, &mut cr, width / 2, 0);
         assert_eq!(native.unwrap(), (0, 0));
         assert_eq!((fresh.wave_y.len(), fresh.wave_cb.len()), (0, 0));
+        assert!(fresh.wave_state.as_ref().unwrap().workers.is_empty());
 
         let mut done = wave_reader(&jpeg, 2);
         let mut all = vec![0; width * 3 * height];
