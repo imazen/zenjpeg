@@ -72,8 +72,8 @@ def run(integration_log, receipt):
         check=True,
     )
     profiles = sorted(target.glob(f"{pattern}.profraw"))
-    if len(profiles) != 9 or sha256(binary) != binary_hash:
-        raise ValueError("Expected nine residual profiles and the original integration ELF")
+    if len(profiles) != 10 or sha256(binary) != binary_hash:
+        raise ValueError("Expected ten residual profiles and the original integration ELF")
     for profile in profiles:
         details = subprocess.check_output([profdata, "show", "--binary-ids", profile], text=True)
         if details.partition("Binary IDs:")[2].split() != binary_ids:
@@ -131,7 +131,7 @@ def verify(receipt, export_log):
     if option_path(merge_args, "o", "output") != option_path(export_args, "instr-profile"):
         raise ValueError("The LLVM coverage export used a different merged profile")
     merged = set(profile_list.read_text().splitlines())
-    if len(proof["profiles"]) != 9 or any(
+    if len(proof["profiles"]) != 10 or any(
         name not in merged or sha256(Path(name)) != digest
         for name, digest in proof["profiles"].items()
     ):
@@ -141,7 +141,7 @@ def verify(receipt, export_log):
         for arg, obj in zip(export_args, export_args[1:])
     ):
         raise ValueError(f"The coverage export omitted the residual integration ELF: {binary}")
-    print(f"Verified all nine residual allocation profiles against ELF {proof['build_id']}")
+    print(f"Verified all ten residual allocation profiles against ELF {proof['build_id']}")
 
 
 if __name__ == "__main__":

@@ -40,6 +40,8 @@ def main():
             (native, "native-wave-workers", 4_240, 1),
             # The fourth padded luma allocation is the first request-owned worker strip.
             (native, "native-tls", 4_224, 4),
+            # Five encoder allocations precede the packed reader’s padded chroma strip.
+            ("packed_wave_reserves_scratch_at_construction", "packed-wave-scratch", 4_224, 6),
             # Seventeen tuples of a BitWriter and StreamingEntropyState.
             (encoder, "entropy-workers", 952, 1),
         )

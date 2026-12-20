@@ -555,6 +555,58 @@ fn residual_restart_reservation_is_fallible_before_first_row() -> Result<(), Err
 
 #[cfg(feature = "parallel")]
 #[test]
+fn packed_wave_reserves_scratch_at_construction() -> Result<(), Error> {
+    use zenjpeg::decoder::{ChromaUpsampling, IdctMethod, Output, Reconstruction};
+
+    // 33 MCU columns of 4:2:2 need a 33 * 8 * 8 * 2 byte chroma strip.
+    let (width, height) = (513, 257);
+    let input: Vec<u8> = (0..width * height * 3)
+        .map(|i| (i * 7 % 251) as u8)
+        .collect();
+    let jpeg = EncoderConfig::ycbcr(90., ChromaSubsampling::HalfHorizontal)
+        .progressive(false)
+        .huffman(HuffmanStrategy::Fixed)
+        .restart_mcu_rows_exact(1)
+        .encode_bytes(&input, width, height, PixelLayout::Rgb8Srgb)?;
+    let config = Decoder::new()
+        .chroma_upsampling(ChromaUpsampling::NearestNeighbor)
+        .with_output(Output::Bounded {
+            format: PixelFormat::RGB8_SRGB,
+            via: Reconstruction::Integer(IdctMethod::Libjpeg),
+        });
+    let reader = config.clone().num_threads(2).scanline_reader(&jpeg);
+    if let Ok(locus) = std::env::var("ZENJPEG_RESERVATION_WITNESS") {
+        assert_eq!(locus, "packed-wave-scratch");
+        let Err(error) = reader else {
+            panic!("packed reader did not reserve worker scratch during construction")
+        };
+        assert_eq!(
+            error.kind(),
+            &ErrorKind::AllocationFailed {
+                bytes: 4_224,
+                context: "native worker scratch",
+            }
+        );
+        return Ok(());
+    }
+
+    let mut parallel = reader?;
+    let mut serial = config.num_threads(1).scanline_reader(&jpeg)?;
+    let stride = width as usize * 3;
+    let mut got = vec![0; input.len()];
+    let mut want = vec![0; input.len()];
+    for (reader, dst) in [(&mut parallel, &mut got), (&mut serial, &mut want)] {
+        assert_eq!(
+            reader.read_rows_rgb8(imgref::ImgRefMut::new(dst, stride, height as usize))?,
+            height as usize
+        );
+    }
+    assert!(got == want, "packed and serial RGB samples differ");
+    Ok(())
+}
+
+#[cfg(feature = "parallel")]
+#[test]
 fn residual_native_decoder_reservations_are_fallible_before_output() -> Result<(), Error> {
     let (width, height) = (263u32, 256u32);
     let input = vec![128; (width * height) as usize];
