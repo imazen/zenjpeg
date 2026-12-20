@@ -68,6 +68,7 @@ pub(super) fn start(
         || job.config.inner.decode_transform.is_some()
         || job.config.inner.output_target != crate::decode::OutputTarget::Srgb8
         || job.config.inner.gain_map != crate::decode::GainMapHandling::Discard
+        || job.config.inner.has_artifact_removal()
         || (will_auto_orient(job.orientation) && !job.config.inner.auto_orient)
         || !matches!(
             job.orientation,

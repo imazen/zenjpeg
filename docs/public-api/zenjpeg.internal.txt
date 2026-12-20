@@ -13,11 +13,11 @@
 #   pub types (struct/enum/trait/alias)       322
 #   pub consts/statics                        322
 #   free functions                            374
-#   inherent methods                         1232
+#   inherent methods                         1233
 #   struct fields                             787
 #   enum variants                             535
 #   re-exports                                 14
-#   trait roster entries (type × trait)       681
+#   trait roster entries (type × trait)       682
 #   auto-trait-complete types                 135
 #   auto-trait exceptions                       8
 #
@@ -39,12 +39,13 @@
 #   lossless                          4
 #   quant                           159
 #   recompress                      146
+#   restoration                       1
 #   rgb                              11
 #   test_utils                       95
 #   types                           138
 #   ultrahdr                         11
 
-## items (3482 lines)
+## items (3483 lines)
 
 #[non_exhaustive] #[repr(u8)] pub enum types::ColorSpace [also: decode]
 #[non_exhaustive] pub enum decode::ChromaUpsampling
@@ -1859,6 +1860,7 @@ pub fn recompress::expert::run_tuned(&[u8], &recompress::expert::SourceAnalysis,
 pub fn recompress::expert::target_zensim_a_to_ba_distance(f32) -> f32
 pub fn recompress::expert::target_zensim_a_to_ijg_q(f32) -> u8
 pub fn recompress::expert::tier_histogram(&decoder::DecodedCoefficients) -> [u32; 4]
+pub fn restoration::Restoration::assert_fields_are_eq(&self)
 pub fn test_utils::TestImage::clone(&self) -> test_utils::TestImage
 pub fn test_utils::TestImage::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn test_utils::TestImage::from_pixels(u32, u32, u32, alloc::vec::Vec<u8>) -> Self
@@ -3529,7 +3531,7 @@ pub types::Subsampling::S422
 pub types::Subsampling::S440
 pub types::Subsampling::S444
 
-## trait impls (226 types)
+## trait impls (227 types)
 
 CmykHandling: TrivialClone
 alloc::vec::Vec<T>: From<foundation::instrumented_vec::InstrumentedVec<T>>
@@ -3726,6 +3728,7 @@ recompress::expert::SourceAnalysis: Clone, Debug
 recompress::expert::StrategyChoice: Clone, Copy, Debug, TrivialClone
 recompress::expert::StrategyParams: Clone, Copy, Debug, TrivialClone
 recompress::expert::TableId: Clone, Copy, Debug, Eq, Hash, PartialEq, TrivialClone
+restoration::Restoration: TrivialClone
 rgb::formats::bgr::Bgr<u8>: encode::byte_encoders::Pixel
 rgb::formats::bgra::Bgra<u8>: encode::byte_encoders::Pixel
 rgb::formats::gray::Gray_v08<f32>: encode::byte_encoders::Pixel

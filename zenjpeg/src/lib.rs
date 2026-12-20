@@ -150,6 +150,8 @@
 //! | `extended-metadata` | no | Structural inspection and validated metadata reassembly |
 //! | `inventory` | no | `zencodec` inventory: a byte-exact map of a file's parts |
 //! | `controlled-decode` | no | `zencodec` controlled decoding within a storage budget |
+//! | `fast-restoration` | no | Realtime ×1 neural JPEG artifact removal with DCT consistency projection |
+//! | `smart-restoration` | no | Learned pixel+coefficient smart routing and `zenanalyze-api` offer reuse |
 //!
 //! Features whose names start with `__` are internal and unstable: tests,
 //! benchmarks, research and diagnostics. They are not covered by semver.
@@ -349,3 +351,13 @@ pub use streaming::StreamThreadConfig;
 
 #[cfg(feature = "metadata-rewrite")]
 pub mod metadata;
+
+/// Neural JPEG artifact removal powered by `zensr`.
+///
+/// Enable with `fast-restoration` (embeds the 86 KiB realtime model with
+/// header/coefficient routing via [`decoder::Restoration::fast`]) or
+/// `smart-restoration` (strictly additive: adds [`decoder::Restoration::smart`]
+/// and two-way `zenanalyze-api` offer reuse on [`decoder::DecodeRequest`] and
+/// [`decoder::DecodeResult`] without changing [`decoder::Restoration::fast`]).
+#[cfg(feature = "fast-restoration")]
+pub mod restoration;

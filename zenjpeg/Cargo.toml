@@ -83,6 +83,9 @@ zentone = { workspace = true, optional = true }
 # Layout pipeline: image resampling. Constraint solver (FitMode) and
 # EXIF-orientation bridge live in zenresize 0.3+.
 zenresize = { workspace = true, optional = true }
+# Optional neural JPEG artifact restoration (`fast-restoration`, `smart-restoration`).
+zensr = { workspace = true, optional = true }
+zenanalyze-api = { workspace = true, optional = true }
 # Self-documenting node definitions for pipeline integration
 # zennode = { path = "../../zennode/zennode", optional = true, default-features = false, features = ["derive"] }
 spin = { version = "0.12.3", optional = true, default-features = false, features = ["mutex", "spin_mutex"] }
@@ -288,8 +291,20 @@ __recompress-expert = ["recompress"]
 # zenresize itself; orientation group algebra comes from zenpixels (re-exported
 # via zenresize). No separate zenlayout dep needed.
 layout = ["dep:zenresize", "metadata"]
+# Fast realtime JPEG artifact removal: embeds the 86 KiB ×1 restoration model,
+# DCT quantization-consistency projection, and calibrated header/coefficient
+# Routing::Auto. Adds zero new third-party dependencies beyond zenjpeg.
+fast-restoration = ["dep:zensr", "zensr/fast-jpeg-restoration", "metadata"]
+# Adds learned decoded-pixel + coefficient Routing::Smart (`zenanalyze`) and
+# two-way `zenanalyze-api` offer reuse on top of `fast-restoration`. Strictly
+# additive: never alters `Restoration::fast()` or `Routing::Auto`.
+smart-restoration = ["fast-restoration", "zensr/smart-jpeg-restoration", "dep:zenanalyze-api"]
 # Self-documenting pipeline node definitions (EncodeJpeg, DecodeJpeg)
 # zennode = ["dep:zennode", "zencodec"]
+
+[[test]]
+name = "restoration"
+required-features = ["fast-restoration"]
 
 [[bench]]
 name = "tier_isolation"

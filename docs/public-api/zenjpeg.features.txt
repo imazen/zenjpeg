@@ -1,5 +1,5 @@
 # zenjpeg public API — additions from non-default features
-# features: controlled-decode,extended-jpeg,extended-metadata,inventory,layout,metadata,metadata-rewrite,parallel,recompress,ultrahdr,zencodec
+# features: controlled-decode,extended-jpeg,extended-metadata,fast-restoration,inventory,layout,metadata,metadata-rewrite,parallel,recompress,smart-restoration,ultrahdr,zencodec
 # (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
 # Encodings: crate-name prefix stripped; auto traits collapse to a
 # count + exceptions; trait impls collapse to one roster line per
@@ -9,29 +9,30 @@
 
 ## summary
 #
-#   pub modules                                 4
-#   pub types (struct/enum/trait/alias)        70
-#   pub consts/statics                         22
+#   pub modules                                 5
+#   pub types (struct/enum/trait/alias)        72
+#   pub consts/statics                         30
 #   free functions                             19
-#   inherent methods                          129
+#   inherent methods                          137
 #   struct fields                             125
 #   enum variants                             124
-#   re-exports                                 15
-#   trait roster entries (type × trait)       269
-#   auto-trait-complete types                  55
+#   re-exports                                 29
+#   trait roster entries (type × trait)       274
+#   auto-trait-complete types                  56
 #   auto-trait exceptions                      11
 #
 # per-module pub lines:
-#   (root)                           78
+#   (root)                           88
 #   container                       211
-#   decoder                           2
+#   decoder                          10
 #   encoder                          13
 #   layout                           67
 #   metadata                          1
 #   recompress                       53
+#   restoration                      15
 #   ultrahdr                         83
 
-## items (508 lines)
+## items (536 lines)
 
 #[non_exhaustive] pub enum container::metadata::ItemKind<'a>
 pub container::metadata::ItemKind::Adobe(container::metadata::Adobe)
@@ -244,7 +245,19 @@ pub struct container::metadata::Utf16Be<'a>(_)
 pub fn container::metadata::Utf16Be<'a>::bytes(&self) -> &'a [u8]
 pub fn container::metadata::Utf16Be<'a>::chars(&self) -> container::metadata::Utf16BeChars<'a>
 pub struct container::metadata::Utf16BeChars<'a>(_)
+pub fn decoder::DecodeConfig::get_restoration(&self) -> core::option::Option<restoration::Restoration>
+pub fn decoder::DecodeConfig::restoration(self, impl core::convert::Into<core::option::Option<restoration::Restoration>>) -> Self
 pub fn decoder::DecodeConfig::ultrahdr_reader<'a>(&self, &'a [u8], ultrahdr::UltraHdrReaderConfig) -> encoder::Result<ultrahdr::UltraHdrReader<'a>>
+pub fn decoder::DecodeRequest<'a, S>::analysis_offer(self, impl core::convert::Into<zensr::api::AnalysisOfferRef<'a>>) -> Self
+pub fn decoder::DecodeRequest<'a, S>::analysis_offers(self, &'a [zensr::api::WindowOfferRef<'a>]) -> Self
+pub fn decoder::DecodeResult::analysis_offers(&self) -> &[zensr::api::WindowOffer]
+pub fn decoder::DecodeResult::restoration(&self) -> core::option::Option<&zensr::api::Summary>
+pub fn decoder::DecodeResult::take_analysis_offers(&mut self) -> alloc::vec::Vec<zensr::api::WindowOffer>
+pub struct decoder::Restoration [also: restoration]
+pub const fn restoration::Restoration::fast() -> Self [also: (root)]
+pub const fn restoration::Restoration::intent(self, zensr::api::Intent) -> Self [also: (root)]
+pub const fn restoration::Restoration::require_projection(self, bool) -> Self [also: (root)]
+pub const fn restoration::Restoration::smart() -> Self [also: (root)]
 pub fn decoder::ScanlineReader<'a>::gain_map_jpeg(&self) -> core::option::Option<&[u8]>
 #[non_exhaustive] pub enum encoder::ParallelEncoding
 pub encoder::ParallelEncoding::Auto
@@ -390,6 +403,21 @@ pub fn recompress::RecompressOptions::new(f32) -> Self
 pub fn recompress::RecompressOptions::with_budget(self, recompress::Budget) -> Self
 pub fn recompress::RecompressOptions::with_confidence(self, recompress::Confidence) -> Self
 pub fn recompress::recompress(&[u8], &recompress::RecompressOptions) -> core::result::Result<recompress::RecompressResult, recompress::Error>
+pub mod restoration
+pub use restoration::AnalysisOfferRef
+pub use restoration::AnalysisWindow
+pub use restoration::AnalysisWindows
+pub use restoration::Consistency
+pub use restoration::Intent
+pub use restoration::NotProjected
+pub use restoration::Report
+pub use restoration::SkipReason
+pub use restoration::Status
+pub use restoration::Summary
+pub use restoration::WindowOffer
+pub use restoration::WindowOfferRef
+pub use restoration::smart_routing_request
+pub use restoration::smart_routing_windows
 pub mod ultrahdr
 pub use ultrahdr::GainMapMetadata
 pub use ultrahdr::Iso21496Format
@@ -505,6 +533,7 @@ pub fn JpegDecoderConfig::probe_full_metadata(&self, &[u8]) -> core::result::Res
 pub fn JpegDecoderConfig::probe_header(&self, &[u8]) -> core::result::Result<zencodec::info::ImageInfo, whereat::at::At<zencodec::error::CodecError>>
 pub fn JpegDecoderConfig::with_cmyk_handling(self, CmykHandling) -> Self
 pub fn JpegDecoderConfig::with_deblock(self, decoder::DeblockMode) -> Self
+pub fn JpegDecoderConfig::with_restoration(self, impl core::convert::Into<core::option::Option<restoration::Restoration>>) -> Self
 pub struct JpegEncodeJob
 pub fn JpegEncodeJob::native_row_encoder_header_bound(self, &zencodec::encode_plan::EncodeDeclaration, &zencodec::info::ImageInfo, zencodec::metadata::MetadataPolicy, usize) -> core::result::Result<JpegHeaderBoundNativeEncoder, whereat::at::At<zencodec::error::CodecError>>
 pub struct JpegEncoder
@@ -542,7 +571,7 @@ pub struct JpegStreamingDecoder<'a>
 pub fn JpegStreamingDecoder<'_>::with_native_planar(self) -> core::result::Result<Self, whereat::at::At<zencodec::error::CodecError>>
 #[non_exhaustive] pub struct StreamThreadConfig
 
-## trait impls (68 types)
+## trait impls (69 types)
 
 CmykHandling: Clone, Copy, Debug, Default, Eq, PartialEq
 JpegDecodeJob: Debug, zencodec::traits::decoding::DecodeJob<'a>
@@ -603,6 +632,7 @@ recompress::NoOpReason: Clone, Copy, Debug, Eq, Hash, PartialEq
 recompress::RecompressOptions: Clone, Debug, Default
 recompress::RecompressResult: Clone, Debug
 recompress::StrategyKind: Clone, Copy, Debug, Eq, Hash, PartialEq
+restoration::Restoration: Clone, Copy, Debug, Eq, PartialEq
 ultrahdr::GainMap: Clone, Debug, Eq, PartialEq
 ultrahdr::GainMapConfig: Clone, Debug, Default, PartialEq
 ultrahdr::GainMapEncodingFormat: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
@@ -615,7 +645,7 @@ zenpixels::orientation::Orientation: From<layout::FlipAxis>, From<layout::Rotati
 
 ## auto traits
 
-55 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+56 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 JpegDecodeJob: !RefUnwindSafe !UnwindSafe
 JpegDecoder<'a>: !RefUnwindSafe !UnwindSafe
 JpegDecoderConfig: !RefUnwindSafe !UnwindSafe

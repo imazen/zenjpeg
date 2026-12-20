@@ -781,11 +781,21 @@ impl JpegIncrementalDecoder {
             }
             if self.buffered_output.is_none() {
                 use zencodec::decode::{DecodeJob as _, DecoderConfig as _};
+                let data = core::mem::take(&mut self.header_buf);
+                let mut limits = self.limits;
+                if self.effective_max_memory < u64::MAX {
+                    // `data` remains live throughout the one-shot decode, so
+                    // deduct its retained capacity from the inner memory budget.
+                    limits.max_memory_bytes = Some(
+                        self.effective_max_memory
+                            .saturating_sub(data.capacity() as u64),
+                    );
+                }
                 let mut job = self
                     .config
                     .clone()
                     .job()
-                    .with_limits(self.limits)
+                    .with_limits(limits)
                     .with_orientation(self.orientation)
                     .with_gain_map_render(self.gain_map_render);
                 if let Some((x, y, w, h)) = self.crop_hint {
@@ -799,10 +809,9 @@ impl JpegIncrementalDecoder {
                 if let Some(stop_tok) = self.stop.clone() {
                     job = job.with_pulse(stop_tok);
                 }
-                let data = core::mem::take(&mut self.header_buf);
                 let completion_config = build_decode_config(
                     &self.config.inner,
-                    &self.limits,
+                    &limits,
                     self.crop_hint,
                     self.orientation,
                     self.policy.as_ref(),

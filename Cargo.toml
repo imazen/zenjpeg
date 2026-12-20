@@ -108,6 +108,10 @@ ultrahdr-rs = { path = "tools/ultrahdr-oracle-05" }
 # workspace (replaced by direct zenresize calls in both zenjpeg and zjpeg).
 zenresize = { version = "0.4.0" }
 
+# Optional neural JPEG artifact restoration (`fast-restoration`, `smart-restoration`).
+zensr = { version = "0.1.0", default-features = false }
+zenanalyze-api = "0.1.1"
+
 [workspace.metadata.superwork.ci]
 delete_members = ["internal/jpegli-internals-sys", "zjpeg"]
 delete_workspace_deps = ["zenresize"]

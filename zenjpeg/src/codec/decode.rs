@@ -131,6 +131,31 @@ impl JpegDecoderConfig {
         self
     }
 
+    /// Configure optional neural JPEG artifact removal powered by `zensr`.
+    ///
+    /// Delegates to [`DecodeConfig::restoration()`](crate::decoder::DecodeConfig::restoration).
+    /// Pass [`Restoration::fast()`](crate::restoration::Restoration::fast),
+    /// [`Restoration::smart()`](crate::restoration::Restoration::smart) (with
+    /// `smart-restoration`), or `None` to disable.
+    ///
+    /// On `decode()`, the restoration [`Summary`](crate::restoration::Summary)
+    /// (and, with `smart-restoration`, any newly computed
+    /// `Vec<WindowOffer>`) are attached to [`DecodeOutput`] as typed extras
+    /// (`output.extras::<zenjpeg::restoration::Summary>()`).
+    ///
+    /// `streaming_decoder()`, `push_decoder()`, and incremental decode buffer
+    /// the full upright frame upfront when restoration is enabled.
+    /// `GainMapRender::ReconstructHdr` and controlled decode reject restoration
+    /// explicitly.
+    #[cfg(feature = "fast-restoration")]
+    pub fn with_restoration(
+        mut self,
+        restoration: impl Into<Option<crate::restoration::Restoration>>,
+    ) -> Self {
+        self.inner = self.inner.restoration(restoration);
+        self
+    }
+
     /// Select how to handle CMYK/YCCK 4-component JPEGs. See [`CmykHandling`].
     ///
     /// Has no effect on non-CMYK input (grayscale, YCbCr).
@@ -226,6 +251,29 @@ impl zencodec::decode::DecoderConfig for JpegDecoderConfig {
             layout.sample() == SampleType::F32,
             false,
         );
+        #[cfg(feature = "fast-restoration")]
+        if let Some(spec) = self.inner.restoration {
+            let (peak, peak_max, time_ms, threads) =
+                crate::restoration::estimate_zencodec_resources(
+                    &self.inner,
+                    spec,
+                    image.width(),
+                    image.height(),
+                    layout.bytes_per_pixel() as u64,
+                    e.peak_memory_bytes,
+                    e.peak_memory_bytes_max,
+                    e.time_ms,
+                );
+            let threading = if threads > 1 {
+                ThreadingInformation::parallel(threads)
+            } else {
+                ThreadingInformation::SERIAL
+            };
+            return ResourceEstimate::new(peak, time_ms)
+                .with_peak_memory_bytes_max(peak_max)
+                .with_threading(threading)
+                .at_cores(compute.cores());
+        }
         ResourceEstimate::new(e.peak_memory_bytes, e.time_ms as u64)
             .with_peak_memory_bytes_max(e.peak_memory_bytes_max)
             .with_threading(ThreadingInformation::SERIAL)
@@ -478,6 +526,7 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
         data: Cow<'a, [u8]>,
         preferred: &[ZenPixelFormat],
     ) -> Result<Self::Dec, Self::Error> {
+        self.check_restoration_compatibility()?;
         self.check_input_size(&data)?;
         Ok(JpegDecoder {
             config: self.config,
@@ -507,6 +556,7 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
         preferred: &[ZenPixelFormat],
     ) -> Result<Self::StreamDec, Self::Error> {
         {
+            self.check_restoration_compatibility()?;
             self.check_input_size(&data)?;
             let cfg = build_decode_config(
                 &self.config.inner,
@@ -535,7 +585,7 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
 
             if raw_cmyk
                 || (descriptor.layout().sample() == zenpixels::SampleType::F32
-                    && f32_needs_full_decode(&header, cfg.deblock_mode))
+                    && f32_needs_full_decode(&header, cfg.deblock_mode, cfg.has_artifact_removal()))
             {
                 use zencodec::decode::Decode as _;
                 let mcu_height = match header.subsampling {
@@ -573,12 +623,19 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
                 cfg
             };
 
-            // scanline_reader_cow accepts both Borrowed and Owned data.
-            // When Owned, the reader stores the Vec internally.
+            // scanline_reader_cow_checked accepts both Borrowed and Owned data
+            // and honors caller cancellation during buffered construction
+            // (including neural restoration and transforms).
+            let stop: &dyn enough::Stop = self
+                .stop
+                .as_ref()
+                .map_or(&enough::Unstoppable as &dyn enough::Stop, |s| s);
+            stop.check().map_err(Error::from)?;
             let reader = if needs_plane_reads(&descriptor) {
-                cfg.for_plane_reads().scanline_reader_cow(data)?
+                cfg.for_plane_reads()
+                    .scanline_reader_cow_checked(data, stop)?
             } else {
-                cfg.scanline_reader_cow(data)?
+                cfg.scanline_reader_cow_checked(data, stop)?
             };
             info.width = reader.width();
             info.height = reader.height();
@@ -650,6 +707,7 @@ impl JpegDecodeJob {
         self,
         preferred: &[ZenPixelFormat],
     ) -> Result<super::incremental::JpegIncrementalDecoder, At<CodecError>> {
+        self.check_restoration_compatibility()?;
         let can_try_stream = self.config.inner.crop_region.is_none()
             && self.config.inner.decode_transform.is_none()
             && self.crop_hint.is_none()
@@ -661,6 +719,7 @@ impl JpegDecodeJob {
             )
             && self.config.inner.output_target == crate::decode::OutputTarget::Srgb8
             && self.config.inner.deblock_mode == crate::decode::DeblockMode::Off
+            && !self.config.inner.has_artifact_removal()
             && !preferred.iter().any(|p| {
                 p.layout().sample() != zenpixels::SampleType::U8
                     || !matches!(
@@ -720,6 +779,22 @@ impl JpegDecodeJob {
         }
     }
 
+    /// Reject decode job configurations that conflict with neural restoration
+    /// upfront across one-shot, streaming, push, and incremental routes.
+    fn check_restoration_compatibility(&self) -> Result<(), Error> {
+        if self.config.inner.has_artifact_removal()
+            && matches!(
+                self.gain_map_render,
+                zencodec::gainmap::GainMapRender::ReconstructHdr { .. }
+            )
+        {
+            return Err(Error::unsupported_feature(
+                "neural artifact restoration is not supported with GainMapRender::ReconstructHdr",
+            ));
+        }
+        Ok(())
+    }
+
     /// Check input data size against limits.
     fn check_input_size(&self, data: &[u8]) -> Result<(), Error> {
         self.limits
@@ -770,6 +845,7 @@ fn push_decoder_native<'a>(
     // slice only needs scope-local lifetime — both Cow::Borrowed and
     // Cow::Owned work since `data` is owned by the function body.
     let data_ref: &[u8] = &data;
+    job.check_restoration_compatibility()?;
     job.check_input_size(data_ref)?;
 
     // Build decode config with limits, crop, orientation, policy
@@ -825,7 +901,7 @@ fn push_decoder_native<'a>(
     let descriptor = decode_descriptor(preferred, &header, job.config.cmyk_handling)?;
 
     if descriptor.layout().sample() == SampleType::F32
-        && f32_needs_full_decode(&header, cfg.deblock_mode)
+        && f32_needs_full_decode(&header, cfg.deblock_mode, cfg.has_artifact_removal())
     {
         return push_decoder_via_full_decode(
             job,
@@ -840,8 +916,9 @@ fn push_decoder_native<'a>(
     if let Some(direct_format) = direct_path_pixel_format(&descriptor, header.num_components)
         && job.crop_hint.is_none()
         && transform == crate::lossless::LosslessTransform::None
-        // Direct writes bypass the reader's RGB/gray boundary filter.
+        // Direct writes bypass the reader's RGB/gray boundary filter and neural restoration.
         && cfg.deblock_mode == crate::decode::DeblockMode::Off
+        && !cfg.has_artifact_removal()
         && cfg.output_target == crate::decode::OutputTarget::Srgb8
         // Progressive/arithmetic need coefficient storage — the direct path
         // uses streaming decode which only handles baseline sequential.
@@ -866,12 +943,15 @@ fn push_decoder_native<'a>(
         cfg
     };
 
-    // Create the streaming scanline reader
+    // Create the streaming scanline reader, forwarding caller cancellation into
+    // buffered construction (including neural restoration and transforms).
     let mut reader = if needs_plane_reads(&descriptor) {
-        cfg.for_plane_reads().scanline_reader(data_ref)?
+        cfg.for_plane_reads()
+            .scanline_reader_checked(data_ref, stop)?
     } else {
-        cfg.scanline_reader(data_ref)?
+        cfg.scanline_reader_checked(data_ref, stop)?
     };
+    stop.check().map_err(Error::from)?;
 
     let width = reader.width() as usize;
     let height = reader.height() as usize;
@@ -1142,8 +1222,9 @@ fn push_decoder_direct<'a>(
 fn f32_needs_full_decode(
     header: &crate::decode::JpegInfo,
     deblock_mode: crate::decode::DeblockMode,
+    has_artifact_removal: bool,
 ) -> bool {
-    if deblock_mode != crate::decode::DeblockMode::Off {
+    if deblock_mode != crate::decode::DeblockMode::Off || has_artifact_removal {
         return true;
     }
     header.precision == 8
@@ -1716,6 +1797,10 @@ impl<'a> JpegDecoder<'a> {
             }
 
             let jpeg_extras = result.take_extras();
+            #[cfg(feature = "fast-restoration")]
+            let restoration_summary = result.restoration().copied();
+            #[cfg(feature = "smart-restoration")]
+            let analysis_offers = result.take_analysis_offers();
 
             // Stored ICC and current pixel interpretation are separate when a
             // JPEG transform has already changed the samples.
@@ -1850,6 +1935,14 @@ impl<'a> JpegDecoder<'a> {
 
             if let Some(extras) = jpeg_extras {
                 output = output.with_extras(extras);
+            }
+            #[cfg(feature = "fast-restoration")]
+            if let Some(summary) = restoration_summary {
+                output = output.with_extras(summary);
+            }
+            #[cfg(feature = "smart-restoration")]
+            if !analysis_offers.is_empty() {
+                output = output.with_extras(analysis_offers);
             }
             #[cfg(feature = "metadata")]
             if let Ok(probe) = crate::detect::probe(&data) {

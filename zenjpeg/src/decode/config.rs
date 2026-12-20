@@ -1120,12 +1120,16 @@ pub struct DecodeConfig {
     /// ([`DecodeConfig::for_plane_reads`]); otherwise the reader moves to the
     /// planes on the first such read. Always `false` through the public API.
     pub(crate) wave_planes: bool,
+
+    /// Optional `zensr` neural JPEG artifact restoration settings.
+    #[cfg(feature = "fast-restoration")]
+    pub(crate) restoration: Option<crate::restoration::Restoration>,
 }
 
 impl core::fmt::Debug for DecodeConfig {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("DecodeConfig")
-            .field("output_format", &self.output_format)
+        let mut s = f.debug_struct("DecodeConfig");
+        s.field("output_format", &self.output_format)
             .field("output_target", &self.output_target)
             .field("gain_map", &self.gain_map)
             .field("chroma_upsampling", &self.chroma_upsampling)
@@ -1141,8 +1145,10 @@ impl core::fmt::Debug for DecodeConfig {
             .field("idct_method", &self.idct_method)
             .field("deblock_mode", &self.deblock_mode)
             .field("alloc_pref", &self.alloc_pref)
-            .field("wave_planes", &self.wave_planes)
-            .finish()
+            .field("wave_planes", &self.wave_planes);
+        #[cfg(feature = "fast-restoration")]
+        s.field("restoration", &self.restoration);
+        s.finish()
     }
 }
 
@@ -1166,6 +1172,8 @@ impl Default for DecodeConfig {
             deblock_mode: DeblockMode::default(),
             alloc_pref: zencodec::resources::AllocPreference::CodecDefault,
             wave_planes: false,
+            #[cfg(feature = "fast-restoration")]
+            restoration: None,
         }
     }
 }
@@ -1243,20 +1251,28 @@ pub struct DecodeResult {
     pub(crate) gain_map: Option<GainMapResult>,
     pub(crate) extras: Option<DecodedExtras>,
     pub(crate) warnings: Vec<DecodeWarning>,
+    #[cfg(feature = "fast-restoration")]
+    pub(crate) restoration: Option<crate::restoration::Summary>,
+    #[cfg(feature = "smart-restoration")]
+    pub(crate) analysis_offers: Vec<crate::restoration::WindowOffer>,
 }
 
 impl core::fmt::Debug for DecodeResult {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("DecodeResult")
-            .field("width", &self.width)
+        let mut s = f.debug_struct("DecodeResult");
+        s.field("width", &self.width)
             .field("height", &self.height)
             .field("format", &self.format)
             .field("output_target", &self.output_target)
             .field("pixels_u8_len", &self.pixels_u8.as_ref().map(|v| v.len()))
             .field("pixels_f32_len", &self.pixels_f32.as_ref().map(|v| v.len()))
             .field("has_gain_map", &self.gain_map.is_some())
-            .field("has_extras", &self.extras.is_some())
-            .finish()
+            .field("has_extras", &self.extras.is_some());
+        #[cfg(feature = "fast-restoration")]
+        s.field("has_restoration", &self.restoration.is_some());
+        #[cfg(feature = "smart-restoration")]
+        s.field("analysis_offers_len", &self.analysis_offers.len());
+        s.finish()
     }
 }
 
@@ -1283,6 +1299,10 @@ impl DecodeResult {
             gain_map: None,
             extras,
             warnings,
+            #[cfg(feature = "fast-restoration")]
+            restoration: None,
+            #[cfg(feature = "smart-restoration")]
+            analysis_offers: Vec::new(),
         }
     }
 
@@ -1308,6 +1328,10 @@ impl DecodeResult {
             gain_map: None,
             extras,
             warnings,
+            #[cfg(feature = "fast-restoration")]
+            restoration: None,
+            #[cfg(feature = "smart-restoration")]
+            analysis_offers: Vec::new(),
         }
     }
 
@@ -1575,6 +1599,38 @@ impl DecodeResult {
     #[must_use]
     pub fn has_warnings(&self) -> bool {
         !self.warnings.is_empty()
+    }
+
+    /// Summary from `zensr` neural artifact restoration, when enabled on the
+    /// decoder for this frame.
+    #[cfg(feature = "fast-restoration")]
+    #[must_use]
+    pub fn restoration(&self) -> Option<&crate::restoration::Summary> {
+        self.restoration.as_ref()
+    }
+
+    /// `zenanalyze-api` analysis offers computed during
+    /// [`Restoration::smart`](crate::restoration::Restoration::smart), retained
+    /// for downstream consumers such as `zensally`, content classifiers, or
+    /// encoder pickers.
+    ///
+    /// Offers are computed over the pre-restoration plain decoded RGB8 pixels in
+    /// the coded upright JPEG frame (before any EXIF orientation transform or crop).
+    /// Window `0` is always the center window (the whole image when
+    /// `width <= 512 && height <= 512`). Empty when smart routing did not run or
+    /// when all windows were satisfied by caller-supplied offers.
+    #[cfg(feature = "smart-restoration")]
+    #[must_use]
+    pub fn analysis_offers(&self) -> &[crate::restoration::WindowOffer] {
+        &self.analysis_offers
+    }
+
+    /// Move out any `zenanalyze-api` analysis offers computed during smart
+    /// routing without cloning.
+    #[cfg(feature = "smart-restoration")]
+    #[must_use]
+    pub fn take_analysis_offers(&mut self) -> Vec<crate::restoration::WindowOffer> {
+        core::mem::take(&mut self.analysis_offers)
     }
 
     /// Converts f32 pixel data to 16-bit integer format.
