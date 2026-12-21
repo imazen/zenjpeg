@@ -29,12 +29,13 @@
 extern crate alloc;
 use alloc::borrow::Cow;
 
+use super::byte_encoders::OutputPlan;
 use super::byte_encoders::{BytesEncoder, Pixel, RgbEncoder, YCbCrPlanarEncoder};
 use super::encoder_config::EncoderConfig;
 use super::encoder_types::PixelLayout;
 use super::exif::Exif;
 use super::extras::EncoderSegments;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::types::Limits;
 use enough::Stop;
 
@@ -142,6 +143,11 @@ impl<'a> EncodeRequest<'a> {
     }
 
     /// Set resource limits for encoding.
+    ///
+    /// Pixel count and estimated peak workspace (including metadata and
+    /// planar staging) are checked before building the encoder. The output
+    /// limit covers the complete JPEG, including any secondary MPF images.
+    /// An output limit stages the result before writing to a caller's buffer.
     #[must_use]
     pub fn limits(mut self, limits: Limits) -> Self {
         self.limits = Some(limits);
@@ -162,8 +168,9 @@ impl<'a> EncodeRequest<'a> {
         height: u32,
         layout: PixelLayout,
     ) -> Result<Option<u32>> {
-        let (config, _icc, exif, _xmp) = self.extract_metadata();
-        BytesEncoder::plan_output(&config, width, height, layout, exif.as_ref())
+        let (config, output) = self.prepare(width, height, false)?;
+        let lag = BytesEncoder::plan_output(&config, width, height, layout, None)?;
+        Ok(lag.filter(|_| output.max_output.is_none()))
     }
 
     /// Create a streaming encoder from raw byte input with explicit pixel layout.
@@ -175,24 +182,24 @@ impl<'a> EncodeRequest<'a> {
         height: u32,
         layout: PixelLayout,
     ) -> Result<BytesEncoder> {
-        let (config, icc, exif, xmp) = self.extract_metadata();
-        BytesEncoder::new(config, width, height, layout, icc, exif, xmp)
+        let (config, output) = self.prepare(width, height, false)?;
+        BytesEncoder::new(config, width, height, layout, output)
     }
 
     /// Create a streaming encoder from `rgb` crate pixel types.
     ///
     /// Metadata from the request is passed to the encoder.
     pub fn encode_from_rgb<P: Pixel>(self, width: u32, height: u32) -> Result<RgbEncoder<P>> {
-        let (config, icc, exif, xmp) = self.extract_metadata();
-        RgbEncoder::new(config, width, height, icc, exif, xmp)
+        let (config, output) = self.prepare(width, height, false)?;
+        RgbEncoder::new(config, width, height, output)
     }
 
     /// Create a streaming encoder from planar YCbCr data.
     ///
     /// Metadata from the request is passed to the encoder.
     pub fn encode_from_ycbcr_planar(self, width: u32, height: u32) -> Result<YCbCrPlanarEncoder> {
-        let (config, icc, exif, xmp) = self.extract_metadata();
-        YCbCrPlanarEncoder::new(config, width, height, icc, exif, xmp)
+        let (config, output) = self.prepare(width, height, true)?;
+        YCbCrPlanarEncoder::new(config, width, height, output)
     }
 
     // === One-Shot Convenience ===
@@ -267,22 +274,102 @@ impl<'a> EncodeRequest<'a> {
 
     // === Internal ===
 
-    /// Extract metadata for encoder construction.
-    fn extract_metadata(
-        self,
-    ) -> (
-        EncoderConfig,
-        Option<alloc::vec::Vec<u8>>,
-        Option<Exif>,
-        Option<alloc::vec::Vec<u8>>,
-    ) {
+    fn prepare(self, width: u32, height: u32, planar: bool) -> Result<(EncoderConfig, OutputPlan)> {
+        use zencodec::errors::LimitKind;
+        if width == 0 || height == 0 {
+            return Err(Error::invalid_dimensions(
+                width,
+                height,
+                "dimensions cannot be zero",
+            ));
+        }
+        let limits = self.limits.unwrap_or_default();
+        let pixels = u64::from(width) * u64::from(height);
+        if let Some(max) = limits.max_pixels
+            && pixels > max
+        {
+            return Err(Error::image_too_large(pixels, max));
+        }
+        if let Some(max) = limits.max_memory {
+            // Keep the usize-based workspace estimate representable, even
+            // on 32-bit targets, before evaluating any padded block sizes.
+            if (u64::from(width) + 16).saturating_mul(u64::from(height) + 16)
+                > usize::MAX as u64 / 64
+            {
+                return Err(Error::invalid_dimensions(
+                    width,
+                    height,
+                    "workspace too large",
+                ));
+            }
+            let mut bytes = self.config.estimate_memory_ceiling(width, height) as u64;
+            if planar {
+                // Three f32 strips, up to 16 rows per MCU.
+                bytes += u64::from(width) * 16 * 12;
+            }
+            let mut metadata = self.icc_profile.as_deref().map_or(0, <[u8]>::len)
+                + self.xmp.as_deref().map_or(0, <[u8]>::len)
+                + match &self.exif {
+                    Some(Exif::Raw(raw)) => raw.len(),
+                    Some(fields) => fields.to_bytes().map_or(0, |data| data.len()),
+                    None => 0,
+                };
+            if let Some(set) = self.segments.as_ref().or(self.config.get_segments()) {
+                metadata += set
+                    .segments()
+                    .iter()
+                    .map(|s| s.data.len() + 4)
+                    .sum::<usize>();
+                metadata += set
+                    .mpf_images()
+                    .iter()
+                    .map(|image| image.data.len() + 16)
+                    .sum::<usize>();
+            }
+            // Owned payloads, framed markers and their final copy.
+            bytes = bytes.saturating_add((metadata as u64).saturating_mul(3));
+            if bytes > max {
+                return Err(Error::resource_limit_exceeded(
+                    LimitKind::Memory,
+                    bytes,
+                    max,
+                ));
+            }
+        }
         let mut config = self.config.clone();
         if let Some(segments) = self.segments {
-            config.segments = Some(segments);
+            config = config.with_segments(segments);
         }
-        let icc = self.icc_profile.map(|c| c.into_owned());
-        let exif = self.exif;
-        let xmp = self.xmp.map(|c| c.into_owned());
-        (config, icc, exif, xmp)
+        let output = OutputPlan::new(
+            &mut config,
+            self.exif,
+            self.xmp.as_deref(),
+            self.icc_profile.map(Cow::into_owned),
+            limits.max_output,
+        )?;
+        Ok((config, output))
     }
+}
+
+#[cfg(all(test, feature = "zencodec"))]
+#[test]
+fn planning_respects_output_staging() {
+    let cfg = EncoderConfig::ycbcr(90, crate::encoder::ChromaSubsampling::Quarter)
+        .progressive(false)
+        .huffman(false);
+    let layout = PixelLayout::Rgb8Srgb;
+    assert!(
+        cfg.request()
+            .plan_byte_output(16, 16, layout)
+            .unwrap()
+            .is_some()
+    );
+    let limited = || cfg.request().limits(Limits::default().max_output(8192));
+    assert_eq!(limited().plan_byte_output(16, 16, layout).unwrap(), None);
+    assert!(
+        !limited()
+            .encode_from_bytes(16, 16, layout)
+            .unwrap()
+            .can_stream_output()
+    );
 }

@@ -9,6 +9,7 @@ use super::encoder_types::{
 use super::trellis::TrellisConfig;
 use crate::error::Result;
 use crate::types::EdgePaddingConfig;
+use alloc::sync::Arc;
 
 /// Boundary-continuity refinement mode (see [`EncoderConfig::boundary_rd`]).
 ///
@@ -480,7 +481,8 @@ pub struct EncoderConfig {
     /// Internal empirical/perceptual trellis RDO mode (set by hybrid presets & `auto_optimize`).
     pub(crate) trellis_rdo: super::trellis::TrellisRdoMode,
     /// Prepared segments for injection (EXIF, XMP, ICC, etc.) and MPF secondary images.
-    pub(crate) segments: Option<super::extras::EncoderSegments>,
+    // Cloning a config to override its segments must not copy discarded MPF payloads.
+    pub(crate) segments: Option<Arc<super::extras::EncoderSegments>>,
     /// Gaussian blur sigma applied before encoding (0.0 = disabled).
     ///
     /// A mild blur (σ=0.4) before JPEG encoding reduces file size ~5% with
@@ -1833,7 +1835,7 @@ impl EncoderConfig {
         layout: PixelLayout,
     ) -> Result<BytesEncoder> {
         self.validate()?;
-        BytesEncoder::new(self.clone(), width, height, layout, None, None, None)
+        self.request().encode_from_bytes(width, height, layout)
     }
 
     /// Create an encoder from rgb crate pixel types.
@@ -1860,7 +1862,7 @@ impl EncoderConfig {
         height: u32,
     ) -> Result<RgbEncoder<P>> {
         self.validate()?;
-        RgbEncoder::new(self.clone(), width, height, None, None, None)
+        self.request().encode_from_rgb(width, height)
     }
 
     /// Create an encoder from planar YCbCr data.
@@ -1905,7 +1907,7 @@ impl EncoderConfig {
             ));
         }
 
-        YCbCrPlanarEncoder::new(self.clone(), width, height, None, None, None)
+        self.request().encode_from_ycbcr_planar(width, height)
     }
 
     // === One-shot Convenience ===
@@ -2222,7 +2224,7 @@ impl EncoderConfig {
     /// ```
     #[must_use]
     pub fn with_segments(mut self, segments: super::extras::EncoderSegments) -> Self {
-        self.segments = Some(segments);
+        self.segments = Some(Arc::new(segments));
         self
     }
 
@@ -2233,10 +2235,7 @@ impl EncoderConfig {
     /// [`with_segments`](Self::with_segments).
     #[must_use]
     pub fn add_segment(mut self, marker: u8, data: Vec<u8>) -> Self {
-        use super::extras::EncoderSegments;
-        self.segments
-            .get_or_insert_with(EncoderSegments::new)
-            .add_raw_mut(marker, data);
+        Arc::make_mut(self.segments.get_or_insert_default()).add_raw_mut(marker, data);
         self
     }
 
@@ -2255,10 +2254,7 @@ impl EncoderConfig {
     /// ```
     #[must_use]
     pub fn add_mpf_image(mut self, jpeg: Vec<u8>, typ: super::extras::MpfImageType) -> Self {
-        use super::extras::EncoderSegments;
-        self.segments
-            .get_or_insert_with(EncoderSegments::new)
-            .add_mpf_image_mut(jpeg, typ);
+        Arc::make_mut(self.segments.get_or_insert_default()).add_mpf_image_mut(jpeg, typ);
         self
     }
 
@@ -2274,7 +2270,7 @@ impl EncoderConfig {
     /// Get the configured segments, if any.
     #[must_use]
     pub fn get_segments(&self) -> Option<&super::extras::EncoderSegments> {
-        self.segments.as_ref()
+        self.segments.as_deref()
     }
 }
 

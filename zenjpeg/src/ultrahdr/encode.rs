@@ -825,7 +825,11 @@ fn encode_sdr_base(
     let replaces_xmp =
         gainmap_segments.has(SegmentType::Xmp) || caller_xmp_signals_a_gain_map(config);
     let mut segments = EncoderSegments::new();
-    for seg in config.segments.iter().flat_map(EncoderSegments::segments) {
+    for seg in config
+        .get_segments()
+        .into_iter()
+        .flat_map(EncoderSegments::segments)
+    {
         let replaced = seg.data.starts_with(zenmeta::gainmap::ISO_21496_1_URN)
             || (replaces_xmp
                 && matches!(
