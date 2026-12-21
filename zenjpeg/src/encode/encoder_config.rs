@@ -3,7 +3,7 @@
 use super::byte_encoders::{BytesEncoder, RgbEncoder, YCbCrPlanarEncoder};
 use super::encoder_types::{
     AqMode, ChromaSubsampling, ColorMode, DownsamplingMethod, HuffmanStrategy, PixelLayout,
-    ProgressiveScanMode, Quality, QuantTableConfig, ScanStrategy, TinyFileMode, XybSubsampling,
+    ProgressiveScanMode, Quality, QuantTableConfig, TinyFileMode, XybSubsampling,
 };
 use super::trellis::TrellisConfig;
 use crate::error::Result;
@@ -1431,6 +1431,7 @@ impl EncoderConfig {
     /// DQT CRC is taken from `jpeg`). `None` when disabled or no DQT found.
     #[cfg(feature = "metadata")]
     pub(crate) fn record_payload(&self, jpeg: &[u8]) -> Option<Vec<u8>> {
+        use super::encoder_types::ScanStrategy;
         use crate::detect::record::{
             ColorFront, DialScale, EncodeEntry, EncodeFlags, EncodeRecord, EncoderId,
             SubsamplingCode, TableSource, dqt_crc32,

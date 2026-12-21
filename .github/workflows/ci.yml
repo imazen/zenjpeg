@@ -339,8 +339,16 @@ jobs:
       - name: Install wasmtime
         shell: bash
         run: |
-          curl https://wasmtime.dev/install.sh -sSf | bash
-          echo "$HOME/.wasmtime/bin" >> $GITHUB_PATH
+          # Avoid a separate latest-release API lookup on shared runners.
+          package=wasmtime-v52.0.0-x86_64-linux
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 --silent --show-error \
+            "https://github.com/bytecodealliance/wasmtime/releases/download/v52.0.0/$package.tar.xz" \
+            --output "$package.tar.xz"
+          echo "40b9eea23f28010d0de957433dd90bb55e00f985a130b96eb4c4255c8328dab7  $package.tar.xz" | sha256sum --check
+          tar -xJf "$package.tar.xz" "$package/wasmtime"
+          "$package/wasmtime" --version
+          echo "$RUNNER_TEMP/$package" >> "$GITHUB_PATH"
 
       - name: Test zenyuv SIMD128 against scalar
         env:
