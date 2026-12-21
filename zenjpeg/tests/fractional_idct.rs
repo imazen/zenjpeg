@@ -636,3 +636,248 @@ fn fractional_idct_non_ycbcr_and_special_readers_are_safe() {
         }
     }
 }
+
+#[test]
+fn idct_method_auto_routes_all_paths_and_q100_444() {
+    use zenjpeg::decoder::DeblockMode;
+    use zenjpeg::encoder::{QYbrSubsampling, XybSubsampling};
+
+    let pixels = gradient_image(96, 64);
+    let big_px = smooth_chroma_image(640, 512);
+
+    // 1. 4:4:4 Q100 (all-1s DQT) -> Auto resolves to Libjpeg byte-identically across all paths.
+    let q100_444_base = encode_ycbcr(&pixels, 96, 64, ChromaSubsampling::None, false, 100.0);
+    let q100_444_prog = encode_ycbcr(&pixels, 96, 64, ChromaSubsampling::None, true, 100.0);
+    let q100_444_dri = EncoderConfig::ycbcr(100.0, ChromaSubsampling::None)
+        .progressive(false)
+        .restart_mcu_rows(4)
+        .encode_bytes(&big_px, 640, 512, PixelLayout::Rgb8Srgb)
+        .expect("q100 444 dri");
+
+    for (label, jpeg) in [
+        ("4:4:4 Q100 base", &q100_444_base),
+        ("4:4:4 Q100 prog", &q100_444_prog),
+        ("4:4:4 Q100 DRI", &q100_444_dri),
+    ] {
+        for threads in [1usize, 4] {
+            let d_auto = decoder_with(IdctMethod::Auto, Rows::Rgb8, ChromaUpsampling::Triangle)
+                .num_threads(threads);
+            let d_lib = decoder_with(IdctMethod::Libjpeg, Rows::Rgb8, ChromaUpsampling::Triangle)
+                .num_threads(threads);
+            assert_eq!(
+                d_auto.decode(jpeg, Unstoppable).unwrap().pixels_u8(),
+                d_lib.decode(jpeg, Unstoppable).unwrap().pixels_u8(),
+                "{label} decode {threads}T: Auto must equal Libjpeg"
+            );
+            assert_eq!(
+                decode_scanline_rgb8(&d_auto, jpeg),
+                decode_scanline_rgb8(&d_lib, jpeg),
+                "{label} scanline {threads}T: Auto must equal Libjpeg"
+            );
+        }
+    }
+
+    // 2. Every other 8-bit YCbCr frame (4:4:4 Q98, 4:2:0 Q100, 4:2:0 Q85, 4:2:2, 4:4:0)
+    //    -> Auto resolves to Fractional byte-identically across decode() & scanline_reader().
+    let q98_444 = encode_ycbcr(&pixels, 96, 64, ChromaSubsampling::None, false, 98.0);
+    let q100_420 = encode_ycbcr(&pixels, 96, 64, ChromaSubsampling::Quarter, false, 100.0);
+    let q85_420_prog = encode_ycbcr(&pixels, 96, 64, ChromaSubsampling::Quarter, true, 85.0);
+    let q85_420_dri = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+        .progressive(false)
+        .restart_mcu_rows(4)
+        .encode_bytes(&big_px, 640, 512, PixelLayout::Rgb8Srgb)
+        .expect("q85 420 dri");
+    let q85_422 = encode_ycbcr(
+        &pixels,
+        96,
+        64,
+        ChromaSubsampling::HalfHorizontal,
+        false,
+        85.0,
+    );
+    let q85_440 = encode_ycbcr(
+        &pixels,
+        96,
+        64,
+        ChromaSubsampling::HalfVertical,
+        false,
+        85.0,
+    );
+
+    for (label, jpeg) in [
+        ("4:4:4 Q98", &q98_444),
+        ("4:2:0 Q100", &q100_420),
+        ("4:2:0 Q85 prog", &q85_420_prog),
+        ("4:2:0 Q85 DRI", &q85_420_dri),
+        ("4:2:2 Q85", &q85_422),
+        ("4:4:0 Q85", &q85_440),
+    ] {
+        for threads in [1usize, 4] {
+            let d_auto = decoder_with(IdctMethod::Auto, Rows::Rgb8, ChromaUpsampling::Triangle)
+                .num_threads(threads);
+            let d_frac = decoder_with(
+                IdctMethod::Fractional,
+                Rows::Rgb8,
+                ChromaUpsampling::Triangle,
+            )
+            .num_threads(threads);
+            assert_eq!(
+                d_auto.decode(jpeg, Unstoppable).unwrap().pixels_u8(),
+                d_frac.decode(jpeg, Unstoppable).unwrap().pixels_u8(),
+                "{label} decode {threads}T: Auto must equal Fractional"
+            );
+            assert_eq!(
+                decode_scanline_rgb8(&d_auto, jpeg),
+                decode_scanline_rgb8(&d_frac, jpeg),
+                "{label} scanline {threads}T: Auto must equal Fractional"
+            );
+        }
+    }
+
+    // 3. Non-YCbCr & Grayscale resolve cleanly to Libjpeg (byte-identical)
+    let gray_jpg = EncoderConfig::grayscale(85.0)
+        .encode_bytes(&pixels, 96, 64, PixelLayout::Rgb8Srgb)
+        .expect("gray");
+    let rgb_jpg = EncoderConfig::rgb(85.0)
+        .encode_bytes(&pixels, 96, 64, PixelLayout::Rgb8Srgb)
+        .expect("rgb");
+    let xyb_jpg = EncoderConfig::xyb(85.0, XybSubsampling::BQuarter)
+        .encode_bytes(&pixels, 96, 64, PixelLayout::Rgb8Srgb)
+        .expect("xyb");
+    let qybr_jpg = EncoderConfig::qybr(85.0, QYbrSubsampling::ByQuarter)
+        .encode_bytes(&pixels, 96, 64, PixelLayout::Rgb8Srgb)
+        .expect("qybr");
+    for (label, jpeg) in [
+        ("gray", &gray_jpg),
+        ("rgb", &rgb_jpg),
+        ("xyb", &xyb_jpg),
+        ("qybr", &qybr_jpg),
+    ] {
+        let d_auto = decoder_with(IdctMethod::Auto, Rows::Rgb8, ChromaUpsampling::Triangle);
+        let d_lib = decoder_with(IdctMethod::Libjpeg, Rows::Rgb8, ChromaUpsampling::Triangle);
+        assert_eq!(
+            d_auto.decode(jpeg, Unstoppable).unwrap().pixels_u8(),
+            d_lib.decode(jpeg, Unstoppable).unwrap().pixels_u8(),
+            "{label}: Auto must match Libjpeg"
+        );
+    }
+
+    // 4. Unclamped(Auto) rejected cleanly; Unclamped(Libjpeg) works for Rgb8 and rejects NativeStrip;
+    //    NativeI16(Auto) normalizes to Libjpeg.
+    assert!(
+        Decoder::new()
+            .with_output(Output::Source {
+                format: Rows::Rgb8,
+                via: Reconstruction::Unclamped(IdctMethod::Auto),
+            })
+            .scanline_reader(&q85_420_dri)
+            .is_err()
+    );
+    assert!(
+        Decoder::new()
+            .with_output(Output::Source {
+                format: Rows::NativeStrip,
+                via: Reconstruction::Unclamped(IdctMethod::Libjpeg),
+            })
+            .scanline_reader(&q100_420)
+            .is_err()
+    );
+    assert!(
+        Decoder::new()
+            .with_output(Output::Source {
+                format: Rows::Rgb8,
+                via: Reconstruction::Unclamped(IdctMethod::Libjpeg),
+            })
+            .scanline_reader(&q100_420)
+            .is_ok()
+    );
+    let mut r_nat_auto = Decoder::new()
+        .with_output(Output::Source {
+            format: Rows::NativeI16,
+            via: Reconstruction::Integer(IdctMethod::Auto),
+        })
+        .scanline_reader(&q100_420)
+        .expect("native i16 auto");
+    let mut y = vec![0i16; 96 * 64];
+    let mut cb = vec![0i16; 48 * 32];
+    let mut cr = vec![0i16; 48 * 32];
+    let (ry, _) = r_nat_auto
+        .read_rows_ycbcr_native_i16(&mut y, 96, &mut cb, &mut cr, 48, 64)
+        .expect("read native i16");
+    assert_eq!(ry, 64);
+
+    // 5. DeblockMode::Boundary4Tap pairs cleanly with IdctMethod::Auto (matches Fractional + Boundary4Tap).
+    let q40_420 = encode_ycbcr(&pixels, 96, 64, ChromaSubsampling::Quarter, false, 40.0);
+    let db_auto = decoder_with(IdctMethod::Auto, Rows::Rgb8, ChromaUpsampling::Triangle)
+        .deblock(DeblockMode::Boundary4Tap)
+        .decode(&q40_420, Unstoppable)
+        .expect("deblock auto");
+    let db_frac = decoder_with(
+        IdctMethod::Fractional,
+        Rows::Rgb8,
+        ChromaUpsampling::Triangle,
+    )
+    .deblock(DeblockMode::Boundary4Tap)
+    .decode(&q40_420, Unstoppable)
+    .expect("deblock frac");
+    assert_eq!(db_auto.pixels_u8(), db_frac.pixels_u8());
+}
+
+#[cfg(feature = "fast-restoration")]
+#[test]
+fn idct_method_auto_pairs_with_restoration() {
+    use zenjpeg::decoder::Restoration;
+
+    let pixels = gradient_image(96, 64);
+    let low_q = encode_ycbcr(&pixels, 96, 64, ChromaSubsampling::Quarter, false, 35.0);
+    let high_q98 = encode_ycbcr(&pixels, 96, 64, ChromaSubsampling::None, false, 98.0);
+    let high_q100 = encode_ycbcr(&pixels, 96, 64, ChromaSubsampling::None, false, 100.0);
+
+    // Low-Q restored with Auto matches Fractional + Restoration byte-identically.
+    let auto_rest = decoder_with(IdctMethod::Auto, Rows::Rgb8, ChromaUpsampling::Triangle)
+        .restoration(Restoration::fast())
+        .decode(&low_q, Unstoppable)
+        .expect("auto + fast restoration");
+    let frac_rest = decoder_with(
+        IdctMethod::Fractional,
+        Rows::Rgb8,
+        ChromaUpsampling::Triangle,
+    )
+    .restoration(Restoration::fast())
+    .decode(&low_q, Unstoppable)
+    .expect("frac + fast restoration");
+    assert!(auto_rest.restoration().unwrap().applied());
+    assert_eq!(auto_rest.pixels_u8(), frac_rest.pixels_u8());
+
+    // Bypassed high-Q frames remain bit-identical to plain Auto decode (Fractional at Q98, Libjpeg at Q100).
+    for (label, jpg, expected_plain) in [
+        ("Q98 4:4:4", &high_q98, IdctMethod::Fractional),
+        ("Q100 4:4:4", &high_q100, IdctMethod::Libjpeg),
+    ] {
+        let bypassed = decoder_with(IdctMethod::Auto, Rows::Rgb8, ChromaUpsampling::Triangle)
+            .restoration(Restoration::fast())
+            .decode(jpg, Unstoppable)
+            .expect("bypassed restoration");
+        assert!(
+            !bypassed.restoration().unwrap().applied(),
+            "{label} should bypass restoration"
+        );
+        let plain = decoder_with(expected_plain, Rows::Rgb8, ChromaUpsampling::Triangle)
+            .decode(jpg, Unstoppable)
+            .expect("plain");
+        assert_eq!(
+            bypassed.pixels_u8(),
+            plain.pixels_u8(),
+            "{label}: bypassed Auto+Restoration must match plain {expected_plain:?}"
+        );
+    }
+
+    #[cfg(feature = "smart-restoration")]
+    {
+        let smart_low = decoder_with(IdctMethod::Auto, Rows::Rgb8, ChromaUpsampling::Triangle)
+            .restoration(Restoration::smart())
+            .decode(&low_q, Unstoppable)
+            .expect("auto + smart restoration");
+        assert!(smart_low.restoration().is_some());
+    }
+}

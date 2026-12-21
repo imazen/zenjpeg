@@ -441,13 +441,13 @@ impl StripProcessor {
         }
         match (unclamped, method) {
             (_, IdctMethod::LibjpegFast) => unreachable!("handled above"),
-            (false, IdctMethod::Libjpeg | IdctMethod::Fractional) => {
+            (false, IdctMethod::Libjpeg | IdctMethod::Fractional | IdctMethod::Auto) => {
                 idct_int_tiered_libjpeg(&mut self.dequant_buf, strip, stride, coeff_count);
             }
             (false, IdctMethod::Jpegli) => {
                 idct_int_tiered(&mut self.dequant_buf, strip, stride, coeff_count);
             }
-            (true, IdctMethod::Libjpeg | IdctMethod::Fractional) => {
+            (true, IdctMethod::Libjpeg | IdctMethod::Fractional | IdctMethod::Auto) => {
                 idct_int_tiered_libjpeg_unclamped(
                     &mut self.dequant_buf,
                     strip,
@@ -692,13 +692,15 @@ impl StripProcessor {
                 super::IdctMethod::Libjpeg
                 | super::IdctMethod::LibjpegFast
                 | super::IdctMethod::Fractional
+                | super::IdctMethod::Auto
                     if crate::decode::precision::is_12_bit(self.precision) =>
                 {
                     super::upsample::upsample_h2v2_12bit
                 }
                 super::IdctMethod::Libjpeg
                 | super::IdctMethod::LibjpegFast
-                | super::IdctMethod::Fractional => upsample_h2v2_i16_libjpeg_strided_turbo,
+                | super::IdctMethod::Fractional
+                | super::IdctMethod::Auto => upsample_h2v2_i16_libjpeg_strided_turbo,
                 _ => upsample_h2v2_i16_libjpeg_strided,
             },
             ChromaUpsampling::NearestNeighbor => upsample_h2v2_i16_nearest_strided,

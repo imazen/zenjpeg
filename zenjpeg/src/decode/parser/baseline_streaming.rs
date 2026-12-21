@@ -385,7 +385,7 @@ pub(super) fn select_idct_fn(
         return super::super::idct_int::idct_int_tiered_q3;
     }
     match method {
-        IdctMethod::Libjpeg | IdctMethod::Fractional => {
+        IdctMethod::Libjpeg | IdctMethod::Fractional | IdctMethod::Auto => {
             super::super::idct_int::idct_int_tiered_libjpeg
         }
         IdctMethod::Jpegli => idct_int_tiered,

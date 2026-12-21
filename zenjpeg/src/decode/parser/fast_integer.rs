@@ -130,7 +130,9 @@ impl<'a> JpegParser<'a> {
             super::super::idct_int::idct_int_tiered_q3
         } else {
             match self.idct_method {
-                IdctMethod::Libjpeg | IdctMethod::Fractional => idct_int_tiered_libjpeg,
+                IdctMethod::Libjpeg | IdctMethod::Fractional | IdctMethod::Auto => {
+                    idct_int_tiered_libjpeg
+                }
                 IdctMethod::Jpegli => idct_int_tiered,
                 // Never called: `fast_integer` routes every block to the fused
                 // JDCT_IFAST kernel in `idct_block_into`.

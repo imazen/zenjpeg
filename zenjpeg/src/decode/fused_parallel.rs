@@ -41,7 +41,7 @@ fn select_fused_idct(
         return (idct_int_tiered_q3, false);
     }
     let f: fn(&mut [i32; 64], &mut [i16], usize, u8) = match idct_method {
-        IdctMethod::Libjpeg | IdctMethod::Fractional => idct_int_tiered_libjpeg,
+        IdctMethod::Libjpeg | IdctMethod::Fractional | IdctMethod::Auto => idct_int_tiered_libjpeg,
         IdctMethod::Jpegli => idct_int_tiered,
         // Never called: LibjpegFast blocks take the fused JDCT_IFAST kernel.
         IdctMethod::LibjpegFast => idct_int_tiered_libjpeg,

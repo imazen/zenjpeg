@@ -289,6 +289,7 @@ impl<'a> ScanlineReader<'a> {
         deblock_mode: DeblockMode,
         alloc_pref: zencodec::resources::AllocPreference,
     ) -> Result<Self> {
+        let idct_method = scan.resolve_idct_method(idct_method);
         let super::parser::ParsedScanData {
             precision,
             width,
@@ -456,6 +457,11 @@ impl<'a> ScanlineReader<'a> {
         for (i, slot) in quant_tables.iter_mut().enumerate() {
             *slot = coeffs.quant_tables.get(i).copied().flatten();
         }
+        let n = num_components as usize;
+        let is_444 = (n, h_samp, v_samp) == (3, [1, 1, 1], [1, 1, 1]);
+        let luma_quant = quant_tables.get(quant_indices[0]).and_then(Option::as_ref);
+        let idct_method =
+            idct_method.resolve_for_frame(precision, n, color_model, is_444, luma_quant);
 
         let mut strip = StripProcessor::new(
             width,
@@ -1844,7 +1850,9 @@ impl<'a> ScanlineReader<'a> {
                             );
                         } else {
                             match self.strip.idct_method {
-                                super::IdctMethod::Libjpeg | super::IdctMethod::Fractional => {
+                                super::IdctMethod::Libjpeg
+                                | super::IdctMethod::Fractional
+                                | super::IdctMethod::Auto => {
                                     super::idct_int::idct_int_tiered_libjpeg(
                                         &mut dequant_buf,
                                         &mut temp_pixels,

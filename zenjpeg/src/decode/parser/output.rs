@@ -232,7 +232,9 @@ fn idct_block_i16_into_plane(
     // already the libjpeg kernel for 1-component sources, #154).
     let is_q3 = matches!(idct_method, super::super::IdctMethod::Fractional);
     match idct_method {
-        super::super::IdctMethod::Libjpeg => idct_int_libjpeg(&mut dequant_i32, &mut pixels_i16, 8),
+        super::super::IdctMethod::Libjpeg | super::super::IdctMethod::Auto => {
+            idct_int_libjpeg(&mut dequant_i32, &mut pixels_i16, 8)
+        }
         super::super::IdctMethod::Jpegli => idct_int_auto(&mut dequant_i32, &mut pixels_i16, 8),
         super::super::IdctMethod::LibjpegFast => super::super::idct_int::idct_int_ifast(
             natural_coeffs,
