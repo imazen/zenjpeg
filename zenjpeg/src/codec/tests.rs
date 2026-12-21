@@ -2010,7 +2010,35 @@ mod push_decode_stride_tests {
         assert!(prog_info.is_progressive);
         assert!(!prog_info.supplements.gain_map);
 
-        // UltraHDR XMP detection in probe().
+        // Unconditional byte/substring gain-map detection in probe() — works even
+        // when `feature = "metadata"` is disabled or `DecodePolicy` strips XMP.
+        let minimal_uhdr_xmp = concat!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">"#,
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+            r#"<rdf:Description xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/" "#,
+            r#"hdrgm:Version="1.0" hdrgm:GainMapMax="2.0" hdrgm:HDRCapacityMax="2.0"/>"#,
+            r#"</rdf:RDF></x:xmpmeta>"#,
+        );
+        let with_raw_xmp = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+            .progressive(false)
+            .with_segments(EncoderSegments::new().set_xmp(minimal_uhdr_xmp))
+            .encode_bytes(&pixels, 32, 32, PixelLayout::Rgb8Srgb)
+            .unwrap();
+        let raw_probed = job.probe(&with_raw_xmp).unwrap();
+        assert!(!raw_probed.is_progressive);
+        assert!(raw_probed.supplements.gain_map);
+
+        // Even with allow_xmp = false, header byte scan still reports
+        // `supplements.gain_map` without exposing the XMP payload.
+        let mut strict_job = JpegDecoderConfig::new().job();
+        strict_job
+            .try_set_policy(zencodec::decode::DecodePolicy::none().with_allow_xmp(false))
+            .unwrap();
+        let strict_probed = strict_job.probe(&with_raw_xmp).unwrap();
+        assert!(strict_probed.embedded_metadata.xmp.is_none());
+        assert!(strict_probed.supplements.gain_map);
+
+        // UltraHDR full XMP parameter parsing when `metadata` is compiled in.
         #[cfg(feature = "metadata")]
         {
             let params = zenpixels::GainMapMetadata::sdr_to_hdr_stops(2.5).unwrap();

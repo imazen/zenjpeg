@@ -466,8 +466,10 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
         if let Some(stop) = &self.stop {
             stop.check().map_err(Error::from)?;
         }
-        #[cfg_attr(not(feature = "metadata"), allow(unused_mut))]
         let mut image_info = to_image_info(&info);
+        if !image_info.supplements.gain_map && super::info::jpeg_headers_indicate_gain_map(data) {
+            image_info.supplements.gain_map = true;
+        }
         #[cfg(feature = "metadata")]
         if let Ok(probe) = crate::detect::probe(data) {
             image_info = image_info.with_source_encoding_details(probe);
@@ -492,6 +494,9 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
         // Header probes deliberately retain Unknown.
         stop.check().map_err(Error::from)?;
         super::info::populate_complete_container_scope(data, &mut image_info);
+        if !image_info.supplements.gain_map && super::info::jpeg_headers_indicate_gain_map(data) {
+            image_info.supplements.gain_map = true;
+        }
         stop.check().map_err(Error::from)?;
         #[cfg(feature = "metadata")]
         if let Ok(probe) = crate::detect::probe(data) {
