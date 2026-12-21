@@ -56,7 +56,10 @@ fn decode_buffered(
 ) -> Result<(Vec<u8>, u32, u32), String> {
     let config = DecodeConfig::new()
         .chroma_upsampling(upsampling)
-        .output_target(target);
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target,
+        });
 
     let result = config
         .decode(data, enough::Unstoppable)
@@ -86,7 +89,11 @@ fn decode_scanline(
 ) -> Result<(Vec<u8>, u32, u32), String> {
     let config = DecodeConfig::new().chroma_upsampling(upsampling);
 
-    let mut reader = config.scanline_reader(data).map_err(|e| format!("{e}"))?;
+    let mut reader = config
+        .clone()
+        .with_output(zenjpeg::decoder::Rows::Gray8)
+        .scanline_reader(data)
+        .map_err(|e| format!("{e}"))?;
 
     let w = reader.width() as usize;
     let h = reader.height() as usize;

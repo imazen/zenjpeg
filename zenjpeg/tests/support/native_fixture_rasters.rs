@@ -55,8 +55,10 @@ pub fn check(extended: bool) {
                 other => panic!("unexpected reference output format: {other}"),
             };
             let decoded = Decoder::new()
-                .output_target(OutputTarget::Native16)
-                .output_format(format)
+                .with_output(zenjpeg::decoder::Output::Pixels {
+                    format: Some(format),
+                    target: OutputTarget::Native16,
+                })
                 .decode(&data, enough::Unstoppable)
                 .unwrap();
             let mut hash = Sha256::new();
@@ -69,8 +71,17 @@ pub fn check(extended: bool) {
                 "{name}"
             );
         }
-        let config = Decoder::new().output_target(OutputTarget::Native16);
+        let config = Decoder::new().with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: OutputTarget::Native16,
+        });
         for owned in [false, true] {
+            let config = config
+                .clone()
+                .with_output(zenjpeg::decoder::Output::Source {
+                    format: zenjpeg::decoder::Rows::Components16,
+                    via: zenjpeg::decoder::Reconstruction::Native,
+                });
             let mut reader = if owned {
                 config.scanline_reader_cow(std::borrow::Cow::Owned(data.clone()))
             } else {

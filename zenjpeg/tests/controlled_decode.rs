@@ -861,9 +861,11 @@ fn linear_grayscale_streaming_rows_match_native_samples() {
             .into_vec();
         // Match the requested precision. The default Srgb8 reader deliberately
         // linearizes rounded bytes, covered separately in colorspace_paths.
-        let config = zenjpeg::decode::DecodeConfig::new()
-            .output_format(zenjpeg::decode::PixelFormat::Gray)
-            .output_target(zenjpeg::decode::OutputTarget::LinearF32);
+        let config =
+            zenjpeg::decode::DecodeConfig::new().with_output(zenjpeg::decoder::Output::Pixels {
+                format: Some(zenjpeg::decode::PixelFormat::Gray),
+                target: zenjpeg::decode::OutputTarget::LinearF32,
+            });
         let full = config.decode(&bytes, enough::Unstoppable).unwrap();
         let mut native = config.scanline_reader(&bytes).unwrap();
         let mut expected = vec![0.0f32; (WIDTH * HEIGHT) as usize];

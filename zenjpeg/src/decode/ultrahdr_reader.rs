@@ -435,6 +435,11 @@ impl<'a> UltraHdrReader<'a> {
                 // Create a scanline reader for the gainmap
                 // Borrows directly from original data (zero-copy, no self-referential struct)
                 let gm_reader = crate::decode::Decoder::new()
+                    .with_output(if gm_channels == 1 {
+                        super::Rows::Gray8
+                    } else {
+                        super::Rows::Rgb8
+                    })
                     .scanline_reader(gainmap_data)
                     .map_err(|e| {
                         Error::decode_error(format!("Failed to create gainmap reader: {}", e))

@@ -97,6 +97,7 @@ pub(super) struct StripProcessor {
     pub chroma_upsampling: ChromaUpsampling,
     pub idct_method: IdctMethod,
     pub output_target: OutputTarget,
+    pub unclamped_idct: bool,
     pub precision: u8,
 }
 
@@ -136,6 +137,7 @@ impl StripProcessor {
             chroma_upsampling: ChromaUpsampling::default(),
             idct_method: IdctMethod::default(),
             output_target: OutputTarget::default(),
+            unclamped_idct: false,
             precision: 8,
         }
     }
@@ -348,6 +350,7 @@ impl StripProcessor {
             chroma_upsampling,
             idct_method: idct_method.for_components(num_components as usize),
             output_target,
+            unclamped_idct: output_target.needs_unclamped_idct(),
             precision: 8,
         })
     }
@@ -411,7 +414,7 @@ impl StripProcessor {
             super::idct_int::idct_libjpeg_precision::<12>(&self.dequant_buf, strip, stride);
             return;
         }
-        let unclamped = self.output_target.needs_unclamped_idct();
+        let unclamped = self.unclamped_idct;
         // Gray-normalized in `new` (`IdctMethod::for_components`, #154).
         let method = self.idct_method;
 
@@ -938,21 +941,6 @@ impl StripProcessor {
         let w = self.chroma_strip_width;
         self.prev_cb_row[..w].copy_from_slice(&self.cb_strip[last_row_offset..last_row_offset + w]);
         self.prev_cr_row[..w].copy_from_slice(&self.cr_strip[last_row_offset..last_row_offset + w]);
-        self.has_prev_context = true;
-    }
-
-    /// Populate `prev_cb_row`/`prev_cr_row` from raw chroma samples (such as a
-    /// planar wave) and replicate horizontal padding to match
-    /// [`Self::truncate_chroma_padding`].
-    #[cfg(feature = "parallel")]
-    pub(super) fn set_prev_chroma_row(&mut self, cb: &[i16], cr: &[i16], image_width: usize) {
-        let w = self.chroma_strip_width;
-        self.prev_cb_row[..w].copy_from_slice(&cb[..w]);
-        self.prev_cr_row[..w].copy_from_slice(&cr[..w]);
-        let h_ratio = (self.h_samp[0] / self.h_samp[1].max(1)).max(1) as usize;
-        let downsampled_w = image_width.div_ceil(h_ratio);
-        replicate_last_column(&mut self.prev_cb_row[..w], downsampled_w);
-        replicate_last_column(&mut self.prev_cr_row[..w], downsampled_w);
         self.has_prev_context = true;
     }
 

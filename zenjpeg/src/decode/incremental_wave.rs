@@ -1,7 +1,7 @@
 //! Bounded, restart-delimited native waves over newly arrived scan bytes.
 use super::{
     IdctMethod, Strictness,
-    fused_parallel::{NativeWaveScratch, WaveParallelState, build_huffman_tables_from_scan_data},
+    fused_parallel::{NativeWaveScratch, WaveParallelState},
     parser::ParsedScanData,
     rst_scan::RstMarkerPos,
 };
@@ -15,11 +15,10 @@ pub(crate) struct IncrementalNativeWave {
     y: Vec<i16>,
     cb: Vec<i16>,
     cr: Vec<i16>,
-    workers: Vec<std::sync::Mutex<NativeWaveScratch>>,
 }
 impl IncrementalNativeWave {
     pub fn new(
-        scan: &ParsedScanData<'_>,
+        scan: &ParsedScanData,
         threads: usize,
         idct: IdctMethod,
         strictness: Strictness,
@@ -29,13 +28,6 @@ impl IncrementalNativeWave {
         if threads < 2 || ri == 0 || ri % cols != 0 || ri / cols > 8 {
             return Ok(None);
         }
-        let comps: Vec<_> = (0..scan.num_components as usize)
-            .map(|i| {
-                let (dc, ac) = scan.table_mapping[i];
-                (i, dc as u8, ac as u8)
-            })
-            .collect();
-        let (dc, ac) = build_huffman_tables_from_scan_data(scan, &comps);
         let count = cols * (scan.height as usize).div_ceil(scan.v_samp[0] as usize * 8);
         let count = count.div_ceil(ri);
         let kernel = RowKernel::new(
@@ -52,37 +44,15 @@ impl IncrementalNativeWave {
             scan,
             zeroed(count)?,
             zeroed(count)?,
-            comps,
-            dc,
-            ac,
             strictness,
             idct,
             kernel,
             threads,
         )?;
+        state.allocate_workers()?;
         state.scan_data_start = 0;
         #[cfg(test)]
         let planned_charge = Self::working_memory_bytes(scan, threads);
-        let ys = cols * scan.h_samp[0] as usize * 8 * scan.v_samp[0] as usize * 8;
-        let cs = if scan.num_components < 3 {
-            0
-        } else {
-            cols * scan.h_samp[1] as usize * 8 * scan.v_samp[1] as usize * 8
-        };
-        let mut workers = Vec::new();
-        workers.try_reserve_exact(threads).map_err(|_| {
-            Error::allocation_failed(
-                threads * core::mem::size_of::<NativeWaveScratch>(),
-                "native workers",
-            )
-        })?;
-        for _ in 0..threads {
-            workers.push(std::sync::Mutex::new(NativeWaveScratch {
-                y: zeroed(ys)?,
-                cb: zeroed(cs)?,
-                cr: zeroed(cs)?,
-            }));
-        }
         let y = zeroed(threads * state.pixel_rows_per_seg * state.width)?;
         let c_len = if scan.num_components < 3 {
             0
@@ -94,7 +64,6 @@ impl IncrementalNativeWave {
             y,
             cb: zeroed(c_len)?,
             cr: zeroed(c_len)?,
-            workers,
         };
         #[cfg(test)]
         assert!(
@@ -105,7 +74,7 @@ impl IncrementalNativeWave {
     }
     /// Upper bound for owned wave pixels, worker strips and geometry tables.
     /// Huffman ownership is charged by the incremental reader's common plan.
-    pub fn working_memory_bytes(scan: &ParsedScanData<'_>, threads: usize) -> u64 {
+    pub fn working_memory_bytes(scan: &ParsedScanData, threads: usize) -> u64 {
         let cols = (scan.width as u64).div_ceil(scan.h_samp[0] as u64 * 8);
         let ri = scan.restart_interval as u64;
         if threads < 2 || ri == 0 || ri % cols != 0 || ri / cols > 8 {
@@ -133,9 +102,9 @@ impl IncrementalNativeWave {
             + self.state.actual_blocks_h.capacity()
             + self.state.actual_blocks_v.capacity())
             * core::mem::size_of::<usize>();
-        bytes +=
-            self.workers.capacity() * core::mem::size_of::<std::sync::Mutex<NativeWaveScratch>>();
-        for w in &self.workers {
+        bytes += self.state.workers.capacity()
+            * core::mem::size_of::<std::sync::Mutex<NativeWaveScratch>>();
+        for w in &self.state.workers {
             let w = w.lock().unwrap();
             bytes += (w.y.capacity() + w.cb.capacity() + w.cr.capacity()) * 2;
         }
@@ -266,14 +235,14 @@ impl IncrementalNativeWave {
         }
         // Construction sized these buffers for wave_size and admission bounded
         // threads by it. The kernel fills the active prefixes and skips gray chroma.
-        let (rows, crows) = self.state.decode_wave_planar_impl(
+        let (rows, crows) = self.state.decode_wave_planar(
             scan,
             first,
             first + threads,
             &mut self.y,
             &mut self.cb,
             &mut self.cr,
-            (Some(&self.workers), stop),
+            stop,
         )?;
         for role in [
             zenpixels::PlaneRole::Y,
@@ -365,6 +334,26 @@ mod audit_tests {
         )
         .unwrap()
     }
+    #[test]
+    fn wave_owns_default_tables_for_missing_dht() {
+        let input = source(64);
+        let mut parser = JpegParser::new(&input, u64::MAX, None).unwrap();
+        parser.read_header().unwrap();
+        let mut scan = parser.into_scan_data(false).unwrap();
+        scan.dc_tables.fill(None);
+        scan.ac_tables.fill(None);
+        let state = IncrementalNativeWave::new(&scan, 2, IdctMethod::Libjpeg, Strictness::Balanced)
+            .unwrap()
+            .unwrap()
+            .state;
+        for i in 0..2 {
+            assert!(state.dc_tables[i].as_ref().unwrap().valid);
+            assert!(state.ac_tables[i].as_ref().unwrap().valid);
+        }
+        assert!(state.dc_tables[2].is_none());
+        assert!(state.ac_tables[2].is_none());
+    }
+
     #[test]
     fn audit_surplus_wave_after_completed_wave_refuses_before_indexing() {
         let input = source(64);

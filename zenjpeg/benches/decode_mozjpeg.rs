@@ -166,7 +166,7 @@ fn bench_decode_mozjpeg(c: &mut Criterion) {
                 b.iter(|| {
                     use zenjpeg::decode::Decoder;
                     use zenjpeg::decoder::PixelFormat;
-                    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+                    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
                     decoder
                         .decode(black_box(data), Unstoppable)
                         .expect("decode failed")
@@ -183,7 +183,7 @@ fn bench_decode_mozjpeg(c: &mut Criterion) {
                     use zenjpeg::decode::{ChromaUpsampling, Decoder};
                     use zenjpeg::decoder::PixelFormat;
                     let decoder = Decoder::new()
-                        .output_format(PixelFormat::Rgb)
+                        .with_output(PixelFormat::Rgb)
                         .chroma_upsampling(ChromaUpsampling::NearestNeighbor);
                     decoder
                         .decode(black_box(data), Unstoppable)
@@ -211,7 +211,7 @@ fn bench_decode_mozjpeg(c: &mut Criterion) {
                 b.iter(|| {
                     use zenjpeg::decode::Decoder;
                     use zenjpeg::decoder::PixelFormat;
-                    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+                    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
                     decoder
                         .decode(black_box(data), Unstoppable)
                         .expect("decode failed")

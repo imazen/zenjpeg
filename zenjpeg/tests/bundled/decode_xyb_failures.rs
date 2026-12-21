@@ -18,7 +18,7 @@ use zenjpeg::decoder::{Decoder, PixelFormat};
 
 fn try_decode(data: &[u8]) -> Result<(), String> {
     Decoder::new()
-        .output_format(PixelFormat::Rgb)
+        .with_output(PixelFormat::Rgb)
         .decode(data, enough::Unstoppable)
         .map(|_| ())
         .map_err(|e| e.to_string())

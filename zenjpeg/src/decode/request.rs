@@ -51,28 +51,26 @@ fn effective_pool_threads(configured: usize, guard: Option<&PoolGuard<'_>>) -> u
 ///     .pool(&pool)
 ///     .scanline_reader()?;
 /// ```
-pub struct DecodeRequest<'a, S: Stop = Unstoppable> {
+pub struct DecodeRequest<'a> {
     pub(super) config: &'a DecodeConfig,
-    pub(super) data: &'a [u8],
+    pub(super) data: alloc::borrow::Cow<'a, [u8]>,
     pub(super) pool: Option<&'a DecodePool>,
-    pub(super) stop: S,
+    pub(super) stop: &'a dyn Stop,
     pub(super) inbound_offers: super::RequestOffers<'a>,
 }
 
-impl<'a> DecodeRequest<'a, Unstoppable> {
+impl<'a> DecodeRequest<'a> {
     /// Creates a new decode request with default stop (Unstoppable).
-    pub(super) fn new(config: &'a DecodeConfig, data: &'a [u8]) -> Self {
+    pub(super) fn new(config: &'a DecodeConfig, data: alloc::borrow::Cow<'a, [u8]>) -> Self {
         Self {
             config,
             data,
             pool: None,
-            stop: Unstoppable,
+            stop: &Unstoppable,
             inbound_offers: super::EMPTY_REQUEST_OFFERS,
         }
     }
-}
 
-impl<'a, S: Stop> DecodeRequest<'a, S> {
     /// Attaches a [`DecodePool`] for adaptive threading under concurrent load.
     ///
     /// When a pool is attached and congested, the decode is throttled to
@@ -93,14 +91,9 @@ impl<'a, S: Stop> DecodeRequest<'a, S> {
     /// The stop token is checked periodically during decoding. If it signals
     /// stop, the decode returns early with a cancellation error.
     #[must_use]
-    pub fn stop<S2: Stop>(self, stop: S2) -> DecodeRequest<'a, S2> {
-        DecodeRequest {
-            config: self.config,
-            data: self.data,
-            pool: self.pool,
-            stop,
-            inbound_offers: self.inbound_offers,
-        }
+    pub fn stop(mut self, stop: &'a dyn Stop) -> Self {
+        self.stop = stop;
+        self
     }
 
     /// Supply a borrowed `zenanalyze-api` offer for single-window
@@ -151,7 +144,7 @@ impl<'a, S: Stop> DecodeRequest<'a, S> {
         let guard = self.pool.map(DecodePool::acquire);
         let mut config = self.config.clone();
         config.num_threads = effective_pool_threads(config.num_threads, guard.as_ref());
-        config.decode_with_inbound_offers(self.data, &self.stop, self.inbound_offers)
+        config.decode_with_inbound_offers(&self.data, self.stop, self.inbound_offers)
         // guard drops here, releasing pool slot
     }
 
@@ -172,7 +165,7 @@ impl<'a, S: Stop> DecodeRequest<'a, S> {
         config.num_threads = effective_pool_threads(config.num_threads, guard.as_ref());
         let mut reader = config.scanline_reader_with_inbound_offers(
             self.data,
-            &self.stop,
+            self.stop,
             self.inbound_offers,
         )?;
         reader.pool_guard = guard;
@@ -201,7 +194,7 @@ mod tests {
         assert_eq!(effective_pool_threads(2, Some(&busy_guard)), 1);
 
         let cfg = DecodeConfig::new();
-        let req = cfg.request(&[]).pool(&idle).stop(Unstoppable);
+        let req = cfg.request(&[]).pool(&idle).stop(&Unstoppable);
         assert!(req.decode().is_err());
     }
 }

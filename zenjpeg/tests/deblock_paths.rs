@@ -97,7 +97,7 @@ fn try_one_shot(
     crop: Option<CropRegion>,
 ) -> Result<Vec<u8>, String> {
     let result = decoder(deblock, crop)
-        .output_format(format)
+        .with_output(format)
         .decode(jpeg, Unstoppable)
         .map_err(|e| e.to_string())?;
     result.into_pixels_u8().ok_or_else(|| "no u8 pixels".into())
@@ -121,7 +121,16 @@ fn try_scanline(
     deblock: DeblockMode,
     crop: Option<CropRegion>,
 ) -> Result<Vec<u8>, String> {
+    use zenjpeg::decoder::Rows;
     let mut reader = decoder(deblock, crop)
+        .with_output(match read {
+            "rgb8" => Rows::Rgb8,
+            "rgba8" => Rows::Rgba8,
+            "bgr8" => Rows::Bgr8,
+            "bgra8" => Rows::Bgra8,
+            "gray8" => Rows::Gray8,
+            _ => unreachable!(),
+        })
         .scanline_reader(jpeg)
         .map_err(|e| e.to_string())?;
     let (w, h) = (reader.width() as usize, reader.height() as usize);
@@ -404,8 +413,10 @@ impl how_far::Pulse for RowPulse {
 fn deblocked_reader_contract() {
     use zenjpeg::decoder::ErrorKind;
     let jpeg = encode(77, 61, Kind::YCbCr(Sub::Quarter), false);
-    let reader = |mode| {
+    use zenjpeg::decoder::Rows;
+    let reader = |mode, rows: Rows| {
         decoder(mode, None)
+            .with_output(rows)
             .num_threads(1)
             .scanline_reader(&jpeg)
             .expect("scanline_reader")
@@ -414,8 +425,8 @@ fn deblocked_reader_contract() {
     let gray8 = scanline(&jpeg, "gray8", 1, DeblockMode::Boundary4Tap, None);
     let row = 77 * 3;
 
-    // 16-bit and float reads, mixed with 8-bit ones on one reader.
-    let mut r = reader(DeblockMode::Boundary4Tap);
+    // Compare separately declared 16-bit, float and 8-bit readers.
+    let mut r = reader(DeblockMode::Boundary4Tap, Rows::Rgb16);
     let mut rgb16 = vec![rgb::RGB::<u16>::default(); 77 * 2];
     assert_eq!(
         r.read_rows_rgb16(ImgRefMut::new(&mut rgb16, 77, 2))
@@ -428,6 +439,12 @@ fn deblocked_reader_contract() {
         got, widened,
         "rgb16 holds the filtered rows at 8-bit precision"
     );
+    let mut r = reader(DeblockMode::Boundary4Tap, Rows::Bgra8);
+    assert_eq!(
+        r.read_rows_bgra8(ImgRefMut::new(&mut [0; 77 * 4 * 2], 77 * 4, 2))
+            .unwrap(),
+        2
+    );
     let mut bgra = vec![0u8; 77 * 4 * 3];
     assert_eq!(
         r.read_rows_bgra8(ImgRefMut::new(&mut bgra, 77 * 4, 3))
@@ -436,7 +453,11 @@ fn deblocked_reader_contract() {
     );
     for (i, px) in bgra.chunks(4).enumerate() {
         let p = &rgb8[2 * row + i * 3..2 * row + i * 3 + 3];
-        assert_eq!(px, [p[2], p[1], p[0], 255], "bgra8 after rgb16, pixel {i}");
+        assert_eq!(
+            px,
+            [p[2], p[1], p[0], 255],
+            "bgra8 after two rows, pixel {i}"
+        );
     }
     let err = r
         .read_rows_gray8(ImgRefMut::new(&mut [0u8; 77], 77, 1))
@@ -446,10 +467,16 @@ fn deblocked_reader_contract() {
         "{err}"
     );
 
-    let mut r = reader(DeblockMode::Boundary4Tap);
+    let mut r = reader(DeblockMode::Boundary4Tap, Rows::GrayF32);
     let mut gray_f32 = vec![0f32; 77 * 4];
     assert_eq!(
         r.read_rows_gray_f32(ImgRefMut::new(&mut gray_f32, 77, 4))
+            .unwrap(),
+        4
+    );
+    let mut r = reader(DeblockMode::Boundary4Tap, Rows::Gray16);
+    assert_eq!(
+        r.read_rows_gray16(ImgRefMut::new(&mut [0; 77 * 4], 77, 4))
             .unwrap(),
         4
     );
@@ -479,8 +506,8 @@ fn deblocked_reader_contract() {
         r.read_rows_ycbcr_native_i16(&mut y, 80, &mut cb, &mut cr, 40, 4)
             .map(|n| (n, y, cb, cr))
     };
-    let unfiltered = planes(&mut reader(DeblockMode::Off)).expect("native planes");
-    let mut r = reader(DeblockMode::Boundary4Tap);
+    let unfiltered = planes(&mut reader(DeblockMode::Off, Rows::NativeI16)).expect("native planes");
+    let mut r = reader(DeblockMode::Boundary4Tap, Rows::NativeI16);
     assert_eq!(planes(&mut r).expect("native planes"), unfiltered);
     let err = r
         .read_rows_rgb8(ImgRefMut::new(&mut vec![0u8; row], row, 1))
@@ -489,7 +516,7 @@ fn deblocked_reader_contract() {
         matches!(err.kind(), ErrorKind::InvalidState { .. }),
         "{err}"
     );
-    let mut r = reader(DeblockMode::Boundary4Tap);
+    let mut r = reader(DeblockMode::Boundary4Tap, Rows::Rgb8);
     r.read_rows_rgb8(ImgRefMut::new(&mut vec![0u8; row], row, 1))
         .unwrap();
     let err = planes(&mut r).unwrap_err();
@@ -498,17 +525,17 @@ fn deblocked_reader_contract() {
         "{err}"
     );
     assert!(
-        r.enable_native_planar().is_err(),
+        r.next_native_strip().is_err(),
         "native lending after filtered rows"
     );
     // A read of no rows starts filtering too.
-    let mut r = reader(DeblockMode::Boundary4Tap);
+    let mut r = reader(DeblockMode::Boundary4Tap, Rows::Rgb8);
     assert_eq!(
         r.read_rows_rgb8(ImgRefMut::new(&mut [], row, 0)).unwrap(),
         0
     );
     assert!(
-        r.enable_native_planar().is_err(),
+        r.next_native_strip().is_err(),
         "native lending after an empty filtered read"
     );
 
@@ -543,7 +570,7 @@ fn deblocked_reader_contract() {
     assert!(pulse.rows.load(Ordering::Relaxed) < 61);
 
     let mut components = vec![[0u16; 3]; 77];
-    let err = reader(DeblockMode::Boundary4Tap)
+    let err = reader(DeblockMode::Boundary4Tap, Rows::Components16)
         .read_rows_components16(ImgRefMut::new(&mut components, 77, 1))
         .unwrap_err();
     assert!(
@@ -558,11 +585,14 @@ fn deblocked_reader_contract() {
         DeblockMode::AutoStreamable,
         DeblockMode::Boundary4Tap,
     ] {
-        let mut fresh = reader(mode);
-        let err = fresh.enable_native_planar().unwrap_err();
+        let err = decoder(mode, None)
+            .with_output(Rows::NativeStrip)
+            .scanline_reader(&jpeg)
+            .err()
+            .unwrap();
         assert!(
             matches!(err.kind(), ErrorKind::UnsupportedFeature { .. }),
-            "fresh {mode:?} reader admitted enable_native_planar: {err}"
+            "fresh {mode:?} reader admitted native strip output: {err}"
         );
     }
 

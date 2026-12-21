@@ -1,6 +1,34 @@
 # JPEG pixels in 0.10
 
-**Design for review.** No runtime or public API changes in this proposal. The baseline is 0.9.1 plus changes through `9fab7144`. Names in examples are proposed. Changing sample values or removing public types needs a separate decision before implementation.
+**Implementation status.** Select one destination with `DecodeConfig::with_output`.
+Readers default to RGB8. A mismatched read leaves the cursor and destination
+unchanged, including on the first call. Open separate readers for separate formats.
+Borrowed data and an owned `Vec` now follow the same preparation path. A stop
+token passed through `request` or `request_cow` stays live until the reader drops.
+
+| Request | Use |
+| --- | --- |
+| `Output::Bounded` or `Output::Extended` | Exact untagged RGB, YCbCr or gray conversion. `ScanlineReader::output_format()` returns the declared format. |
+| `Rows::Gray8`, `Rows::NativeI16`, `Rows::NativeStrip` | Read JPEG Y, native planes, or sequential borrowed strips. Choose `Output::Source` for a specific reconstruction method. |
+| `Output::Pixels` | Select channel layout and output target together for source-space decoding, including tagged input and raw CMYK. A bare `PixelFormat` selects byte output. |
+
+The separate `output_format`, `output_target`, `idct_method` and `dequant_bias`
+setters have been retired. For precise floating reconstruction, use
+`Dequantization::Laplacian`. For a specific integer kernel, use
+`Reconstruction::Integer(method)`. Use `Reconstruction::Unclamped(method)`
+for source rows that need signed integer IDCT values before conversion.
+This requires a scanline reader with 8-bit DCT strips and a kernel that
+retains overshoot. Whole-image decode and routes that buffer converted
+pixels reject this request.
+
+For floating-point pixels, deblocking and sampling layouts that cannot be
+served as strips use the full floating-point reconstruction. The reader
+reports this via `is_buffered()`. For integer reconstruction followed by
+conversion to linear RGBA, select `Rows::RgbaF32` directly.
+
+Integer output supports sRGB gray, RGB, BGR, RGBA, BGRA and BGRX. Float output supports encoded or linear gray, RGB and RGBA with deblocking off. Native gray and RGB codes require U16 words with packing matching the source precision. The decoder refuses a request that would need a profile conversion, unsupported reconstruction or another layout.
+
+The rest of this document describes the proposed 0.10 design. The `StripSource` and `pipe_into` examples, general color conversion, encoder migration and removal of legacy types remain proposals.
 
 Keep JPEG reconstruction, the meaning of each sample and the output guarantee independent. A proxy should be able to request linear RGB with headroom, process it, and clip once on SDR encode. A display client should still get the fast integer path. Neither should have to know which row kernel ran.
 

@@ -88,7 +88,7 @@ fn encode_with_orientation(
 /// Path A: the native decoder with auto_orient(true) — the default.
 fn decode_auto_orient(jpeg: &[u8]) -> (u32, u32, Vec<u8>) {
     let result = Decoder::new()
-        .output_format(PixelFormat::Rgb)
+        .with_output(PixelFormat::Rgb)
         .auto_orient(true)
         .decode(jpeg, Unstoppable)
         .expect("auto-orient decode failed");
@@ -101,7 +101,7 @@ fn decode_auto_orient(jpeg: &[u8]) -> (u32, u32, Vec<u8>) {
 /// workaround from issue #149, which matches ImageMagick -auto-orient).
 fn decode_then_bake(jpeg: &[u8], orient: Orientation) -> (u32, u32, Vec<u8>) {
     let result = Decoder::new()
-        .output_format(PixelFormat::Rgb)
+        .with_output(PixelFormat::Rgb)
         .auto_orient(false)
         .decode(jpeg, Unstoppable)
         .expect("upright decode failed");
@@ -200,7 +200,7 @@ fn scanline_reader_auto_orient_matches_decode() {
             let (dw, dh, expected) = decode_auto_orient(&jpeg);
 
             let mut reader = Decoder::new()
-                .output_format(PixelFormat::Rgb)
+                .with_output(PixelFormat::Rgb)
                 .auto_orient(true)
                 .scanline_reader(&jpeg)
                 .expect("scanline reader");

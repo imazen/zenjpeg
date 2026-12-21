@@ -771,7 +771,7 @@ fn jpeg_decoder_with_limits(
     format: zenjpeg::decoder::PixelFormat,
     limits: Option<&ResourceLimits>,
 ) -> zenjpeg::decoder::Decoder {
-    let mut dec = zenjpeg::decoder::Decoder::new().output_format(format);
+    let mut dec = zenjpeg::decoder::Decoder::new().with_output(format);
     if let Some(lim) = limits {
         dec = dec.max_pixels(lim.effective_max_pixels());
         if let Some(max_mem) = lim.max_memory() {

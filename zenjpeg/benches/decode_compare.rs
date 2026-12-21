@@ -219,7 +219,7 @@ fn bench_decode_comparison(c: &mut Criterion) {
                 b.iter(|| {
                     use zenjpeg::decode::Decoder;
                     use zenjpeg::decoder::PixelFormat;
-                    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+                    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
                     decoder
                         .decode(black_box(data), Unstoppable)
                         .expect("decode failed")
@@ -236,7 +236,7 @@ fn bench_decode_comparison(c: &mut Criterion) {
                     use zenjpeg::decode::Decoder;
                     use zenjpeg::decoder::PixelFormat;
                     let decoder = Decoder::new()
-                        .output_format(PixelFormat::Rgb)
+                        .with_output(PixelFormat::Rgb)
                         .chroma_upsampling(ChromaUpsampling::NearestNeighbor);
                     decoder
                         .decode(black_box(data), Unstoppable)
@@ -280,7 +280,7 @@ fn bench_decode_comparison(c: &mut Criterion) {
                 b.iter(|| {
                     use zenjpeg::decode::Decoder;
                     use zenjpeg::decoder::PixelFormat;
-                    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+                    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
                     decoder
                         .decode(black_box(data), Unstoppable)
                         .expect("decode failed")
@@ -297,7 +297,7 @@ fn bench_decode_comparison(c: &mut Criterion) {
                     use zenjpeg::decode::Decoder;
                     use zenjpeg::decoder::PixelFormat;
                     let decoder = Decoder::new()
-                        .output_format(PixelFormat::Rgb)
+                        .with_output(PixelFormat::Rgb)
                         .chroma_upsampling(ChromaUpsampling::NearestNeighbor);
                     decoder
                         .decode(black_box(data), Unstoppable)
@@ -325,7 +325,7 @@ fn bench_decode_comparison(c: &mut Criterion) {
                 b.iter(|| {
                     use zenjpeg::decode::Decoder;
                     use zenjpeg::decoder::PixelFormat;
-                    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+                    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
                     decoder
                         .decode(black_box(data), Unstoppable)
                         .expect("decode failed")
@@ -345,7 +345,7 @@ fn bench_decode_comparison(c: &mut Criterion) {
                 b.iter(|| {
                     use zenjpeg::decode::Decoder;
                     use zenjpeg::decoder::PixelFormat;
-                    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+                    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
                     decoder
                         .decode(black_box(data), Unstoppable)
                         .expect("decode failed")
@@ -477,7 +477,7 @@ fn bench_decode_comparison(c: &mut Criterion) {
                 b.iter(|| {
                     use zenjpeg::decode::Decoder;
                     use zenjpeg::decoder::PixelFormat;
-                    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+                    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
                     decoder
                         .decode(black_box(data), Unstoppable)
                         .expect("decode failed")
@@ -566,7 +566,7 @@ fn bench_parallel_strategies(c: &mut Criterion) {
                 |b, data| {
                     b.iter(|| {
                         Decoder::new()
-                            .output_format(PixelFormat::Rgb)
+                            .with_output(PixelFormat::Rgb)
                             .parallel_strategy(*strategy)
                             .decode(black_box(data), Unstoppable)
                             .expect("decode failed")
@@ -582,7 +582,7 @@ fn bench_parallel_strategies(c: &mut Criterion) {
             |b, data| {
                 b.iter(|| {
                     Decoder::new()
-                        .output_format(PixelFormat::Rgb)
+                        .with_output(PixelFormat::Rgb)
                         .parallel_strategy(ParallelStrategy::Auto)
                         .chroma_upsampling(ChromaUpsampling::NearestNeighbor)
                         .decode(black_box(data), Unstoppable)

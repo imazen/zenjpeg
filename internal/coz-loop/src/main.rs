@@ -161,7 +161,7 @@ fn run_bench(
                 if mode == "decode" {
                     let jpeg = encode_once(&pixels, w, h, quality, subs, prog);
                     g.bench("zenjpeg", move |b| {
-                        let dec = Decoder::new().output_format(PixelFormat::Rgb);
+                        let dec = Decoder::new().with_output(PixelFormat::Rgb);
                         b.iter(|| dec.decode(&jpeg, Unstoppable).unwrap())
                     });
                 } else {
@@ -198,7 +198,7 @@ fn spec_jpeg(spec: &str) -> Vec<u8> {
 }
 
 fn decode_rgb(jpeg: &[u8]) -> Option<Vec<u8>> {
-    let dec = Decoder::new().output_format(PixelFormat::Rgb);
+    let dec = Decoder::new().with_output(PixelFormat::Rgb);
     match dec.decode(jpeg, Unstoppable) {
         Ok(img) => img.pixels_u8().map(|p| p.to_vec()),
         Err(e) => {
@@ -255,7 +255,7 @@ fn run_timed(case_path: &str, out_path: &str) {
         .parse()
         .unwrap();
     let jpeg = spec_jpeg(spec);
-    let dec = Decoder::new().output_format(PixelFormat::Rgb);
+    let dec = Decoder::new().with_output(PixelFormat::Rgb);
     let mut last: Vec<u8> = Vec::new();
     // Emit exactly ROWS metric lines regardless of `iters` (the pair metric's
     // expected row count is fixed per plan, while per-case iteration budgets
@@ -284,7 +284,7 @@ fn run_pair(case_path: &str, out_path: &str) {
     let iters: usize = lines.next().expect("iterations").trim().parse().unwrap();
     assert!(iters > 0);
     let jpeg = spec_jpeg(spec);
-    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
     if spec.starts_with("gen:solid:") {
         let blocks = verify_dc_only(&jpeg);
         eprintln!("verified_dc_only_blocks={blocks}");
@@ -436,7 +436,7 @@ fn main() {
                 jpeg.len(),
                 fold(&jpeg)
             );
-            let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+            let decoder = Decoder::new().with_output(PixelFormat::Rgb);
             let mut out_len = 0usize;
             let mut out_hash = 0u64;
             for i in 0..iters {

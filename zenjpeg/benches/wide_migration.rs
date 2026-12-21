@@ -438,7 +438,7 @@ fn bench_decode(suite: &mut Suite) {
             g.throughput(Throughput::Elements(case.pixels));
 
             g.bench("default", |b| {
-                let dec = Decoder::new().output_format(PixelFormat::Rgb);
+                let dec = Decoder::new().with_output(PixelFormat::Rgb);
                 b.iter(|| dec.decode(case.jpeg, Unstoppable))
             });
         });
@@ -449,7 +449,7 @@ fn bench_decode(suite: &mut Suite) {
             g.throughput(Throughput::Elements(case.pixels));
 
             g.bench("default", |b| {
-                let dec = Decoder::new().output_format(PixelFormat::Rgb);
+                let dec = Decoder::new().with_output(PixelFormat::Rgb);
                 b.iter(|| dec.decode(case.jpeg, Unstoppable))
             });
         });
@@ -462,16 +462,12 @@ fn bench_decode(suite: &mut Suite) {
             g.throughput(Throughput::Elements(case.pixels));
 
             g.bench("seq", |b| {
-                let dec = Decoder::new()
-                    .num_threads(1)
-                    .output_format(PixelFormat::Rgb);
+                let dec = Decoder::new().num_threads(1).with_output(PixelFormat::Rgb);
                 b.iter(|| dec.decode(case.jpeg, Unstoppable))
             });
 
             g.bench("parallel", |b| {
-                let dec = Decoder::new()
-                    .num_threads(0)
-                    .output_format(PixelFormat::Rgb);
+                let dec = Decoder::new().num_threads(0).with_output(PixelFormat::Rgb);
                 b.iter(|| dec.decode(case.jpeg, Unstoppable))
             });
         });
@@ -482,16 +478,12 @@ fn bench_decode(suite: &mut Suite) {
             g.throughput(Throughput::Elements(case.pixels));
 
             g.bench("seq", |b| {
-                let dec = Decoder::new()
-                    .num_threads(1)
-                    .output_format(PixelFormat::Rgb);
+                let dec = Decoder::new().num_threads(1).with_output(PixelFormat::Rgb);
                 b.iter(|| dec.decode(case.jpeg, Unstoppable))
             });
 
             g.bench("parallel", |b| {
-                let dec = Decoder::new()
-                    .num_threads(0)
-                    .output_format(PixelFormat::Rgb);
+                let dec = Decoder::new().num_threads(0).with_output(PixelFormat::Rgb);
                 b.iter(|| dec.decode(case.jpeg, Unstoppable))
             });
         });
@@ -510,7 +502,7 @@ fn bench_decode(suite: &mut Suite) {
                 let dec = Decoder::new()
                     .num_threads(1)
                     .chroma_upsampling(zenjpeg::decode::ChromaUpsampling::NearestNeighbor)
-                    .output_format(PixelFormat::Rgb);
+                    .with_output(PixelFormat::Rgb);
                 let mut reader = dec.scanline_reader(baseline_420_2k_for_wave.jpeg).unwrap();
                 let w = reader.width() as usize;
                 let h = reader.height() as usize;
@@ -527,7 +519,7 @@ fn bench_decode(suite: &mut Suite) {
                 let dec = Decoder::new()
                     .num_threads(0)
                     .chroma_upsampling(zenjpeg::decode::ChromaUpsampling::NearestNeighbor)
-                    .output_format(PixelFormat::Rgb);
+                    .with_output(PixelFormat::Rgb);
                 let mut reader = dec.scanline_reader(baseline_420_2k_for_wave.jpeg).unwrap();
                 let w = reader.width() as usize;
                 let h = reader.height() as usize;
@@ -548,7 +540,7 @@ fn bench_decode(suite: &mut Suite) {
                 let dec = Decoder::new()
                     .num_threads(1)
                     .chroma_upsampling(zenjpeg::decode::ChromaUpsampling::NearestNeighbor)
-                    .output_format(PixelFormat::Rgb);
+                    .with_output(PixelFormat::Rgb);
                 let mut reader = dec.scanline_reader(baseline_420_4k_for_wave.jpeg).unwrap();
                 let w = reader.width() as usize;
                 let h = reader.height() as usize;
@@ -565,7 +557,7 @@ fn bench_decode(suite: &mut Suite) {
                 let dec = Decoder::new()
                     .num_threads(0)
                     .chroma_upsampling(zenjpeg::decode::ChromaUpsampling::NearestNeighbor)
-                    .output_format(PixelFormat::Rgb);
+                    .with_output(PixelFormat::Rgb);
                 let mut reader = dec.scanline_reader(baseline_420_4k_for_wave.jpeg).unwrap();
                 let w = reader.width() as usize;
                 let h = reader.height() as usize;
@@ -587,16 +579,15 @@ fn bench_decode(suite: &mut Suite) {
         g.throughput(Throughput::Elements(baseline_420_2k.pixels));
 
         g.bench("jpegli", |b| {
-            let dec = Decoder::new()
-                .idct_method(zenjpeg::decode::IdctMethod::Jpegli)
-                .output_format(PixelFormat::Rgb);
+            let dec = Decoder::new().with_output(zenjpeg::decoder::Output::Source {
+                format: zenjpeg::decoder::Rows::Rgb8,
+                via: zenjpeg::decoder::Reconstruction::Integer(zenjpeg::decode::IdctMethod::Jpegli),
+            });
             b.iter(|| dec.decode(baseline_420_2k.jpeg, Unstoppable))
         });
 
         g.bench("libjpeg", |b| {
-            let dec = Decoder::new()
-                .idct_method(zenjpeg::decode::IdctMethod::Libjpeg)
-                .output_format(PixelFormat::Rgb);
+            let dec = Decoder::new().with_output(PixelFormat::Rgb);
             b.iter(|| dec.decode(baseline_420_2k.jpeg, Unstoppable))
         });
     });
@@ -609,14 +600,14 @@ fn bench_decode(suite: &mut Suite) {
         g.bench("triangle", |b| {
             let dec = Decoder::new()
                 .chroma_upsampling(zenjpeg::decode::ChromaUpsampling::Triangle)
-                .output_format(PixelFormat::Rgb);
+                .with_output(PixelFormat::Rgb);
             b.iter(|| dec.decode(baseline_420_2k.jpeg, Unstoppable))
         });
 
         g.bench("nearest", |b| {
             let dec = Decoder::new()
                 .chroma_upsampling(zenjpeg::decode::ChromaUpsampling::NearestNeighbor)
-                .output_format(PixelFormat::Rgb);
+                .with_output(PixelFormat::Rgb);
             b.iter(|| dec.decode(baseline_420_2k.jpeg, Unstoppable))
         });
     });
@@ -637,21 +628,21 @@ fn bench_decode(suite: &mut Suite) {
         g.bench("off", |b| {
             let dec = Decoder::new()
                 .deblock(zenjpeg::decode::DeblockMode::Off)
-                .output_format(PixelFormat::Rgb);
+                .with_output(PixelFormat::Rgb);
             b.iter(|| dec.decode(lowq_jpeg_2k, Unstoppable))
         });
 
         g.bench("boundary4tap", |b| {
             let dec = Decoder::new()
                 .deblock(zenjpeg::decode::DeblockMode::Boundary4Tap)
-                .output_format(PixelFormat::Rgb);
+                .with_output(PixelFormat::Rgb);
             b.iter(|| dec.decode(lowq_jpeg_2k, Unstoppable))
         });
 
         g.bench("knusperli", |b| {
             let dec = Decoder::new()
                 .deblock(zenjpeg::decode::DeblockMode::Knusperli)
-                .output_format(PixelFormat::Rgb);
+                .with_output(PixelFormat::Rgb);
             b.iter(|| dec.decode(lowq_jpeg_2k, Unstoppable))
         });
     });
@@ -662,31 +653,31 @@ fn bench_decode(suite: &mut Suite) {
         g.throughput(Throughput::Elements(baseline_420_2k.pixels));
 
         g.bench("rgb8", |b| {
-            let dec = Decoder::new().output_format(PixelFormat::Rgb);
+            let dec = Decoder::new().with_output(PixelFormat::Rgb);
             b.iter(|| dec.decode(baseline_420_2k.jpeg, Unstoppable))
         });
         g.bench("rgba8", |b| {
-            let dec = Decoder::new().output_format(PixelFormat::Rgba);
+            let dec = Decoder::new().with_output(PixelFormat::Rgba);
             b.iter(|| dec.decode(baseline_420_2k.jpeg, Unstoppable))
         });
         g.bench("bgr8", |b| {
-            let dec = Decoder::new().output_format(PixelFormat::Bgr);
+            let dec = Decoder::new().with_output(PixelFormat::Bgr);
             b.iter(|| dec.decode(baseline_420_2k.jpeg, Unstoppable))
         });
         g.bench("bgra8", |b| {
-            let dec = Decoder::new().output_format(PixelFormat::Bgra);
+            let dec = Decoder::new().with_output(PixelFormat::Bgra);
             b.iter(|| dec.decode(baseline_420_2k.jpeg, Unstoppable))
         });
         g.bench("gray8", |b| {
-            let dec = Decoder::new().output_format(PixelFormat::Gray);
+            let dec = Decoder::new().with_output(PixelFormat::Gray);
             b.iter(|| dec.decode(baseline_420_2k.jpeg, Unstoppable))
         });
         g.bench("rgb16", |b| {
-            let dec = Decoder::new().output_format(PixelFormat::Rgb16);
+            let dec = Decoder::new().with_output(PixelFormat::Rgb16);
             b.iter(|| dec.decode(baseline_420_2k.jpeg, Unstoppable))
         });
         g.bench("rgbf32", |b| {
-            let dec = Decoder::new().output_format(PixelFormat::RgbF32);
+            let dec = Decoder::new().with_output(PixelFormat::RgbF32);
             b.iter(|| dec.decode(baseline_420_2k.jpeg, Unstoppable))
         });
     });
@@ -697,13 +688,13 @@ fn bench_decode(suite: &mut Suite) {
         g.throughput(Throughput::Elements(baseline_420_2k.pixels));
 
         g.bench("full_decode", |b| {
-            let dec = Decoder::new().output_format(PixelFormat::Rgb);
+            let dec = Decoder::new().with_output(PixelFormat::Rgb);
             b.iter(|| dec.decode(baseline_420_2k.jpeg, Unstoppable))
         });
 
         g.bench("scanline_reader", |b| {
             b.iter(|| {
-                let dec = Decoder::new().output_format(PixelFormat::Rgb);
+                let dec = Decoder::new().with_output(PixelFormat::Rgb);
                 let mut reader = dec.scanline_reader(baseline_420_2k.jpeg).unwrap();
                 let w = reader.width() as usize;
                 let h = reader.height() as usize;
@@ -722,12 +713,12 @@ fn bench_decode(suite: &mut Suite) {
         g.throughput(Throughput::Elements((S2K.0 * S2K.1) as u64));
 
         g.bench("gray_to_rgb", |b| {
-            let dec = Decoder::new().output_format(PixelFormat::Rgb);
+            let dec = Decoder::new().with_output(PixelFormat::Rgb);
             b.iter(|| dec.decode(gray_jpeg_2k, Unstoppable))
         });
 
         g.bench("gray_to_gray", |b| {
-            let dec = Decoder::new().output_format(PixelFormat::Gray);
+            let dec = Decoder::new().with_output(PixelFormat::Gray);
             b.iter(|| dec.decode(gray_jpeg_2k, Unstoppable))
         });
     });
@@ -738,14 +729,15 @@ fn bench_decode(suite: &mut Suite) {
         g.throughput(Throughput::Elements(baseline_420_2k.pixels));
 
         g.bench("default", |b| {
-            let dec = Decoder::new().output_format(PixelFormat::Rgb);
+            let dec = Decoder::new().with_output(PixelFormat::Rgb);
             b.iter(|| dec.decode(baseline_420_2k.jpeg, Unstoppable))
         });
 
         g.bench("dequant_bias", |b| {
-            let dec = Decoder::new()
-                .dequant_bias(true)
-                .output_format(PixelFormat::Rgb);
+            let dec = Decoder::new().with_output(zenjpeg::decoder::Output::Pixels {
+                format: Some(PixelFormat::Rgb),
+                target: zenjpeg::decoder::OutputTarget::SrgbF32Precise,
+            });
             b.iter(|| dec.decode(baseline_420_2k.jpeg, Unstoppable))
         });
     });

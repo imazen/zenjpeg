@@ -398,12 +398,12 @@ fn fast_restoration_intent_and_require_projection() {
     // Grayscale cannot run 3-component projection -> ConsistencyUnavailable when required.
     let gray_jpeg = encode_gray_jpeg(48, 48, 25.0);
     let gray_plain = Decoder::new()
-        .output_format(PixelFormat::Gray)
+        .with_output(PixelFormat::Gray)
         .decode(&gray_jpeg, Unstoppable)
         .unwrap();
     let gray_req = Decoder::new()
         .restoration(Restoration::fast().require_projection(true))
-        .output_format(PixelFormat::Gray)
+        .with_output(PixelFormat::Gray)
         .decode(&gray_jpeg, Unstoppable)
         .unwrap();
     let summary = gray_req.restoration().expect("summary present");
@@ -426,7 +426,7 @@ fn fast_restoration_supports_u8_layouts_and_f32_targets() {
 
     let res_rgb = Decoder::new()
         .restoration(Restoration::fast())
-        .output_format(PixelFormat::Rgb)
+        .with_output(PixelFormat::Rgb)
         .decode(&jpeg, Unstoppable)
         .unwrap();
     let rgb_px = res_rgb.pixels_u8().unwrap();
@@ -434,7 +434,7 @@ fn fast_restoration_supports_u8_layouts_and_f32_targets() {
 
     let res_rgba = Decoder::new()
         .restoration(Restoration::fast())
-        .output_format(PixelFormat::Rgba)
+        .with_output(PixelFormat::Rgba)
         .decode(&jpeg, Unstoppable)
         .unwrap();
     let rgba_px = res_rgba.pixels_u8().unwrap();
@@ -448,7 +448,7 @@ fn fast_restoration_supports_u8_layouts_and_f32_targets() {
 
     let res_bgra = Decoder::new()
         .restoration(Restoration::fast())
-        .output_format(PixelFormat::Bgra)
+        .with_output(PixelFormat::Bgra)
         .decode(&jpeg, Unstoppable)
         .unwrap();
     let bgra_px = res_bgra.pixels_u8().unwrap();
@@ -461,7 +461,7 @@ fn fast_restoration_supports_u8_layouts_and_f32_targets() {
 
     let res_bgr = Decoder::new()
         .restoration(Restoration::fast())
-        .output_format(PixelFormat::Bgr)
+        .with_output(PixelFormat::Bgr)
         .decode(&jpeg, Unstoppable)
         .unwrap();
     let bgr_px = res_bgr.pixels_u8().unwrap();
@@ -474,14 +474,17 @@ fn fast_restoration_supports_u8_layouts_and_f32_targets() {
 
     let res_gray = Decoder::new()
         .restoration(Restoration::fast())
-        .output_format(PixelFormat::Gray)
+        .with_output(PixelFormat::Gray)
         .decode(&jpeg, Unstoppable)
         .unwrap();
     assert_eq!(res_gray.pixels_u8().unwrap().len(), npix);
 
     let res_f32 = Decoder::new()
         .restoration(Restoration::fast())
-        .output_target(OutputTarget::SrgbF32)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: OutputTarget::SrgbF32,
+        })
         .decode(&jpeg, Unstoppable)
         .unwrap();
     assert!(res_f32.restoration().unwrap().applied());
@@ -494,15 +497,20 @@ fn fast_restoration_supports_u8_layouts_and_f32_targets() {
 
     let res_f32_gray = Decoder::new()
         .restoration(Restoration::fast())
-        .output_target(OutputTarget::SrgbF32)
-        .output_format(PixelFormat::Gray)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: Some(PixelFormat::Gray),
+            target: OutputTarget::SrgbF32,
+        })
         .decode(&jpeg, Unstoppable)
         .unwrap();
     assert_eq!(res_f32_gray.pixels_f32().unwrap().len(), npix);
 
     let res_linear = Decoder::new()
         .restoration(Restoration::fast())
-        .output_target(OutputTarget::LinearF32)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: OutputTarget::LinearF32,
+        })
         .decode(&jpeg, Unstoppable)
         .unwrap();
     assert_eq!(res_linear.pixels_f32().unwrap().len(), npix * 3);
@@ -510,8 +518,10 @@ fn fast_restoration_supports_u8_layouts_and_f32_targets() {
     // Unsupported pixel formats reject cleanly.
     let bad_f32 = Decoder::new()
         .restoration(Restoration::fast())
-        .output_target(OutputTarget::SrgbF32)
-        .output_format(PixelFormat::Rgba)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: Some(PixelFormat::Rgba),
+            target: OutputTarget::SrgbF32,
+        })
         .decode(&jpeg, Unstoppable)
         .unwrap_err();
     assert!(matches!(
@@ -521,7 +531,7 @@ fn fast_restoration_supports_u8_layouts_and_f32_targets() {
 
     let bad_u8 = Decoder::new()
         .restoration(Restoration::fast())
-        .output_format(PixelFormat::RgbF32)
+        .with_output(PixelFormat::RgbF32)
         .decode(&jpeg, Unstoppable)
         .unwrap_err();
     assert!(matches!(
@@ -639,7 +649,7 @@ fn fast_restoration_path_parity_decode_into_scanline_reader_and_pool() {
 
     let expected_bgra = Decoder::new()
         .restoration(Restoration::fast())
-        .output_format(PixelFormat::Bgra)
+        .with_output(PixelFormat::Bgra)
         .decode(&jpeg, Unstoppable)
         .unwrap();
     let mut into_bgra = vec![0u8; 64 * 48 * 4];
@@ -695,7 +705,10 @@ fn fast_restoration_path_parity_decode_into_scanline_reader_and_pool() {
     assert!(
         Decoder::new()
             .deblock(DeblockMode::Boundary4Tap)
-            .output_target(OutputTarget::SrgbF32)
+            .with_output(zenjpeg::decoder::Output::Pixels {
+                format: None,
+                target: OutputTarget::SrgbF32
+            })
             .scanline_reader_cow(Cow::Owned(oriented_jpeg))
             .is_ok()
     );
@@ -706,7 +719,7 @@ fn fast_restoration_cmyk_limits_cancellation_and_validation() {
     let gray_jpeg = encode_gray_jpeg(48, 48, 25.0);
     let gray_res = Decoder::new()
         .restoration(Restoration::fast())
-        .output_format(PixelFormat::Gray)
+        .with_output(PixelFormat::Gray)
         .decode(&gray_jpeg, Unstoppable)
         .unwrap();
     assert_eq!(gray_res.dimensions(), (48, 48));
@@ -716,7 +729,7 @@ fn fast_restoration_cmyk_limits_cancellation_and_validation() {
     let cmyk_jpeg = make_cmyk_jpeg(8, 8);
     let cmyk_rgb = Decoder::new()
         .restoration(Restoration::fast())
-        .output_format(PixelFormat::Rgb)
+        .with_output(PixelFormat::Rgb)
         .decode(&cmyk_jpeg, Unstoppable)
         .unwrap();
     assert_eq!(cmyk_rgb.dimensions(), (8, 8));
@@ -727,7 +740,7 @@ fn fast_restoration_cmyk_limits_cancellation_and_validation() {
 
     let cmyk_raw = Decoder::new()
         .restoration(Restoration::fast())
-        .output_format(PixelFormat::Cmyk)
+        .with_output(PixelFormat::Cmyk)
         .decode(&cmyk_jpeg, Unstoppable)
         .unwrap();
     assert_eq!(cmyk_raw.dimensions(), (8, 8));
@@ -748,12 +761,18 @@ fn fast_restoration_cmyk_limits_cancellation_and_validation() {
         Decoder::new()
             .deblock(DeblockMode::Auto)
             .restoration(Restoration::fast()),
-        Decoder::new()
-            .restoration(Restoration::fast())
-            .output_target(OutputTarget::SrgbF32Precise),
-        Decoder::new()
-            .restoration(Restoration::fast())
-            .dequant_bias(true),
+        Decoder::new().restoration(Restoration::fast()).with_output(
+            zenjpeg::decoder::Output::Pixels {
+                format: None,
+                target: OutputTarget::SrgbF32Precise,
+            },
+        ),
+        Decoder::new().restoration(Restoration::fast()).with_output(
+            zenjpeg::decoder::Output::Pixels {
+                format: None,
+                target: zenjpeg::decoder::OutputTarget::SrgbF32Precise,
+            },
+        ),
     ] {
         assert!(matches!(
             bad_cfg.decode(&jpeg, Unstoppable).unwrap_err().kind(),
@@ -776,7 +795,10 @@ fn fast_restoration_cmyk_limits_cancellation_and_validation() {
     // Native16 output target and SOF3 lossless frames are rejected consistently.
     let native16_err = Decoder::new()
         .restoration(Restoration::fast())
-        .output_target(OutputTarget::Native16)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: OutputTarget::Native16,
+        })
         .decode(&jpeg, Unstoppable)
         .unwrap_err();
     assert!(matches!(
@@ -965,7 +987,7 @@ fn smart_restoration_exposes_reuses_and_validates_zenanalyze_offers() {
     let reused_windows = smart_dec
         .request(&jpeg)
         .analysis_offers(&refs)
-        .stop(Unstoppable)
+        .stop(&Unstoppable)
         .decode()
         .unwrap();
     assert_eq!(
@@ -1688,7 +1710,7 @@ fn fast_restoration_color_models_projection_and_subsampling_accounting() {
     let cmyk_tight = Decoder::new()
         .restoration(Restoration::fast())
         .max_memory(8192)
-        .output_format(PixelFormat::Rgb)
+        .with_output(PixelFormat::Rgb)
         .decode(&cmyk_jpeg, Unstoppable)
         .unwrap();
     assert_eq!(
@@ -1770,12 +1792,12 @@ fn fast_restoration_unchanged_outputs_and_scanline_admission_parity() {
     let dec = Decoder::new().restoration(Restoration::fast());
 
     let plain_gray = Decoder::new()
-        .output_format(PixelFormat::Gray)
+        .with_output(PixelFormat::Gray)
         .decode(&q98_420, Unstoppable)
         .unwrap();
     let skip_gray = dec
         .clone()
-        .output_format(PixelFormat::Gray)
+        .with_output(PixelFormat::Gray)
         .decode(&q98_420, Unstoppable)
         .unwrap();
     assert!(
@@ -1791,8 +1813,13 @@ fn fast_restoration_unchanged_outputs_and_scanline_admission_parity() {
 
     // Borrowed and owned scanline_reader Gray8 on skipped frame must also match Y-plane 0-diff!
     for mut reader in [
-        dec.scanline_reader(&q98_420).unwrap(),
-        dec.scanline_reader_cow(Cow::Owned(q98_420.clone()))
+        dec.clone()
+            .with_output(zenjpeg::decoder::Rows::Gray8)
+            .scanline_reader(&q98_420)
+            .unwrap(),
+        dec.clone()
+            .with_output(zenjpeg::decoder::Rows::Gray8)
+            .scanline_reader_cow(Cow::Owned(q98_420.clone()))
             .unwrap(),
     ] {
         let mut scan_gray = vec![0u8; 64 * 64];
@@ -1816,14 +1843,18 @@ fn fast_restoration_unchanged_outputs_and_scanline_admission_parity() {
         (OutputTarget::LinearF32, PixelFormat::Rgb),
     ] {
         let plain = Decoder::new()
-            .output_target(target)
-            .output_format(fmt)
+            .with_output(zenjpeg::decoder::Output::Pixels {
+                format: Some(fmt),
+                target,
+            })
             .decode(&q98_420, Unstoppable)
             .unwrap();
         let skipped = dec
             .clone()
-            .output_target(target)
-            .output_format(fmt)
+            .with_output(zenjpeg::decoder::Output::Pixels {
+                format: Some(fmt),
+                target,
+            })
             .decode(&q98_420, Unstoppable)
             .unwrap();
         assert!(!skipped.restoration().unwrap().applied());
@@ -1846,9 +1877,12 @@ fn fast_restoration_unchanged_outputs_and_scanline_admission_parity() {
         OutputTarget::SrgbF32,
         OutputTarget::LinearF32,
     ] {
-        let bad = Decoder::new()
-            .restoration(Restoration::fast())
-            .output_target(bad_target);
+        let bad = Decoder::new().restoration(Restoration::fast()).with_output(
+            zenjpeg::decoder::Output::Pixels {
+                format: None,
+                target: bad_target,
+            },
+        );
         for data in [&jpeg, &oriented_jpeg] {
             assert!(matches!(
                 bad.scanline_reader(data).err().unwrap().kind(),
@@ -1911,10 +1945,14 @@ fn fast_restoration_unchanged_outputs_and_scanline_admission_parity() {
     // Restored Gray8 scanline_reader also matches restored decode(Gray) bit-for-bit.
     let restored_gray = dec
         .clone()
-        .output_format(PixelFormat::Gray)
+        .with_output(PixelFormat::Gray)
         .decode(&jpeg, Unstoppable)
         .unwrap();
-    let mut r_gray = dec.scanline_reader(&jpeg).unwrap();
+    let mut r_gray = dec
+        .clone()
+        .with_output(zenjpeg::decoder::Rows::Gray8)
+        .scanline_reader(&jpeg)
+        .unwrap();
     let mut scan_r_gray = vec![0u8; 64 * 48];
     let mut rows = 0usize;
     while !r_gray.is_finished() {

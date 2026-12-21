@@ -79,7 +79,7 @@ fn main() {
                 reps
             );
             for _ in 0..reps {
-                let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+                let decoder = Decoder::new().with_output(PixelFormat::Rgb);
                 let result = decoder
                     .decode(black_box(&jpeg_data), Unstoppable)
                     .expect("decode failed");

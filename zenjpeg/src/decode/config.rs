@@ -128,7 +128,7 @@ pub enum ChromaUpsampling {
 ///
 /// The default is `Libjpeg` (since 2026-07-15): it is both the more accurate
 /// integer kernel and byte-exact with libjpeg-turbo/mozjpeg/djpeg. Set
-/// `.idct_method(IdctMethod::Jpegli)` explicitly to opt into the faster 12-bit
+/// `Reconstruction::Integer(IdctMethod::Jpegli)` to opt into the faster 12-bit
 /// kernel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -1037,7 +1037,7 @@ pub(crate) struct ResolvedCrop {
 ///
 /// // f32 sRGB with unclamped IDCT
 /// let result = Decoder::new()
-///     .output_target(OutputTarget::SrgbF32)
+///     .with_output(zenjpeg::decoder::Output::Pixels { format: None, target: zenjpeg::decoder::OutputTarget::SrgbF32 })
 ///     .decode(&jpeg_data, enough::Unstoppable)?;
 /// let pixels: &[f32] = result.pixels_f32().unwrap();
 /// ```
@@ -1114,14 +1114,9 @@ pub struct DecodeConfig {
     /// See [`crate::foundation::alloc`].
     pub(crate) alloc_pref: zencodec::resources::AllocPreference,
 
-    /// Whether a wave-parallel scanline reader (`parallel`, nearest-neighbour
-    /// 4:2:2 / 4:2:0, MCU-row DRI) starts on its planar wave rather than RGB
-    /// rows. Internal callers that will read luma, f32 or YCbCr set it
-    /// ([`DecodeConfig::for_plane_reads`]); otherwise the reader moves to the
-    /// planes on the first such read. Always `false` through the public API.
-    pub(crate) wave_planes: bool,
-
-    /// Optional `zensr` neural JPEG artifact restoration settings.
+    pub(super) output: Option<super::Output>,
+    pub(crate) rows: super::Rows,
+    pub(super) row_layout: Option<zenpixels::SampleLayout>,
     #[cfg(feature = "fast-restoration")]
     pub(crate) restoration: Option<crate::restoration::Restoration>,
 }
@@ -1145,7 +1140,7 @@ impl core::fmt::Debug for DecodeConfig {
             .field("idct_method", &self.idct_method)
             .field("deblock_mode", &self.deblock_mode)
             .field("alloc_pref", &self.alloc_pref)
-            .field("wave_planes", &self.wave_planes);
+            .field("output", &self.output);
         #[cfg(feature = "fast-restoration")]
         s.field("restoration", &self.restoration);
         s.finish()
@@ -1171,7 +1166,9 @@ impl Default for DecodeConfig {
             idct_method: None,
             deblock_mode: DeblockMode::default(),
             alloc_pref: zencodec::resources::AllocPreference::CodecDefault,
-            wave_planes: false,
+            output: None,
+            rows: super::Rows::Rgb8,
+            row_layout: None,
             #[cfg(feature = "fast-restoration")]
             restoration: None,
         }
@@ -1244,7 +1241,7 @@ pub struct DecodeResult {
     pub(crate) format: crate::types::PixelFormat,
     output_target: OutputTarget,
     pixels_u8: Option<Vec<u8>>,
-    pixels_f32: Option<Vec<f32>>,
+    pub(super) pixels_f32: Option<Vec<f32>>,
     pixels_u16: Option<Vec<u16>>,
     sample_precision: u8,
     /// Gain map from UltraHDR images. `None` for regular JPEGs or Discard mode.
@@ -1398,7 +1395,7 @@ impl DecodeResult {
         }
         if let Some(px) = self.pixels_f32.take() {
             // f32 buffers are packed with one element per channel.
-            let ch = self.format.num_channels();
+            let ch = self.format.stored_channels();
             self.pixels_f32 = Some(permute_interleaved(&px, w, h, ch, transform));
         }
         if let Some(px) = self.pixels_u16.take() {
@@ -1406,7 +1403,7 @@ impl DecodeResult {
                 &px,
                 w,
                 h,
-                self.format.num_channels(),
+                self.format.stored_channels(),
                 transform,
             ));
         }
@@ -1428,7 +1425,7 @@ impl DecodeResult {
             self.pixels_u8 = Some(crop_interleaved(&px, w, x, y, new_w, new_h, ch));
         }
         if let Some(px) = self.pixels_f32.take() {
-            let ch = self.format.num_channels();
+            let ch = self.format.stored_channels();
             self.pixels_f32 = Some(crop_interleaved(&px, w, x, y, new_w, new_h, ch));
         }
         if let Some(px) = self.pixels_u16.take() {
@@ -1439,7 +1436,7 @@ impl DecodeResult {
                 y,
                 new_w,
                 new_h,
-                self.format.num_channels(),
+                self.format.stored_channels(),
             ));
         }
         self.width = new_w as u32;
@@ -1558,11 +1555,7 @@ impl DecodeResult {
     /// For u8: bytes per row. For u16/f32: samples per row.
     #[must_use]
     pub fn stride(&self) -> usize {
-        if self.output_target.is_f32() {
-            self.width as usize * self.format.num_channels()
-        } else {
-            self.width as usize * self.bytes_per_pixel()
-        }
+        self.width as usize * self.format.stored_channels()
     }
 
     /// Access preserved extras (metadata and secondary images).

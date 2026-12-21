@@ -22,7 +22,7 @@ fn main() {
     for _ in 0..iters {
         let t = Instant::now();
         let res = zenjpeg::decoder::Decoder::new()
-            .output_format(zenjpeg::decoder::PixelFormat::Rgb)
+            .with_output(zenjpeg::decoder::PixelFormat::Rgb)
             .decode(&data, Unstoppable)
             .expect("decode");
         times.push(t.elapsed());

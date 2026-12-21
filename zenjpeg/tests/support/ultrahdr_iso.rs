@@ -20,6 +20,17 @@ pub fn fixture(
     alternate_headroom: u32,
     channels: [[u32; 5]; 3],
 ) -> Vec<u8> {
+    fixture_with_samples(patches, base_icc, &[gain], alternate_headroom, channels)
+}
+
+/// Use one gray sample or three independent RGB gain samples.
+pub fn fixture_with_samples(
+    patches: &[[u8; 3]],
+    base_icc: Option<&[u8]>,
+    gain: &[u8],
+    alternate_headroom: u32,
+    channels: [[u32; 5]; 3],
+) -> Vec<u8> {
     let mut base_segments = vec![Segment::PreFrame(app14(0))];
     if let Some(icc) = base_icc {
         let payload = [&[1, 1], icc].concat();
@@ -48,8 +59,12 @@ pub fn fixture(
     let secondary = write(&Spec {
         width: 8,
         height: 8,
-        comps: vec![Comp { id: 1, h: 1, v: 1 }],
-        block: &|_, _, _| dc_block(gain),
+        comps: if gain.len() == 1 {
+            vec![Comp { id: 1, h: 1, v: 1 }]
+        } else {
+            b"RGB".iter().map(|&id| Comp { id, h: 1, v: 1 }).collect()
+        },
+        block: &|c, _, _| dc_block(gain[c]),
         restart_interval: 0,
         quant: 8,
         segments: vec![Segment::PreFrame(app2(urn, &iso))],

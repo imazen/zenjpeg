@@ -39,6 +39,48 @@ pub(crate) struct RstScanResult {
     pub entropy_end: usize,
 }
 
+/// Build just the two pre-admitted offset tables. Surplus, incomplete,
+/// or disallowed restart sequences are left to the strip decoder.
+#[cfg(feature = "parallel")]
+pub(super) fn wave_segments(
+    data: &[u8],
+    count: usize,
+    recover: bool,
+) -> crate::error::Result<Option<(Vec<usize>, Vec<usize>)>> {
+    use crate::foundation::alloc::try_alloc_vec;
+    let mut starts = try_alloc_vec(count, "wave starts")?;
+    let mut ends = try_alloc_vec(count, "wave ends")?;
+    let mut segment = 0;
+    for at in memchr::memchr_iter(255, data) {
+        match data.get(at + 1).copied() {
+            Some(0 | 255) => continue, // stuffed byte or fill
+            Some(code @ 208..=215) => {
+                if segment + 1 == count || (!recover && usize::from(code - 208) != segment & 7) {
+                    return Ok(None);
+                }
+                ends[segment] = at + 2;
+                segment += 1;
+                starts[segment] = at + 2;
+            }
+            Some(_) => {
+                ends[segment] = at + 2;
+                break;
+            }
+            None => break,
+        }
+    }
+    if segment + 1 != count {
+        return Ok(None);
+    }
+    if ends[segment] == 0 {
+        if !recover {
+            return Ok(None);
+        }
+        ends[segment] = data.len();
+    }
+    Ok(Some((starts, ends)))
+}
+
 /// Incremental cursor over an append-only entropy prefix. Only a trailing FF
 /// may be re-examined when the marker code arrives in the next HTTP chunk.
 #[cfg(any(feature = "zencodec", test))]
@@ -384,6 +426,32 @@ pub(crate) fn compute_segments(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn wave_index_is_bounded_by_the_frame() {
+        let scan = [
+            255, 0, 1, 255, 255, 208, 10, 255, 209, 20, 255, 217, 255, 210,
+        ];
+        assert_eq!(
+            wave_segments(&scan, 3, false).unwrap().unwrap(),
+            (vec![0, 6, 9], vec![6, 9, 12])
+        );
+        for count in [2, 4] {
+            assert!(wave_segments(&scan, count, true).unwrap().is_none());
+        }
+        for end in [10, 11] {
+            assert!(wave_segments(&scan[..end], 3, false).unwrap().is_none());
+            assert_eq!(
+                wave_segments(&scan[..end], 3, true).unwrap().unwrap().1[2],
+                end
+            );
+        }
+        let mut wrong = scan;
+        wrong[5] = 211;
+        assert!(wave_segments(&wrong, 3, false).unwrap().is_none());
+        assert!(wave_segments(&wrong, 3, true).unwrap().is_some());
+    }
 
     #[test]
     fn test_no_markers() {

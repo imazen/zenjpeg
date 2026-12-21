@@ -7,7 +7,7 @@
 //! |---|---|---|---|
 //! | libjpeg-turbo | Pillow (`python3`) | jpegli's rule, decided at the first SOS | triangle (fancy), exact |
 //! | IJG libjpeg 9 | `djpeg -nosmooth` | component IDs first, then JFIF, then APP14 | nearest (replication), exact |
-//! | jpegli | `djpegli` (path in `ZENJPEG_DJPEGLI`, required when set) | `ProcessSOF`, decided at SOF | triangle, within 1 of zenjpeg's `dequant_bias(true)` decode |
+//! | jpegli | `djpegli` (path in `ZENJPEG_DJPEGLI`, required when set) | `ProcessSOF`, decided at SOF | triangle, within 1 of zenjpeg's `SrgbF32Precise` decode |
 //!
 //! Each decoder's rule is modelled below, so a fixture where a decoder
 //! interprets the colour model differently from zenjpeg is asserted to be
@@ -49,7 +49,9 @@ use enough::Unstoppable;
 use jpeg_writer::{Comp, Segment, Spec, app14, dc_block, jfif, resignal};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use zenjpeg::decode::{ChromaUpsampling, Decoder, IdctMethod};
+use zenjpeg::decode::{
+    ChromaUpsampling, Decoder, IdctMethod, Output, OutputTarget, Reconstruction, Rows,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Interp {
@@ -217,7 +219,10 @@ fn djpegli(bin: &Path, jpeg: &Path) -> Vec<u8> {
 fn zen(jpeg: &[u8], ups: ChromaUpsampling) -> Vec<u8> {
     Decoder::new()
         .chroma_upsampling(ups)
-        .idct_method(IdctMethod::Libjpeg)
+        .with_output(Output::Source {
+            format: Rows::Rgb8,
+            via: Reconstruction::Integer(IdctMethod::Libjpeg),
+        })
         .decode(jpeg, Unstoppable)
         .expect("zenjpeg decode")
         .into_pixels_u8()
@@ -225,10 +230,13 @@ fn zen(jpeg: &[u8], ups: ChromaUpsampling) -> Vec<u8> {
 }
 
 /// zenjpeg's port of jpegli's decoder reconstruction: Laplacian
-/// dequantization biases and the f32 IDCT (`dequant_bias(true)`), quantized.
+/// dequantization biases and the f32 IDCT, quantized.
 fn zen_jpegli(jpeg: &[u8]) -> Vec<u8> {
     Decoder::new()
-        .dequant_bias(true)
+        .with_output(Output::Pixels {
+            format: None,
+            target: OutputTarget::SrgbF32Precise,
+        })
         .decode(jpeg, Unstoppable)
         .expect("zenjpeg dequant-bias decode")
         .into_pixels_f32()
@@ -587,7 +595,7 @@ fn oracles_agree_on_colour_model_and_rgb_pixels() {
             run: Box::new(move |p| djpegli(&bin, p)),
             rule: rule_jpegli,
             zen: zen_jpegli,
-            // zenjpeg's `dequant_bias(true)` decode ports jpegli's
+            // zenjpeg's `SrgbF32Precise` decode ports jpegli's
             // reconstruction (Laplacian biases, f32 IDCT); jpegli keeps the
             // whole pipeline in f32 and rounds once, at the end. Measured 1 on
             // every fixture (2026-10-10, djpegli from internal/jpegli-cpp).

@@ -14,9 +14,7 @@ use zenpixels::{
 use crate::error::{Error, ErrorKind};
 use crate::types::PixelFormat;
 
-use super::info::{
-    decode_descriptor, needs_plane_reads, populate_info_from_jpeg_extras, to_image_info,
-};
+use super::info::{decode_descriptor, populate_info_from_jpeg_extras, to_image_info};
 use super::streaming::JpegStreamingDecoder;
 
 #[cfg(feature = "controlled-decode")]
@@ -623,20 +621,14 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
                 cfg
             };
 
-            // scanline_reader_cow_checked accepts both Borrowed and Owned data
-            // and honors caller cancellation during buffered construction
-            // (including neural restoration and transforms).
             let stop: &dyn enough::Stop = self
                 .stop
                 .as_ref()
                 .map_or(&enough::Unstoppable as &dyn enough::Stop, |s| s);
             stop.check().map_err(Error::from)?;
-            let reader = if needs_plane_reads(&descriptor) {
-                cfg.for_plane_reads()
-                    .scanline_reader_cow_checked(data, stop)?
-            } else {
-                cfg.scanline_reader_cow_checked(data, stop)?
-            };
+            let reader = cfg
+                .for_adapter(descriptor.layout(), header.precision)
+                .scanline_reader_cow_checked(data, stop)?;
             info.width = reader.width();
             info.height = reader.height();
             let mcu_height = reader.luma_rows_per_mcu();
@@ -943,14 +935,9 @@ fn push_decoder_native<'a>(
         cfg
     };
 
-    // Create the streaming scanline reader, forwarding caller cancellation into
-    // buffered construction (including neural restoration and transforms).
-    let mut reader = if needs_plane_reads(&descriptor) {
-        cfg.for_plane_reads()
-            .scanline_reader_checked(data_ref, stop)?
-    } else {
-        cfg.scanline_reader_checked(data_ref, stop)?
-    };
+    let mut reader = cfg
+        .for_adapter(descriptor.layout(), header.precision)
+        .scanline_reader_cow_checked(alloc::borrow::Cow::Borrowed(data_ref), stop)?;
     stop.check().map_err(Error::from)?;
 
     let width = reader.width() as usize;
@@ -1346,7 +1333,9 @@ pub(super) fn build_decode_config(
     orientation: zencodec::OrientationHint,
     policy: Option<&zencodec::decode::DecodePolicy>,
 ) -> crate::decode::DecodeConfig {
-    let mut cfg = inner.clone().preserve(metadata_preserve(policy));
+    // Each job negotiates its own destination, even when the wrapped
+    // decoder was previously configured for an exact format.
+    let mut cfg = inner.for_rgb8().preserve(metadata_preserve(policy));
     // Per-site allocation-fallibility preference travels with the rest of the
     // resource governance: big untrusted output/coefficient buffers stay
     // fallible by default, small bounded MCU scratch stays infallible, and an

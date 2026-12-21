@@ -193,7 +193,13 @@ pub(crate) fn transform_secondary(
     request = request.stop(stop);
     let mut encoder = request.encode_from_bytes(plan.final_w, plan.final_h, layout)?;
 
-    let mut reader = DecodeConfig::new().scanline_reader(jpeg_data)?;
+    let mut reader = DecodeConfig::new()
+        .with_output(if gray {
+            crate::decoder::Rows::Gray8
+        } else {
+            crate::decoder::Rows::Rgb8
+        })
+        .scanline_reader(jpeg_data)?;
     let row_bytes = src_w as usize * channels;
     let batch = batch as usize;
     let mut buf = vec![0u8; row_bytes * batch];

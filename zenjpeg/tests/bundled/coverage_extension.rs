@@ -312,7 +312,10 @@ mod decode_coverage {
 
         // Decode to f32
         let decoded = Decoder::new()
-            .output_target(OutputTarget::SrgbF32)
+            .with_output(zenjpeg::decoder::Output::Pixels {
+                format: None,
+                target: OutputTarget::SrgbF32,
+            })
             .decode(&jpeg, Unstoppable)
             .expect("f32 decode failed");
         assert_eq!(decoded.width(), 64);

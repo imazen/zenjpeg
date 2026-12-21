@@ -2,7 +2,7 @@
 //! Run the explicit regeneration recipe with pinned turbo, review the text diff.
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use zenjpeg::decoder::{ChromaUpsampling, Decoder, IdctMethod, OutputTarget, PixelFormat};
+use zenjpeg::decoder::{ChromaUpsampling, Decoder, OutputTarget, PixelFormat};
 use zenjpeg::encoder::{
     ChromaSubsampling as Sub, DownsamplingMethod as Method, EncoderConfig, OptimizationPreset,
     PixelLayout as Layout, Unstoppable, XybSubsampling, YCbCrPlanes,
@@ -39,10 +39,11 @@ impl Group {
     }
     fn add(&mut self, label: &str, jpeg: &[u8], w: usize, h: usize, independent: bool) {
         let decoded = Decoder::new()
-            .idct_method(IdctMethod::Libjpeg)
+            .with_output(zenjpeg::decoder::Output::Pixels {
+                format: Some(PixelFormat::Rgb),
+                target: OutputTarget::Srgb8,
+            })
             .chroma_upsampling(ChromaUpsampling::NearestNeighbor)
-            .output_target(OutputTarget::Srgb8)
-            .output_format(PixelFormat::Rgb)
             .decode(jpeg, Unstoppable)
             .unwrap();
         let rgb = decoded.pixels_u8().unwrap();

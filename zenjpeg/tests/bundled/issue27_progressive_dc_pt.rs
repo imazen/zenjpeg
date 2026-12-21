@@ -39,7 +39,7 @@ const CRASH_JPEG: &[u8] = &[
 #[test]
 fn test_issue27_progressive_dc_point_transform_al1() {
     // Match the fuzz target configuration that found the bug
-    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
     let result = decoder
         .decode(CRASH_JPEG, Unstoppable)
         .expect("decode failed");

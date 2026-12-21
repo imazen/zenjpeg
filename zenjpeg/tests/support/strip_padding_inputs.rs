@@ -1,5 +1,5 @@
 //! Shared deterministic source and explicit decoder-oracle helpers.
-use zenjpeg::decoder::{ChromaUpsampling, Decoder, IdctMethod, OutputTarget, PixelFormat};
+use zenjpeg::decoder::{ChromaUpsampling, Decoder, OutputTarget, PixelFormat};
 use zenjpeg::encoder::{EncoderConfig, PixelLayout as Layout, Unstoppable};
 
 pub fn pixels(w: usize, h: usize, layout: Layout, pattern: usize) -> Vec<u8> {
@@ -129,9 +129,10 @@ pub fn compare_turbo(jpeg: &[u8], w: usize, h: usize, label: &str) {
     );
     let expected = &out.stdout[header.len()..];
     let native = Decoder::new()
-        .idct_method(IdctMethod::Libjpeg)
-        .output_target(OutputTarget::Srgb8)
-        .output_format(PixelFormat::Rgb)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: Some(PixelFormat::Rgb),
+            target: OutputTarget::Srgb8,
+        })
         .chroma_upsampling(ChromaUpsampling::NearestNeighbor)
         .decode(jpeg, Unstoppable)
         .unwrap();

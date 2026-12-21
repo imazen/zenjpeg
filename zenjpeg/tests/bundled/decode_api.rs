@@ -434,7 +434,10 @@ fn create_output_target_jpeg() -> Vec<u8> {
 fn output_target_srgb8_returns_u8() {
     let jpeg = create_output_target_jpeg();
     let result = Decoder::new()
-        .output_target(OutputTarget::Srgb8)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: OutputTarget::Srgb8,
+        })
         .decode(&jpeg, Unstoppable)
         .expect("decode");
 
@@ -454,7 +457,10 @@ fn output_target_srgb8_returns_u8() {
 fn output_target_srgb_f32_returns_f32() {
     let jpeg = create_output_target_jpeg();
     let result = Decoder::new()
-        .output_target(OutputTarget::SrgbF32)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: OutputTarget::SrgbF32,
+        })
         .decode(&jpeg, Unstoppable)
         .expect("decode");
 
@@ -484,12 +490,18 @@ fn output_target_linear_f32_values_differ_from_srgb() {
     let jpeg = create_output_target_jpeg();
 
     let srgb = Decoder::new()
-        .output_target(OutputTarget::SrgbF32)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: OutputTarget::SrgbF32,
+        })
         .decode(&jpeg, Unstoppable)
         .expect("srgb decode");
 
     let linear = Decoder::new()
-        .output_target(OutputTarget::LinearF32)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: OutputTarget::LinearF32,
+        })
         .decode(&jpeg, Unstoppable)
         .expect("linear decode");
 
@@ -522,7 +534,10 @@ fn output_target_linear_f32_values_differ_from_srgb() {
 fn output_target_precise_returns_f32() {
     let jpeg = create_output_target_jpeg();
     let result = Decoder::new()
-        .output_target(OutputTarget::SrgbF32Precise)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: OutputTarget::SrgbF32Precise,
+        })
         .decode(&jpeg, Unstoppable)
         .expect("decode");
 
@@ -534,7 +549,10 @@ fn output_target_precise_returns_f32() {
 fn output_target_linear_precise_returns_f32() {
     let jpeg = create_output_target_jpeg();
     let result = Decoder::new()
-        .output_target(OutputTarget::LinearF32Precise)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: OutputTarget::LinearF32Precise,
+        })
         .decode(&jpeg, Unstoppable)
         .expect("decode");
 
@@ -564,12 +582,18 @@ fn srgb_f32_preserves_unclamped_ringing() {
     let jpeg = enc.finish().expect("finish");
 
     let u8_result = Decoder::new()
-        .output_target(OutputTarget::Srgb8)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: OutputTarget::Srgb8,
+        })
         .decode(&jpeg, Unstoppable)
         .expect("u8 decode");
 
     let f32_result = Decoder::new()
-        .output_target(OutputTarget::SrgbF32)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: OutputTarget::SrgbF32,
+        })
         .decode(&jpeg, Unstoppable)
         .expect("f32 decode");
 
@@ -648,13 +672,13 @@ fn request_decode_without_pool() {
 
     // request() without pool should work identically to decode()
     let result = Decoder::new()
-        .output_format(PixelFormat::Rgb)
+        .with_output(PixelFormat::Rgb)
         .request(&jpeg)
         .decode()
         .expect("decode");
 
     let direct = Decoder::new()
-        .output_format(PixelFormat::Rgb)
+        .with_output(PixelFormat::Rgb)
         .decode(&jpeg, Unstoppable)
         .expect("decode");
 
@@ -676,7 +700,7 @@ fn request_decode_with_pool() {
 
     // Decode with pool
     let result = Decoder::new()
-        .output_format(PixelFormat::Rgb)
+        .with_output(PixelFormat::Rgb)
         .request(&jpeg)
         .pool(&pool)
         .decode()
@@ -696,9 +720,9 @@ fn request_decode_with_stop() {
     let jpeg = create_output_target_jpeg();
 
     let result = Decoder::new()
-        .output_format(PixelFormat::Rgb)
+        .with_output(PixelFormat::Rgb)
         .request(&jpeg)
-        .stop(Unstoppable)
+        .stop(&Unstoppable)
         .decode()
         .expect("decode");
 
@@ -730,7 +754,7 @@ fn request_scanline_reader_with_pool() {
     let jpeg = create_output_target_jpeg();
     let pool = DecodePool::new().parallel_threshold(4);
 
-    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
 
     // Create scanline reader via request
     let mut reader = decoder
@@ -796,7 +820,7 @@ fn pool_concurrent_threshold_behavior() {
 
     // First decode: active=0 < threshold=1, should use parallel (num_threads=0)
     let result1 = Decoder::new()
-        .output_format(PixelFormat::Rgb)
+        .with_output(PixelFormat::Rgb)
         .request(&jpeg)
         .pool(&pool)
         .decode()
@@ -809,7 +833,7 @@ fn pool_concurrent_threshold_behavior() {
     // Multiple sequential decodes should all succeed
     for _ in 0..5 {
         let result = Decoder::new()
-            .output_format(PixelFormat::Rgb)
+            .with_output(PixelFormat::Rgb)
             .request(&jpeg)
             .pool(&pool)
             .decode()
@@ -828,7 +852,7 @@ fn request_matches_direct_decode_pixels() {
     let config = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter);
     let jpeg = encode_rgb(width, height, &img.pixels, &config).expect("encode");
 
-    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
 
     let direct = decoder.decode(&jpeg, Unstoppable).expect("direct");
     let via_request = decoder.request(&jpeg).decode().expect("request");
@@ -845,13 +869,19 @@ fn decode_result_into_pixels_u16() {
     let jpeg = create_output_target_jpeg();
 
     let res_u8 = Decoder::new()
-        .output_target(OutputTarget::Srgb8)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: OutputTarget::Srgb8,
+        })
         .decode(&jpeg, Unstoppable)
         .expect("u8 decode");
     assert!(res_u8.into_pixels_u16().is_none());
 
     let res_u16 = Decoder::new()
-        .output_target(OutputTarget::Native16)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: OutputTarget::Native16,
+        })
         .decode(&jpeg, Unstoppable)
         .expect("u16 decode");
     let expected_len = (res_u16.width() as usize) * (res_u16.height() as usize) * 3;
@@ -866,8 +896,10 @@ fn decode_config_output_format_and_getters() {
     use zenjpeg::decoder::{ChromaUpsampling, GainMapHandling, PreserveConfig, Strictness};
 
     let cfg_bare = Decoder::new()
-        .output_format(PixelFormat::Rgba)
-        .output_target(OutputTarget::SrgbF32)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: Some(PixelFormat::Rgba),
+            target: OutputTarget::SrgbF32,
+        })
         .chroma_upsampling(ChromaUpsampling::NearestNeighbor)
         .gain_map(GainMapHandling::PreserveRaw)
         .preserve(PreserveConfig::none())
@@ -881,7 +913,10 @@ fn decode_config_output_format_and_getters() {
     assert_eq!(cfg_bare.get_gain_map(), GainMapHandling::PreserveRaw);
     assert_eq!(cfg_bare.get_strictness(), Strictness::Strict);
 
-    let cfg_none = cfg_bare.output_format(None);
+    let cfg_none = cfg_bare.with_output(zenjpeg::decoder::Output::Pixels {
+        format: None,
+        target: zenjpeg::decoder::OutputTarget::Srgb8,
+    });
     assert_eq!(cfg_none.get_output_format(), None);
 }
 

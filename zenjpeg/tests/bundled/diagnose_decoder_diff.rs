@@ -401,6 +401,7 @@ fn compare_streaming_vs_coefficient_ycbcr() {
 
     // Path 2: Scanline reader path (streaming, same as default decode)
     let mut reader = zenjpeg::decoder::Decoder::new()
+        .with_output(zenjpeg::decoder::Rows::NativeI16)
         .scanline_reader(&data)
         .unwrap();
     let info = reader.info();
@@ -555,6 +556,7 @@ fn compare_streaming_rgb_vs_manual_scalar_rgb() {
 
     // Path 2: scanline reader → native i16 YCbCr → manual scalar RGB
     let mut reader = zenjpeg::decoder::Decoder::new()
+        .with_output(zenjpeg::decoder::Rows::NativeI16)
         .scanline_reader(&data)
         .unwrap();
     let sw = reader.width() as usize;
@@ -687,6 +689,7 @@ fn test_simd_color_conversion_in_isolation() {
 
     // Get correct YCbCr from scanline reader
     let mut reader = zenjpeg::decoder::Decoder::new()
+        .with_output(zenjpeg::decoder::Rows::NativeI16)
         .scanline_reader(&data)
         .unwrap();
     let w = reader.width() as usize;
@@ -881,13 +884,19 @@ fn compare_streaming_libjpeg_idct_adobe_rgb() {
     let h = result_jpegli.height() as usize;
 
     // Libjpeg IDCT streaming — disable ICC to compare raw decode
-    let d = zenjpeg::decoder::Decoder::new().idct_method(zenjpeg::decode::IdctMethod::Libjpeg);
+    let d = zenjpeg::decoder::Decoder::new().with_output(zenjpeg::decoder::Output::Source {
+        format: zenjpeg::decoder::Rows::Rgb8,
+        via: zenjpeg::decoder::Reconstruction::Integer(zenjpeg::decode::IdctMethod::Libjpeg),
+    });
     let result_lj = d.decode(&data, Unstoppable).unwrap();
     let lj_rgb = result_lj.pixels_u8().unwrap();
 
     // Libjpeg IDCT scanline reader
     let mut reader = zenjpeg::decoder::Decoder::new()
-        .idct_method(zenjpeg::decode::IdctMethod::Libjpeg)
+        .with_output(zenjpeg::decoder::Output::Source {
+            format: zenjpeg::decoder::Rows::Rgb8,
+            via: zenjpeg::decoder::Reconstruction::Integer(zenjpeg::decode::IdctMethod::Libjpeg),
+        })
         .scanline_reader(&data)
         .unwrap();
     let row_stride = w * 3;
@@ -1365,6 +1374,7 @@ fn test_nonstandard_sampling_ycbcr_i16() {
     };
 
     let mut reader = zenjpeg::decoder::Decoder::new()
+        .with_output(zenjpeg::decoder::Rows::NativeI16)
         .scanline_reader(&data)
         .unwrap();
     let w = reader.width() as usize;

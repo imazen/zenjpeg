@@ -82,7 +82,7 @@ fn create_test_jpeg(width: u32, height: u32, progressive: bool, no_dri: bool) ->
 }
 
 fn decode_jpegli(jpeg_data: &[u8]) {
-    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
     let result = decoder
         .decode(jpeg_data, Unstoppable)
         .expect("jpegli decode failed");
@@ -167,7 +167,7 @@ fn main() {
                 (da.decode().unwrap(), db.decode().unwrap())
             }
             "jpegli" => {
-                let dec = Decoder::new().output_format(PixelFormat::Rgb);
+                let dec = Decoder::new().with_output(PixelFormat::Rgb);
                 let ra = dec.decode(&data_a, Unstoppable).unwrap();
                 let rb = dec.decode(&data_b, Unstoppable).unwrap();
                 (
@@ -213,7 +213,7 @@ fn main() {
         let zune_opts = DecoderOptions::new_fast().jpeg_set_out_colorspace(ColorSpace::RGB);
         let mut zune_dec = JpegDecoder::new_with_options(ZCursor::new(&data), zune_opts);
         let zune_out = zune_dec.decode().unwrap();
-        let dec = Decoder::new().output_format(PixelFormat::Rgb);
+        let dec = Decoder::new().with_output(PixelFormat::Rgb);
         let jpegli_out = dec
             .decode(&data, Unstoppable)
             .unwrap()

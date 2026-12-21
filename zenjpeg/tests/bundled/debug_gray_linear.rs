@@ -108,7 +108,10 @@ fn debug_gray_linear_encoding() {
     println!("Gray16 JPEG size: {} bytes", jpeg16.len());
 
     // Decode both
-    let decoder = Decoder::new().output_target(OutputTarget::SrgbF32);
+    let decoder = Decoder::new().with_output(zenjpeg::decoder::Output::Pixels {
+        format: None,
+        target: OutputTarget::SrgbF32,
+    });
     let dec8 = decoder
         .decode(&jpeg8, Unstoppable)
         .expect("Gray8 decode failed");

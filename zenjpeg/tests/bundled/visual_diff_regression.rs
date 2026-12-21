@@ -619,7 +619,10 @@ fn test_idct_method_libjpeg_matches_mozjpeg() {
             // Decode with zenjpeg: libjpeg IDCT + box filter + turbo color.
             let decoder = Decoder::new()
                 .chroma_upsampling(ChromaUpsampling::NearestNeighbor)
-                .idct_method(IdctMethod::Libjpeg);
+                .with_output(zenjpeg::decoder::Output::Source {
+                    format: zenjpeg::decoder::Rows::Rgb8,
+                    via: zenjpeg::decoder::Reconstruction::Integer(IdctMethod::Libjpeg),
+                });
             let img = decoder.decode(&jpeg, Unstoppable).expect("decode");
             let zen_rgb = img.into_pixels_u8().unwrap();
 
@@ -662,7 +665,10 @@ fn test_idct_method_libjpeg_fancy_matches_mozjpeg_exact() {
 
             let zen_rgb = Decoder::new()
                 .chroma_upsampling(ChromaUpsampling::Triangle)
-                .idct_method(IdctMethod::Libjpeg)
+                .with_output(zenjpeg::decoder::Output::Source {
+                    format: zenjpeg::decoder::Rows::Rgb8,
+                    via: zenjpeg::decoder::Reconstruction::Integer(IdctMethod::Libjpeg),
+                })
                 .decode(&jpeg, Unstoppable)
                 .expect("decode")
                 .into_pixels_u8()
@@ -1053,7 +1059,10 @@ fn test_libjpeg_idct_ycbcr_planes_match_mozjpeg() {
                 let predicted = convert_turbo(&m_ycc);
 
                 let zen = Decoder::new()
-                    .idct_method(IdctMethod::Libjpeg)
+                    .with_output(zenjpeg::decoder::Output::Source {
+                        format: zenjpeg::decoder::Rows::Rgb8,
+                        via: zenjpeg::decoder::Reconstruction::Integer(IdctMethod::Libjpeg),
+                    })
                     .decode(&jpeg, Unstoppable)
                     .expect("zen decode")
                     .into_pixels_u8()

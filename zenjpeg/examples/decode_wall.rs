@@ -195,7 +195,7 @@ fn main() {
     drop(reader);
     let moz = decode_libjpeg_turbo(&jpeg);
     let mut zen = Decoder::new()
-        .output_format(format)
+        .with_output(format)
         .decode(&jpeg, Unstoppable)
         .expect("zen decode")
         .into_pixels_u8()
@@ -240,7 +240,7 @@ fn main() {
             Box::new(|d| {
                 black_box(
                     Decoder::new()
-                        .output_format(format)
+                        .with_output(format)
                         .decode(d, Unstoppable)
                         .expect("zen decode"),
                 );
@@ -262,7 +262,7 @@ fn main() {
             Box::new(|d| {
                 black_box(
                     Decoder::new()
-                        .output_format(format)
+                        .with_output(format)
                         .chroma_upsampling(ChromaUpsampling::NearestNeighbor)
                         .decode(d, Unstoppable)
                         .expect("zen decode"),

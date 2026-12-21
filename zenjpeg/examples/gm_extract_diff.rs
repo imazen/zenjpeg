@@ -30,7 +30,7 @@ fn main() {
 
     // v2 corpus-tool decode: explicit Gray, stored orientation.
     let gray = zenjpeg::decoder::Decoder::new()
-        .output_format(zenjpeg::decoder::PixelFormat::Gray)
+        .with_output(zenjpeg::decoder::PixelFormat::Gray)
         .auto_orient(false)
         .decode(gm_a, Unstoppable)
         .unwrap();

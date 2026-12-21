@@ -143,7 +143,10 @@ fn decode_scanline(jpeg: &[u8], upsampling: ChromaUpsampling) -> Vec<u8> {
 fn decode_coefficient_f32_to_u8(jpeg: &[u8], upsampling: ChromaUpsampling) -> Vec<u8> {
     let decoder = Decoder::new()
         .chroma_upsampling(upsampling)
-        .output_target(OutputTarget::SrgbF32)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: None,
+            target: OutputTarget::SrgbF32,
+        })
         .auto_orient(false)
         .num_threads(1);
     let img = decoder.decode(jpeg, Unstoppable).expect("decode");
@@ -1193,11 +1196,11 @@ fn gray_source_rgb_output_matches_gray_plane() {
     let jpeg = enc.finish().expect("finish");
 
     let gray = Decoder::new()
-        .output_format(zenjpeg::decode::PixelFormat::Gray)
+        .with_output(zenjpeg::decode::PixelFormat::Gray)
         .decode(&jpeg, Unstoppable)
         .expect("gray decode");
     let rgb = Decoder::new()
-        .output_format(zenjpeg::decode::PixelFormat::Rgb)
+        .with_output(zenjpeg::decode::PixelFormat::Rgb)
         .decode(&jpeg, Unstoppable)
         .expect("rgb decode");
 
@@ -1230,7 +1233,10 @@ fn libjpeg_idct_color_paths_agree() {
         let jpeg = encode_jpeg(&rgb, w, h, ChromaSubsampling::Quarter, 85.0, false, 0);
 
         let full = Decoder::new()
-            .idct_method(IdctMethod::Libjpeg)
+            .with_output(zenjpeg::decoder::Output::Source {
+                format: zenjpeg::decoder::Rows::Rgb8,
+                via: zenjpeg::decoder::Reconstruction::Integer(IdctMethod::Libjpeg),
+            })
             .auto_orient(false)
             .num_threads(1)
             .decode(&jpeg, Unstoppable)
@@ -1240,7 +1246,10 @@ fn libjpeg_idct_color_paths_agree() {
 
         let scanline = {
             let decoder = Decoder::new()
-                .idct_method(IdctMethod::Libjpeg)
+                .with_output(zenjpeg::decoder::Output::Source {
+                    format: zenjpeg::decoder::Rows::Rgb8,
+                    via: zenjpeg::decoder::Reconstruction::Integer(IdctMethod::Libjpeg),
+                })
                 .auto_orient(false)
                 .num_threads(1);
             let mut reader = decoder.scanline_reader(&jpeg).expect("scanline_reader");

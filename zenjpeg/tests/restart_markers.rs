@@ -98,7 +98,7 @@ fn encode_q85_420(rgb: &[u8], w: u32, h: u32, restart_mcu_rows: u16) -> Vec<u8> 
 
 fn decode_to_rgb(jpeg: &[u8]) -> (Vec<u8>, u32, u32) {
     let result = Decoder::new()
-        .output_format(PixelFormat::Rgb)
+        .with_output(PixelFormat::Rgb)
         .decode(jpeg, Unstoppable)
         .expect("zenjpeg decode failed");
     let (w, h) = result.dimensions();

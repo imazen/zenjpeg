@@ -8,7 +8,7 @@
 //! source ≤ 50 zensim-A); above that it's neutral or slightly worse
 //! and Tuned dominates on size.
 
-use crate::decoder::{DeblockMode, DecodeConfig, OutputTarget, Subsampling};
+use crate::decoder::{DeblockMode, DecodeConfig, Subsampling};
 use crate::encoder::{
     ChromaSubsampling, EncoderConfig, OptimizationPreset, PixelLayout,
     Unstoppable as EncUnstoppable,
@@ -31,9 +31,7 @@ pub fn run_deblock(
     crate::recompress::metadata::check_single_image(jpeg_bytes)?;
 
     // 1. Decode with boundary filtering enabled.
-    let decode_cfg = DecodeConfig::new()
-        .output_target(OutputTarget::Srgb8)
-        .deblock(DeblockMode::Auto);
+    let decode_cfg = DecodeConfig::new().deblock(DeblockMode::Auto);
     let decoded = decode_cfg
         .decode(jpeg_bytes, Unstoppable)
         .map_err(|e| Error::Zenjpeg(format!("decode: {e}")))?;

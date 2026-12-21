@@ -248,8 +248,8 @@ pub struct container::metadata::Utf16BeChars<'a>(_)
 pub fn decoder::DecodeConfig::get_restoration(&self) -> core::option::Option<restoration::Restoration>
 pub fn decoder::DecodeConfig::restoration(self, impl core::convert::Into<core::option::Option<restoration::Restoration>>) -> Self
 pub fn decoder::DecodeConfig::ultrahdr_reader<'a>(&self, &'a [u8], ultrahdr::UltraHdrReaderConfig) -> encoder::Result<ultrahdr::UltraHdrReader<'a>>
-pub fn decoder::DecodeRequest<'a, S>::analysis_offer(self, impl core::convert::Into<zensr::api::AnalysisOfferRef<'a>>) -> Self
-pub fn decoder::DecodeRequest<'a, S>::analysis_offers(self, &'a [zensr::api::WindowOfferRef<'a>]) -> Self
+pub fn decoder::DecodeRequest<'a>::analysis_offer(self, impl core::convert::Into<zensr::api::AnalysisOfferRef<'a>>) -> Self
+pub fn decoder::DecodeRequest<'a>::analysis_offers(self, &'a [zensr::api::WindowOfferRef<'a>]) -> Self
 pub fn decoder::DecodeResult::analysis_offers(&self) -> &[zensr::api::WindowOffer]
 pub fn decoder::DecodeResult::restoration(&self) -> core::option::Option<&zensr::api::Summary>
 pub fn decoder::DecodeResult::take_analysis_offers(&mut self) -> alloc::vec::Vec<zensr::api::WindowOffer>

@@ -78,7 +78,7 @@ fn create_test_jpeg(width: u32, height: u32) -> Vec<u8> {
 fn decode_parallel(data: &[u8]) -> Vec<u8> {
     use zenjpeg::decoder::PixelFormat;
     let decoder = Decoder::new()
-        .output_format(PixelFormat::Rgb)
+        .with_output(PixelFormat::Rgb)
         .chroma_upsampling(ChromaUpsampling::NearestNeighbor);
     decoder
         .decode(data, Unstoppable)
@@ -91,7 +91,7 @@ fn decode_parallel(data: &[u8]) -> Vec<u8> {
 fn decode_sequential(data: &[u8]) -> Vec<u8> {
     use zenjpeg::decoder::PixelFormat;
     let decoder = Decoder::new()
-        .output_format(PixelFormat::Rgb)
+        .with_output(PixelFormat::Rgb)
         .num_threads(1)
         .chroma_upsampling(ChromaUpsampling::NearestNeighbor);
     decoder

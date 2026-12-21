@@ -13,7 +13,7 @@ mod jpeg_writer;
 
 use imgref::ImgRefMut;
 use jpeg_writer::{Comp, Segment, Spec, jfif};
-use zenjpeg::decode::{ChromaUpsampling, Decoder, OutputTarget};
+use zenjpeg::decode::{ChromaUpsampling, Decoder};
 
 const UPS: [ChromaUpsampling; 2] = [
     ChromaUpsampling::Triangle,
@@ -106,12 +106,26 @@ fn extreme_chroma_reads_agree_on_every_tier() {
     .collect();
     let reads =
         |jpeg: &[u8], method: IdctMethod, ups: ChromaUpsampling| -> (Vec<Vec<u8>>, Vec<f32>) {
-            let dec = decoder(ups, 1)
-                .idct_method(method)
-                .output_target(OutputTarget::SrgbF32);
+            let dec = decoder(ups, 1).with_output(zenjpeg::decoder::Output::Source {
+                format: zenjpeg::decoder::Rows::Rgb8,
+                via: zenjpeg::decoder::Reconstruction::Unclamped(method),
+            });
             let mut out = Vec::new();
             for rd in [Read::Rgb8, Read::Bgr8, Read::Rgbx8, Read::Bgrx8] {
-                let mut r = dec.scanline_reader(jpeg).expect("reader");
+                let format = match rd {
+                    Read::Rgb8 => zenjpeg::decoder::Rows::Rgb8,
+                    Read::Bgr8 => zenjpeg::decoder::Rows::Bgr8,
+                    Read::Rgbx8 => zenjpeg::decoder::Rows::Rgbx8,
+                    Read::Bgrx8 => zenjpeg::decoder::Rows::Bgrx8,
+                };
+                let mut r = dec
+                    .clone()
+                    .with_output(zenjpeg::decoder::Output::Source {
+                        format,
+                        via: zenjpeg::decoder::Reconstruction::Unclamped(method),
+                    })
+                    .scanline_reader(jpeg)
+                    .expect("reader");
                 let (w, h) = (r.width() as usize, r.height() as usize);
                 let stride = w * rd.bpp();
                 let mut buf = vec![0u8; stride * h];
@@ -132,7 +146,14 @@ fn extreme_chroma_reads_agree_on_every_tier() {
                     matches!(rd, Read::Bgr8 | Read::Bgrx8),
                 ));
             }
-            let mut r = dec.scanline_reader(jpeg).expect("reader");
+            let mut r = dec
+                .clone()
+                .with_output(zenjpeg::decoder::Output::Source {
+                    format: zenjpeg::decoder::Rows::RgbaF32,
+                    via: zenjpeg::decoder::Reconstruction::Unclamped(method),
+                })
+                .scanline_reader(jpeg)
+                .expect("reader");
             let (w, h) = (r.width() as usize, r.height() as usize);
             let mut f = vec![0f32; w * h * 4];
             let mut row = 0;

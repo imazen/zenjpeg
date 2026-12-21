@@ -26,3 +26,41 @@ pub struct StrategyOutcome {
     /// strategy ran an IQA pass.
     pub measured_zensim_a: Option<f32>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout};
+    use crate::recompress::{
+        api::RecompressOptions, calibration::CellCi, router::StrategyParams, source::analyze_source,
+    };
+
+    #[test]
+    fn pixel_strategies_decode_and_reencode_color() {
+        let pixels = (0..32 * 24 * 3)
+            .map(|n| (n * 31 + n / 13) as u8)
+            .collect::<Vec<_>>();
+        let jpeg = EncoderConfig::ycbcr(85, ChromaSubsampling::Quarter)
+            .encode_bytes(&pixels, 32, 24, PixelLayout::Rgb8Srgb)
+            .unwrap();
+        let analysis = analyze_source(&jpeg).unwrap();
+        let params = StrategyParams {
+            target_ijg_q: 80,
+            target_ba_distance: 1.5,
+            ci: CellCi::Moderate,
+            target_zensim_a: 80.,
+            projected_zensim_a: 80.,
+            dial_zensim_a: 80.,
+        };
+        let opts = RecompressOptions::new(80.);
+        for run in [tuned::run_tuned, deblock::run_deblock] {
+            let output = run(&jpeg, &analysis, &params, &opts).unwrap();
+            let decoded = crate::decoder::DecodeConfig::new()
+                .strict()
+                .decode(&output.bytes, enough::Unstoppable)
+                .unwrap();
+            assert_eq!((decoded.width(), decoded.height()), (32, 24));
+            assert_eq!(decoded.pixels_u8().unwrap().len(), 32 * 24 * 3);
+        }
+    }
+}

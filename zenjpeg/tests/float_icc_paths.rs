@@ -169,8 +169,10 @@ fn assert_close(label: &str, got: &[f32], want: &[f64], tol: f64) {
 
 fn one_shot(jpeg: &[u8], target: OutputTarget, fmt: PixelFormat) -> Vec<f32> {
     Decoder::new()
-        .output_target(target)
-        .output_format(fmt)
+        .with_output(zenjpeg::decoder::Output::Pixels {
+            format: Some(fmt),
+            target,
+        })
         .decode(jpeg, Unstoppable)
         .unwrap_or_else(|e| panic!("{target:?} {fmt:?}: {e}"))
         .into_pixels_f32()
@@ -262,7 +264,13 @@ fn native_float_routes_return_known_answers() {
 }
 
 fn scanline_f32(jpeg: &[u8], read: &str, channels: usize) -> Vec<f32> {
+    use zenjpeg::decoder::Rows;
     let mut r = Decoder::new()
+        .with_output(match read {
+            "rgba_f32" => Rows::RgbaF32,
+            "gray_f32" => Rows::GrayF32,
+            _ => Rows::GrayLinearF32,
+        })
         .scanline_reader(jpeg)
         .expect("scanline_reader");
     let (w, h) = (r.width() as usize, r.height() as usize);

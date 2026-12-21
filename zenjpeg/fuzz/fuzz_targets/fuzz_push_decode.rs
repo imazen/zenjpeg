@@ -10,19 +10,28 @@ use zenjpeg::decoder::{Decoder, PixelFormat};
 fuzz_target!(|data: &[u8]| {
     let max_px = 4_000_000u64;
 
-    if let Ok(mut reader) = Decoder::new().max_pixels(max_px).scanline_reader(data) {
+    if let Ok(mut reader) = Decoder::new()
+        .max_pixels(max_px)
+        .with_output(zenjpeg::decoder::Rows::Rgb16)
+        .scanline_reader(data)
+    {
         let width = reader.width() as usize;
         let stride = width + 3;
         let mut row = vec![rgb::RGB::new(0u16, 0, 0); stride];
         while !reader.is_finished() {
-            match reader.read_rows_rgb16(imgref::ImgRefMut::new_stride(&mut row, width, 1, stride)) {
+            match reader.read_rows_rgb16(imgref::ImgRefMut::new_stride(&mut row, width, 1, stride))
+            {
                 Ok(0) | Err(_) => break,
                 Ok(_) => (),
             }
         }
     }
 
-    if let Ok(mut reader) = Decoder::new().max_pixels(max_px).max_memory(64 * 1024 * 1024).scanline_reader(data) {
+    if let Ok(mut reader) = Decoder::new()
+        .max_pixels(max_px)
+        .max_memory(64 * 1024 * 1024)
+        .scanline_reader(data)
+    {
         match reader.component_ids().len() {
             1 => components::<1>(&mut reader),
             2 => components::<2>(&mut reader),
@@ -40,26 +49,41 @@ fuzz_target!(|data: &[u8]| {
 
     // u8 row callbacks — all formats
     for format in [
-        PixelFormat::Rgb, PixelFormat::Bgr,
-        PixelFormat::Rgba, PixelFormat::Bgra,
+        PixelFormat::Rgb,
+        PixelFormat::Bgr,
+        PixelFormat::Rgba,
+        PixelFormat::Bgra,
         PixelFormat::Gray,
     ] {
-        let _ = Decoder::new().max_pixels(max_px)
-            .decode_rows(data, format, |_row| Ok(()), enough::Unstoppable);
+        let _ = Decoder::new().max_pixels(max_px).decode_rows(
+            data,
+            format,
+            |_row| Ok(()),
+            enough::Unstoppable,
+        );
     }
 
     // f32 row callbacks
     for format in [PixelFormat::RgbaF32, PixelFormat::GrayF32] {
-        let _ = Decoder::new().max_pixels(max_px)
-            .decode_rows_f32(data, format, |_row| Ok(()), enough::Unstoppable);
+        let _ = Decoder::new().max_pixels(max_px).decode_rows_f32(
+            data,
+            format,
+            |_row| Ok(()),
+            enough::Unstoppable,
+        );
     }
 });
 
 fn components<const N: usize>(reader: &mut zenjpeg::decoder::ScanlineReader<'_>) {
-    let width=reader.width() as usize;
-    let mut row=vec![[0u16;N];width+3];
+    let width = reader.width() as usize;
+    let mut row = vec![[0u16; N]; width + 3];
     while !reader.is_finished() {
-        match reader.read_rows_components16(imgref::ImgRefMut::new_stride(&mut row,width,1,width+3)) {
+        match reader.read_rows_components16(imgref::ImgRefMut::new_stride(
+            &mut row,
+            width,
+            1,
+            width + 3,
+        )) {
             Ok(0) | Err(_) => break,
             Ok(_) => (),
         }

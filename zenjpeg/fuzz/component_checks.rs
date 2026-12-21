@@ -6,7 +6,10 @@ use zenjpeg::decoder::{ChromaUpsampling, Decoder, OutputTarget, ScanlineReader, 
 pub fn check(data: &[u8]) {
     for strictness in [Strictness::Strict, Strictness::Balanced] {
         let config = Decoder::new()
-            .output_target(OutputTarget::Native16)
+            .with_output(zenjpeg::decoder::Output::Pixels {
+                format: None,
+                target: OutputTarget::Native16,
+            })
             .max_pixels(262_144)
             .max_memory(16 * 1024 * 1024)
             .strictness(strictness)

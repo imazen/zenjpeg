@@ -43,7 +43,7 @@ fn create_test_jpeg(width: u32, height: u32) -> Vec<u8> {
 }
 
 fn bench_jpegli(jpeg_data: &[u8], iterations: usize) -> f64 {
-    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
 
     // Warmup - more iterations to ensure CPU turbo is active
     for _ in 0..10 {

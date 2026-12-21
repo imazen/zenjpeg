@@ -64,7 +64,7 @@ fn test_progressive_subsampling_external_decoder_compat() {
 
         // Test with our own decoder
         let our_result = Decoder::new()
-            .output_format(PixelFormat::Rgb)
+            .with_output(PixelFormat::Rgb)
             .decode(&jpeg, Unstoppable);
 
         assert!(

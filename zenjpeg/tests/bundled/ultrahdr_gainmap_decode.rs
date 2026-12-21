@@ -1346,7 +1346,7 @@ fn test_decode_gainmap_matches_native_gray_decode() {
     assert_eq!(gm.channels, 1, "single-channel metadata => 1-channel map");
 
     let gray = Decoder::new()
-        .output_format(zenjpeg::decoder::PixelFormat::Gray)
+        .with_output(zenjpeg::decoder::PixelFormat::Gray)
         .auto_orient(false)
         .decode(extras.gainmap().expect("raw gain-map jpeg"), Unstoppable)
         .expect("explicit Gray decode");
@@ -1428,4 +1428,31 @@ fn iso_mono_samples_use_three_records_and_preserve_zero_weight_base() {
             }
         }
     }
+}
+
+#[test]
+fn three_channel_gain_map_streams_the_same_hdr_samples() {
+    use zenjpeg::ultrahdr::GainMapMemory;
+    let jpeg = ultrahdr_iso::fixture_with_samples(
+        &[[90, 90, 90]],
+        None,
+        &[24, 90, 160],
+        2,
+        [[0, 16, 8, 0, 0]; 3],
+    );
+    let read = |memory| {
+        let cfg = UltraHdrReaderConfig::new()
+            .mode(UltraHdrMode::Hdr)
+            .display_boost(4.)
+            .memory_strategy(memory);
+        let mut reader = Decoder::new().ultrahdr_reader(&jpeg, cfg).unwrap();
+        let mut pixels = [0f32; 8 * 8 * 4];
+        for row in pixels.chunks_mut(8 * 4) {
+            assert_eq!(reader.read_rows(1, None, Some(row), None).unwrap(), 1);
+        }
+        pixels
+    };
+    let full = read(GainMapMemory::Full);
+    assert!(full[0] < full[1] && full[1] < full[2]);
+    assert_eq!(read(GainMapMemory::Streaming), full);
 }

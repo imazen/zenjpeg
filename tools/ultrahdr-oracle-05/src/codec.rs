@@ -324,7 +324,7 @@ impl<'a> Decode for UltraHdrDecoder<'a> {
         pulse.check().map_err(ZenDecodeError::Stopped)?;
 
         let decoded = JpegDecoder::new()
-            .output_format(output_fmt)
+            .with_output(output_fmt)
             .decode(primary_jpeg, &pulse)
             .map_err(|e| ZenDecodeError::Jpeg(e.to_string()))?;
 

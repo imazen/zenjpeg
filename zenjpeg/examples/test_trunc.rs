@@ -9,7 +9,7 @@ fn test_file(n: usize) -> Option<(u8, f64)> {
     let data = std::fs::read(&path).ok()?;
     let dj_data = std::fs::read(&dj_path).ok()?;
 
-    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
     let result = match decoder.decode(&data, Unstoppable) {
         Ok(r) => r,
         Err(e) => {

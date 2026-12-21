@@ -19,7 +19,7 @@
 //!
 //! fn decode_f32(data: &[u8]) -> Result<Vec<f32>> {
 //!     let result = Decoder::new()
-//!         .output_target(OutputTarget::SrgbF32)
+//!         .with_output(zenjpeg::decoder::Output::Pixels { format: None, target: OutputTarget::SrgbF32 })
 //!         .decode(data, enough::Unstoppable)?;
 //!     Ok(result.into_pixels_f32().unwrap())
 //! }
@@ -68,10 +68,10 @@ pub use crate::error::ErrorKind;
 pub use crate::decode::{
     ChromaUpsampling, Cmyk16, CoefficientComparison, ComponentCoefficients, CropRegion,
     DeblockMode, DecodeConfig, DecodePool, DecodeRequest, DecodeResult, DecodeWarning,
-    DecodedCoefficients, DecodedPixels, DecodedYCbCr, Decoder, GainMapHandling, GainMapResult,
-    IdctMethod, JbrdMetadata, JbrdScanInfo, JpegInfo, OrientationHint, OutputTarget,
-    OwnedDecodedPixels, ParallelStrategy, RowSlice, RowSliceF32, ScanlineInfo, ScanlineReader,
-    Strictness,
+    DecodedCoefficients, DecodedPixels, DecodedYCbCr, Decoder, Dequantization, GainMapHandling,
+    GainMapResult, IdctMethod, JbrdMetadata, JbrdScanInfo, JpegInfo, OrientationHint, Output,
+    OutputTarget, OwnedDecodedPixels, ParallelStrategy, Reconstruction, RowSlice, RowSliceF32,
+    Rows, ScanlineInfo, ScanlineReader, Strictness,
 };
 #[cfg(feature = "fast-restoration")]
 pub use crate::restoration::Restoration;

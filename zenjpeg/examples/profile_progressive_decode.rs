@@ -97,7 +97,7 @@ fn main() {
         eprintln!("Saved to {save_path}");
     }
 
-    let decoder = Decoder::new().output_format(PixelFormat::Rgb);
+    let decoder = Decoder::new().with_output(PixelFormat::Rgb);
     let result = decoder.decode(&jpeg, Unstoppable).expect("decode failed");
     let pixels = result.into_pixels_u8().unwrap();
 

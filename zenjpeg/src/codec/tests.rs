@@ -1721,6 +1721,75 @@ mod push_decode_stride_tests {
     }
 
     #[test]
+    fn negotiated_layout_overrides_inner_exact_output() {
+        use crate::decoder::{DecodeConfig, IdctMethod, Output, Reconstruction};
+        use zencodec::decode::{DecodeJob as _, DecoderConfig as _, StreamingDecode as _};
+        let pixels: Vec<_> = (0..256u32)
+            .map(|i| rgb::RGB8::new((i * 77) as u8, (i * i) as u8, (i * 113) as u8))
+            .collect();
+        let jpeg =
+            crate::encoder::EncoderConfig::ycbcr(85, crate::encode::ChromaSubsampling::Quarter)
+                .progressive(false)
+                .encode(&pixels, 16, 16)
+                .unwrap();
+        let preferred = [ZenPixelFormat::RGB8_SRGB];
+        let mut cfg = JpegDecoderConfig::new();
+        *cfg.inner_mut() = DecodeConfig::new().with_output(Output::Bounded {
+            format: ZenPixelFormat::GRAY8_SRGB,
+            via: Reconstruction::Integer(IdctMethod::Jpegli),
+        });
+        let expected = DecodeConfig::new()
+            .with_output(Output::Source {
+                format: crate::decoder::Rows::Rgb8,
+                via: Reconstruction::Integer(IdctMethod::Jpegli),
+            })
+            .decode(&jpeg, enough::Unstoppable)
+            .unwrap()
+            .into_pixels_u8()
+            .unwrap();
+        assert_ne!(
+            expected,
+            DecodeConfig::new()
+                .decode(&jpeg, enough::Unstoppable)
+                .unwrap()
+                .pixels_u8()
+                .unwrap()
+        );
+        let output = cfg
+            .dyn_job()
+            .into_decoder(Cow::Borrowed(&jpeg), &preferred)
+            .unwrap()
+            .decode()
+            .unwrap();
+        let mut stream = cfg
+            .clone()
+            .job()
+            .streaming_decoder(Cow::Borrowed(&jpeg), &preferred)
+            .unwrap();
+        let mut sink = StridedSink {
+            data: vec![],
+            stride: 0,
+            w: 0,
+            h: 0,
+        };
+        cfg.dyn_job()
+            .push_decode(Cow::Borrowed(&jpeg), &mut sink, &preferred)
+            .unwrap();
+        let mut rows = 0;
+        while let Some((y, batch)) = stream.next_batch().unwrap() {
+            for dy in 0..batch.height() {
+                let row = (y + dy) as usize;
+                let want = &expected[row * 48..row * 48 + 48];
+                assert_eq!(output.pixels().row(y + dy), want);
+                assert_eq!(batch.row(dy), want);
+                assert_eq!(&sink.data[row * sink.stride..row * sink.stride + 48], want);
+                rows += 1;
+            }
+        }
+        assert_eq!(rows, 16);
+    }
+
+    #[test]
     fn push_decode_bgra_matches_buffered() {
         let config =
             crate::encoder::EncoderConfig::ycbcr(85, crate::encode::ChromaSubsampling::Quarter)
@@ -2161,6 +2230,42 @@ mod incremental_decode_tests {
         enc.push_packed(bytemuck::cast_slice(&pixels), enough::Unstoppable)
             .unwrap();
         enc.finish().unwrap()
+    }
+
+    #[test]
+    fn incremental_keeps_idct_when_overriding_layout() {
+        use crate::decoder::{DecodeConfig, IdctMethod, Output, Reconstruction};
+        let jpeg = encode_baseline(128, 128, ChromaSubsampling::Quarter);
+        let mut cfg = JpegDecoderConfig::new();
+        *cfg.inner_mut() = DecodeConfig::new()
+            .with_output(Output::Bounded {
+                format: ZenPixelFormat::GRAY8_SRGB,
+                via: Reconstruction::Integer(IdctMethod::Jpegli),
+            })
+            .chroma_upsampling(crate::decode::ChromaUpsampling::NearestNeighbor);
+        let job = || {
+            cfg.clone()
+                .job()
+                .with_orientation(zencodec::OrientationHint::Preserve)
+        };
+        let preferred = [ZenPixelFormat::RGB8_SRGB];
+        let full = job()
+            .decoder(Cow::Borrowed(&jpeg), &preferred)
+            .unwrap()
+            .decode()
+            .unwrap();
+        let mut inc = job().into_incremental_decoder(&preferred).unwrap();
+        let (sink, _, before_eof) = drive_incremental_with_sink(
+            &mut inc,
+            &jpeg,
+            128,
+            CollectSink {
+                deferred: true,
+                ..CollectSink::new(16)
+            },
+        );
+        assert!(before_eof);
+        assert_eq!(sink.pixels, full.pixels().as_contiguous_bytes().unwrap());
     }
 
     #[test]

@@ -567,7 +567,7 @@ mod decode_coverage {
         let jpeg = create_test_jpeg(128, 128, 90.0);
 
         let decoder = Decoder::new()
-            .output_format(PixelFormat::Rgb)
+            .with_output(PixelFormat::Rgb)
             .chroma_upsampling(ChromaUpsampling::Triangle)
             .max_pixels(1000000)
             .max_memory(100 * 1024 * 1024);
