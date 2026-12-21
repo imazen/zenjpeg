@@ -168,6 +168,20 @@ pub(crate) struct ParsedScanData {
     pub strictness: Strictness,
 }
 
+impl ParsedScanData {
+    /// Resolve `IdctMethod::Auto` (and 1-component normalization) from this
+    /// scan's SOF sampling factors, bit precision, color model, and luma DQT.
+    pub(crate) fn resolve_idct_method(&self, method: super::IdctMethod) -> super::IdctMethod {
+        let n = self.num_components as usize;
+        let is_444 = n == 3 && (self.h_samp, self.v_samp) == ([1, 1, 1], [1, 1, 1]);
+        let luma_quant = self
+            .quant_tables
+            .get(self.quant_indices[0])
+            .and_then(Option::as_ref);
+        method.resolve_for_frame(self.precision, n, self.color_model, is_444, luma_quant)
+    }
+}
+
 /// Controls which decode path the parser uses.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(super) enum DecodeMode {
@@ -1699,5 +1713,25 @@ impl JpegParser<'_> {
     /// decode paths, and there is no chroma for the jpegli tuning to matter.
     pub(crate) fn apply_idct_method(&mut self, method: super::IdctMethod) {
         self.idct_method = method.for_components(self.num_components as usize);
+    }
+
+    /// Resolve `IdctMethod::Auto` once SOF and DQT markers are in place.
+    pub(super) fn resolve_auto_idct(&mut self) {
+        let n = self.num_components as usize;
+        let is_444 = n == 3
+            && self.components[..3]
+                .iter()
+                .all(|c| (c.h_samp_factor, c.v_samp_factor) == (1, 1));
+        let luma_quant = self
+            .quant_tables
+            .get(self.components[0].quant_table_idx as usize)
+            .and_then(Option::as_ref);
+        self.idct_method = self.idct_method.resolve_for_frame(
+            self.precision,
+            n,
+            self.color_model,
+            is_444,
+            luma_quant,
+        );
     }
 }

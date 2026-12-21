@@ -225,33 +225,82 @@ pub enum IdctMethod {
     /// grayscale, RGB identity, 12-bit, and raw native-i16 planar reads use
     /// [`Libjpeg`](Self::Libjpeg).
     Fractional,
+
+    /// Automatically pick the most accurate integer IDCT per frame from the
+    /// JPEG's SOF sampling factors and luma quantization table.
+    ///
+    /// Selects [`Fractional`](Self::Fractional) (`Q.3`) on every 8-bit YCbCr
+    /// frame except `4:4:4` frames whose luma quantization table is all `<= 1`
+    /// (Q100 near-lossless tables, including both `cjpeg -quality 100` and
+    /// `zenjpeg` Q100), where [`Libjpeg`](Self::Libjpeg) avoids fractional
+    /// over-rounding. 1-component grayscale, non-YCbCr, 12-bit, and raw
+    /// native-i16 planar reads resolve to [`Libjpeg`](Self::Libjpeg).
+    ///
+    /// Combines additively with [`DeblockMode::Boundary4Tap`] and neural
+    /// artifact [`Restoration`](crate::decoder::Restoration) (both restored
+    /// frames and bypassed high-quality frames share the same resolved IDCT).
+    Auto,
 }
 
 impl IdctMethod {
     /// The method a frame with `num_components` components decodes with:
-    /// 1-component frames never use [`Jpegli`](Self::Jpegli) (#154) or
-    /// [`Fractional`](Self::Fractional) (with no chroma upsampling or color
-    /// matrix, `Q.3` rounded to `u8` would double-round) — they take
-    /// [`Libjpeg`](Self::Libjpeg), so the gray plane is identical on every
-    /// path; [`LibjpegFast`](Self::LibjpegFast) applies to gray as
-    /// libjpeg-turbo's does. Every consumer of the requested method
+    /// 1-component frames never use [`Jpegli`](Self::Jpegli) (#154),
+    /// [`Fractional`](Self::Fractional), or [`Auto`](Self::Auto) (with no
+    /// chroma upsampling or color matrix, `Q.3` rounded to `u8` would
+    /// double-round) — they take [`Libjpeg`](Self::Libjpeg), so the gray plane
+    /// is identical on every path; [`LibjpegFast`](Self::LibjpegFast) applies
+    /// to gray as libjpeg-turbo's does. Every consumer of the requested method
     /// (`decode()`, the scanline strips, the wave reader) goes through this.
     pub(crate) fn for_components(self, num_components: usize) -> Self {
-        if num_components == 1 && matches!(self, IdctMethod::Jpegli | IdctMethod::Fractional) {
+        if num_components == 1
+            && matches!(
+                self,
+                IdctMethod::Jpegli | IdctMethod::Fractional | IdctMethod::Auto
+            )
+        {
             IdctMethod::Libjpeg
         } else {
             self
         }
     }
 
+    /// Resolve [`IdctMethod::Auto`] for a concrete parsed frame from its bit
+    /// precision, color model, `4:4:4` flag, and luma quantization table.
+    /// Non-`Auto` variants normalize through [`Self::for_components`].
+    pub(crate) fn resolve_for_frame(
+        self,
+        precision: u8,
+        num_components: usize,
+        color_model: super::color_model::ColorModel,
+        is_444: bool,
+        luma_quant: Option<&[u16; crate::foundation::consts::DCT_BLOCK_SIZE]>,
+    ) -> Self {
+        if self != Self::Auto {
+            return self.for_components(num_components);
+        }
+        if precision != 8 || color_model != super::color_model::ColorModel::YCbCr {
+            return Self::Libjpeg;
+        }
+        let luma_all_ones = luma_quant.is_some_and(|t| t.iter().all(|&q| q <= 1));
+        if is_444 && luma_all_ones {
+            Self::Libjpeg
+        } else {
+            Self::Fractional
+        }
+    }
+
     /// Whether the decode uses libjpeg-turbo's fixed `(8, 7)` h2v2 fancy
     /// upsampling rounding bias: [`Libjpeg`](Self::Libjpeg),
-    /// [`LibjpegFast`](Self::LibjpegFast), and [`Fractional`](Self::Fractional).
+    /// [`LibjpegFast`](Self::LibjpegFast), [`Fractional`](Self::Fractional),
+    /// and [`Auto`](Self::Auto).
     #[inline]
     pub(crate) fn uses_turbo_h2v2_bias(self) -> bool {
         matches!(
             self,
-            IdctMethod::Libjpeg | IdctMethod::LibjpegFast | IdctMethod::Fractional
+            IdctMethod::Libjpeg
+                | IdctMethod::LibjpegFast
+                | IdctMethod::Fractional
+                | IdctMethod::Auto
         )
     }
 }
@@ -2041,6 +2090,48 @@ mod tests {
     fn resolve_crop_out_of_bounds() {
         let crop = CropRegion::pixels(600, 0, 100, 100);
         assert!(crop.resolve(640, 480, 16).is_err());
+    }
+
+    #[test]
+    fn idct_method_auto_resolve_for_frame_edge_cases() {
+        use super::super::color_model::ColorModel;
+        let ones = [1u16; crate::foundation::consts::DCT_BLOCK_SIZE];
+        let mut mixed = ones;
+        mixed[63] = 2;
+
+        // Non-8-bit (12-bit) -> Libjpeg
+        assert_eq!(
+            IdctMethod::Auto.resolve_for_frame(12, 3, ColorModel::YCbCr, false, Some(&ones)),
+            IdctMethod::Libjpeg
+        );
+        // Non-YCbCr -> Libjpeg
+        assert_eq!(
+            IdctMethod::Auto.resolve_for_frame(8, 3, ColorModel::Rgb, false, Some(&ones)),
+            IdctMethod::Libjpeg
+        );
+        // 4:4:4 all-1s luma -> Libjpeg
+        assert_eq!(
+            IdctMethod::Auto.resolve_for_frame(8, 3, ColorModel::YCbCr, true, Some(&ones)),
+            IdctMethod::Libjpeg
+        );
+        // 4:4:4 missing luma table -> Fractional
+        assert_eq!(
+            IdctMethod::Auto.resolve_for_frame(8, 3, ColorModel::YCbCr, true, None),
+            IdctMethod::Fractional
+        );
+        // 4:4:4 luma with any q > 1 -> Fractional
+        assert_eq!(
+            IdctMethod::Auto.resolve_for_frame(8, 3, ColorModel::YCbCr, true, Some(&mixed)),
+            IdctMethod::Fractional
+        );
+        // Subsampled all-1s (4:2:0 Q100) -> Fractional
+        assert_eq!(
+            IdctMethod::Auto.resolve_for_frame(8, 3, ColorModel::YCbCr, false, Some(&ones)),
+            IdctMethod::Fractional
+        );
+        assert!(IdctMethod::Auto.uses_turbo_h2v2_bias());
+        assert_eq!(IdctMethod::Auto.for_components(1), IdctMethod::Libjpeg);
+        assert_eq!(IdctMethod::Auto.for_components(3), IdctMethod::Auto);
     }
 }
 

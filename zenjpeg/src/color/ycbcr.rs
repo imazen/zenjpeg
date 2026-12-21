@@ -1073,9 +1073,9 @@ impl YccMode {
     pub(crate) const fn from_idct_method(method: crate::decode::IdctMethod) -> Self {
         match method {
             crate::decode::IdctMethod::Jpegli => Self::Zune14,
-            crate::decode::IdctMethod::Libjpeg | crate::decode::IdctMethod::LibjpegFast => {
-                Self::Turbo16
-            }
+            crate::decode::IdctMethod::Libjpeg
+            | crate::decode::IdctMethod::LibjpegFast
+            | crate::decode::IdctMethod::Auto => Self::Turbo16,
             crate::decode::IdctMethod::Fractional => Self::Q3,
         }
     }

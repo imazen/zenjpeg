@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjpeg.txt 2054 lines (supported surface) | zenjpeg.features.txt 617 added (features: controlled-decode,extended-jpeg,extended-metadata,fast-restoration,inventory,layout,metadata,metadata-rewrite,parallel,recompress,smart-restoration,ultrahdr,zencodec) | zenjpeg.internal.txt 3862 lines (1060 hidden + 7703 excluded-feature)
+# files: zenjpeg.txt 2055 lines (supported surface) | zenjpeg.features.txt 617 added (features: controlled-decode,extended-jpeg,extended-metadata,fast-restoration,inventory,layout,metadata,metadata-rewrite,parallel,recompress,smart-restoration,ultrahdr,zencodec) | zenjpeg.internal.txt 3863 lines (1060 hidden + 7704 excluded-feature)
 
 ## summary
 #
@@ -17,7 +17,7 @@
 #   free functions                             68
 #   inherent methods                          624
 #   struct fields                             434
-#   enum variants                             499
+#   enum variants                             500
 #   re-exports                                  2
 #   trait roster entries (type × trait)       644
 #   auto-trait-complete types                 138
@@ -28,7 +28,7 @@
 #   blur                              1
 #   container                       297
 #   deblock                          16
-#   decoder                         631
+#   decoder                         632
 #   detect                          146
 #   encoder                         676
 #   heuristics                       24
@@ -37,7 +37,7 @@
 #   streaming                         7
 #   target_quality                   18
 
-## items (1886 lines)
+## items (1887 lines)
 
 pub mod zenjpeg
 pub mod blur
@@ -486,6 +486,7 @@ pub decoder::IccPreserve::All
 pub decoder::IccPreserve::DropStandard
 pub decoder::IccPreserve::None
 #[non_exhaustive] pub enum decoder::IdctMethod
+pub decoder::IdctMethod::Auto
 pub decoder::IdctMethod::Fractional
 pub decoder::IdctMethod::Jpegli
 pub decoder::IdctMethod::Libjpeg

@@ -168,6 +168,7 @@ impl<'a> JpegParser<'a> {
                     self.quant_tables[self.components[component].quant_table_idx as usize];
             }
         }
+        self.resolve_auto_idct();
 
         // Decode entropy-coded segment based on mode
         match self.mode {
@@ -994,6 +995,7 @@ impl<'a> JpegParser<'a> {
                                 self.idct_method,
                                 super::super::IdctMethod::Libjpeg
                                     | super::super::IdctMethod::Fractional
+                                    | super::super::IdctMethod::Auto
                             ) && idct_v3.is_some();
                             #[cfg(not(target_arch = "x86_64"))]
                             let is_turbo_v3 = false;
@@ -1024,7 +1026,8 @@ impl<'a> JpegParser<'a> {
                             } else {
                                 match self.idct_method {
                                     super::super::IdctMethod::Libjpeg
-                                    | super::super::IdctMethod::Fractional => {
+                                    | super::super::IdctMethod::Fractional
+                                    | super::super::IdctMethod::Auto => {
                                         // i16 pmaddwd kernel — bit-identical to
                                         // mozjpeg's jidctint-avx2.asm on all inputs.
                                         let ok = super::super::idct_int::idct_int_libjpeg_streaming_avx2_w16(
@@ -1069,7 +1072,8 @@ impl<'a> JpegParser<'a> {
                             } else {
                                 match self.idct_method {
                                     super::super::IdctMethod::Libjpeg
-                                    | super::super::IdctMethod::Fractional => {
+                                    | super::super::IdctMethod::Fractional
+                                    | super::super::IdctMethod::Auto => {
                                         super::super::idct_int::idct_int_libjpeg(
                                             &mut dequant_buf,
                                             strip_out,
