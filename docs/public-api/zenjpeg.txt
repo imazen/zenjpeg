@@ -6,38 +6,39 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjpeg.txt 2054 lines (supported surface) | zenjpeg.features.txt 617 added (features: controlled-decode,extended-jpeg,extended-metadata,fast-restoration,inventory,layout,metadata,metadata-rewrite,parallel,recompress,smart-restoration,ultrahdr,zencodec) | zenjpeg.internal.txt 3862 lines (1060 hidden + 7703 excluded-feature)
+# files: zenjpeg.txt 2128 lines (supported surface) | zenjpeg.features.txt 628 added (features: auto-pick,controlled-decode,extended-jpeg,extended-metadata,fast-restoration,inventory,layout,metadata,metadata-rewrite,parallel,recompress,smart-restoration,ultrahdr,zencodec) | zenjpeg.internal.txt 3972 lines (1063 hidden + 8086 excluded-feature)
 
 ## summary
 #
-#   pub modules                                21
-#   pub types (struct/enum/trait/alias)       180
-#   pub consts/statics                        114
+#   pub modules                                22
+#   pub types (struct/enum/trait/alias)       190
+#   pub consts/statics                        131
 #   pub macros                                  2
-#   free functions                             68
-#   inherent methods                          624
-#   struct fields                             434
-#   enum variants                             499
+#   free functions                             69
+#   inherent methods                          647
+#   struct fields                             440
+#   enum variants                             502
 #   re-exports                                  2
-#   trait roster entries (type × trait)       644
-#   auto-trait-complete types                 138
-#   auto-trait exceptions                      13
+#   trait roster entries (type × trait)       663
+#   conditional trait impls (verbatim)          4
+#   auto-trait-complete types                 142
+#   auto-trait exceptions                      16
 #
 # per-module pub lines:
-#   (root)                           78
+#   (root)                           95
 #   blur                              1
 #   container                       297
 #   deblock                          16
 #   decoder                         631
 #   detect                          146
-#   encoder                         676
+#   encoder                         720
 #   heuristics                       24
 #   lossless                         43
 #   profile                           7
 #   streaming                         7
 #   target_quality                   18
 
-## items (1886 lines)
+## items (1947 lines)
 
 pub mod zenjpeg
 pub mod blur
@@ -1168,6 +1169,66 @@ pub fn detect::probe(&[u8]) -> core::result::Result<detect::JpegProbe, detect::P
 pub mod encoder
 pub use encoder::Stop
 pub use encoder::Unstoppable
+pub mod encoder::auto_pick
+#[non_exhaustive] pub enum encoder::auto_pick::PickObjective
+pub encoder::auto_pick::PickObjective::MaxBytes
+pub encoder::auto_pick::PickObjective::MaxBytes::max_bytes: usize
+pub encoder::auto_pick::PickObjective::MaxBytes::max_iters: u8
+pub encoder::auto_pick::PickObjective::RateDistortion
+pub encoder::auto_pick::PickObjective::RateDistortion::lambda: core::option::Option<f64>
+pub encoder::auto_pick::PickObjective::TargetScore
+pub encoder::auto_pick::PickObjective::TargetScore::max_iters: u8
+pub encoder::auto_pick::PickObjective::TargetScore::min_score: f64
+pub encoder::auto_pick::PickObjective::TargetScore::tolerance: f64
+pub const fn encoder::auto_pick::PickObjective::max_bytes(usize) -> Self
+pub const fn encoder::auto_pick::PickObjective::rate_distortion() -> Self
+pub const fn encoder::auto_pick::PickObjective::rate_distortion_with_lambda(f64) -> Self
+pub const fn encoder::auto_pick::PickObjective::target_score(f64) -> Self
+pub struct encoder::auto_pick::AutoPick
+pub fn encoder::auto_pick::AutoPick::candidates(self, encoder::auto_pick::CandidateSet) -> Self
+pub fn encoder::auto_pick::AutoPick::decoder(self, decoder::DecodeConfig) -> Self
+pub fn encoder::auto_pick::AutoPick::encode_bytes<S: encoder::auto_pick::QualityScorer>(&self, &[u8], u32, u32, encoder::PixelLayout, &S, impl enough::Stop) -> encoder::Result<encoder::auto_pick::AutoPickResult>
+pub fn encoder::auto_pick::AutoPick::encode_rgb8<S: encoder::auto_pick::QualityScorer>(&self, &[u8], u32, u32, &S, impl enough::Stop) -> encoder::Result<encoder::auto_pick::AutoPickResult>
+pub fn encoder::auto_pick::AutoPick::new(encoder::EncoderConfig) -> Self
+pub fn encoder::auto_pick::AutoPick::objective(self, encoder::auto_pick::PickObjective) -> Self
+pub fn encoder::auto_pick::AutoPick::quality_bounds(self, f32, f32) -> Self
+pub struct encoder::auto_pick::AutoPickResult
+pub fn encoder::auto_pick::AutoPickResult::candidates(&self) -> &[encoder::auto_pick::CandidateOutcome]
+pub const fn encoder::auto_pick::AutoPickResult::chosen(&self) -> encoder::ColorMode
+pub const fn encoder::auto_pick::AutoPickResult::chosen_quality(&self) -> f32
+pub const fn encoder::auto_pick::AutoPickResult::chosen_score(&self) -> f64
+pub fn encoder::auto_pick::AutoPickResult::into_jpeg(self) -> alloc::vec::Vec<u8>
+pub fn encoder::auto_pick::AutoPickResult::jpeg(&self) -> &[u8]
+pub const fn encoder::auto_pick::AutoPickResult::target_met(&self) -> bool
+pub fn encoder::auto_pick::AutoPickResult::total_encodes(&self) -> u32
+#[non_exhaustive] pub struct encoder::auto_pick::CandidateOutcome
+pub const fn encoder::auto_pick::CandidateOutcome::bytes(&self) -> usize
+pub const fn encoder::auto_pick::CandidateOutcome::color_mode(&self) -> encoder::ColorMode
+pub const fn encoder::auto_pick::CandidateOutcome::encodes(&self) -> u32
+pub const fn encoder::auto_pick::CandidateOutcome::pruned(&self) -> bool
+pub const fn encoder::auto_pick::CandidateOutcome::quality(&self) -> f32
+pub const fn encoder::auto_pick::CandidateOutcome::rd_utility(&self) -> core::option::Option<f64>
+pub const fn encoder::auto_pick::CandidateOutcome::score(&self) -> f64
+pub const fn encoder::auto_pick::CandidateOutcome::target_met(&self) -> bool
+pub struct encoder::auto_pick::CandidateSet
+pub fn encoder::auto_pick::CandidateSet::all() -> Self
+pub fn encoder::auto_pick::CandidateSet::custom(impl core::iter::traits::collect::IntoIterator<Item = encoder::ColorMode>) -> Self
+pub fn encoder::auto_pick::CandidateSet::fast_decode() -> Self
+pub fn encoder::auto_pick::CandidateSet::full() -> Self
+pub fn encoder::auto_pick::CandidateSet::is_empty(&self) -> bool
+pub fn encoder::auto_pick::CandidateSet::len(&self) -> usize
+pub fn encoder::auto_pick::CandidateSet::modes(&self) -> &[encoder::ColorMode]
+pub fn encoder::auto_pick::CandidateSet::subsampled() -> Self
+pub fn encoder::auto_pick::CandidateSet::ycbcr_only() -> Self
+pub struct encoder::auto_pick::FnScorer<F>(_)
+pub const fn encoder::auto_pick::FnScorer<F>::new(F) -> Self
+pub struct encoder::auto_pick::PreparedFnScorer<'a, F>
+pub trait encoder::auto_pick::PreparedScorer: core::marker::Send + core::marker::Sync
+pub fn encoder::auto_pick::PreparedScorer::score(&self, &[u8]) -> encoder::Result<f64>
+pub trait encoder::auto_pick::QualityScorer
+pub type encoder::auto_pick::QualityScorer::Prepared<'a> where Self: 'a: encoder::auto_pick::PreparedScorer
+pub fn encoder::auto_pick::QualityScorer::prepare<'a>(&'a self, &'a [u8], u32, u32) -> encoder::Result<Self::Prepared>
+pub fn encoder::auto_pick::default_rd_lambda(f32) -> f64
 #[non_exhaustive] pub enum encoder::AqMode
 pub encoder::AqMode::Jpegli
 pub encoder::AqMode::Zen
@@ -1507,6 +1568,7 @@ pub fn encoder::EncoderConfig::allow_16bit_quant_tables(self, bool) -> Self
 pub fn encoder::EncoderConfig::aq_enabled(self, bool) -> Self
 pub fn encoder::EncoderConfig::aq_mode(self, encoder::AqMode) -> Self
 pub fn encoder::EncoderConfig::auto_optimize(self, bool) -> Self
+pub fn encoder::EncoderConfig::auto_pick(self) -> encoder::auto_pick::AutoPick
 pub fn encoder::EncoderConfig::color_mode(self, encoder::ColorMode) -> Self
 pub fn encoder::EncoderConfig::deringing(self, bool) -> Self
 pub fn encoder::EncoderConfig::downsampling_method(self, encoder::DownsamplingMethod) -> Self
@@ -1926,7 +1988,7 @@ pub fn target_quality::search_target<E, Err>(f64, &target_quality::TargetOptions
 pub macro profile_block!
 pub macro profile_scope!
 
-## trait impls (154 types)
+## trait impls (160 types)
 
 container::marker::MarkerIter<'a>: Iterator
 container::marker::MarkerKind: Clone, Copy, Debug, Eq, PartialEq
@@ -2054,6 +2116,12 @@ encoder::TrellisConfig: Clone, Copy, Debug, Default, PartialEq
 encoder::TrellisSpeedMode: Clone, Copy, Debug, Default, PartialEq
 encoder::XybSubsampling: Clone, Copy, Debug, Default, Eq, PartialEq
 encoder::YCbCrPlanes<'a>: Clone, Copy, Debug
+encoder::auto_pick::AutoPick: Clone, Debug
+encoder::auto_pick::AutoPickResult: Clone, Debug
+encoder::auto_pick::CandidateOutcome: Clone, Debug
+encoder::auto_pick::CandidateSet: Clone, Debug, Default, Eq, PartialEq
+encoder::auto_pick::FnScorer<F>: Clone, Copy, Debug
+encoder::auto_pick::PickObjective: Clone, Copy, Debug, Default, PartialEq
 heuristics::DecodeEstimate: Clone, Copy, Debug
 heuristics::EncodeEstimate: Clone, Copy, Debug
 lossless::EdgeHandling: Clone, Copy, Debug, Default, Eq, PartialEq
@@ -2082,10 +2150,14 @@ target_quality::TargetSearchResult: Clone, Copy, Debug, PartialEq
 target_quality::TargetedEncode: Clone, Debug
 whereat::at::At<encoder::ErrorKind>: From<encoder::Error>
 whereat::at::At<zencodec::error::CodecError>: From<encoder::Error>, From<encoder::ErrorKind>
+impl<F> encoder::auto_pick::QualityScorer for encoder::auto_pick::FnScorer<F> where F: core::ops::function::Fn(&[u8], &[u8], u32, u32) -> encoder::Result<f64> + core::marker::Send + core::marker::Sync
+impl<F> encoder::auto_pick::PreparedScorer for encoder::auto_pick::PreparedFnScorer<'_, F> where F: core::ops::function::Fn(&[u8], &[u8], u32, u32) -> encoder::Result<f64> + core::marker::Send + core::marker::Sync
+impl<F> encoder::auto_pick::PreparedScorer for encoder::auto_pick::PreparedFnScorer<'_, F> where F: core::ops::function::Fn(&[u8], &[u8], u32, u32) -> encoder::Result<f64> + core::marker::Send + core::marker::Sync
+impl<F> encoder::auto_pick::QualityScorer for encoder::auto_pick::FnScorer<F> where F: core::ops::function::Fn(&[u8], &[u8], u32, u32) -> encoder::Result<f64> + core::marker::Send + core::marker::Sync
 
 ## auto traits
 
-138 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+142 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 decoder::DecodeConfig: !RefUnwindSafe !UnwindSafe
 decoder::DecodePool: !Freeze
 decoder::DecodeRequest<'a>: !RefUnwindSafe !UnwindSafe
@@ -2099,3 +2171,6 @@ encoder::Error: !RefUnwindSafe !UnwindSafe
 encoder::PerComponent<T>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
 encoder::RgbEncoder<P>: !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
 encoder::YCbCrPlanarEncoder: !RefUnwindSafe !Sync !UnwindSafe
+encoder::auto_pick::AutoPick: !RefUnwindSafe !UnwindSafe
+encoder::auto_pick::FnScorer<F>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+encoder::auto_pick::PreparedFnScorer<'a, F>: !RefUnwindSafe !Send !Sync !UnwindSafe

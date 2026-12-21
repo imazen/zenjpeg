@@ -1,5 +1,5 @@
 # zenjpeg public API — additions from non-default features
-# features: controlled-decode,extended-jpeg,extended-metadata,fast-restoration,inventory,layout,metadata,metadata-rewrite,parallel,recompress,smart-restoration,ultrahdr,zencodec
+# features: auto-pick,controlled-decode,extended-jpeg,extended-metadata,fast-restoration,inventory,layout,metadata,metadata-rewrite,parallel,recompress,smart-restoration,ultrahdr,zencodec
 # (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
 # Encodings: crate-name prefix stripped; auto traits collapse to a
 # count + exceptions; trait impls collapse to one roster line per
@@ -10,29 +10,29 @@
 ## summary
 #
 #   pub modules                                 5
-#   pub types (struct/enum/trait/alias)        72
+#   pub types (struct/enum/trait/alias)        74
 #   pub consts/statics                         30
 #   free functions                             19
-#   inherent methods                          137
+#   inherent methods                          143
 #   struct fields                             125
 #   enum variants                             124
 #   re-exports                                 29
-#   trait roster entries (type × trait)       274
-#   auto-trait-complete types                  56
-#   auto-trait exceptions                      11
+#   trait roster entries (type × trait)       280
+#   auto-trait-complete types                  57
+#   auto-trait exceptions                      12
 #
 # per-module pub lines:
 #   (root)                           88
 #   container                       211
 #   decoder                          10
-#   encoder                          13
+#   encoder                          21
 #   layout                           67
 #   metadata                          1
 #   recompress                       53
 #   restoration                      15
 #   ultrahdr                         83
 
-## items (536 lines)
+## items (544 lines)
 
 #[non_exhaustive] pub enum container::metadata::ItemKind<'a>
 pub container::metadata::ItemKind::Adobe(container::metadata::Adobe)
@@ -259,6 +259,14 @@ pub const fn restoration::Restoration::intent(self, zensr::api::Intent) -> Self 
 pub const fn restoration::Restoration::require_projection(self, bool) -> Self [also: (root)]
 pub const fn restoration::Restoration::smart() -> Self [also: (root)]
 pub fn decoder::ScanlineReader<'a>::gain_map_jpeg(&self) -> core::option::Option<&[u8]>
+pub fn encoder::auto_pick::AutoPick::encode_bytes_zensim(&self, &[u8], u32, u32, encoder::PixelLayout, impl enough::Stop) -> encoder::Result<encoder::auto_pick::AutoPickResult>
+pub fn encoder::auto_pick::AutoPick::encode_rgb8_zensim(&self, &[u8], u32, u32, impl enough::Stop) -> encoder::Result<encoder::auto_pick::AutoPickResult>
+pub fn encoder::auto_pick::AutoPick::parallel_candidates(self, bool) -> Self
+pub struct encoder::auto_pick::PreparedZensimScorer
+pub struct encoder::auto_pick::ZensimScorer
+pub fn encoder::auto_pick::ZensimScorer::new() -> Self
+pub fn encoder::auto_pick::ZensimScorer::with_parallel(self, bool) -> Self
+pub fn encoder::auto_pick::ZensimScorer::with_profile(zensim::profile::ZensimProfile) -> Self
 #[non_exhaustive] pub enum encoder::ParallelEncoding
 pub encoder::ParallelEncoding::Auto
 pub fn encoder::EncoderConfig::encode_bytes_parallel(&self, &[u8], u32, u32) -> encoder::Result<alloc::vec::Vec<u8>>
@@ -571,7 +579,7 @@ pub struct JpegStreamingDecoder<'a>
 pub fn JpegStreamingDecoder<'_>::with_native_planar(self) -> core::result::Result<Self, whereat::at::At<zencodec::error::CodecError>>
 #[non_exhaustive] pub struct StreamThreadConfig
 
-## trait impls (69 types)
+## trait impls (71 types)
 
 CmykHandling: Clone, Copy, Debug, Default, Eq, PartialEq
 JpegDecodeJob: Debug, zencodec::traits::decoding::DecodeJob<'a>
@@ -620,6 +628,8 @@ container::metadata::Utf16BeChars<'a>: Clone, Debug
 decoder::DecodedExtras: ultrahdr::UltraHdrExtras
 encoder::JpegCustomParams: Clone, Debug, Default, Eq, PartialEq, zencodec::operating_point::CustomCodecParams
 encoder::ParallelEncoding: Clone, Copy, Debug, Default, Eq, PartialEq
+encoder::auto_pick::PreparedZensimScorer: encoder::auto_pick::PreparedScorer
+encoder::auto_pick::ZensimScorer: Clone, Copy, Debug, Default, encoder::auto_pick::QualityScorer
 layout::Command: Clone, Copy, Debug
 layout::FlipAxis: Clone, Copy, Debug, Eq, PartialEq
 layout::LayoutConfig: Clone
@@ -645,7 +655,7 @@ zenpixels::orientation::Orientation: From<layout::FlipAxis>, From<layout::Rotati
 
 ## auto traits
 
-56 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+57 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 JpegDecodeJob: !RefUnwindSafe !UnwindSafe
 JpegDecoder<'a>: !RefUnwindSafe !UnwindSafe
 JpegDecoderConfig: !RefUnwindSafe !UnwindSafe
@@ -655,5 +665,6 @@ JpegHeaderBoundNativeEncoder: !RefUnwindSafe !Sync !UnwindSafe
 JpegIncrementalDecoder: !RefUnwindSafe !UnwindSafe
 JpegRowEncoder: !RefUnwindSafe !Sync !UnwindSafe
 JpegStreamingDecoder<'a>: !RefUnwindSafe !UnwindSafe
+encoder::auto_pick::PreparedZensimScorer: !RefUnwindSafe !UnwindSafe
 ultrahdr::HdrReconstructor: !RefUnwindSafe !UnwindSafe
 ultrahdr::UltraHdrReader<'a>: !Freeze !RefUnwindSafe !UnwindSafe

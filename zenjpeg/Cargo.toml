@@ -86,6 +86,8 @@ zenresize = { workspace = true, optional = true }
 # Optional neural JPEG artifact restoration (`fast-restoration`, `smart-restoration`).
 zensr = { workspace = true, optional = true }
 zenanalyze-api = { workspace = true, optional = true }
+# Optional perceptual auto-pick scorer (`auto-pick` feature).
+zensim = { workspace = true, optional = true }
 # Self-documenting node definitions for pipeline integration
 # zennode = { path = "../../zennode/zennode", optional = true, default-features = false, features = ["derive"] }
 spin = { version = "0.12.3", optional = true, default-features = false, features = ["mutex", "spin_mutex"] }
@@ -171,7 +173,7 @@ img-parts = { workspace = true }
 # `RgbSlice`/`ImageSource` mismatch in dev examples (mozjpeg_parity_tuning).
 # Sourcing zensim-regress from the same rev unifies the graph onto one zensim.
 zensim-regress = { git = "https://github.com/imazen/zensim", rev = "f6ce89fd6d2675fc124eea7a124417235701c58e" }
-zensim = { workspace = true, features = ["classification"] }
+zensim = { workspace = true, features = ["classification", "imgref", "threads"] }
 
 [features]
 # Qualified whole-source controlled decoding with admitted byte/row storage.
@@ -198,7 +200,9 @@ __oracle-exiftool = ["extended-metadata"]
 # arm. Never enable in a published build.
 __dev = ["archmage/testable_dispatch", "__test-utils"]
 # Enable parallel encoding/decoding (multi-threaded DCT/quantization via rayon)
-parallel = ["dep:rayon"]
+parallel = ["dep:rayon", "zensim?/threads"]
+# Built-in zensim perceptual scorer (`ZensimScorer`) for 3x2 color-space auto-pick.
+auto-pick = ["dep:zensim"]
 # Boundary-continuity refinement (issue #91 / PR #102). Opt-in; adds encode-time
 # overhead when `BoundaryRd::On` is used (default remains `BoundaryRd::Off` which
 # keeps the module out of the hot path). Even with this feature enabled, the
