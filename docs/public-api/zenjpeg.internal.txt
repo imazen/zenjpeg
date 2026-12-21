@@ -9,43 +9,43 @@
 
 ## summary
 #
-#   pub modules                                86
-#   pub types (struct/enum/trait/alias)       326
-#   pub consts/statics                        322
-#   free functions                            374
-#   inherent methods                         1233
-#   struct fields                             796
-#   enum variants                             564
+#   pub modules                                87
+#   pub types (struct/enum/trait/alias)       332
+#   pub consts/statics                        355
+#   free functions                            384
+#   inherent methods                         1249
+#   struct fields                             806
+#   enum variants                             587
 #   re-exports                                 14
-#   trait roster entries (type × trait)       686
-#   auto-trait-complete types                 135
+#   trait roster entries (type × trait)       701
+#   auto-trait-complete types                 137
 #   auto-trait exceptions                       8
 #
 # per-module pub lines:
-#   (root)                           78
+#   (root)                           79
 #   alloc                             1
-#   color                            99
+#   color                           131
 #   container                        31
-#   decode                          425
+#   decode                          426
 #   decoder                          50
 #   detect                           46
-#   encode                         1470
-#   encoder                         186
+#   encode                         1519
+#   encoder                         189
 #   entropy                         100
-#   foundation                      352
+#   foundation                      360
 #   heuristics                        3
 #   huffman                         306
 #   layout                            3
 #   lossless                          4
-#   quant                           159
+#   quant                           163
 #   recompress                      146
 #   restoration                       1
 #   rgb                              11
 #   test_utils                       95
-#   types                           138
+#   types                           139
 #   ultrahdr                         11
 
-## items (3525 lines)
+## items (3620 lines)
 
 #[non_exhaustive] #[repr(u8)] pub enum types::ColorSpace [also: decode]
 #[non_exhaustive] pub enum decode::ChromaUpsampling
@@ -81,6 +81,8 @@
 #[non_exhaustive] pub enum encode::ParallelEncoding [also: encode::encoder_types, encode::v2]
 #[non_exhaustive] pub enum encode::PixelLayout [also: encode::encoder_types, encode::v2]
 #[non_exhaustive] pub enum encode::ProgressiveScanMode [also: encode::encoder_types]
+#[non_exhaustive] pub enum encode::QYbrIccProfile [also: encode::encoder_types, encode::v2]
+#[non_exhaustive] pub enum encode::QYbrSubsampling [also: encode::encoder_types, encode::v2]
 #[non_exhaustive] pub enum encode::QuantTableConfig [also: encode::encoder_types]
 #[non_exhaustive] pub enum encode::QuantTablePreset [also: encode::tables::presets, encoder::tables::presets]
 #[non_exhaustive] pub enum encode::QuantTableSource [also: encode::encoder_types]
@@ -141,6 +143,7 @@ pub const fn encode::encoder_types::PixelLayout::is_grayscale(&self) -> bool
 pub const fn encode::encoder_types::PixelLayout::is_ycbcr(&self) -> bool
 pub const fn encode::encoder_types::ProgressiveScanMode::is_progressive(self) -> bool
 pub const fn encode::encoder_types::ProgressiveScanMode::scan_strategy(self) -> encode::encoder_types::ScanStrategy
+pub const fn encode::encoder_types::QYbrIccProfile::resolve(self, u32, u32) -> &'static [u8]
 pub const fn encode::encoder_types::QuantTableConfig::is_zen(&self) -> bool
 pub const fn encode::encoder_types::QuantTableConfig::jpegli_chroma_scale(f32) -> Self
 pub const fn encode::encoder_types::QuantTableConfig::quant_source(&self) -> encode::encoder_types::QuantTableSource
@@ -191,6 +194,27 @@ pub const rgb::formats::rgba::Rgba<f32>::LAYOUT: encode::encoder_types::PixelLay
 pub const rgb::formats::rgba::Rgba<u16>::LAYOUT: encode::encoder_types::PixelLayout
 pub const rgb::formats::rgba::Rgba<u8>::LAYOUT: encode::encoder_types::PixelLayout
 pub const color::icc::ICC_PROFILE_SIGNATURE: &[u8; 12]
+pub const color::qybr::ALPHA: f32
+pub const color::qybr::ALPHA_255: f32
+pub const color::qybr::FWD_BY_SCALE: f32
+pub const color::qybr::FWD_RG_SCALE: f32
+pub const color::qybr::G1: f32
+pub const color::qybr::G2: f32
+pub const color::qybr::INV_BY_SCALE: f32
+pub const color::qybr::INV_BY_SCALE_Q3: f32
+pub const color::qybr::INV_RG_SCALE: f32
+pub const color::qybr::INV_RG_SCALE_Q3: f32
+pub const color::qybr::K0: f32
+pub const color::qybr::K0_255: f32
+pub const color::qybr::K2: f32
+pub const color::qybr::K2_255: f32
+pub const color::qybr::MAX_BY: f32
+pub const color::qybr::Q3_MAX: i16
+pub const color::qybr::Q3_MIN: i16
+pub const color::qybr::Q3_SCALE: f32
+pub const color::qybr::WB: f32
+pub const color::qybr::WG: f32
+pub const color::qybr::WR: f32
 pub const color::xyb::SCALED_XYB_OFFSET: [f32; 3]
 pub const color::xyb::SCALED_XYB_SCALE: [f32; 3]
 pub const encode::Pixel::LAYOUT: encode::encoder_types::PixelLayout
@@ -224,6 +248,7 @@ pub const foundation::alloc::DEFAULT_MAX_PIXELS: u64
 pub const foundation::alloc::JPEG_MAX_DIMENSION: u32
 pub const foundation::alloc::MAX_ICC_PROFILE_SIZE: usize
 pub const foundation::alloc::MAX_SCANS: usize
+pub const foundation::consts::BASE_QUANT_MATRIX_QYBR: [f32; 192]
 pub const foundation::consts::BASE_QUANT_MATRIX_STD: [f32; 128]
 pub const foundation::consts::BASE_QUANT_MATRIX_XYB: [f32; 192]
 pub const foundation::consts::BASE_QUANT_MATRIX_YCBCR: [f32; 192]
@@ -232,6 +257,9 @@ pub const foundation::consts::DCT_SIZE: usize
 pub const foundation::consts::DC_ALPHABET_SIZE: usize
 pub const foundation::consts::DIST_NONLINEAR_THRESHOLD: f32
 pub const foundation::consts::EXIF_TAG: &[u8; 6]
+pub const foundation::consts::FREQUENCY_EXPONENT_QYBR: [f32; 192]
+pub const foundation::consts::GLOBAL_SCALE_QYBR: f32
+pub const foundation::consts::GLOBAL_SCALE_QYBR_BYQUARTER: f32
 pub const foundation::consts::HUFFMAN_ALPHABET_SIZE: usize
 pub const foundation::consts::HUFFMAN_MAX_BIT_LENGTH: usize
 pub const foundation::consts::ICC_PROFILE_SIGNATURE: [u8; 12]
@@ -240,6 +268,7 @@ pub const foundation::consts::JPEG_NATURAL_ORDER: [u8; 80]
 pub const foundation::consts::JPEG_PRECISION: u32
 pub const foundation::consts::JPEG_ZIGZAG_ORDER: [u8; 64]
 pub const foundation::consts::K420_RESCALE: [f32; 64]
+pub const foundation::consts::K_QYBR_BYQUARTER_RESCALE: [f32; 64]
 pub const foundation::consts::MARKER_APP0: u8
 pub const foundation::consts::MARKER_APP14: u8
 pub const foundation::consts::MARKER_APP1: u8
@@ -268,6 +297,9 @@ pub const foundation::consts::MAX_HUFFMAN_CODES: usize
 pub const foundation::consts::MAX_HUFFMAN_TABLES: usize
 pub const foundation::consts::MAX_ICC_BYTES_PER_MARKER: usize
 pub const foundation::consts::MAX_QUANT_TABLES: usize
+pub const foundation::consts::QYBR_ICC_ACCURATE_MIN_PIXELS: u64
+pub const foundation::consts::QYBR_ICC_PROFILE: [u8; 1292]
+pub const foundation::consts::QYBR_ICC_PROFILE_ACCURATE: [u8; 2024]
 pub const foundation::consts::RESCALE_420: [f32; 64]
 pub const foundation::consts::XMP_NAMESPACE: &[u8; 29]
 pub const foundation::consts::XYB_ICC_PROFILE: [u8; 720]
@@ -343,11 +375,14 @@ pub const quant::QUANT_MAX_BASELINE: u16
 pub const quant::QUANT_MAX_EXTENDED: u16
 pub const quant::STD_CHROMINANCE_QUANT: [u16; 64]
 pub const quant::STD_LUMINANCE_QUANT: [u16; 64]
+pub const quant::ZERO_BIAS_MUL_QYBR_HQ: [f32; 192]
+pub const quant::ZERO_BIAS_MUL_QYBR_LQ: [f32; 192]
 pub const quant::ZERO_BIAS_MUL_XYB: f32 [also: encode::tables, encoder::tables]
 pub const quant::ZERO_BIAS_MUL_XYB_HQ: [f32; 192] [also: encode::tables, encoder::tables]
 pub const quant::ZERO_BIAS_MUL_XYB_LQ: [f32; 192] [also: encode::tables, encoder::tables]
 pub const quant::ZERO_BIAS_MUL_YCBCR_HQ: [f32; 192] [also: encode::tables, encoder::tables]
 pub const quant::ZERO_BIAS_MUL_YCBCR_LQ: [f32; 192] [also: encode::tables, encoder::tables]
+pub const quant::ZERO_BIAS_OFFSET_QYBR_AC: [f32; 3]
 pub const quant::ZERO_BIAS_OFFSET_XYB: f32 [also: encode::tables, encoder::tables]
 pub const quant::ZERO_BIAS_OFFSET_XYB_AC: [f32; 3] [also: encode::tables, encoder::tables]
 pub const quant::ZERO_BIAS_OFFSET_YCBCR_AC: [f32; 3] [also: encode::tables, encoder::tables]
@@ -442,9 +477,19 @@ pub fn color::gray_f32_to_gray_u8(&[f32], &mut [u8]) [also: color::ycbcr]
 pub fn color::gray_f32_to_rgb_f32(&[f32], &mut [f32]) [also: color::ycbcr]
 pub fn color::gray_f32_to_rgb_u8(&[f32], &mut [u8]) [also: color::ycbcr]
 pub fn color::icc::extract_icc_profile(&[u8]) -> core::option::Option<alloc::vec::Vec<u8>>
+pub fn color::icc::is_qybr_profile(&[u8]) -> bool
 pub fn color::icc::is_xyb_profile(&[u8]) -> bool
 pub fn color::icc::srgb_to_linear(f32) -> f32 [also: color::xyb]
 pub fn color::icc::srgb_to_linear_inplace(&mut [f32])
+pub fn color::qybr::qybr_255_to_srgb_clamped(f32, f32, f32) -> (f32, f32, f32)
+pub fn color::qybr::qybr_i16_to_rgb_u8(i16, i16, i16) -> [u8; 3]
+pub fn color::qybr::qybr_planes_f32_to_srgb_f32(&[f32], &[f32], &[f32], &mut [f32])
+pub fn color::qybr::qybr_planes_f32_to_srgb_u8(&[f32], &[f32], &[f32], &mut [u8])
+pub fn color::qybr::qybr_planes_i16_to_rgb_u8(&[i16], &[i16], &[i16], &mut [u8], bool)
+pub fn color::qybr::qybr_planes_i16_to_xrgba_u8(&[i16], &[i16], &[i16], &mut [u8], bool)
+pub fn color::qybr::rgb_u8_row_to_qybr_planes(&[u8], &mut [f32], &mut [f32], &mut [f32], usize, usize, bool)
+pub fn color::qybr::srgb_255_to_qybr(f32, f32, f32) -> (f32, f32, f32)
+pub fn color::qybr::srgb_f32_planes_to_qybr_inplace(&mut [f32], &mut [f32], &mut [f32])
 pub fn color::rgb_to_ycbcr_f32(f32, f32, f32) -> (f32, f32, f32) [also: color::ycbcr]
 pub fn color::rgb_u8_swap_rb_inplace(&mut [u8]) [also: color::ycbcr]
 pub fn color::rgb_u8_to_xrgba_u8(&[u8], &mut [u8], bool) [also: color::ycbcr]
@@ -772,6 +817,7 @@ pub fn encode::encoder_config::EncoderConfig::get_color_mode(&self) -> encode::e
 pub fn encode::encoder_config::EncoderConfig::get_edge_padding(&self) -> types::EdgePaddingConfig
 pub fn encode::encoder_config::EncoderConfig::get_quality(&self) -> encode::encoder_types::Quality
 pub fn encode::encoder_config::EncoderConfig::get_quant_table_config(&self) -> &encode::encoder_types::QuantTableConfig
+pub fn encode::encoder_config::EncoderConfig::get_qybr_icc_profile(&self) -> encode::encoder_types::QYbrIccProfile
 pub fn encode::encoder_config::EncoderConfig::get_scan_mode(&self) -> encode::encoder_types::ProgressiveScanMode
 pub fn encode::encoder_config::EncoderConfig::get_segments(&self) -> core::option::Option<&encode::extras::EncoderSegments>
 pub fn encode::encoder_config::EncoderConfig::get_tiny_file_mode(&self) -> encode::encoder_types::TinyFileMode
@@ -790,6 +836,9 @@ pub fn encode::encoder_config::EncoderConfig::pre_blur(self, f32) -> Self
 pub fn encode::encoder_config::EncoderConfig::progressive(self, impl core::convert::Into<encode::encoder_types::ProgressiveScanMode>) -> Self
 pub fn encode::encoder_config::EncoderConfig::quality(self, impl core::convert::Into<encode::encoder_types::Quality>) -> Self
 pub fn encode::encoder_config::EncoderConfig::quant_table_config(self, encode::encoder_types::QuantTableConfig) -> Self
+pub fn encode::encoder_config::EncoderConfig::qybr(impl core::convert::Into<encode::encoder_types::Quality>, encode::encoder_types::QYbrSubsampling) -> Self
+pub fn encode::encoder_config::EncoderConfig::qybr_effort(impl core::convert::Into<encode::encoder_types::Quality>, encode::encoder_types::QYbrSubsampling, encode::encoder_types::Effort) -> Self
+pub fn encode::encoder_config::EncoderConfig::qybr_icc_profile(self, encode::encoder_types::QYbrIccProfile) -> Self
 pub fn encode::encoder_config::EncoderConfig::record_history(self, alloc::vec::Vec<detect::record::EncodeEntry>) -> Self
 pub fn encode::encoder_config::EncoderConfig::request(&self) -> encode::request::EncodeRequest<'_>
 pub fn encode::encoder_config::EncoderConfig::resolve_plan(&self, u32, u32) -> encode::plan::EncodePlan
@@ -888,6 +937,17 @@ pub fn encode::encoder_types::ProgressiveScanMode::default() -> encode::encoder_
 pub fn encode::encoder_types::ProgressiveScanMode::eq(&self, &encode::encoder_types::ProgressiveScanMode) -> bool
 pub fn encode::encoder_types::ProgressiveScanMode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn encode::encoder_types::ProgressiveScanMode::from(bool) -> Self
+pub fn encode::encoder_types::QYbrIccProfile::assert_fields_are_eq(&self)
+pub fn encode::encoder_types::QYbrIccProfile::clone(&self) -> encode::encoder_types::QYbrIccProfile
+pub fn encode::encoder_types::QYbrIccProfile::default() -> encode::encoder_types::QYbrIccProfile
+pub fn encode::encoder_types::QYbrIccProfile::eq(&self, &encode::encoder_types::QYbrIccProfile) -> bool
+pub fn encode::encoder_types::QYbrIccProfile::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn encode::encoder_types::QYbrIccProfile::hash<__H: core::hash::Hasher>(&self, &mut __H)
+pub fn encode::encoder_types::QYbrSubsampling::assert_fields_are_eq(&self)
+pub fn encode::encoder_types::QYbrSubsampling::clone(&self) -> encode::encoder_types::QYbrSubsampling
+pub fn encode::encoder_types::QYbrSubsampling::default() -> encode::encoder_types::QYbrSubsampling
+pub fn encode::encoder_types::QYbrSubsampling::eq(&self, &encode::encoder_types::QYbrSubsampling) -> bool
+pub fn encode::encoder_types::QYbrSubsampling::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn encode::encoder_types::Quality::clone(&self) -> encode::encoder_types::Quality
 pub fn encode::encoder_types::Quality::default() -> Self
 pub fn encode::encoder_types::Quality::eq(&self, &encode::encoder_types::Quality) -> bool
@@ -1712,6 +1772,7 @@ pub fn quant::ZeroBiasParams::apply(&self, f32, usize, f32) -> f32
 pub fn quant::ZeroBiasParams::clone(&self) -> quant::ZeroBiasParams
 pub fn quant::ZeroBiasParams::default() -> Self
 pub fn quant::ZeroBiasParams::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn quant::ZeroBiasParams::for_qybr(f32, usize) -> Self
 pub fn quant::ZeroBiasParams::for_rgb() -> Self
 pub fn quant::ZeroBiasParams::for_xyb(f32, usize) -> Self
 pub fn quant::ZeroBiasParams::for_xyb_flat() -> Self
@@ -1995,6 +2056,7 @@ pub fn ultrahdr::encode_with_gainmap_metadata(&zenpixels::pixel::buf::PixelBuf, 
 pub mod color
 pub mod color::fast_yuv
 pub mod color::icc
+pub mod color::qybr
 pub mod color::rgb_to_yuv
 pub mod color::xyb
 pub mod color::ycbcr
@@ -2230,6 +2292,7 @@ pub decode::CoefficientComparison::total_blocks: usize
 pub decode::CoefficientComparison::total_diff_coeffs: usize
 pub decode::ColorSpace::Cmyk = 4
 pub decode::ColorSpace::Grayscale = 1
+pub decode::ColorSpace::QYbr = 7
 pub decode::ColorSpace::Rgb = 2
 pub decode::ColorSpace::Unknown = 0
 pub decode::ColorSpace::Xyb = 6
@@ -2543,12 +2606,16 @@ pub encode::ChromaSubsampling::HalfVertical
 pub encode::ChromaSubsampling::None
 pub encode::ChromaSubsampling::Quarter
 pub encode::ColorMode::Grayscale
+pub encode::ColorMode::QYbr
+pub encode::ColorMode::QYbr::subsampling: encode::encoder_types::QYbrSubsampling
 pub encode::ColorMode::Rgb
 pub encode::ColorMode::Xyb
 pub encode::ColorMode::Xyb::subsampling: encode::encoder_types::XybSubsampling
 pub encode::ColorMode::YCbCr
 pub encode::ColorMode::YCbCr::subsampling: encode::encoder_types::ChromaSubsampling
 pub encode::ColorPath::Grayscale
+pub encode::ColorPath::QYbr
+pub encode::ColorPath::QYbr::by_subsampling: encode::encoder_types::QYbrSubsampling
 pub encode::ColorPath::Rgb
 pub encode::ColorPath::Xyb
 pub encode::ColorPath::Xyb::b_subsampling: encode::encoder_types::XybSubsampling
@@ -2683,6 +2750,11 @@ pub encode::ProgressiveScanMode::ProgressiveMozjpeg
 pub encode::ProgressiveScanMode::ProgressiveSearch
 pub encode::ProgressiveScanMode::Smallest
 pub encode::ProgressiveScanMode::SmallestSearch
+pub encode::QYbrIccProfile::Accurate
+pub encode::QYbrIccProfile::Auto
+pub encode::QYbrIccProfile::Compact
+pub encode::QYbrSubsampling::ByQuarter
+pub encode::QYbrSubsampling::Full
 pub encode::Quality::ApproxButteraugli(f32)
 pub encode::Quality::ApproxJpegli(f32)
 pub encode::Quality::ApproxMozjpeg(u8)
@@ -2745,6 +2817,8 @@ pub encode::config::ComputedConfig::mode: types::JpegMode
 pub encode::config::ComputedConfig::parallel: bool
 pub encode::config::ComputedConfig::pixel_format: types::PixelFormat
 pub encode::config::ComputedConfig::quality: encode::encoder_types::Quality
+pub encode::config::ComputedConfig::qybr_icc_profile: encode::encoder_types::QYbrIccProfile
+pub encode::config::ComputedConfig::qybr_subsampling: encode::encoder_types::QYbrSubsampling
 pub encode::config::ComputedConfig::restart_interval: u16
 pub encode::config::ComputedConfig::scan_strategy: encode::encoder_types::ScanStrategy
 pub encode::config::ComputedConfig::separate_chroma_tables: bool
@@ -2753,6 +2827,7 @@ pub encode::config::ComputedConfig::smallest_seq_restart_interval: u16
 pub encode::config::ComputedConfig::subsampling: types::Subsampling
 pub encode::config::ComputedConfig::tiny_file_mode: encode::encoder_types::TinyFileMode
 pub encode::config::ComputedConfig::trellis: core::option::Option<encode::trellis::compat::TrellisConfig>
+pub encode::config::ComputedConfig::use_qybr: bool
 pub encode::config::ComputedConfig::use_rgb: bool
 pub encode::config::ComputedConfig::use_xyb: bool
 pub encode::config::ComputedConfig::width: u32
@@ -2791,6 +2866,8 @@ pub encode::encoder_types::ChromaSubsampling::HalfVertical
 pub encode::encoder_types::ChromaSubsampling::None
 pub encode::encoder_types::ChromaSubsampling::Quarter
 pub encode::encoder_types::ColorMode::Grayscale
+pub encode::encoder_types::ColorMode::QYbr
+pub encode::encoder_types::ColorMode::QYbr::subsampling: encode::encoder_types::QYbrSubsampling
 pub encode::encoder_types::ColorMode::Rgb
 pub encode::encoder_types::ColorMode::Xyb
 pub encode::encoder_types::ColorMode::Xyb::subsampling: encode::encoder_types::XybSubsampling
@@ -2840,6 +2917,11 @@ pub encode::encoder_types::ProgressiveScanMode::ProgressiveMozjpeg
 pub encode::encoder_types::ProgressiveScanMode::ProgressiveSearch
 pub encode::encoder_types::ProgressiveScanMode::Smallest
 pub encode::encoder_types::ProgressiveScanMode::SmallestSearch
+pub encode::encoder_types::QYbrIccProfile::Accurate
+pub encode::encoder_types::QYbrIccProfile::Auto
+pub encode::encoder_types::QYbrIccProfile::Compact
+pub encode::encoder_types::QYbrSubsampling::ByQuarter
+pub encode::encoder_types::QYbrSubsampling::Full
 pub encode::encoder_types::Quality::ApproxButteraugli(f32)
 pub encode::encoder_types::Quality::ApproxJpegli(f32)
 pub encode::encoder_types::Quality::ApproxMozjpeg(u8)
@@ -2943,6 +3025,8 @@ pub encode::extras::SegmentType::Unknown
 pub encode::extras::SegmentType::Xmp
 pub encode::extras::SegmentType::XmpExtended
 pub encode::internal_params::ColorPath::Grayscale
+pub encode::internal_params::ColorPath::QYbr
+pub encode::internal_params::ColorPath::QYbr::by_subsampling: encode::encoder_types::QYbrSubsampling
 pub encode::internal_params::ColorPath::Rgb
 pub encode::internal_params::ColorPath::Xyb
 pub encode::internal_params::ColorPath::Xyb::b_subsampling: encode::encoder_types::XybSubsampling
@@ -3130,6 +3214,8 @@ pub encode::v2::ChromaSubsampling::HalfVertical
 pub encode::v2::ChromaSubsampling::None
 pub encode::v2::ChromaSubsampling::Quarter
 pub encode::v2::ColorMode::Grayscale
+pub encode::v2::ColorMode::QYbr
+pub encode::v2::ColorMode::QYbr::subsampling: encode::encoder_types::QYbrSubsampling
 pub encode::v2::ColorMode::Rgb
 pub encode::v2::ColorMode::Xyb
 pub encode::v2::ColorMode::Xyb::subsampling: encode::encoder_types::XybSubsampling
@@ -3156,6 +3242,11 @@ pub encode::v2::PixelLayout::Rgbx8Srgb
 pub encode::v2::PixelLayout::RgbxF32Linear
 pub encode::v2::PixelLayout::YCbCr8
 pub encode::v2::PixelLayout::YCbCrF32
+pub encode::v2::QYbrIccProfile::Accurate
+pub encode::v2::QYbrIccProfile::Auto
+pub encode::v2::QYbrIccProfile::Compact
+pub encode::v2::QYbrSubsampling::ByQuarter
+pub encode::v2::QYbrSubsampling::Full
 pub encode::v2::Quality::ApproxButteraugli(f32)
 pub encode::v2::Quality::ApproxJpegli(f32)
 pub encode::v2::Quality::ApproxMozjpeg(u8)
@@ -3170,9 +3261,12 @@ pub encode::v2::YCbCrPlanes::y: &'a [f32]
 pub encode::v2::YCbCrPlanes::y_stride: usize
 pub encoder::BoundaryRd::Off
 pub encoder::BoundaryRd::On(encode::encoder_config::BoundaryRdConfig)
+pub encoder::ColorMode::QYbr::subsampling: encode::encoder_types::QYbrSubsampling
 pub encoder::ColorMode::Xyb::subsampling: encode::encoder_types::XybSubsampling
 pub encoder::ColorMode::YCbCr::subsampling: encode::encoder_types::ChromaSubsampling
 pub encoder::ColorPath::Grayscale
+pub encoder::ColorPath::QYbr
+pub encoder::ColorPath::QYbr::by_subsampling: encode::encoder_types::QYbrSubsampling
 pub encoder::ColorPath::Rgb
 pub encoder::ColorPath::Xyb
 pub encoder::ColorPath::Xyb::b_subsampling: encode::encoder_types::XybSubsampling
@@ -3521,6 +3615,7 @@ pub test_utils::TestPattern::Noise
 pub test_utils::TestPattern::SolidColor
 pub types::ColorSpace::Cmyk = 4
 pub types::ColorSpace::Grayscale = 1
+pub types::ColorSpace::QYbr = 7
 pub types::ColorSpace::Rgb = 2
 pub types::ColorSpace::Unknown = 0
 pub types::ColorSpace::Xyb = 6
@@ -3573,7 +3668,7 @@ pub types::Subsampling::S422
 pub types::Subsampling::S440
 pub types::Subsampling::S444
 
-## trait impls (231 types)
+## trait impls (233 types)
 
 CmykHandling: TrivialClone
 alloc::vec::Vec<T>: From<foundation::instrumented_vec::InstrumentedVec<T>>
@@ -3662,6 +3757,8 @@ encode::encoder_types::OptimizationPreset: Clone, Copy, Debug, Display, Eq, Hash
 encode::encoder_types::ParallelEncoding: Clone, Copy, Debug, Default, Eq, PartialEq, TrivialClone
 encode::encoder_types::PixelLayout: Clone, Copy, Debug, Eq, From<types::PixelFormat>, PartialEq, TrivialClone
 encode::encoder_types::ProgressiveScanMode: Clone, Copy, Debug, Default, Eq, From<bool>, PartialEq, TrivialClone
+encode::encoder_types::QYbrIccProfile: Clone, Copy, Debug, Default, Eq, Hash, PartialEq, TrivialClone
+encode::encoder_types::QYbrSubsampling: Clone, Copy, Debug, Default, Eq, PartialEq, TrivialClone
 encode::encoder_types::Quality: Clone, Copy, Debug, Default, From<f32>, From<i32>, From<u8>, PartialEq, TrivialClone
 encode::encoder_types::QuantTableConfig: Clone, Debug, Default, PartialEq
 encode::encoder_types::QuantTableSource: Clone, Copy, Debug, Default, Eq, PartialEq, TrivialClone
@@ -3809,7 +3906,7 @@ ultrahdr::UltraHdrMode: TrivialClone
 
 ## auto traits
 
-135 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+137 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 encode::byte_encoders::BytesEncoder: !RefUnwindSafe !Sync !UnwindSafe
 encode::byte_encoders::RgbEncoder<P>: !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
 encode::byte_encoders::YCbCrPlanarEncoder: !RefUnwindSafe !Sync !UnwindSafe

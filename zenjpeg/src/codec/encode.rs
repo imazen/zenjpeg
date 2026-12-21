@@ -1845,12 +1845,13 @@ impl JpegEncoder {
         if matches!(
             self.effective_config.color_mode,
             crate::encode::encoder_types::ColorMode::Xyb { .. }
+                | crate::encode::encoder_types::ColorMode::QYbr { .. }
         ) && (!is_default_meaning(stored.parts(), gray)
             || metadata.is_some_and(|m| !is_default_meaning(m, gray)))
         {
-            // XYB converts from sRGB primaries and writes its own profile.
+            // XYB and QYbr convert from sRGB primaries and write their own profile.
             return Err(Error::icc_error(
-                "XYB encoding assumes sRGB primaries; convert these pixels first".into(),
+                "XYB/QYbr encoding assumes sRGB primaries; convert these pixels first".into(),
             ));
         }
         let Some(metadata) = metadata else {
@@ -1938,9 +1939,10 @@ impl JpegEncoder {
             if matches!(
                 config.color_mode,
                 crate::encode::encoder_types::ColorMode::Xyb { .. }
+                    | crate::encode::encoder_types::ColorMode::QYbr { .. }
             ) {
                 return Err(Error::encode_policy_rejected(
-                    "XYB cannot retain the supplied ICC verbatim",
+                    "XYB/QYbr cannot retain the supplied ICC verbatim",
                 ));
             }
         }

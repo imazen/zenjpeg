@@ -51,6 +51,7 @@ pub(crate) fn generate_candidate_scripts(
     cr_blocks: &[[i16; DCT_BLOCK_SIZE]],
     num_components: u8,
     interleave_dc_444: bool,
+    allow_interleave_chroma_dc: bool,
     #[cfg(feature = "parallel")] use_parallel: bool,
 ) -> Result<Vec<Vec<ProgressiveScan>>> {
     let config = ScanSearchConfig::default();
@@ -114,7 +115,10 @@ pub(crate) fn generate_candidate_scripts(
     // === Phase 2: mozjpeg-style 64-candidate search (uniform al) ===
     let scan_sizes = cache.estimate_all_scan_sizes_cached(&trial_scans);
     let selector = select::ScanSelector::new(num_components, config.clone());
-    let search_result = selector.select_best(&scan_sizes);
+    let mut search_result = selector.select_best(&scan_sizes);
+    if !allow_interleave_chroma_dc {
+        search_result.interleave_chroma_dc = false;
+    }
     let optimizer_script = search_result.build_final_scans(num_components, &config);
 
     // === Phase 3: Per-component independent + 3-band script ===

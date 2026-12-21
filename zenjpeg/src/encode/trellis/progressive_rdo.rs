@@ -265,6 +265,7 @@ pub(crate) fn run_trellis_rdo(
 
     let is_color = !config.writes_gray() && !strip.cb_raw_dct.is_empty();
     let use_xyb = config.use_xyb;
+    let has_c2 = config.use_xyb || config.use_qybr;
 
     #[cfg(feature = "parallel")]
     let use_parallel = config.parallel;
@@ -276,12 +277,12 @@ pub(crate) fn run_trellis_rdo(
     let n_cr = strip.cr_raw_dct.len();
 
     let (y_bw, y_bh) = (layout.y_blocks_w, layout.y_blocks_h);
-    let (cb_bw, cb_bh) = if use_xyb {
+    let (cb_bw, cb_bh) = if has_c2 {
         (layout.y_blocks_w, layout.y_blocks_h)
     } else {
         (layout.c_blocks_w, layout.c_blocks_h)
     };
-    let (cr_bw, cr_bh) = if use_xyb {
+    let (cr_bw, cr_bh) = if has_c2 {
         (layout.b_blocks_w, layout.b_blocks_h)
     } else {
         (layout.c_blocks_w, layout.c_blocks_h)
@@ -303,27 +304,71 @@ pub(crate) fn run_trellis_rdo(
     let cb_is_luma = use_xyb;
     let max_dc_val = if use_xyb { 16383 } else { 1023 };
 
+    // QYbr SA-tuned RDO parameters (TRAIN-optimized, generalization-verified on untouched TRAIN-val).
+    // Uses zero-allocation channel lambda scaling directly in `cb_lambda_tbl` / `cr_lambda_tbl`
+    // and zero T2 pre-pass overhead so encode speed stays strictly faster than XYB.
+    let qybr_rdo: Option<(f32, f32, f32, [f32; 3], [f32; 3])> = if config.use_qybr {
+        if config.qybr_subsampling == crate::encode::encoder_types::QYbrSubsampling::ByQuarter {
+            Some((
+                0.2527,
+                -0.3926,
+                0.1970,
+                [-0.1798, -0.3500, 0.1704],
+                [1.0, 0.6015, 1.7982],
+            ))
+        } else {
+            Some((
+                0.4285,
+                -0.6147,
+                -0.0433,
+                [-0.1674, -0.3500, 0.1704],
+                [1.0, 0.4336, 2.0433],
+            ))
+        }
+    } else {
+        None
+    };
+
+    let mut trellis_cfg = trellis_cfg;
+    if let Some((_, _, shift_s2, _, _)) = qybr_rdo {
+        trellis_cfg.lambda_log_scale2 += shift_s2;
+    }
+
     let perceptual = config.trellis_rdo == TrellisRdoMode::PerceptualFull;
     let base_mode = if perceptual {
         LambdaBaseMode::DampedNorm {
             norm_scale: PERCEPTUAL_NORM_SCALE,
             shift_s1: PERCEPTUAL_SHIFT_S1,
         }
+    } else if let Some((norm_scale, shift_s1, _, _, _)) = qybr_rdo {
+        LambdaBaseMode::DampedNorm {
+            norm_scale,
+            shift_s1,
+        }
     } else {
         LambdaBaseMode::MozjpegNorm
     };
 
-    // Step-ratio frequency weighting (0.15) generalizes strongly across all 4 metrics
-    // on YCbCr 4:4:4; keep neutral 1/q^2 on 4:2:0, XYB, RGB, and grayscale.
-    let step_power =
-        if !use_xyb && !config.use_rgb && is_color && config.subsampling == Subsampling::S444 {
-            0.15f32
-        } else {
-            0.0f32
-        };
-    let y_lambda_tbl = build_lambda_tbl(&y_quant.values, step_power);
-    let cb_lambda_tbl = build_lambda_tbl(&cb_quant.values, step_power);
-    let cr_lambda_tbl = build_lambda_tbl(&cr_quant.values, step_power);
+    // Step-ratio frequency weighting: QYbr uses per-channel SA-tuned powers;
+    // YCbCr 4:4:4 uses 0.15; keep neutral 1/q^2 on 4:2:0, XYB, RGB, and grayscale.
+    let (sp_y, sp_cb, sp_cr) = if let Some((_, _, _, sp, _)) = qybr_rdo {
+        (sp[0], sp[1], sp[2])
+    } else if !use_xyb && !config.use_rgb && is_color && config.subsampling == Subsampling::S444 {
+        (0.15f32, 0.15f32, 0.15f32)
+    } else {
+        (0.0f32, 0.0f32, 0.0f32)
+    };
+    let y_lambda_tbl = build_lambda_tbl(&y_quant.values, sp_y);
+    let mut cb_lambda_tbl = build_lambda_tbl(&cb_quant.values, sp_cb);
+    let mut cr_lambda_tbl = build_lambda_tbl(&cr_quant.values, sp_cr);
+    if let Some((_, _, _, _, cm)) = qybr_rdo {
+        for v in &mut cb_lambda_tbl {
+            *v *= cm[1];
+        }
+        for v in &mut cr_lambda_tbl {
+            *v *= cm[2];
+        }
+    }
 
     // ------------------------------------------------------------------------
     // Optional Pass A (PerceptualFull): O(width) open-loop T2_imij lambda maps
@@ -1387,8 +1432,17 @@ fn update_t1_closed_loop_streaming(
         )?;
 
         if is_color {
-            let full_res_chroma = cb_bw == y_bw && cb_bh == y_bh;
-            let cb_vis = if full_res_chroma {
+            let cb_full = cb_bw == y_bw && cb_bh == y_bh;
+            let cr_full = cr_bw == y_bw && cr_bh == y_bh;
+            let cb_vis = if cb_full {
+                VisMode::ExternalLuma {
+                    luma_raw: y_raw,
+                    luma_s1,
+                }
+            } else {
+                VisMode::None
+            };
+            let cr_vis = if cr_full {
                 VisMode::ExternalLuma {
                     luma_raw: y_raw,
                     luma_s1,
@@ -1411,7 +1465,7 @@ fn update_t1_closed_loop_streaming(
                 cr_raw,
                 cr_blocks,
                 &cr_quant.values,
-                cb_vis,
+                cr_vis,
                 cr_bw,
                 cr_bh,
                 cr_quant.values[1].max(1) as f32,
@@ -1419,7 +1473,7 @@ fn update_t1_closed_loop_streaming(
                 use_parallel,
             )?;
 
-            if full_res_chroma {
+            if cb_full && cr_full {
                 for i in 0..n_luma {
                     y_err[i] += chroma_weight * (cb_err[i] + cr_err[i]);
                 }
@@ -1430,18 +1484,26 @@ fn update_t1_closed_loop_streaming(
                 if chroma_weight > 0.0 {
                     for by in 0..y_bh {
                         let cby = (by * cb_bh / y_bh).min(cb_bh - 1);
+                        let cry = (by * cr_bh / y_bh).min(cr_bh - 1);
                         for bx in 0..y_bw {
                             let cbx = (bx * cb_bw / y_bw).min(cb_bw - 1);
-                            let ci = cby * cb_bw + cbx;
+                            let crx = (bx * cr_bw / y_bw).min(cr_bw - 1);
+                            let cbi = cby * cb_bw + cbx;
+                            let cri = cry * cr_bw + crx;
                             y_err[by * y_bw + bx] +=
-                                chroma_weight * 0.5 * (cb_err[ci] + cr_err[ci]);
+                                chroma_weight * 0.5 * (cb_err[cbi] + cr_err[cri]);
                         }
                     }
                 }
                 apply_log_centered_feedback(luma_lambda_map, &y_err, weight);
-                let mapped = map_luma_to_plane(luma_lambda_map, y_bw, y_bh, cb_bw, cb_bh)?;
-                cb_lambda_map.copy_from_slice(&mapped);
-                cr_lambda_map.copy_from_slice(&mapped);
+                let cb_mapped = map_luma_to_plane(luma_lambda_map, y_bw, y_bh, cb_bw, cb_bh)?;
+                cb_lambda_map.copy_from_slice(&cb_mapped);
+                if cr_bw == cb_bw && cr_bh == cb_bh {
+                    cr_lambda_map.copy_from_slice(&cb_mapped);
+                } else {
+                    let cr_mapped = map_luma_to_plane(luma_lambda_map, y_bw, y_bh, cr_bw, cr_bh)?;
+                    cr_lambda_map.copy_from_slice(&cr_mapped);
+                }
             }
         } else {
             apply_log_centered_feedback(luma_lambda_map, &y_err, weight);
@@ -1578,7 +1640,11 @@ fn build_empirical_sequential_tables(
         ));
     }
 
-    let freqs = config.count_block_frequencies(y_blocks, cb_blocks, cr_blocks, is_color);
+    let freqs = if config.use_qybr {
+        config.count_block_frequencies_qybr(y_blocks, cb_blocks, cr_blocks)
+    } else {
+        config.count_block_frequencies(y_blocks, cb_blocks, cr_blocks, is_color)
+    };
     let tables = freqs.generate_tables()?;
     let ac_l = RateTable::from_lengths_with_fallback(&tables.ac_luma.table.lengths, unseen_bits);
     let ac_c = RateTable::from_lengths_with_fallback(&tables.ac_chroma.table.lengths, unseen_bits);
@@ -1757,13 +1823,17 @@ fn build_empirical_progressive_models(
         config.scan_strategy == ScanStrategy::Search && !config.use_xyb && !config.use_rgb;
 
     let mut candidate_scripts: Vec<Vec<ProgressiveScan>> = if is_search {
-        let interleave_dc_444 = is_color && matches!(config.subsampling, Subsampling::S444);
+        let is_qybr_quarter = config.use_qybr
+            && config.qybr_subsampling == crate::encode::encoder_types::QYbrSubsampling::ByQuarter;
+        let interleave_dc_444 =
+            is_color && !is_qybr_quarter && matches!(config.subsampling, Subsampling::S444);
         let mut cands = crate::encode::scan_optimize::generate_candidate_scripts(
             y_blocks,
             cb_blocks,
             cr_blocks,
             num_components as u8,
             interleave_dc_444,
+            !is_qybr_quarter,
             #[cfg(feature = "parallel")]
             use_parallel,
         )?;

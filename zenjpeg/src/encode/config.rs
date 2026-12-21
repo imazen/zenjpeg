@@ -63,6 +63,10 @@ pub struct ComputedConfig {
     pub use_xyb: bool,
     /// XYB B-channel layout (BQuarter or Full). Ignored when `use_xyb` is false.
     pub xyb_subsampling: super::encoder_types::XybSubsampling,
+    /// Use QYbr constant-luminance opponent color space.
+    pub use_qybr: bool,
+    /// QYbr By-channel layout (`ByQuarter` or `Full`). Ignored when `use_qybr` is false.
+    pub qybr_subsampling: super::encoder_types::QYbrSubsampling,
     /// RGB passthrough mode (issue #185): store channels without color
     /// transformation. Always 4:4:4; headers signal RGB via component
     /// IDs 'R','G','B' plus Adobe APP14 transform=0. Mutually exclusive
@@ -182,6 +186,8 @@ pub struct ComputedConfig {
     /// size heuristic at `ComputedConfig` construction time. Checked by the
     /// serializer and entropy paths.
     pub(crate) tiny_file_active: bool,
+    /// QYbr ICC profile selection mode (Auto / Compact / Accurate).
+    pub qybr_icc_profile: super::encoder_types::QYbrIccProfile,
 }
 
 /// Minimum MCUs per restart segment. Below this, restart overhead
@@ -260,6 +266,11 @@ pub(crate) fn resolve_restart_rows(
 }
 
 impl ComputedConfig {
+    /// Resolved embedded sRGB QYbr ICC profile bytes for this image's dimensions.
+    pub(crate) fn qybr_icc_bytes(&self) -> &'static [u8] {
+        self.qybr_icc_profile.resolve(self.width, self.height)
+    }
+
     /// The output has one component: gray input, or `gray_output`.
     pub(crate) fn writes_gray(&self) -> bool {
         self.pixel_format.is_grayscale() || self.gray_output
@@ -267,9 +278,15 @@ impl ComputedConfig {
 
     /// MCU columns for this image's dimensions and subsampling.
     pub(crate) fn mcu_cols(&self) -> u32 {
-        let h_samp = match self.subsampling {
-            Subsampling::S444 | Subsampling::S440 => 1u32,
-            Subsampling::S422 | Subsampling::S420 => 2,
+        let h_samp = if self.use_qybr
+            && self.qybr_subsampling == super::encoder_types::QYbrSubsampling::ByQuarter
+        {
+            2u32
+        } else {
+            match self.subsampling {
+                Subsampling::S444 | Subsampling::S440 => 1u32,
+                Subsampling::S422 | Subsampling::S420 => 2,
+            }
         };
         let mcu_w = h_samp * 8;
         (self.width + mcu_w - 1) / mcu_w
@@ -301,6 +318,8 @@ impl Default for ComputedConfig {
             subsampling: Subsampling::S444,
             use_xyb: false,
             xyb_subsampling: super::encoder_types::XybSubsampling::BQuarter,
+            use_qybr: false,
+            qybr_subsampling: super::encoder_types::QYbrSubsampling::ByQuarter,
             use_rgb: false,
             gray_output: false,
             restart_interval: 0,
@@ -326,6 +345,7 @@ impl Default for ComputedConfig {
             smallest_seq_restart_interval: 0,
             tiny_file_mode: super::encoder_types::TinyFileMode::Auto,
             tiny_file_active: false,
+            qybr_icc_profile: super::encoder_types::QYbrIccProfile::Auto,
         }
     }
 }

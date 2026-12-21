@@ -125,7 +125,8 @@ impl<'a> JpegParser<'a> {
                 .ok_or_else(|| Error::internal("missing quantization table"))
         };
         let quant = [quant(0)?, quant(1)?, quant(2)?];
-        let idct_fn: IdctFn = if kernel.is_q3() {
+        let q3_idct = kernel.is_q3();
+        let idct_fn: IdctFn = if q3_idct {
             super::super::idct_int::idct_int_tiered_q3
         } else {
             match self.idct_method {
@@ -139,12 +140,14 @@ impl<'a> JpegParser<'a> {
         let triangle = chroma_upsampling == ChromaUpsampling::Triangle;
         let upsample: Option<UpsampleFn> = match chroma {
             // IdctMethod::Libjpeg / LibjpegFast / Fractional => turbo's fixed h2v2 rounding bias.
-            ChromaLayout::H2V2 if triangle => Some(if self.idct_method.uses_turbo_h2v2_bias() {
-                upsample_h2v2_i16_libjpeg_turbo
-            } else {
-                upsample_h2v2_i16_libjpeg
-            }),
-            ChromaLayout::H2V2 => None,
+            ChromaLayout::H2V2 | ChromaLayout::C2H2V2 if triangle => {
+                Some(if self.idct_method.uses_turbo_h2v2_bias() {
+                    upsample_h2v2_i16_libjpeg_turbo
+                } else {
+                    upsample_h2v2_i16_libjpeg
+                })
+            }
+            ChromaLayout::H2V2 | ChromaLayout::C2H2V2 => None,
             ChromaLayout::H2V1 if triangle => Some(upsample_h2v1_i16_libjpeg),
             ChromaLayout::H2V1 => Some(upsample_h2v1_i16_nearest),
             ChromaLayout::H1V2 if triangle => Some(upsample_h1v2_i16_libjpeg),
@@ -170,7 +173,7 @@ impl<'a> JpegParser<'a> {
             comp_infos,
             quant,
             idct_fn,
-            fast_integer: self.idct_method == IdctMethod::LibjpegFast,
+            fast_integer: !q3_idct && self.idct_method == IdctMethod::LibjpegFast,
             upsample,
         }))
     }
@@ -252,10 +255,10 @@ impl<'a> JpegParser<'a> {
         dst_stride: usize,
         stop: &dyn Stop,
     ) -> Result<()> {
-        if plan.chroma == ChromaLayout::S444 {
-            self.fast_444_rows(plan, start, end, out, dst_stride, stop)
-        } else {
-            self.fast_subsampled_rows(plan, start, end, out, dst_stride, stop)
+        match plan.chroma {
+            ChromaLayout::S444 => self.fast_444_rows(plan, start, end, out, dst_stride, stop),
+            ChromaLayout::C2H2V2 => self.fast_c2h2v2_rows(plan, start, end, out, dst_stride, stop),
+            _ => self.fast_subsampled_rows(plan, start, end, out, dst_stride, stop),
         }
     }
 
@@ -537,6 +540,157 @@ impl<'a> JpegParser<'a> {
                 core::mem::swap(&mut cr_a, &mut cr_b);
                 if imcu_row + 2 < p.mcu_rows {
                     idct_chroma(&mut cb_b, &mut cr_b, imcu_row + 2);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `C2H2V2` (`2x2, 2x2, 1x1`) fast integer path: components 0 and 1 are
+    /// full-resolution (`y_strip_width × mcu_height`), and ONLY component 2
+    /// (`By`) is double-buffered and 2x2 upsampled.
+    fn fast_c2h2v2_rows(
+        &self,
+        p: &FastIntegerPlan<'_>,
+        start: usize,
+        end: usize,
+        out: &mut [u8],
+        dst_stride: usize,
+        stop: &dyn Stop,
+    ) -> Result<()> {
+        let [info_c0, info_c1, info_c2] = [&p.comp_infos[0], &p.comp_infos[1], &p.comp_infos[2]];
+        let full_w = info_c0.comp_width;
+        let c2_w = info_c2.comp_width;
+        let c2_h = info_c2.v_samp * 8;
+        let ext_height = c2_h + 2;
+        let ext_size = ext_height * c2_w;
+        let c2_height_total = p.height.div_ceil(2);
+        let downsampled_w = p.width.div_ceil(2);
+        let cols = p.width.min(full_w);
+        let row_bytes = p.width * p.bytes_per_pixel();
+        let pref = self.alloc_pref;
+
+        let alloc = |n, what| try_alloc_maybeuninit_pref::<i16>(pref, false, n, what);
+        let mut c0_strip = alloc(full_w * p.mcu_height, "C0 strip buffer")?;
+        let mut c1_strip = alloc(full_w * p.mcu_height, "C1 strip buffer")?;
+        let mut c2_a = alloc(ext_size, "C2 ext_a buffer")?;
+        let mut c2_b = alloc(ext_size, "C2 ext_b buffer")?;
+        let up_size = if p.upsample.is_some() {
+            ext_height * 2 * full_w
+        } else {
+            0
+        };
+        let mut c2_up = alloc(up_size, "C2 upsample buffer")?;
+        let mut dequant = [0i32; DCT_BLOCK_SIZE];
+        let mut c2_dequant = [0i32; DCT_BLOCK_SIZE];
+
+        let mut idct_c2 = |ext: &mut [i16], imcu_row: usize| {
+            idct_chroma_into_ext(
+                ext,
+                &self.coeffs[2],
+                &self.coeff_counts[2],
+                info_c2,
+                p.quant[2],
+                imcu_row,
+                c2_w,
+                c2_h,
+                c2_height_total,
+                p.idct_fn,
+                p.fast_integer,
+                &mut c2_dequant,
+            );
+        };
+        let last_data = c2_h * c2_w;
+        let below = (c2_h + 1) * c2_w;
+        let row1 = c2_w..2 * c2_w;
+
+        stop.check()?;
+        idct_c2(&mut c2_a, start);
+        if start == 0 {
+            c2_a.copy_within(row1.clone(), 0);
+        } else {
+            idct_c2(&mut c2_b, start - 1);
+            c2_a[..c2_w].copy_from_slice(&c2_b[last_data..last_data + c2_w]);
+        }
+        if start + 1 < p.mcu_rows {
+            idct_c2(&mut c2_b, start + 1);
+        }
+
+        for imcu_row in start..end {
+            stop.check()?;
+            if imcu_row + 1 < p.mcu_rows {
+                c2_a[below..below + c2_w].copy_from_slice(&c2_b[row1.clone()]);
+            } else {
+                c2_a.copy_within(last_data..last_data + c2_w, below);
+            }
+
+            idct_comp_mcu_row(
+                &self.coeffs[0],
+                &self.coeff_counts[0],
+                info_c0,
+                p.quant[0],
+                imcu_row,
+                &mut c0_strip,
+                full_w,
+                p.idct_fn,
+                p.fast_integer,
+                &mut dequant,
+            );
+            idct_comp_mcu_row(
+                &self.coeffs[1],
+                &self.coeff_counts[1],
+                info_c1,
+                p.quant[1],
+                imcu_row,
+                &mut c1_strip,
+                full_w,
+                p.idct_fn,
+                p.fast_integer,
+                &mut dequant,
+            );
+
+            let y0 = imcu_row * p.mcu_height;
+            let rows = p.mcu_height.min(p.height.saturating_sub(y0));
+            let out_row = |row: usize| (y0 - start * p.mcu_height + row) * dst_stride;
+
+            match p.upsample {
+                None => {
+                    let c_rows = c2_h.min((p.height - y0).div_ceil(2));
+                    for row in 0..rows {
+                        let s = row * full_w;
+                        let c = (1 + (row / 2).min(c_rows - 1)) * c2_w;
+                        let o = out_row(row);
+                        p.kernel.row_c2_h2(
+                            &c0_strip[s..s + cols],
+                            &c1_strip[s..s + cols],
+                            &c2_a[c..c + c2_w],
+                            &mut out[o..o + row_bytes],
+                        );
+                    }
+                }
+                Some(upsample) => {
+                    edge_replicate_h_padding(&mut c2_a, downsampled_w, c2_w, ext_height);
+                    let up_height = ext_height * 2;
+                    upsample(&c2_a, c2_w, ext_height, &mut c2_up, full_w, up_height);
+                    for row in 0..rows {
+                        let s = row * full_w;
+                        let c = (2 + row) * full_w;
+                        let o = out_row(row);
+                        p.kernel.row(
+                            &c0_strip[s..s + cols],
+                            &c1_strip[s..s + cols],
+                            &c2_up[c..c + cols],
+                            &mut out[o..o + row_bytes],
+                        );
+                    }
+                }
+            }
+
+            if imcu_row + 1 < end {
+                c2_b[..c2_w].copy_from_slice(&c2_a[last_data..last_data + c2_w]);
+                core::mem::swap(&mut c2_a, &mut c2_b);
+                if imcu_row + 2 < p.mcu_rows {
+                    idct_c2(&mut c2_b, imcu_row + 2);
                 }
             }
         }

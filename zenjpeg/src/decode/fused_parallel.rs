@@ -31,6 +31,23 @@ use crate::huffman::HuffmanDecodeTable;
 use crate::quant::dequantize_unzigzag_i32_into_partial;
 
 use super::idct_int::{idct_int_tiered, idct_int_tiered_libjpeg, idct_int_tiered_q3};
+
+#[inline]
+fn select_fused_idct(
+    idct_method: IdctMethod,
+    is_q3: bool,
+) -> (fn(&mut [i32; 64], &mut [i16], usize, u8), bool) {
+    if is_q3 {
+        return (idct_int_tiered_q3, false);
+    }
+    let f: fn(&mut [i32; 64], &mut [i16], usize, u8) = match idct_method {
+        IdctMethod::Libjpeg | IdctMethod::Fractional => idct_int_tiered_libjpeg,
+        IdctMethod::Jpegli => idct_int_tiered,
+        // Never called: LibjpegFast blocks take the fused JDCT_IFAST kernel.
+        IdctMethod::LibjpegFast => idct_int_tiered_libjpeg,
+    };
+    (f, idct_method == IdctMethod::LibjpegFast)
+}
 use super::rst_scan::compute_segments;
 #[derive(Default)]
 pub(super) struct NativeWaveScratch {
@@ -114,6 +131,10 @@ enum FusedKernel {
     H2v1,
     /// 4:2:0, triangle filter: extended chroma strips plus a boundary fix-up.
     Fancy,
+    /// `C2H2V2` (`2x2, 2x2, 1x1`), nearest-neighbour: only comp 2 replicated.
+    C2H2v2Box,
+    /// `C2H2V2` (`2x2, 2x2, 1x1`), triangle filter: only comp 2 upsampled + boundary fixup.
+    C2H2v2Fancy,
 }
 
 /// Warnings collected from a single segment decode.
@@ -199,6 +220,8 @@ impl<'a> JpegParser<'a> {
             }
             (ChromaLayout::H2V1, ChromaUpsampling::Triangle) => FusedKernel::H2v1,
             (ChromaLayout::H2V2, ChromaUpsampling::Triangle) => FusedKernel::Fancy,
+            (ChromaLayout::C2H2V2, ChromaUpsampling::NearestNeighbor) => FusedKernel::C2H2v2Box,
+            (ChromaLayout::C2H2V2, ChromaUpsampling::Triangle) => FusedKernel::C2H2v2Fancy,
             _ => return Ok(false),
         };
         let Some(kernel) = self.color_model.row_kernel(Layout8::Rgb, self.idct_method) else {
@@ -219,6 +242,7 @@ impl<'a> JpegParser<'a> {
         // factors; the gate admitted only shapes where that is exact.
         debug_assert!(
             num_comps == 1
+                || self.shape.chroma == ChromaLayout::C2H2V2
                 || (
                     max_h_samp / self.components[1].h_samp_factor as usize,
                     max_v_samp / self.components[1].v_samp_factor as usize
@@ -411,6 +435,21 @@ impl<'a> JpegParser<'a> {
                 kernel,
                 stop,
             )?,
+            FusedKernel::C2H2v2Box | FusedKernel::C2H2v2Fancy => self.decode_fused_c2h2v2(
+                scan_components,
+                scan_data,
+                &seg_starts,
+                &seg_ends,
+                num_segments,
+                mcu_cols,
+                mcu_rows,
+                ri,
+                group_stride,
+                matches!(fused, FusedKernel::C2H2v2Fancy),
+                idct_method,
+                kernel,
+                stop,
+            )?,
         };
 
         // Advance position past entropy data
@@ -569,17 +608,7 @@ impl<'a> JpegParser<'a> {
         let strip_width = mcu_cols * 8; // padded width
 
         // Select IDCT function
-        let idct_fn: fn(&mut [i32; 64], &mut [i16], usize, u8) = if kernel.is_q3() {
-            idct_int_tiered_q3
-        } else {
-            match idct_method {
-                IdctMethod::Libjpeg | IdctMethod::Fractional => idct_int_tiered_libjpeg,
-                IdctMethod::Jpegli => idct_int_tiered,
-                // Never called: LibjpegFast blocks take the fused JDCT_IFAST kernel
-                // at every block site below.
-                IdctMethod::LibjpegFast => idct_int_tiered_libjpeg,
-            }
-        };
+        let (idct_fn, fast_integer) = select_fused_idct(idct_method, kernel.is_q3());
 
         // Build thread-safe Huffman tables
         let (dc_tables, ac_tables) = self.build_huffman_tables(scan_components);
@@ -797,7 +826,7 @@ impl<'a> JpegParser<'a> {
                                 _ => &mut cr_strip,
                             };
 
-                            if idct_method == IdctMethod::LibjpegFast {
+                            if fast_integer {
                                 super::idct_int::idct_int_ifast_zigzag(
                                     &coeffs_buf,
                                     count,
@@ -909,17 +938,7 @@ impl<'a> JpegParser<'a> {
         let c_strip_height = self.components[1].v_samp_factor as usize * 8;
 
         // Select IDCT function
-        let idct_fn: fn(&mut [i32; 64], &mut [i16], usize, u8) = if kernel.is_q3() {
-            idct_int_tiered_q3
-        } else {
-            match idct_method {
-                IdctMethod::Libjpeg | IdctMethod::Fractional => idct_int_tiered_libjpeg,
-                IdctMethod::Jpegli => idct_int_tiered,
-                // Never called: LibjpegFast blocks take the fused JDCT_IFAST kernel
-                // at every block site below.
-                IdctMethod::LibjpegFast => idct_int_tiered_libjpeg,
-            }
-        };
+        let (idct_fn, fast_integer) = select_fused_idct(idct_method, kernel.is_q3());
 
         let (dc_tables, ac_tables) = self.build_huffman_tables(scan_components);
 
@@ -1129,7 +1148,7 @@ impl<'a> JpegParser<'a> {
                                     let block_py = v * 8;
                                     let strip_off = block_py * strip_stride + block_px;
 
-                                    if idct_method == IdctMethod::LibjpegFast {
+                                    if fast_integer {
                                         super::idct_int::idct_int_ifast_zigzag(
                                             &coeffs_buf,
                                             count,
@@ -1244,17 +1263,7 @@ impl<'a> JpegParser<'a> {
         let real_chroma_width = width.div_ceil(h_ratio);
 
         // Select IDCT function
-        let idct_fn: fn(&mut [i32; 64], &mut [i16], usize, u8) = if kernel.is_q3() {
-            idct_int_tiered_q3
-        } else {
-            match idct_method {
-                IdctMethod::Libjpeg | IdctMethod::Fractional => idct_int_tiered_libjpeg,
-                IdctMethod::Jpegli => idct_int_tiered,
-                // Never called: LibjpegFast blocks take the fused JDCT_IFAST kernel
-                // at every block site below.
-                IdctMethod::LibjpegFast => idct_int_tiered_libjpeg,
-            }
-        };
+        let (idct_fn, fast_integer) = select_fused_idct(idct_method, kernel.is_q3());
 
         // Select h2v1 upsample function (strided: real widths, padded strides).
         type UpsampleFn = fn(&[i16], usize, usize, usize, &mut [i16], usize, usize, usize);
@@ -1566,7 +1575,7 @@ impl<'a> JpegParser<'a> {
                                     let block_py = v * 8;
                                     let strip_off = block_py * strip_stride + block_px;
 
-                                    if idct_method == IdctMethod::LibjpegFast {
+                                    if fast_integer {
                                         super::idct_int::idct_int_ifast_zigzag(
                                             &coeffs_buf,
                                             count,
@@ -1691,17 +1700,7 @@ impl<'a> JpegParser<'a> {
         let ext_height = c_strip_height + 2;
 
         // Select IDCT function
-        let idct_fn: fn(&mut [i32; 64], &mut [i16], usize, u8) = if kernel.is_q3() {
-            idct_int_tiered_q3
-        } else {
-            match idct_method {
-                IdctMethod::Libjpeg | IdctMethod::Fractional => idct_int_tiered_libjpeg,
-                IdctMethod::Jpegli => idct_int_tiered,
-                // Never called: LibjpegFast blocks take the fused JDCT_IFAST kernel
-                // at every block site below.
-                IdctMethod::LibjpegFast => idct_int_tiered_libjpeg,
-            }
-        };
+        let (idct_fn, fast_integer) = select_fused_idct(idct_method, kernel.is_q3());
 
         // Only Triangle reaches this path (NearestNeighbor uses box path).
         // IdctMethod::Libjpeg / LibjpegFast / Fractional => turbo's fixed h2v2 rounding bias.
@@ -2046,7 +2045,7 @@ impl<'a> JpegParser<'a> {
                                             let block_py = v * 8;
                                             let strip_off = block_py * y_strip_width + block_px;
 
-                                            if idct_method == IdctMethod::LibjpegFast {
+                                            if fast_integer {
                                                 super::idct_int::idct_int_ifast_zigzag(
                                                     &coeffs_buf,
                                                     count,
@@ -2089,7 +2088,7 @@ impl<'a> JpegParser<'a> {
                                             let strip_off =
                                                 data_offset + block_py * c_strip_width + block_px;
 
-                                            if idct_method == IdctMethod::LibjpegFast {
+                                            if fast_integer {
                                                 super::idct_int::idct_int_ifast_zigzag(
                                                     &coeffs_buf,
                                                     count,
@@ -2375,6 +2374,528 @@ impl<'a> JpegParser<'a> {
         ))
     }
 
+    /// Single-pass fused parallel decode for `C2H2V2` (`2x2, 2x2, 1x1`) frames
+    /// (e.g. `QYbr ByQuarter`), supporting both box (nearest-neighbor) and fancy
+    /// (triangle + 1-channel boundary fixup) upsampling of component 2.
+    #[allow(clippy::too_many_arguments)]
+    fn decode_fused_c2h2v2(
+        &self,
+        scan_components: &[(usize, u8, u8)],
+        scan_data: &[u8],
+        seg_starts: &[usize],
+        seg_ends: &[usize],
+        num_segments: usize,
+        mcu_cols: usize,
+        mcu_rows: usize,
+        ri: usize,
+        group_stride: usize,
+        fancy: bool,
+        idct_method: IdctMethod,
+        kernel: RowKernel,
+        stop: &dyn enough::Stop,
+    ) -> FusedDecodeResult {
+        debug_assert_eq!(kernel.layout(), Layout8::Rgb);
+
+        let width = self.width as usize;
+        let height = self.height as usize;
+        let total_mcus = mcu_cols * mcu_rows;
+        let num_raw_segments = seg_starts.len();
+
+        let mcu_pixel_height = 16usize;
+        let full_w = mcu_cols * 16;
+        let full_h = 16usize;
+        let c2_w = mcu_cols * 8;
+        let c2_h = 8usize;
+        let ext_h = if fancy { c2_h + 2 } else { c2_h };
+        let c2_data_offset = if fancy { c2_w } else { 0 };
+
+        let (idct_fn, fast_integer) = select_fused_idct(idct_method, kernel.is_q3());
+        let upsample_fn: fn(&[i16], usize, usize, &mut [i16], usize, usize) =
+            if idct_method.uses_turbo_h2v2_bias() {
+                super::upsample::upsample_h2v2_i16_libjpeg_turbo
+            } else {
+                super::upsample::upsample_h2v2_i16_libjpeg
+            };
+
+        let (dc_tables, ac_tables) = self.build_huffman_tables(scan_components);
+        let quant_tables: Vec<&[u16; DCT_BLOCK_SIZE]> = (0..3)
+            .map(|ci| {
+                self.quant_tables[self.components[ci].quant_table_idx as usize]
+                    .as_ref()
+                    .ok_or_else(|| Error::internal("missing quantization table"))
+            })
+            .collect::<Result<_>>()?;
+
+        let scan_comps: Vec<(usize, u8, u8)> = scan_components.to_vec();
+        let lenient = self.strictness.lenient_entropy_recovery();
+        let permissive_rst = self.strictness.recovers_data_errors();
+        let strict = self.strictness.is_strict();
+
+        let comp_h_samps: [usize; 3] = [
+            self.components[0].h_samp_factor as usize,
+            self.components[1].h_samp_factor as usize,
+            self.components[2].h_samp_factor as usize,
+        ];
+        let comp_v_samps: [usize; 3] = [
+            self.components[0].v_samp_factor as usize,
+            self.components[1].v_samp_factor as usize,
+            self.components[2].v_samp_factor as usize,
+        ];
+        let actual_blocks_h: [usize; 3] =
+            [width.div_ceil(8), width.div_ceil(8), width.div_ceil(16)];
+        let actual_blocks_v: [usize; 3] =
+            [height.div_ceil(8), height.div_ceil(8), height.div_ceil(16)];
+
+        let rgb_size = checked_size_2d(width, height).and_then(|s| checked_size_2d(s, 3))?;
+        let mut rgb: Vec<u8> =
+            try_alloc_zeroed_bytes_pref(self.alloc_pref, true, rgb_size, "fused C2H2V2 RGB")?;
+
+        let rgb_row_bytes = width * 3;
+        let mcu_rows_per_ri = ri / mcu_cols;
+        let mcu_rows_per_seg = mcu_rows_per_ri * group_stride;
+        let pixel_rows_per_seg = mcu_rows_per_seg * mcu_pixel_height;
+        let seg_rgb_bytes = pixel_rows_per_seg * rgb_row_bytes;
+        let rgb_chunks: Vec<&mut [u8]> = rgb.chunks_mut(seg_rgb_bytes).collect();
+
+        let upsample_out_height = ext_h * 2;
+        let y_cols = width.min(full_w);
+        let downsampled_w = width.div_ceil(2);
+        let has_h_padding = downsampled_w < c2_w;
+        let downsampled_h = height.div_ceil(2);
+
+        struct C2Boundary {
+            first_c0: Vec<i16>,
+            first_c1: Vec<i16>,
+            first_c2: Vec<i16>,
+            last_c0: Vec<i16>,
+            last_c1: Vec<i16>,
+            last_c2: Vec<i16>,
+        }
+
+        let results: Vec<Result<(SegmentWarnings, Vec<C2Boundary>)>> = rgb_chunks
+            .into_par_iter()
+            .enumerate()
+            .map(|(group_idx, rgb_chunk)| {
+                let first_raw = group_idx * group_stride;
+                let last_raw_excl = ((group_idx + 1) * group_stride).min(num_raw_segments);
+                let group_first_pixel_row = (first_raw * mcu_rows_per_ri) * mcu_pixel_height;
+
+                let mut coeffs_buf = [0i16; DCT_BLOCK_SIZE];
+                let mut dequant_buf = [0i32; DCT_BLOCK_SIZE];
+                let mut truncation_mcu: Option<u32> = None;
+                let mut had_padding_error = false;
+                let mut had_ac_overflow = false;
+                let mut had_invalid_huffman = false;
+
+                let full_size = full_w * full_h;
+                let mut c0_a = vec![0i16; full_size];
+                let mut c1_a = vec![0i16; full_size];
+                let mut c2_a = vec![0i16; c2_w * ext_h];
+                let mut c0_b = if fancy {
+                    vec![0i16; full_size]
+                } else {
+                    Vec::new()
+                };
+                let mut c1_b = if fancy {
+                    vec![0i16; full_size]
+                } else {
+                    Vec::new()
+                };
+                let mut c2_b = if fancy {
+                    vec![0i16; c2_w * ext_h]
+                } else {
+                    Vec::new()
+                };
+                let mut c2_up = if fancy {
+                    vec![0i16; upsample_out_height * full_w]
+                } else {
+                    Vec::new()
+                };
+                let mut boundaries = if fancy {
+                    Vec::with_capacity(last_raw_excl - first_raw)
+                } else {
+                    Vec::new()
+                };
+
+                let fixup_h_padding = |buf: &mut [i16]| {
+                    if has_h_padding {
+                        super::parser::output_helpers::edge_replicate_h_padding(
+                            buf,
+                            downsampled_w,
+                            c2_w,
+                            ext_h,
+                        );
+                    }
+                };
+
+                let emit_fancy_row = |mcu_row: usize,
+                                      c0: &[i16],
+                                      c1: &[i16],
+                                      ext_c2: &[i16],
+                                      c2_up: &mut [i16],
+                                      rgb_chunk: &mut [u8]| {
+                    let pixel_row_start =
+                        (mcu_row * mcu_pixel_height).saturating_sub(group_first_pixel_row);
+                    let pixel_rows_this =
+                        mcu_pixel_height.min(height.saturating_sub(mcu_row * mcu_pixel_height));
+                    upsample_fn(ext_c2, c2_w, ext_h, c2_up, full_w, upsample_out_height);
+                    for r in 0..pixel_rows_this {
+                        let s = r * full_w;
+                        let c = (2 + r) * full_w;
+                        let o = (pixel_row_start + r) * rgb_row_bytes;
+                        if o + y_cols * 3 <= rgb_chunk.len() {
+                            kernel.row(
+                                &c0[s..s + y_cols],
+                                &c1[s..s + y_cols],
+                                &c2_up[c..c + y_cols],
+                                &mut rgb_chunk[o..o + y_cols * 3],
+                            );
+                        }
+                    }
+                };
+
+                for raw_idx in first_raw..last_raw_excl {
+                    if stop.should_stop() {
+                        return Err(Error::cancelled());
+                    }
+                    let start_mcu = raw_idx * ri;
+                    let end_mcu = (start_mcu + ri).min(total_mcus);
+                    if start_mcu >= total_mcus {
+                        break;
+                    }
+                    let first_mcu_row = start_mcu / mcu_cols;
+                    let last_mcu_row = (end_mcu - 1) / mcu_cols;
+                    let seg_mcu_rows = last_mcu_row - first_mcu_row + 1;
+
+                    let seg_slice = &scan_data[seg_starts[raw_idx]..seg_ends[raw_idx]];
+                    let mut decoder = EntropyDecoder::new(seg_slice);
+                    if lenient {
+                        decoder.set_lenient(true);
+                    }
+                    if permissive_rst {
+                        decoder.set_permissive_rst(true);
+                    }
+                    for &(_ci, dc_t, ac_t) in &scan_comps {
+                        let dc_idx = (dc_t as usize).min(MAX_HUFFMAN_TABLES - 1);
+                        let ac_idx = (ac_t as usize).min(MAX_HUFFMAN_TABLES - 1);
+                        if let Some(ref table) = dc_tables[dc_idx] {
+                            decoder.set_dc_table(dc_idx, table);
+                        }
+                        if let Some(ref table) = ac_tables[ac_idx] {
+                            decoder.set_ac_table(ac_idx, table);
+                        }
+                    }
+
+                    let mut boundary = if fancy {
+                        Some(C2Boundary {
+                            first_c0: vec![0i16; full_w],
+                            first_c1: vec![0i16; full_w],
+                            first_c2: vec![0i16; c2_w],
+                            last_c0: vec![0i16; full_w],
+                            last_c1: vec![0i16; full_w],
+                            last_c2: vec![0i16; c2_w],
+                        })
+                    } else {
+                        None
+                    };
+
+                    let mut prev_coeff_count: u8 = 64;
+                    for local_row in 0..seg_mcu_rows {
+                        let mcu_row = first_mcu_row + local_row;
+                        let (dst_c0, dst_c1, dst_c2) = if fancy {
+                            (&mut c0_b, &mut c1_b, &mut c2_b)
+                        } else {
+                            (&mut c0_a, &mut c1_a, &mut c2_a)
+                        };
+
+                        for mcu_col in 0..mcu_cols {
+                            let mcu_idx = mcu_row * mcu_cols + mcu_col;
+                            if mcu_idx >= end_mcu {
+                                break;
+                            }
+                            for &(comp_idx, dc_t, ac_t) in &scan_comps {
+                                let h_samp = comp_h_samps[comp_idx];
+                                let v_samp = comp_v_samps[comp_idx];
+                                for v in 0..v_samp {
+                                    for h in 0..h_samp {
+                                        let is_padding = mcu_col * h_samp + h
+                                            >= actual_blocks_h[comp_idx]
+                                            || mcu_row * v_samp + v >= actual_blocks_v[comp_idx];
+                                        let padding_state = if is_padding && !strict {
+                                            Some(decoder.save_state())
+                                        } else {
+                                            None
+                                        };
+                                        let count = match decoder.decode_block_into(
+                                            &mut coeffs_buf,
+                                            prev_coeff_count,
+                                            comp_idx,
+                                            dc_t as usize,
+                                            ac_t as usize,
+                                        ) {
+                                            Ok(ScanRead::Value(c)) => c,
+                                            Ok(
+                                                end @ (ScanRead::EndOfScan | ScanRead::Truncated),
+                                            ) => {
+                                                if let Some(state) = padding_state
+                                                    && matches!(end, ScanRead::EndOfScan)
+                                                {
+                                                    decoder.restore_state(state);
+                                                    coeffs_buf = [0i16; DCT_BLOCK_SIZE];
+                                                    had_padding_error = true;
+                                                    prev_coeff_count = 64;
+                                                    continue;
+                                                }
+                                                if truncation_mcu.is_none() {
+                                                    truncation_mcu = Some(mcu_idx as u32);
+                                                }
+                                                coeffs_buf = [0i16; DCT_BLOCK_SIZE];
+                                                1
+                                            }
+                                            Err(e) => {
+                                                if let Some(state) = padding_state {
+                                                    decoder.restore_state(state);
+                                                    coeffs_buf = [0i16; DCT_BLOCK_SIZE];
+                                                    had_padding_error = true;
+                                                    prev_coeff_count = 64;
+                                                    continue;
+                                                }
+                                                return Err(e);
+                                            }
+                                        };
+                                        prev_coeff_count = count;
+                                        let (strip, stride, off) = if comp_idx == 0 {
+                                            (
+                                                &mut *dst_c0,
+                                                full_w,
+                                                (v * 8) * full_w + mcu_col * 16 + h * 8,
+                                            )
+                                        } else if comp_idx == 1 {
+                                            (
+                                                &mut *dst_c1,
+                                                full_w,
+                                                (v * 8) * full_w + mcu_col * 16 + h * 8,
+                                            )
+                                        } else {
+                                            (
+                                                &mut *dst_c2,
+                                                c2_w,
+                                                c2_data_offset
+                                                    + (v * 8) * c2_w
+                                                    + mcu_col * 8
+                                                    + h * 8,
+                                            )
+                                        };
+                                        if fast_integer {
+                                            super::idct_int::idct_int_ifast_zigzag(
+                                                &coeffs_buf,
+                                                count,
+                                                &super::idct_int::ifast_multipliers(
+                                                    quant_tables[comp_idx],
+                                                ),
+                                                &mut strip[off..],
+                                                stride,
+                                            );
+                                        } else {
+                                            if count <= 1 {
+                                                dequant_buf[0] = coeffs_buf[0] as i32
+                                                    * quant_tables[comp_idx][0] as i32;
+                                            } else {
+                                                dequantize_unzigzag_i32_into_partial(
+                                                    &coeffs_buf,
+                                                    quant_tables[comp_idx],
+                                                    &mut dequant_buf,
+                                                    count,
+                                                );
+                                            }
+                                            idct_fn(
+                                                &mut dequant_buf,
+                                                &mut strip[off..],
+                                                stride,
+                                                count,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if fancy {
+                            if local_row == 0 {
+                                c2_b.copy_within(c2_w..2 * c2_w, 0);
+                            } else {
+                                let below_start = (c2_h + 1) * c2_w;
+                                c2_a[below_start..below_start + c2_w]
+                                    .copy_from_slice(&c2_b[c2_w..2 * c2_w]);
+                                fixup_h_padding(&mut c2_a);
+                                emit_fancy_row(
+                                    mcu_row - 1,
+                                    &c0_a,
+                                    &c1_a,
+                                    &c2_a,
+                                    &mut c2_up,
+                                    rgb_chunk,
+                                );
+                                let last_data = c2_h * c2_w;
+                                c2_b[..c2_w].copy_from_slice(&c2_a[last_data..last_data + c2_w]);
+                            }
+                            if let Some(ref mut b) = boundary {
+                                if local_row == 0 {
+                                    b.first_c0.copy_from_slice(&c0_b[..full_w]);
+                                    b.first_c1.copy_from_slice(&c1_b[..full_w]);
+                                    b.first_c2.copy_from_slice(&c2_b[c2_w..2 * c2_w]);
+                                }
+                                if local_row == seg_mcu_rows - 1 {
+                                    let last_full = (full_h - 1) * full_w;
+                                    let last_data = c2_h * c2_w;
+                                    b.last_c0
+                                        .copy_from_slice(&c0_b[last_full..last_full + full_w]);
+                                    b.last_c1
+                                        .copy_from_slice(&c1_b[last_full..last_full + full_w]);
+                                    b.last_c2
+                                        .copy_from_slice(&c2_b[last_data..last_data + c2_w]);
+                                }
+                            }
+                            core::mem::swap(&mut c0_a, &mut c0_b);
+                            core::mem::swap(&mut c1_a, &mut c1_b);
+                            core::mem::swap(&mut c2_a, &mut c2_b);
+                        } else {
+                            let pixel_row_start =
+                                (mcu_row * mcu_pixel_height).saturating_sub(group_first_pixel_row);
+                            let pixel_rows_this = mcu_pixel_height
+                                .min(height.saturating_sub(mcu_row * mcu_pixel_height));
+                            for r in 0..pixel_rows_this {
+                                let s = r * full_w;
+                                let c = (r / 2).min(c2_h - 1) * c2_w;
+                                let o = (pixel_row_start + r) * rgb_row_bytes;
+                                if o + y_cols * 3 <= rgb_chunk.len() {
+                                    kernel.row_c2_h2(
+                                        &c0_a[s..s + y_cols],
+                                        &c1_a[s..s + y_cols],
+                                        &c2_a[c..c + c2_w],
+                                        &mut rgb_chunk[o..o + y_cols * 3],
+                                    );
+                                }
+                            }
+                        }
+                    }
+
+                    if fancy {
+                        if last_mcu_row == mcu_rows - 1 {
+                            let real_rows =
+                                c2_h.min(downsampled_h.saturating_sub(last_mcu_row * c2_h));
+                            if real_rows < c2_h {
+                                let last_real = c2_data_offset + (real_rows - 1) * c2_w;
+                                for pad_row in real_rows..c2_h {
+                                    let dst = c2_data_offset + pad_row * c2_w;
+                                    c2_a.copy_within(last_real..last_real + c2_w, dst);
+                                }
+                            }
+                        }
+                        let below_start = (c2_h + 1) * c2_w;
+                        let last_data = c2_h * c2_w;
+                        c2_a.copy_within(last_data..last_data + c2_w, below_start);
+                        fixup_h_padding(&mut c2_a);
+                        emit_fancy_row(last_mcu_row, &c0_a, &c1_a, &c2_a, &mut c2_up, rgb_chunk);
+                        if let Some(b) = boundary {
+                            boundaries.push(b);
+                        }
+                    }
+
+                    had_ac_overflow |= decoder.had_ac_overflow;
+                    had_invalid_huffman |= decoder.had_invalid_huffman;
+                }
+
+                Ok((
+                    SegmentWarnings {
+                        had_ac_overflow,
+                        had_invalid_huffman,
+                        truncation_mcu,
+                        had_padding_error,
+                    },
+                    boundaries,
+                ))
+            })
+            .collect();
+
+        let mut seg_boundaries = Vec::with_capacity(if fancy { num_raw_segments } else { 0 });
+        let mut seg_warnings = Vec::with_capacity(num_segments);
+        for res in results {
+            match res {
+                Ok((w, b)) => {
+                    seg_warnings.push(Ok(w));
+                    seg_boundaries.extend(b);
+                }
+                Err(e) => seg_warnings.push(Err(e)),
+            }
+        }
+        let (any_ac, any_huff, first_trunc, any_pad) =
+            Self::aggregate_fused_warnings(seg_warnings)?;
+
+        if fancy {
+            use super::upsample::upsample_h2v2_libjpeg_row;
+            let in_w = c2_w.min(downsampled_w);
+            let mut c2_row = vec![0i16; full_w];
+            for i in 0..seg_boundaries.len().saturating_sub(1) {
+                let prev_seg = &seg_boundaries[i];
+                let next_seg = &seg_boundaries[i + 1];
+                let boundary_pixel_row = (i + 1) * mcu_rows_per_ri * mcu_pixel_height;
+                let bot_pixel_row = boundary_pixel_row - 1;
+                let top_pixel_row = boundary_pixel_row;
+                if top_pixel_row >= height {
+                    continue;
+                }
+
+                // Bottom row of segment i
+                upsample_h2v2_libjpeg_row(
+                    &prev_seg.last_c2[..in_w],
+                    &next_seg.first_c2[..in_w],
+                    &mut c2_row,
+                    in_w,
+                    y_cols,
+                    super::upsample::H2v2Bias::for_idct_method(idct_method, false),
+                );
+                let bot_off = bot_pixel_row * rgb_row_bytes;
+                if bot_off + y_cols * 3 <= rgb.len() {
+                    kernel.row(
+                        &prev_seg.last_c0[..y_cols],
+                        &prev_seg.last_c1[..y_cols],
+                        &c2_row,
+                        &mut rgb[bot_off..bot_off + y_cols * 3],
+                    );
+                }
+
+                // Top row of segment i+1
+                upsample_h2v2_libjpeg_row(
+                    &next_seg.first_c2[..in_w],
+                    &prev_seg.last_c2[..in_w],
+                    &mut c2_row,
+                    in_w,
+                    y_cols,
+                    super::upsample::H2v2Bias::for_idct_method(idct_method, true),
+                );
+                let top_off = top_pixel_row * rgb_row_bytes;
+                if top_off + y_cols * 3 <= rgb.len() {
+                    kernel.row(
+                        &next_seg.first_c0[..y_cols],
+                        &next_seg.first_c1[..y_cols],
+                        &c2_row,
+                        &mut rgb[top_off..top_off + y_cols * 3],
+                    );
+                }
+            }
+        }
+
+        Ok((
+            FusedResult(rgb),
+            any_ac,
+            any_huff,
+            first_trunc,
+            any_pad,
+            total_mcus as u32,
+        ))
+    }
+
     /// Aggregate warnings from fused decode segments.
     ///
     /// Returns aggregated warning flags. Propagates any errors from segments.
@@ -2480,7 +3001,10 @@ impl WaveParallelState {
             ChromaLayout::H2V2 => Subsampling::S420,
             ChromaLayout::H2V1 => Subsampling::S422,
             ChromaLayout::H1V2 => Subsampling::S440,
-            ChromaLayout::Gray | ChromaLayout::S444 | ChromaLayout::Other => Subsampling::S444,
+            ChromaLayout::Gray
+            | ChromaLayout::S444
+            | ChromaLayout::C2H2V2
+            | ChromaLayout::Other => Subsampling::S444,
         }
     }
     /// Allocate scratch together with the admitted wave's pixel storage.
@@ -2654,17 +3178,7 @@ impl WaveParallelState {
         let y_strip_width = self.mcu_cols * y_h * 8;
         let c_strip_width = self.mcu_cols * self.comp_h_samps[1] * 8;
 
-        let idct_fn: fn(&mut [i32; 64], &mut [i16], usize, u8) = if self.kernel.is_q3() {
-            idct_int_tiered_q3
-        } else {
-            match self.idct_method {
-                IdctMethod::Libjpeg | IdctMethod::Fractional => idct_int_tiered_libjpeg,
-                IdctMethod::Jpegli => idct_int_tiered,
-                // Never called: LibjpegFast blocks take the fused JDCT_IFAST kernel
-                // at every block site below.
-                IdctMethod::LibjpegFast => idct_int_tiered_libjpeg,
-            }
-        };
+        let (idct_fn, fast_integer) = select_fused_idct(self.idct_method, self.kernel.is_q3());
 
         wave_buf[..wave_count * seg_pixels]
             .par_chunks_mut(seg_pixels)
@@ -2819,7 +3333,7 @@ impl WaveParallelState {
                                 let block_py = v * 8;
                                 let strip_off = block_py * strip_stride + block_px;
 
-                                if self.idct_method == IdctMethod::LibjpegFast {
+                                if fast_integer {
                                     super::idct_int::idct_int_ifast_zigzag(
                                         &coeffs_buf,
                                         count,
@@ -2938,13 +3452,7 @@ impl WaveParallelState {
             0
         };
 
-        let idct_fn: fn(&mut [i32; 64], &mut [i16], usize, u8) = match self.idct_method {
-            IdctMethod::Libjpeg | IdctMethod::Fractional => idct_int_tiered_libjpeg,
-            IdctMethod::Jpegli => idct_int_tiered,
-            // Never called: LibjpegFast blocks take the fused JDCT_IFAST kernel
-            // at every block site below.
-            IdctMethod::LibjpegFast => idct_int_tiered_libjpeg,
-        };
+        let (idct_fn, fast_integer) = select_fused_idct(self.idct_method, false);
 
         struct SegChunks<'a> {
             y: &'a mut [i16],
@@ -3119,7 +3627,7 @@ impl WaveParallelState {
                                 let block_py = v * 8;
                                 let strip_off = block_py * strip_stride + block_px;
 
-                                if self.idct_method == IdctMethod::LibjpegFast {
+                                if fast_integer {
                                     super::idct_int::idct_int_ifast_zigzag(
                                         &coeffs_buf,
                                         count,

@@ -21,8 +21,9 @@ pub mod identify;
 pub mod quality_conversion;
 
 use crate::foundation::consts::{
-    BASE_QUANT_MATRIX_STD, BASE_QUANT_MATRIX_XYB, BASE_QUANT_MATRIX_YCBCR, DCT_BLOCK_SIZE,
-    GLOBAL_SCALE_XYB, GLOBAL_SCALE_YCBCR,
+    BASE_QUANT_MATRIX_QYBR, BASE_QUANT_MATRIX_STD, BASE_QUANT_MATRIX_XYB, BASE_QUANT_MATRIX_YCBCR,
+    DCT_BLOCK_SIZE, FREQUENCY_EXPONENT_QYBR, GLOBAL_SCALE_QYBR, GLOBAL_SCALE_QYBR_BYQUARTER,
+    GLOBAL_SCALE_XYB, GLOBAL_SCALE_YCBCR, K_QYBR_BYQUARTER_RESCALE,
 };
 use crate::types::ColorSpace;
 
@@ -330,6 +331,44 @@ pub const ZERO_BIAS_MUL_XYB_LQ: [f32; 192] = [
 /// subsampled and less sensitive.
 pub const ZERO_BIAS_OFFSET_XYB_AC: [f32; 3] = [0.50, 0.48, 0.55];
 
+/// QYbr zero-bias multiplier table (`Y_cl`, `Rg`, `By`) for non-trellis AQ quantization.
+#[rustfmt::skip]
+pub const ZERO_BIAS_MUL_QYBR_LQ: [f32; 192] = [
+    // c = 0 (Y_cl: luma)
+    0.0000, 0.0253, 0.1415, 0.2597, 0.3363, 0.3690, 0.4183, 0.4342,
+    0.0253, 0.1981, 0.2778, 0.3363, 0.3690, 0.4183, 0.4342, 0.4651,
+    0.1415, 0.2778, 0.3363, 0.3690, 0.4183, 0.4342, 0.4651, 0.4886,
+    0.2597, 0.3363, 0.3690, 0.4183, 0.4342, 0.4651, 0.4886, 0.5271,
+    0.3363, 0.3690, 0.4183, 0.4342, 0.4651, 0.4886, 0.5271, 0.5575,
+    0.3690, 0.4183, 0.4342, 0.4651, 0.4886, 0.5271, 0.5575, 0.5653,
+    0.4183, 0.4342, 0.4651, 0.4886, 0.5271, 0.5575, 0.5653, 0.5955,
+    0.4342, 0.4651, 0.4886, 0.5271, 0.5575, 0.5653, 0.5955, 0.6026,
+    // c = 1 (Rg: red-green opponent)
+    0.0000, 0.0228, 0.0431, 0.0431, 0.0233, 0.3903, 0.5591, 0.5853,
+    0.0228, 0.0431, 0.0431, 0.0233, 0.3903, 0.5591, 0.5853, 0.3383,
+    0.0431, 0.0431, 0.0425, 0.4104, 0.5730, 0.5996, 0.3383, 0.2624,
+    0.0431, 0.0233, 0.4104, 0.5730, 0.5996, 0.3604, 0.2624, 0.2968,
+    0.0233, 0.3903, 0.5730, 0.5996, 0.3604, 0.2624, 0.2968, 0.5334,
+    0.3903, 0.5591, 0.5996, 0.3604, 0.2624, 0.2968, 0.5334, 0.5588,
+    0.5591, 0.5853, 0.3383, 0.2624, 0.2968, 0.5334, 0.5588, 0.5679,
+    0.5853, 0.3383, 0.2624, 0.2968, 0.5334, 0.5588, 0.5679, 0.5928,
+    // c = 2 (By: blue-yellow opponent)
+    0.0000, 0.2843, 0.5205, 0.6140, 0.7724, 0.9918, 1.1927, 1.3284,
+    0.2843, 0.5756, 0.6515, 0.7724, 0.9918, 1.1927, 1.3284, 1.3931,
+    0.5205, 0.6515, 0.8132, 0.9918, 1.1927, 1.3284, 1.3931, 1.4989,
+    0.6140, 0.7724, 0.9918, 1.1927, 1.3284, 1.3931, 1.4989, 1.5505,
+    0.7724, 0.9918, 1.1927, 1.3284, 1.3931, 1.4989, 1.5505, 1.6935,
+    0.9918, 1.1927, 1.3284, 1.3931, 1.4989, 1.5505, 1.6935, 1.6204,
+    1.1927, 1.3284, 1.3931, 1.4989, 1.5505, 1.6935, 1.6204, 1.7192,
+    1.3284, 1.3931, 1.4989, 1.5505, 1.6935, 1.6204, 1.7192, 1.7586,
+];
+
+/// QYbr zero-bias multiplier table at high quality (unified with `ZERO_BIAS_MUL_QYBR_LQ`).
+pub const ZERO_BIAS_MUL_QYBR_HQ: [f32; 192] = ZERO_BIAS_MUL_QYBR_LQ;
+
+/// QYbr zero-bias AC offsets (per component: `Y_cl`, `Rg`, `By`).
+pub const ZERO_BIAS_OFFSET_QYBR_AC: [f32; 3] = [0.53088, 0.57264, 0.30000];
+
 /// Zero-bias parameters for a single DCT block.
 ///
 /// Zero-bias controls how coefficients are rounded toward zero during quantization.
@@ -459,6 +498,30 @@ impl ZeroBiasParams {
                 0.0
             } else {
                 ZERO_BIAS_OFFSET_XYB_AC[c]
+            };
+        }
+
+        Self { mul, offset }
+    }
+
+    /// Compute zero-bias parameters for QYbr color space (`0=Y_cl, 1=Rg, 2=By`).
+    #[must_use]
+    pub fn for_qybr(distance: f32, component: usize) -> Self {
+        let c = component.min(2);
+        let mix_lq = ((distance - DIST_HQ) / (DIST_LQ - DIST_HQ)).clamp(0.0, 1.0);
+        let mix_hq = 1.0 - mix_lq;
+
+        let mut mul = [0.0f32; DCT_BLOCK_SIZE];
+        let mut offset = [0.0f32; DCT_BLOCK_SIZE];
+
+        for k in 0..DCT_BLOCK_SIZE {
+            let hq = ZERO_BIAS_MUL_QYBR_HQ[c * DCT_BLOCK_SIZE + k];
+            let lq = ZERO_BIAS_MUL_QYBR_LQ[c * DCT_BLOCK_SIZE + k];
+            mul[k] = mix_hq * hq + mix_lq * lq;
+            offset[k] = if k == 0 {
+                0.0
+            } else {
+                ZERO_BIAS_OFFSET_QYBR_AC[c]
             };
         }
 
@@ -836,6 +899,134 @@ fn generate_quant_table_with_distance_and_dc_exp(
             allow_16bit,
             dc_exp,
         )
+    }
+}
+
+/// Generates a quantization table for QYbr color space (`0=Y_cl, 1=Rg, 2=By`).
+///
+/// When `is_by_quarter` is true, applies `GLOBAL_SCALE_QYBR_BYQUARTER` globally
+/// and `K_QYBR_BYQUARTER_RESCALE` to component 2 (`By`) only.
+#[must_use]
+pub(crate) fn generate_qybr_quant_table_with_distance(
+    distance: f32,
+    component: usize,
+    is_by_quarter: bool,
+    allow_16bit: bool,
+    use_zen_dc: bool,
+) -> QuantTable {
+    let mut values = [0u16; DCT_BLOCK_SIZE];
+    let c = component.min(2);
+    let base_idx = c * DCT_BLOCK_SIZE;
+    let base = &BASE_QUANT_MATRIX_QYBR[base_idx..base_idx + DCT_BLOCK_SIZE];
+    let exps = &FREQUENCY_EXPONENT_QYBR[base_idx..base_idx + DCT_BLOCK_SIZE];
+
+    let mut global_scale = GLOBAL_SCALE_QYBR;
+    if is_by_quarter {
+        global_scale *= GLOBAL_SCALE_QYBR_BYQUARTER;
+    }
+    let is_by_sub = is_by_quarter && c == 2;
+
+    for (i, &base_val) in base.iter().enumerate() {
+        let exp = if i == 0 && !use_zen_dc { 1.0 } else { exps[i] };
+        let mut scale = distance_to_scale_with_exp(distance, exp) * global_scale;
+        if is_by_sub {
+            scale *= K_QYBR_BYQUARTER_RESCALE[i];
+        }
+        let q = (base_val * scale).round();
+        values[i] = q as u16;
+    }
+
+    create_quant_table(values, allow_16bit)
+}
+
+/// Infers butteraugli distance from QYbr quantization tables (`0=Y_cl, 1=Rg, 2=By`).
+#[must_use]
+pub(crate) fn quant_vals_to_distance_qybr(
+    y_quant: &QuantTable,
+    rg_quant: &QuantTable,
+    by_quant: &QuantTable,
+) -> f32 {
+    const DIST_MAX: f32 = 10000.0;
+    let is_extended = y_quant.precision > 0 || rg_quant.precision > 0 || by_quant.precision > 0;
+    let quant_max = if is_extended {
+        QUANT_MAX_EXTENDED
+    } else {
+        QUANT_MAX_BASELINE
+    };
+    let mut dist_min = 0.0f32;
+    let mut dist_max = DIST_MAX;
+    for (c, quant) in [y_quant, rg_quant, by_quant].iter().enumerate() {
+        let base_idx = c * DCT_BLOCK_SIZE;
+        let base_qm = &BASE_QUANT_MATRIX_QYBR[base_idx..base_idx + DCT_BLOCK_SIZE];
+        let exps = &FREQUENCY_EXPONENT_QYBR[base_idx..base_idx + DCT_BLOCK_SIZE];
+        for k in 0..DCT_BLOCK_SIZE {
+            let mut dmin = 0.0f32;
+            let mut dmax = DIST_MAX;
+            let invq = 1.0 / base_qm[k] / GLOBAL_SCALE_QYBR;
+            let qval = quant.values[k];
+            let exp = exps[k];
+            if qval > 1 {
+                dmin = scale_to_distance_with_exp((qval as f32 - 0.5) * invq, exp);
+            }
+            if qval < quant_max {
+                dmax = scale_to_distance_with_exp((qval as f32 + 0.5) * invq, exp);
+            }
+            if dmin <= dist_max {
+                dist_min = dist_min.max(dmin);
+            }
+            if dmax >= dist_min {
+                dist_max = dist_max.min(dmax);
+            }
+        }
+    }
+    if dist_min == 0.0 {
+        dist_max
+    } else if dist_max >= DIST_MAX {
+        dist_min
+    } else {
+        0.5 * (dist_min + dist_max)
+    }
+}
+
+/// Per-component QYbr distance inversion.
+#[must_use]
+pub(crate) fn quant_table_to_distance_component_qybr(quant: &QuantTable, component: usize) -> f32 {
+    const DIST_MAX: f32 = 10000.0;
+    let quant_max = if quant.precision > 0 {
+        QUANT_MAX_EXTENDED
+    } else {
+        QUANT_MAX_BASELINE
+    };
+    let mut dist_min = 0.0f32;
+    let mut dist_max = DIST_MAX;
+    let base_idx = component.min(2) * DCT_BLOCK_SIZE;
+    let base_qm = &BASE_QUANT_MATRIX_QYBR[base_idx..base_idx + DCT_BLOCK_SIZE];
+    let exps = &FREQUENCY_EXPONENT_QYBR[base_idx..base_idx + DCT_BLOCK_SIZE];
+    for k in 0..DCT_BLOCK_SIZE {
+        let mut dmin = 0.0f32;
+        let mut dmax = DIST_MAX;
+        let invq = 1.0 / base_qm[k] / GLOBAL_SCALE_QYBR;
+        let qval = quant.values[k];
+        let exp = exps[k];
+        if qval > 1 {
+            dmin = scale_to_distance_with_exp((qval as f32 - 0.5) * invq, exp);
+        }
+        if qval < quant_max {
+            dmax = scale_to_distance_with_exp((qval as f32 + 0.5) * invq, exp);
+        }
+        if dmin <= dist_max {
+            dist_min = dist_min.max(dmin);
+        }
+        if dmax >= dist_min {
+            dist_max = dist_max.min(dmax);
+        }
+    }
+    if dist_min == 0.0 {
+        dist_max
+    } else if dist_max >= DIST_MAX {
+        dist_min
+    } else {
+        0.5 * (dist_min + dist_max)
     }
 }
 

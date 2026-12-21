@@ -1290,7 +1290,10 @@ impl DecodeConfig {
                 "native precision decoding does not support deblocking or dequantization bias",
             ));
         }
-        if parser.color_model == color_model::ColorModel::Xyb {
+        if matches!(
+            parser.color_model,
+            color_model::ColorModel::Xyb | color_model::ColorModel::QYbr
+        ) {
             return Err(Error::unsupported_feature(
                 "native precision output requires gray, RGB or YCbCr components",
             ));
@@ -1519,7 +1522,7 @@ impl DecodeConfig {
         use color_model::ColorModel;
         (model == ColorModel::YCbCr
             || self.deblock_mode != DeblockMode::Off
-                && matches!(model, ColorModel::Rgb | ColorModel::Xyb)
+                && matches!(model, ColorModel::Rgb | ColorModel::Xyb | ColorModel::QYbr)
             || self.has_artifact_removal())
             && matches!(
                 self.rows,
@@ -3186,10 +3189,10 @@ impl DecodeConfig {
 
         let info = parser.info();
 
-        // XYB images store data differently - not actual YCbCr
-        if info.is_xyb {
+        // XYB and QYbr images store opponent data - not YCbCr
+        if info.is_xyb || info.is_qybr() {
             return Err(Error::unsupported_feature(
-                "YCbCr output not available for XYB images",
+                "YCbCr output not available for XYB/QYbr images",
             ));
         }
 

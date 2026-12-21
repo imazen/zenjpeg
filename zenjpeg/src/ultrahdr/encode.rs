@@ -859,18 +859,18 @@ fn encode_sdr_base(
     for image in gainmap_segments.mpf_images() {
         segments = segments.add_mpf_image(image.data.clone(), image.image_type);
     }
-    let xyb = matches!(
+    let self_tagged_color = matches!(
         config.color_mode,
         crate::encode::encoder_types::ColorMode::Xyb { .. }
+            | crate::encode::encoder_types::ColorMode::QYbr { .. }
     );
-    if xyb {
-        // XYB writes its own ICC profile (the XYB transform) and converts
-        // its input as sRGB: another profile would be a second, conflicting
-        // ICC set, and non-sRGB pixels would be converted wrongly.
+    if self_tagged_color {
+        // XYB / QYbr write their own ICC profile and convert their input as sRGB:
+        // another profile would be a second, conflicting ICC set.
         if segments.has(SegmentType::Icc) || base_icc_profile(sdr)?.is_some() {
             return Err(Error::unsupported_feature(
-                "an XYB UltraHDR SDR base takes sRGB pixels and no caller ICC profile \
-                 (XYB writes its own); convert the base to sRGB or encode it as YCbCr",
+                "an XYB/QYbr UltraHDR SDR base takes sRGB pixels and no caller ICC profile \
+                 (it writes its own); convert the base to sRGB or encode it as YCbCr",
             ));
         }
     } else if !segments.has(SegmentType::Icc)

@@ -749,11 +749,8 @@ impl StripProcessor {
         )
     }
 
-    /// Creates a new strip processor with XYB mode support.
-    ///
-    /// All geometry is computed once by `LayoutParams` — no duplicate calculations.
-    /// `quant` provides all quantization tables and zero-bias parameters.
-    /// `xyb_subsampling` controls the B-channel layout when `use_xyb` is true.
+    /// Creates a new strip processor with XYB / QYbr / RGB mode support.
+    #[allow(clippy::too_many_arguments)]
     pub fn with_color_modes(
         width: usize,
         height: usize,
@@ -767,7 +764,7 @@ impl StripProcessor {
         quant: QuantContext,
         aq_enabled: bool,
     ) -> Result<Self> {
-        Self::with_color_modes_inner(
+        Self::with_color_modes_full(
             width,
             height,
             subsampling,
@@ -776,6 +773,8 @@ impl StripProcessor {
             _restart_interval,
             use_xyb,
             xyb_subsampling,
+            false,
+            crate::encode::encoder_types::QYbrSubsampling::ByQuarter,
             use_rgb,
             quant,
             aq_enabled,
@@ -783,9 +782,8 @@ impl StripProcessor {
         )
     }
 
-    /// Like [`with_xyb`](Self::with_xyb), but when `streaming_through` is true,
-    /// only allocates one strip's worth of block storage instead of the full image.
-    /// Use this when blocks are drained after each strip (streaming-through mode).
+    /// Like [`with_color_modes`](Self::with_color_modes), with streaming-through support.
+    #[allow(clippy::too_many_arguments)]
     pub fn with_color_modes_streaming(
         width: usize,
         height: usize,
@@ -799,7 +797,7 @@ impl StripProcessor {
         quant: QuantContext,
         aq_enabled: bool,
     ) -> Result<Self> {
-        Self::with_color_modes_inner(
+        Self::with_color_modes_full(
             width,
             height,
             subsampling,
@@ -808,6 +806,8 @@ impl StripProcessor {
             _restart_interval,
             use_xyb,
             xyb_subsampling,
+            false,
+            crate::encode::encoder_types::QYbrSubsampling::ByQuarter,
             use_rgb,
             quant,
             aq_enabled,
@@ -815,7 +815,8 @@ impl StripProcessor {
         )
     }
 
-    fn with_color_modes_inner(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn with_color_modes_full(
         width: usize,
         height: usize,
         subsampling: Subsampling,
@@ -824,12 +825,22 @@ impl StripProcessor {
         _restart_interval: u16,
         use_xyb: bool,
         xyb_subsampling: crate::encode::encoder_types::XybSubsampling,
+        use_qybr: bool,
+        qybr_subsampling: crate::encode::encoder_types::QYbrSubsampling,
         use_rgb: bool,
         quant: QuantContext,
         aq_enabled: bool,
         streaming_through: bool,
     ) -> Result<Self> {
-        let layout = LayoutParams::new_xyb(width, height, subsampling, use_xyb, xyb_subsampling);
+        let layout = LayoutParams::new_full(
+            width,
+            height,
+            subsampling,
+            use_xyb,
+            xyb_subsampling,
+            use_qybr,
+            qybr_subsampling,
+        );
 
         let strip_height = layout.strip_height;
         let padded_width = layout.padded_width;
@@ -884,8 +895,8 @@ impl StripProcessor {
                 Vec::new()
             },
             cr_down: if is_color {
-                // For XYB mode, cr_down holds B channel which is 2x2 downsampled
-                let cr_down_size = if use_xyb {
+                // For XYB/QYbr mode, cr_down holds comp 2 (B / By)
+                let cr_down_size = if use_xyb || use_qybr {
                     padded_b_width * b_strip_height
                 } else {
                     padded_c_width * c_strip_height
@@ -1074,7 +1085,7 @@ impl StripProcessor {
         let dimensions = [
             (layout.y_blocks_w, layout.y_blocks_h),
             (layout.c_blocks_w, layout.c_blocks_h),
-            if layout.use_xyb {
+            if layout.has_c2_plane() {
                 (layout.b_blocks_w, layout.b_blocks_h)
             } else {
                 (layout.c_blocks_w, layout.c_blocks_h)
@@ -1090,11 +1101,7 @@ impl StripProcessor {
             &self.quant.cb_zero_bias_simd,
             &self.quant.cr_zero_bias_simd,
         ];
-        let h = if layout.use_xyb
-            && matches!(
-                layout.xyb_subsampling,
-                super::encoder_types::XybSubsampling::BQuarter
-            ) {
+        let h = if layout.is_c2_quarter() {
             2
         } else {
             layout.h_samp as u8
@@ -1119,13 +1126,13 @@ impl StripProcessor {
             });
             sampling_factors.push(if gray {
                 (1, 1)
-            } else if i == 0 || (layout.use_xyb && i == 1) {
+            } else if i == 0 || (layout.has_c2_plane() && i == 1) {
                 (h, v)
             } else {
                 (1, 1)
             });
         }
-        if (self.use_rgb || layout.use_xyb) && !gray {
+        if (self.use_rgb || layout.has_c2_plane()) && !gray {
             components[0].component_id = b'R';
             components[1].component_id = b'G';
             components[2].component_id = b'B';
@@ -1137,6 +1144,8 @@ impl StripProcessor {
                 "Grayscale"
             } else if layout.use_xyb {
                 "XYB"
+            } else if layout.use_qybr {
+                "QYbr"
             } else if self.use_rgb {
                 "RGB"
             } else {
@@ -1164,7 +1173,7 @@ impl StripProcessor {
         let widths = [
             self.layout.y_blocks_w,
             self.layout.c_blocks_w,
-            if self.layout.use_xyb {
+            if self.layout.has_c2_plane() {
                 self.layout.b_blocks_w
             } else {
                 self.layout.c_blocks_w
@@ -1173,7 +1182,7 @@ impl StripProcessor {
         let heights = [
             self.layout.y_blocks_h,
             self.layout.c_blocks_h,
-            if self.layout.use_xyb {
+            if self.layout.has_c2_plane() {
                 self.layout.b_blocks_h
             } else {
                 self.layout.c_blocks_h
@@ -1440,7 +1449,7 @@ impl StripProcessor {
                     "cb_raw_dct",
                     &mut self.stats,
                 )?;
-                let cr_cap = if self.layout.use_xyb {
+                let cr_cap = if self.layout.has_c2_plane() {
                     self.layout.b_blocks_w * self.layout.b_blocks_h
                 } else {
                     self.layout.total_c_blocks
@@ -1498,6 +1507,11 @@ impl StripProcessor {
             return Ok(true); // XYB handles B downsampling internally
         }
 
+        if self.layout.use_qybr {
+            self.convert_strip_to_qybr(rgb_strip, actual_strip_height)?;
+            return Ok(true); // QYbr handles By downsampling internally
+        }
+
         if self.use_rgb {
             // RGB passthrough (issue #185): deinterleave channels verbatim
             // into all three strip buffers at padded stride. No color
@@ -1553,7 +1567,7 @@ impl StripProcessor {
             self.pad_strips_vertically(actual_strip_height, self.layout.strip_height);
             // Fused RGB paths write cb_down/cr_down directly. Replicating the
             // unused full-resolution cb/cr strips does not pad the DCT input.
-            if chroma_already_downsampled && !self.layout.use_xyb && !self.use_rgb {
+            if chroma_already_downsampled && !self.layout.has_c2_plane() && !self.use_rgb {
                 self.pad_chroma_down_vertically(actual_strip_height)?;
             }
         }
@@ -1586,10 +1600,10 @@ impl StripProcessor {
         cr_row: &[f32],
         strip_y: usize,
     ) -> Result<usize> {
-        // XYB mode requires RGB input for conversion
-        if self.layout.use_xyb {
+        // XYB/QYbr mode requires RGB input for conversion
+        if self.layout.has_c2_plane() {
             return Err(crate::error::Error::unsupported_feature(
-                "YCbCr input not supported for XYB mode",
+                "YCbCr input not supported for XYB/QYbr mode",
             ));
         }
 
@@ -1639,10 +1653,10 @@ impl StripProcessor {
         planes: &YCbCrPlanes<'_>,
         strip_y: usize,
     ) -> Result<usize> {
-        // XYB mode requires RGB input for conversion
-        if self.layout.use_xyb {
+        // XYB/QYbr mode requires RGB input for conversion
+        if self.layout.has_c2_plane() {
             return Err(crate::error::Error::unsupported_feature(
-                "YCbCr input not supported for XYB mode",
+                "YCbCr input not supported for XYB/QYbr mode",
             ));
         }
 
@@ -1678,7 +1692,10 @@ impl StripProcessor {
         strip_y: usize,
     ) -> Result<()> {
         use zenpixels::{PlaneRole, SampleType};
-        if self.layout.use_xyb || self.use_rgb || planes.width() as usize != self.layout.width {
+        if self.layout.has_c2_plane()
+            || self.use_rgb
+            || planes.width() as usize != self.layout.width
+        {
             return Err(crate::error::Error::unsupported_feature(
                 "incompatible native planar encode",
             ));
@@ -1972,26 +1989,20 @@ impl StripProcessor {
 
         // Compute DCT for Cb/Cr blocks (if color)
         if !self.pixel_format.is_grayscale() {
-            if self.layout.use_xyb {
-                // XYB mode: Y component is full resolution, B is 2x2 downsampled
-                // - Y (cb_strip): full res, same block dimensions as X (y_strip)
-                // - B (cr_down): 2x2 downsampled
-
-                // Process Y component (full res from cb_strip which is now in padded layout)
+            if self.layout.has_c2_plane() {
+                // XYB / QYbr mode: comp 1 (`cb_strip`) is full-res, comp 2 (`cr_down`) is Full or 2x2 downsampled
                 let y_size = strip_height * padded_width;
 
-                // Calculate actual Cb block count (same as Y - uses actual_strip_blocks_h)
                 let cb_blocks_total = actual_strip_blocks_h * blocks_w;
                 let cb_start = self.pending.cb[pending_idx].len();
                 self.pending.cb[pending_idx]
                     .resize(cb_start + cb_blocks_total, Block8x8f::default());
 
-                // In XYB mode cb_strip holds the perceptual Y (luma)
-                // channel, so deringing — which is a luma-only
-                // preprocessor — applies here. DC quant comes from
-                // the component in the cb slot (Y under XYB).
+                // In XYB mode cb_strip holds the perceptual Y (luma) channel,
+                // so deringing applies here. In QYbr mode y_strip is luma (already
+                // deringed above) and cb_strip is Rg chroma (no deringing).
                 let y_dc_quant_xyb = self.quant.cb_quant.values[0];
-                let apply_deringing_xyb_luma = self.deringing;
+                let apply_deringing_xyb_luma = self.deringing && self.layout.use_xyb;
                 let mut cb_idx = 0;
                 for local_by in 0..strip_blocks_h {
                     let global_by = start_block_y + local_by;
@@ -2355,13 +2366,13 @@ impl StripProcessor {
                 y_blocks_h,
             );
 
-            // Cr (or B in XYB): for XYB mode, use b_blocks dimensions (B channel is 2x2 downsampled)
-            let cr_blocks_h = if use_xyb {
+            // Cr (or B in XYB / By in QYbr): use b_blocks dimensions when has_c2_plane
+            let cr_blocks_h = if self.layout.has_c2_plane() {
                 self.layout.b_blocks_w
             } else {
                 c_blocks_w
             };
-            let cr_blocks_v = if use_xyb {
+            let cr_blocks_v = if self.layout.has_c2_plane() {
                 self.layout.b_blocks_h
             } else {
                 c_blocks_h
@@ -2854,9 +2865,9 @@ impl StripProcessor {
             )?;
         }
 
-        // Component 2 (Cr in YCbCr, B in XYB) DC trellis (row-by-row)
+        // Component 2 (Cr in YCbCr, B in XYB, By in QYbr) DC trellis (row-by-row)
         if !self.cr_dc_raw.is_empty() && !self.cr_blocks.is_empty() {
-            let blocks_w = if use_xyb {
+            let blocks_w = if self.layout.has_c2_plane() {
                 self.layout.b_blocks_w
             } else {
                 self.layout.c_blocks_w

@@ -269,10 +269,14 @@ impl StreamingEncoder {
         // `EncoderConfig::resolve_plan` (encode::plan::resolve_quant_tables)
         // so introspection can never drift from the encoder.
         let is_420 = builder.subsampling == Subsampling::S420;
+        let is_qybr_quarter = builder.use_qybr
+            && builder.qybr_subsampling == super::encoder_types::QYbrSubsampling::ByQuarter;
         let resolved = super::plan::resolve_quant_tables(super::plan::TableResolveInputs {
             quality: builder.quality,
             table_config: &builder.quant_table_config,
             use_xyb: builder.use_xyb,
+            use_qybr: builder.use_qybr,
+            is_qybr_quarter,
             use_rgb: builder.use_rgb,
             is_420,
             allow_16bit: builder.allow_16bit_quant_tables,
@@ -296,35 +300,22 @@ impl StreamingEncoder {
 
         // Create strip processor with quant tables provided at construction.
         // In streaming-through mode, only allocate one strip of block storage.
-        let mut processor = if enable_streaming {
-            StripProcessor::with_color_modes_streaming(
-                width,
-                height,
-                builder.subsampling,
-                builder.pixel_format,
-                builder.chroma_downsampling,
-                builder.restart_interval,
-                builder.use_xyb,
-                builder.xyb_subsampling,
-                builder.use_rgb,
-                quant_ctx,
-                builder.aq_enabled,
-            )?
-        } else {
-            StripProcessor::with_color_modes(
-                width,
-                height,
-                builder.subsampling,
-                builder.pixel_format,
-                builder.chroma_downsampling,
-                builder.restart_interval,
-                builder.use_xyb,
-                builder.xyb_subsampling,
-                builder.use_rgb,
-                quant_ctx,
-                builder.aq_enabled,
-            )?
-        };
+        let mut processor = StripProcessor::with_color_modes_full(
+            width,
+            height,
+            builder.subsampling,
+            builder.pixel_format,
+            builder.chroma_downsampling,
+            builder.restart_interval,
+            builder.use_xyb,
+            builder.xyb_subsampling,
+            builder.use_qybr,
+            builder.qybr_subsampling,
+            builder.use_rgb,
+            quant_ctx,
+            builder.aq_enabled,
+            enable_streaming,
+        )?;
 
         // Set deringing (on by default in both builder and processor)
         processor.set_deringing(builder.deringing);
@@ -335,6 +326,7 @@ impl StreamingEncoder {
         if builder.aq_enabled
             && builder.aq_mode == super::encoder_types::AqMode::Zen
             && !builder.use_xyb
+            && !builder.use_qybr
             && !builder.use_rgb
             && !builder.pixel_format.is_grayscale()
             && !builder.gray_output
@@ -370,7 +362,7 @@ impl StreamingEncoder {
             let raw_blocks = lp.total_y_blocks
                 + if is_color {
                     lp.total_c_blocks
-                        + if lp.use_xyb {
+                        + if lp.has_c2_plane() {
                             lp.b_blocks_w * lp.b_blocks_h
                         } else {
                             lp.total_c_blocks
@@ -440,6 +432,8 @@ impl StreamingEncoder {
             restart_interval: builder.restart_interval,
             use_xyb: builder.use_xyb,
             xyb_subsampling: builder.xyb_subsampling,
+            use_qybr: builder.use_qybr,
+            qybr_subsampling: builder.qybr_subsampling,
             use_rgb: builder.use_rgb,
             gray_output: builder.gray_output,
             #[cfg(feature = "parallel")]
@@ -457,6 +451,7 @@ impl StreamingEncoder {
             smallest_seq_restart_interval: builder.smallest_seq_restart_interval,
             tiny_file_mode: builder.tiny_file_mode,
             tiny_file_active,
+            qybr_icc_profile: builder.qybr_icc_profile,
         };
 
         #[allow(unused_mut)]
@@ -484,12 +479,15 @@ impl StreamingEncoder {
             && config.mode != JpegMode::Progressive
             && !config.smallest_scan
         {
-            config.restart_interval = super::config::resolve_restart_rows(
-                4,
-                config.width,
-                config.height,
-                config.subsampling,
-            );
+            let restart_ss = if config.use_qybr
+                && config.qybr_subsampling == super::encoder_types::QYbrSubsampling::ByQuarter
+            {
+                Subsampling::S420
+            } else {
+                config.subsampling
+            };
+            config.restart_interval =
+                super::config::resolve_restart_rows(4, config.width, config.height, restart_ss);
         }
 
         let streaming = if enable_streaming {
@@ -1963,6 +1961,16 @@ impl StreamingEncoder {
                 output,
                 collect_frequencies,
             )?
+        } else if config.use_qybr {
+            Self::encode_sequential_qybr(
+                config,
+                y_quant,
+                cb_quant,
+                cr_quant,
+                strip_output,
+                output,
+                collect_frequencies,
+            )?
         } else if config.use_rgb {
             Self::encode_sequential_rgb(config, y_quant, strip_output, output)?
         } else {
@@ -2151,6 +2159,128 @@ impl StreamingEncoder {
                     &tables.ac_luma,
                 )?
             };
+            Ok((scan_data, None))
+        }
+    }
+
+    /// Encodes sequential JPEG in QYbr color mode (`[Y_cl, Rg, By]`).
+    ///
+    /// Writes SOI, Adobe APP14 (`transform=0`), QYbr ICC profile, 3 quant tables,
+    /// baseline SOF0 (or SOF1 only for 16-bit DQT), and 2 Huffman table pairs
+    /// (luma slot 0 for `Y_cl`, chroma slot 1 for `Rg` + `By`) or 1 shared pair
+    /// when `tiny_file_active` is enabled.
+    fn encode_sequential_qybr(
+        config: &ComputedConfig,
+        y_quant: &QuantTable,
+        rg_quant: &QuantTable,
+        by_quant: &QuantTable,
+        strip_output: &crate::encode::strip::StripProcessorOutput,
+        output: &mut Vec<u8>,
+        collect_frequencies: bool,
+    ) -> Result<(
+        Vec<u8>,
+        Option<Box<super::blocks::HuffmanSymbolFrequencies>>,
+    )> {
+        config.write_header_xyb(output)?;
+        config.write_app14_adobe(output, 0)?;
+        config.write_icc_profile(output, config.qybr_icc_bytes())?;
+        config.write_quant_tables_xyb(output, y_quant, rg_quant, by_quant)?;
+
+        let is_extended = y_quant.precision > 0 || rg_quant.precision > 0 || by_quant.precision > 0;
+        config.write_frame_header_qybr_ex(output, is_extended)?;
+
+        if matches!(config.huffman, HuffmanStrategy::Optimize) {
+            let freqs = config.count_block_frequencies_qybr(
+                &strip_output.y_blocks,
+                &strip_output.cb_blocks,
+                &strip_output.cr_blocks,
+            );
+            if config.tiny_file_active {
+                let mut dc_shared = freqs.dc_luma.clone();
+                dc_shared.add(&freqs.dc_chroma);
+                let mut ac_shared = freqs.ac_luma.clone();
+                ac_shared.add(&freqs.ac_chroma);
+                let huffman_method = crate::types::HuffmanMethod::JpegliCreateTree;
+                let dc_table = dc_shared.generate_table_with_method(huffman_method)?;
+                let ac_table = ac_shared.generate_table_with_method(huffman_method)?;
+                config.write_huffman_tables_shared_pair(output, &dc_table, &ac_table);
+                if config.restart_interval > 0 {
+                    config.write_restart_interval(output)?;
+                }
+                config.write_scan_header_rgb_ids(output)?;
+                let shared_set = crate::huffman::optimize::HuffmanTableSet {
+                    dc_luma: dc_table.clone(),
+                    ac_luma: ac_table.clone(),
+                    dc_chroma: dc_table,
+                    ac_chroma: ac_table,
+                };
+                let scan_data = config.encode_with_tables_qybr(
+                    &strip_output.y_blocks,
+                    &strip_output.cb_blocks,
+                    &strip_output.cr_blocks,
+                    &shared_set,
+                    true,
+                )?;
+                return Ok((scan_data, None));
+            }
+
+            let tables = freqs.generate_tables()?;
+            config.write_huffman_tables_optimized(output, &tables)?;
+            if config.restart_interval > 0 {
+                config.write_restart_interval(output)?;
+            }
+            config.write_scan_header_qybr_luma_chroma(output)?;
+            let scan_data = config.encode_with_tables_qybr(
+                &strip_output.y_blocks,
+                &strip_output.cb_blocks,
+                &strip_output.cr_blocks,
+                &tables,
+                false,
+            )?;
+            let ret_freqs = if collect_frequencies {
+                Some(Box::new(freqs))
+            } else {
+                None
+            };
+            Ok((scan_data, ret_freqs))
+        } else if let HuffmanStrategy::Custom(ref tables) = config.huffman {
+            config.verify_custom_coverage_qybr(
+                &strip_output.y_blocks,
+                &strip_output.cb_blocks,
+                &strip_output.cr_blocks,
+                tables,
+            )?;
+            config.write_huffman_tables_optimized(output, tables)?;
+            if config.restart_interval > 0 {
+                config.write_restart_interval(output)?;
+            }
+            config.write_scan_header_qybr_luma_chroma(output)?;
+            let scan_data = config.encode_with_tables_qybr(
+                &strip_output.y_blocks,
+                &strip_output.cb_blocks,
+                &strip_output.cr_blocks,
+                tables,
+                false,
+            )?;
+            Ok((scan_data, None))
+        } else {
+            let tables = crate::huffman::builtin_tables::select_tables(
+                &config.quality,
+                false,
+                config.subsampling,
+            );
+            config.write_huffman_tables_optimized(output, &tables)?;
+            if config.restart_interval > 0 {
+                config.write_restart_interval(output)?;
+            }
+            config.write_scan_header_qybr_luma_chroma(output)?;
+            let scan_data = config.encode_with_tables_qybr(
+                &strip_output.y_blocks,
+                &strip_output.cb_blocks,
+                &strip_output.cr_blocks,
+                &tables,
+                false,
+            )?;
             Ok((scan_data, None))
         }
     }

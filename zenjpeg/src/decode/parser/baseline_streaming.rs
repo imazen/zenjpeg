@@ -375,7 +375,7 @@ pub(super) fn select_upsample_fn(
 }
 
 /// Select the IDCT function pointer based on method config and whether the
-/// row kernel expects centered `Q.3` samples.
+/// row kernel expects centered `Q.3` samples (`QYbr` or `IdctMethod::Fractional`).
 #[inline]
 pub(super) fn select_idct_fn(
     method: IdctMethod,
@@ -884,7 +884,7 @@ pub(super) struct LoopInputs<'a, 'b> {
     pub turbo_color: bool,
     /// `IdctMethod::LibjpegFast`: every block, DC-only ones included, goes
     /// through the fused JDCT_IFAST kernel (`idct_int_ifast`) instead of
-    /// `idct_fn` and the DC-only shortcuts.
+    /// `idct_fn` and the DC-only shortcuts. Always false when `q3_idct`.
     pub fast_integer: bool,
 }
 
@@ -909,7 +909,7 @@ impl LoopInputs<'_, '_> {
     /// `fast_integer` (its DC path is not the islow one).
     #[inline(always)]
     fn dc_only_block(&self, coeffs: &[i16; 64], quant: &[u16; 64], out: &mut [i16], stride: usize) {
-        if self.fast_integer {
+        if self.fast_integer && !self.q3_idct {
             let mult = super::super::idct_int::ifast_multipliers(quant);
             super::super::idct_int::idct_int_ifast(coeffs, &mult, out, stride);
             return;
@@ -938,7 +938,7 @@ fn run_block_idct(
     stride: usize,
     coeff_count: u8,
 ) {
-    if inputs.fast_integer {
+    if inputs.fast_integer && !inputs.q3_idct {
         // JDCT_IFAST: fused dequantize + IDCT, the x86-64 SSE2 kernel's arithmetic.
         let mult = super::super::idct_int::ifast_multipliers(quant);
         super::super::idct_int::idct_int_ifast(coeffs, &mult, out, stride);
@@ -1523,4 +1523,330 @@ pub(super) fn finalize_streaming(
         })?;
     }
     Ok(())
+}
+
+/// Single-pass streaming baseline decoder for `C2H2V2` (`2x2, 2x2, 1x1`) frames
+/// (e.g. `QYbr ByQuarter`), where components 0 and 1 are full-resolution
+/// (`16 * mcu_cols × 16`) and ONLY component 2 is 2x2 subsampled (`8 * mcu_cols × 8`).
+#[inline(never)]
+pub(super) fn decode_baseline_streaming_c2h2v2(
+    parser: &mut JpegParser<'_>,
+    scan_components: &[(usize, u8, u8)],
+    stop: &impl enough::Stop,
+    progress: Option<&dyn how_far::Report>,
+) -> Result<Vec<u8>> {
+    if parser.height == 0 {
+        return Err(Error::unsupported_feature(
+            "DNL mode (height=0 in SOF) not supported for streaming decode",
+        ));
+    }
+
+    let width = parser.width as usize;
+    let height = parser.height as usize;
+    let mcu_cols = width.div_ceil(16);
+    let mcu_rows = height.div_ceil(16);
+    let full_w = mcu_cols * 16;
+    let full_h = 16usize;
+    let c2_w = mcu_cols * 8;
+    let c2_h = 8usize;
+
+    {
+        let mut any_missing = false;
+        for (_comp_idx, dc_table, ac_table) in scan_components {
+            let dc_idx = (*dc_table as usize).min(MAX_HUFFMAN_TABLES - 1);
+            let ac_idx = (*ac_table as usize).min(MAX_HUFFMAN_TABLES - 1);
+            if parser.dc_tables[dc_idx].is_none() || parser.ac_tables[ac_idx].is_none() {
+                any_missing = true;
+                break;
+            }
+        }
+        if any_missing {
+            parser.warn(DecodeWarning::MissingHuffmanTables)?;
+        }
+    }
+
+    let kernel = parser
+        .color_model
+        .row_kernel(parser.streaming_layout(), parser.idct_method)
+        .ok_or_else(|| Error::internal("streaming C2H2V2 decode without a row kernel"))?;
+    let out_bpp = kernel.layout().bytes_per_pixel();
+    let out_size = checked_size_2d(width, height).and_then(|s| checked_size_2d(s, out_bpp))?;
+    parser.charge_memory(out_size, "pixel output buffer")?;
+
+    let quant_tables: Vec<&[u16; DCT_BLOCK_SIZE]> = (0..3)
+        .map(|i| {
+            parser.quant_tables[parser.components[i].quant_table_idx as usize]
+                .as_ref()
+                .ok_or_else(|| Error::internal("missing quantization table"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    let fancy = !matches!(parser.chroma_upsampling, ChromaUpsampling::NearestNeighbor);
+    let ext_h = if fancy { c2_h + 2 } else { c2_h };
+    let c2_data_offset = if fancy { c2_w } else { 0 };
+    let pref = parser.alloc_pref;
+    let alloc = |n, what| try_alloc_maybeuninit_pref::<i16>(pref, false, n, what);
+
+    let full_size = full_w * full_h;
+    let mut c0_a = alloc(full_size, "C0 strip A")?;
+    let mut c1_a = alloc(full_size, "C1 strip A")?;
+    let mut c2_a = alloc(c2_w * ext_h, "C2 strip A")?;
+    let mut c0_b = if fancy {
+        alloc(full_size, "C0 strip B")?
+    } else {
+        Vec::new()
+    };
+    let mut c1_b = if fancy {
+        alloc(full_size, "C1 strip B")?
+    } else {
+        Vec::new()
+    };
+    let mut c2_b = if fancy {
+        alloc(c2_w * ext_h, "C2 strip B")?
+    } else {
+        Vec::new()
+    };
+    let mut c2_up = if fancy {
+        alloc(full_w * full_h, "C2 upsampled")?
+    } else {
+        Vec::new()
+    };
+    let mut cs_a = if fancy {
+        alloc(c2_w + 2, "C2 colsum A")?
+    } else {
+        Vec::new()
+    };
+    let mut cs_b = if fancy {
+        alloc(c2_w + 2, "C2 colsum B")?
+    } else {
+        Vec::new()
+    };
+    let mut out: Vec<u8> = try_alloc_maybeuninit_pref(pref, true, out_size, "output buffer")?;
+
+    let q3_idct = kernel.is_q3();
+    let idct_fn = select_idct_fn(parser.idct_method, q3_idct);
+    let mut decoder = setup_entropy_decoder(parser, scan_components);
+    let mut state = McuRowState::new();
+    let inputs = LoopInputs {
+        scan_components,
+        components: &parser.components,
+        quant_tables: &quant_tables,
+        restart_interval: parser.restart_interval as u32,
+        idct_fn,
+        #[cfg(target_arch = "x86_64")]
+        idct_v3: <archmage::X64V3Token as archmage::SimdToken>::summon(),
+        kernel,
+        ycc_mode: kernel
+            .ycc_mode()
+            .unwrap_or(crate::color::ycbcr::YccMode::Turbo16),
+        q3_idct,
+        turbo_color: parser.idct_method.uses_turbo_h2v2_bias(),
+        fast_integer: !q3_idct && parser.idct_method == IdctMethod::LibjpegFast,
+    };
+
+    let decode_c2h2v2_row = |decoder: &mut EntropyDecoder<'_, '_>,
+                             state: &mut McuRowState,
+                             c0: &mut [i16],
+                             c1: &mut [i16],
+                             c2: &mut [i16]|
+     -> Result<()> {
+        let restart_interval = inputs.restart_interval;
+        for mcu_x in 0..mcu_cols {
+            if restart_interval > 0
+                && state.mcu_count > 0
+                && state.mcu_count % restart_interval == 0
+            {
+                decoder.align_to_byte();
+                if !decoder.read_restart_marker_tolerant(state.next_restart_num)?
+                    && state.streaming_truncation_mcu.is_none()
+                {
+                    state.streaming_truncation_mcu = Some(state.mcu_count);
+                }
+                state.next_restart_num = (state.next_restart_num + 1) & 7;
+                decoder.reset_dc();
+                state.prev_coeff_counts = [64; 4];
+            }
+
+            for (comp_idx, dc_table, ac_table) in inputs.scan_components {
+                let h_samp = inputs.components[*comp_idx].h_samp_factor as usize;
+                let v_samp = inputs.components[*comp_idx].v_samp_factor as usize;
+                for by in 0..v_samp {
+                    for bx in 0..h_samp {
+                        let coeff_count = match decoder.decode_block_into_natural(
+                            &mut state.coeffs,
+                            state.prev_coeff_counts[*comp_idx],
+                            *comp_idx,
+                            *dc_table as usize,
+                            *ac_table as usize,
+                        )? {
+                            ScanRead::Value(c) => c,
+                            ScanRead::EndOfScan | ScanRead::Truncated => {
+                                if state.streaming_truncation_mcu.is_none() {
+                                    state.streaming_truncation_mcu = Some(state.mcu_count);
+                                }
+                                state.prev_coeff_counts[*comp_idx] = 64;
+                                state.coeffs = [0i16; DCT_BLOCK_SIZE];
+                                1
+                            }
+                        };
+                        state.prev_coeff_counts[*comp_idx] =
+                            state.prev_coeff_counts[*comp_idx].max(coeff_count);
+
+                        let quant = inputs.quant_tables[*comp_idx];
+                        let (strip, stride, dst_offset) = if *comp_idx == 0 {
+                            (&mut *c0, full_w, (by * 8) * full_w + mcu_x * 16 + bx * 8)
+                        } else if *comp_idx == 1 {
+                            (&mut *c1, full_w, (by * 8) * full_w + mcu_x * 16 + bx * 8)
+                        } else {
+                            (
+                                &mut *c2,
+                                c2_w,
+                                c2_data_offset + (by * 8) * c2_w + mcu_x * 8 + bx * 8,
+                            )
+                        };
+                        if coeff_count <= 1 {
+                            inputs.dc_only_block(
+                                &state.coeffs,
+                                quant,
+                                &mut strip[dst_offset..],
+                                stride,
+                            );
+                        } else {
+                            run_block_idct(
+                                &inputs,
+                                &state.coeffs,
+                                quant,
+                                &mut state.dequant_buf,
+                                &mut strip[dst_offset..],
+                                stride,
+                                coeff_count,
+                            );
+                        }
+                    }
+                }
+            }
+            state.mcu_count += 1;
+        }
+        Ok(())
+    };
+
+    let row_bytes = width * out_bpp;
+    let cols = width.min(full_w);
+    let downsampled_w = width.div_ceil(2);
+    let downsampled_h = height.div_ceil(2);
+
+    if fancy {
+        for mcu_y in 0..mcu_rows {
+            stop.check()?;
+            decode_c2h2v2_row(&mut decoder, &mut state, &mut c0_b, &mut c1_b, &mut c2_b)?;
+            if mcu_y == 0 {
+                c2_b.copy_within(c2_w..2 * c2_w, 0);
+            } else {
+                let below_start = (c2_h + 1) * c2_w;
+                c2_a[below_start..below_start + c2_w].copy_from_slice(&c2_b[c2_w..2 * c2_w]);
+                fixup_h_padding(&mut c2_a, downsampled_w, c2_w, ext_h);
+                upsample_h2v2_strip_ext(
+                    &c2_a,
+                    c2_w,
+                    c2_w,
+                    c2_h,
+                    &mut c2_up,
+                    full_w,
+                    full_w,
+                    inputs.turbo_color,
+                    &mut cs_a,
+                    &mut cs_b,
+                );
+                let y_start = (mcu_y - 1) * full_h;
+                let rows = full_h.min(height.saturating_sub(y_start));
+                for row in 0..rows {
+                    let s = row * full_w;
+                    let o = (y_start + row) * row_bytes;
+                    kernel.row(
+                        &c0_a[s..s + cols],
+                        &c1_a[s..s + cols],
+                        &c2_up[s..s + cols],
+                        &mut out[o..o + row_bytes],
+                    );
+                }
+                let last_data = c2_h * c2_w;
+                c2_b[..c2_w].copy_from_slice(&c2_a[last_data..last_data + c2_w]);
+            }
+            core::mem::swap(&mut c0_a, &mut c0_b);
+            core::mem::swap(&mut c1_a, &mut c1_b);
+            core::mem::swap(&mut c2_a, &mut c2_b);
+            if let Some(progress) = progress {
+                progress.advance(1);
+                stop.check()?;
+            }
+        }
+        if mcu_rows > 0 {
+            let real_rows_in_strip = c2_h.min(downsampled_h.saturating_sub((mcu_rows - 1) * c2_h));
+            if real_rows_in_strip < c2_h {
+                let last_real = c2_data_offset + (real_rows_in_strip - 1) * c2_w;
+                for pad_row in real_rows_in_strip..c2_h {
+                    let dst = c2_data_offset + pad_row * c2_w;
+                    c2_a.copy_within(last_real..last_real + c2_w, dst);
+                }
+            }
+            let last_data = c2_h * c2_w;
+            let below_start = (c2_h + 1) * c2_w;
+            c2_a.copy_within(last_data..last_data + c2_w, below_start);
+            fixup_h_padding(&mut c2_a, downsampled_w, c2_w, ext_h);
+            upsample_h2v2_strip_ext(
+                &c2_a,
+                c2_w,
+                c2_w,
+                c2_h,
+                &mut c2_up,
+                full_w,
+                full_w,
+                inputs.turbo_color,
+                &mut cs_a,
+                &mut cs_b,
+            );
+            let y_start = (mcu_rows - 1) * full_h;
+            let rows = full_h.min(height.saturating_sub(y_start));
+            for row in 0..rows {
+                let s = row * full_w;
+                let o = (y_start + row) * row_bytes;
+                kernel.row(
+                    &c0_a[s..s + cols],
+                    &c1_a[s..s + cols],
+                    &c2_up[s..s + cols],
+                    &mut out[o..o + row_bytes],
+                );
+            }
+        }
+    } else {
+        for mcu_y in 0..mcu_rows {
+            stop.check()?;
+            decode_c2h2v2_row(&mut decoder, &mut state, &mut c0_a, &mut c1_a, &mut c2_a)?;
+            let y_start = mcu_y * full_h;
+            let rows = full_h.min(height.saturating_sub(y_start));
+            for row in 0..rows {
+                let s = row * full_w;
+                let c_off = (row / 2).min(c2_h - 1) * c2_w;
+                let o = (y_start + row) * row_bytes;
+                kernel.row_c2_h2(
+                    &c0_a[s..s + cols],
+                    &c1_a[s..s + cols],
+                    &c2_a[c_off..c_off + c2_w],
+                    &mut out[o..o + row_bytes],
+                );
+            }
+            if let Some(progress) = progress {
+                progress.advance(1);
+                stop.check()?;
+            }
+        }
+    }
+
+    let stats = {
+        let stats = DecoderStats::snapshot(&decoder);
+        let _ = decoder;
+        stats
+    };
+    finalize_streaming(parser, stats, &state, mcu_rows, mcu_cols)?;
+    Ok(out)
 }

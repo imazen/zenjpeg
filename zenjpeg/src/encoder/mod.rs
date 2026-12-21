@@ -166,8 +166,8 @@ pub use crate::encode::encoder_config::{
 };
 pub use crate::encode::encoder_types::{
     AqMode, ChromaSubsampling, ColorMode, DownsamplingMethod, HuffmanStrategy, OptimizationPreset,
-    PixelLayout, ProgressiveScanMode, Quality, QuantTableConfig, QuantTableSource, ScanStrategy,
-    TinyFileMode, XybSubsampling, YCbCrPlanes,
+    PixelLayout, ProgressiveScanMode, QYbrIccProfile, QYbrSubsampling, Quality, QuantTableConfig,
+    QuantTableSource, ScanStrategy, TinyFileMode, XybSubsampling, YCbCrPlanes,
 };
 pub use crate::encode::encoder_types::{
     should_activate_tiny_file_mode, should_activate_tiny_file_mode_for_subsampling,

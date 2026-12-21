@@ -98,6 +98,7 @@ pub(super) struct StripProcessor {
     pub idct_method: IdctMethod,
     pub output_target: OutputTarget,
     pub unclamped_idct: bool,
+    /// True when IDCT writes `Q.3` centered `i16` (`[-2047, 2047]`) — `QYbr` or `IdctMethod::Fractional`.
     pub q3_centered: bool,
     pub precision: u8,
 }
@@ -421,7 +422,7 @@ impl StripProcessor {
         // Gray-normalized in `new` (`IdctMethod::for_components`, #154).
         let method = self.idct_method;
 
-        if method == IdctMethod::LibjpegFast {
+        if !self.q3_centered && method == IdctMethod::LibjpegFast {
             // JDCT_IFAST: one fused dequantize + IDCT for every block and output
             // target (libjpeg-turbo has no unclamped fast-integer kernel).
             let mult = super::idct_int::ifast_multipliers(quant);

@@ -533,7 +533,7 @@ pub(crate) fn base_color(icc: Option<&[u8]>) -> Result<(Primaries, Transfer)> {
     let Some(icc) = icc else {
         return Ok((Primaries::Bt709, Transfer::Srgb));
     };
-    if crate::color::icc::is_xyb_profile(icc) {
+    if crate::color::icc::is_xyb_profile(icc) || crate::color::icc::is_qybr_profile(icc) {
         return Ok((Primaries::Bt709, Transfer::Srgb));
     }
     zenpixels::icc::IccIdentification::from_icc(icc)
@@ -557,6 +557,7 @@ pub(crate) fn prepare_base_pixels_with_stop(
 ) -> Result<PixelBuf> {
     let Some(icc) = icc else { return Ok(pixels) };
     if crate::color::icc::is_xyb_profile(icc)
+        || crate::color::icc::is_qybr_profile(icc)
         || zenpixels::icc::IccIdentification::from_icc_substitutable(icc).is_some()
     {
         return Ok(pixels);

@@ -152,6 +152,8 @@ pub enum ColorFront {
     Grayscale,
     /// RGB without colour transform.
     Rgb,
+    /// QYbr constant-luminance opponent color space (ICC-tagged).
+    QYbr,
     /// A value this reader does not know.
     Unknown(u8),
 }
@@ -525,7 +527,7 @@ codes!(TableSource {
     Zen = 6,
     ZenSharedChroma = 7,
 });
-codes!(ColorFront { YCbCr = 0, Xyb = 1, Grayscale = 2, Rgb = 3 });
+codes!(ColorFront { YCbCr = 0, Xyb = 1, Grayscale = 2, Rgb = 3, QYbr = 4 });
 codes!(SubsamplingCode {
     Full = 0,
     Quarter = 1,

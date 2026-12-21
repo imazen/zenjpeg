@@ -1358,11 +1358,10 @@ impl<'a> JpegParser<'a> {
         let scan = self.find_scan_info()?;
         if require_stable_color {
             let components = &self.components[..self.num_components as usize];
-            let icc_is_xyb = self
-                .icc_profile
-                .as_deref()
-                .is_some_and(crate::color::icc::is_xyb_profile);
-            if ColorModel::decide(components, self.color_markers, icc_is_xyb) != self.color_model {
+            let icc_transform =
+                super::color_model::IccColorTransform::from_icc(self.icc_profile.as_deref());
+            if ColorModel::decide(components, self.color_markers, icc_transform) != self.color_model
+            {
                 return Err(Error::unsupported_feature(
                     "native JPEG color model changes before the first scan",
                 ));

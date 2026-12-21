@@ -209,6 +209,7 @@ impl BytesEncoder {
         ));
 
         builder = builder.tiny_file_mode(config.tiny_file_mode);
+        builder = builder.qybr_icc_profile(config.qybr_icc_profile);
 
         #[cfg(feature = "parallel")]
         if config.parallel.is_some() {
@@ -275,7 +276,8 @@ impl BytesEncoder {
         let pixel_format: PixelFormat = layout.into();
         let subsampling = match config.color_mode {
             super::encoder_types::ColorMode::YCbCr { subsampling } => subsampling.into(),
-            super::encoder_types::ColorMode::Xyb { .. } => crate::types::Subsampling::S444,
+            super::encoder_types::ColorMode::Xyb { .. }
+            | super::encoder_types::ColorMode::QYbr { .. } => crate::types::Subsampling::S444,
             super::encoder_types::ColorMode::Grayscale => crate::types::Subsampling::S444,
             super::encoder_types::ColorMode::Rgb => crate::types::Subsampling::S444,
         };
@@ -286,6 +288,9 @@ impl BytesEncoder {
 
         if let super::encoder_types::ColorMode::Xyb { subsampling } = config.color_mode {
             builder = builder.use_xyb(true).xyb_subsampling(subsampling);
+        }
+        if let super::encoder_types::ColorMode::QYbr { subsampling } = config.color_mode {
+            builder = builder.use_qybr(true).qybr_subsampling(subsampling);
         }
         if matches!(config.color_mode, super::encoder_types::ColorMode::Rgb) {
             builder = builder.use_rgb(true);
@@ -300,12 +305,29 @@ impl BytesEncoder {
         // A one-component frame has one 8x8 block per MCU, regardless of the
         // color configuration's unused chroma subsampling. Resolve restart
         // cadence and every downstream layout from that same geometry.
-        let subsampling = if pixel_format.is_grayscale() {
+        // For QYbr ByQuarter, MCUs are 16x16 (2x2, 2x2, 1x1), matching S420 MCU cadence.
+        let restart_subsampling = if pixel_format.is_grayscale() {
             crate::types::Subsampling::S444
+        } else if matches!(
+            config.color_mode,
+            super::encoder_types::ColorMode::QYbr {
+                subsampling: super::encoder_types::QYbrSubsampling::ByQuarter
+            }
+        ) {
+            crate::types::Subsampling::S420
         } else {
             subsampling
         };
-        Self::apply_common_builder_config(builder, config, width, height, subsampling)
+        let mut builder =
+            Self::apply_common_builder_config(builder, config, width, height, restart_subsampling)?;
+        // Keep internal `subsampling = S444` for QYbr so `c_blocks_*` equals full-res Rg.
+        if matches!(
+            config.color_mode,
+            super::encoder_types::ColorMode::QYbr { .. }
+        ) {
+            builder = builder.subsampling(crate::types::Subsampling::S444);
+        }
+        Ok(builder)
     }
 
     /// Push rows with explicit stride.
@@ -731,11 +753,14 @@ fn drop_caller_colour_signals(
     mode: super::encoder_types::ColorMode,
 ) -> super::extras::EncoderSegments {
     let allows_jfif = mode.allows_jfif();
-    let xyb = matches!(mode, super::encoder_types::ColorMode::Xyb { .. });
+    let self_icc = matches!(
+        mode,
+        super::encoder_types::ColorMode::Xyb { .. } | super::encoder_types::ColorMode::QYbr { .. }
+    );
     segments.remove_where(|s| {
         (s.marker == 0xE0 && s.data.starts_with(b"JFIF") && !allows_jfif)
             || (s.marker == 0xEE && s.data.starts_with(b"Adobe"))
-            || (xyb && s.segment_type == crate::decode::SegmentType::Icc)
+            || (self_icc && s.segment_type == crate::decode::SegmentType::Icc)
     })
 }
 
@@ -782,7 +807,11 @@ impl OutputPlan {
         let mut direct_icc = None;
         if let Some(profile) = icc
             && !profile.is_empty()
-            && !matches!(mode, super::encoder_types::ColorMode::Xyb { .. })
+            && !matches!(
+                mode,
+                super::encoder_types::ColorMode::Xyb { .. }
+                    | super::encoder_types::ColorMode::QYbr { .. }
+            )
         {
             icc_marker_len(profile.len())?;
             if segments.has_mpf_images() {

@@ -236,11 +236,9 @@ impl<'a> JpegParser<'a> {
         // the markers seen before SOF (jpegli `ProcessSOF`). Every entry point
         // reads the header up to SOF, so they all see the same decision.
         let components = &self.components[..self.num_components as usize];
-        let icc_is_xyb = self
-            .icc_profile
-            .as_deref()
-            .is_some_and(crate::color::icc::is_xyb_profile);
-        self.color_model = ColorModel::decide(components, self.color_markers, icc_is_xyb);
+        let icc_transform =
+            super::super::color_model::IccColorTransform::from_icc(self.icc_profile.as_deref());
+        self.color_model = ColorModel::decide(components, self.color_markers, icc_transform);
         if self.mode == JpegMode::Lossless
             && self.num_components == 3
             && !self.color_markers.saw_jfif

@@ -250,6 +250,10 @@ fn decode_cost(config: &EncoderConfig, gray_input: bool) -> f32 {
                 XybSubsampling::BQuarter => 1.65,
                 XybSubsampling::Full => 1.9,
             },
+            ColorMode::QYbr { subsampling } => match subsampling {
+                crate::encode::encoder_types::QYbrSubsampling::ByQuarter => 1.25,
+                crate::encode::encoder_types::QYbrSubsampling::Full => 1.55,
+            },
         }
     };
     cost * if config.scan_mode.is_progressive() {

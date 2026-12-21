@@ -197,8 +197,8 @@ pub(super) fn decode_descriptor(
         cmyk_handling,
     );
     let sc = source_color_from_header(header);
-    // XYB inversion produces sRGB. Native float reconstruction returns linear values.
-    decoded_pixel_spec(base, &sc, header.is_xyb)
+    // XYB and QYbr inversion produce sRGB. Native float reconstruction returns linear values.
+    decoded_pixel_spec(base, &sc, header.is_xyb || header.is_qybr())
 }
 
 pub(super) fn decoded_pixel_spec(

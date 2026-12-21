@@ -23,6 +23,9 @@ pub(crate) enum ColorModel {
     /// Three components stored as jpegli's scaled XYB (RGB-signalled
     /// components plus the XYB ICC profile).
     Xyb,
+    /// Three components stored as zenjpeg's QYbr `[Y_cl, Rg, By]` (RGB-signalled
+    /// components plus the exact sRGB QYbr ICC profile).
+    QYbr,
     /// Four components, Adobe-inverted CMYK.
     Cmyk,
     /// Four components, YCbCr + K.
@@ -40,6 +43,29 @@ pub(crate) struct ColorMarkers {
     pub adobe_transform: Option<u8>,
 }
 
+/// Known in-decoder ICC color transform identified from APP2 ICC bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IccColorTransform {
+    None,
+    Xyb,
+    QYbr,
+}
+
+impl IccColorTransform {
+    pub(crate) fn from_icc(icc: Option<&[u8]>) -> Self {
+        let Some(icc) = icc else {
+            return Self::None;
+        };
+        if crate::color::icc::is_qybr_profile(icc) {
+            Self::QYbr
+        } else if crate::color::icc::is_xyb_profile(icc) {
+            Self::Xyb
+        } else {
+            Self::None
+        }
+    }
+}
+
 impl ColorModel {
     /// The colour model of a frame, from its components and the markers seen
     /// before its SOF.
@@ -54,14 +80,15 @@ impl ColorModel {
     /// - 3 components: a JFIF APP0 means YCbCr; else an Adobe APP14 means RGB
     ///   for transform 0 and YCbCr for any other value; else component IDs
     ///   `'R','G','B'` mean RGB and anything else YCbCr. An RGB frame whose
-    ///   ICC profile is jpegli's XYB profile is XYB.
+    ///   ICC profile is jpegli's XYB profile is XYB; one matching zenjpeg's
+    ///   sRGB QYbr ICC profile is QYbr.
     /// - 4 components: any non-zero Adobe APP14 transform means YCCK; no APP14
     ///   or transform 0 means Adobe-inverted CMYK (matching both jpegli's
     ///   `ProcessSOF` and libjpeg-turbo's `default_decompress_parms`).
     pub(crate) fn decide(
         components: &[Component],
         markers: ColorMarkers,
-        icc_is_xyb: bool,
+        icc_transform: IccColorTransform,
     ) -> Self {
         match components {
             [_] => Self::Gray,
@@ -73,9 +100,10 @@ impl ColorModel {
                 } else {
                     [c0.id, c1.id, c2.id] == *b"RGB"
                 };
-                match (rgb, icc_is_xyb) {
-                    (true, true) => Self::Xyb,
-                    (true, false) => Self::Rgb,
+                match (rgb, icc_transform) {
+                    (true, IccColorTransform::Xyb) => Self::Xyb,
+                    (true, IccColorTransform::QYbr) => Self::QYbr,
+                    (true, IccColorTransform::None) => Self::Rgb,
                     (false, _) => Self::YCbCr,
                 }
             }
@@ -92,6 +120,7 @@ impl ColorModel {
             Self::YCbCr => ColorSpace::YCbCr,
             Self::Rgb => ColorSpace::Rgb,
             Self::Xyb => ColorSpace::Xyb,
+            Self::QYbr => ColorSpace::QYbr,
             // Every 4-component frame has always reported `Cmyk`.
             Self::Cmyk | Self::Ycck => ColorSpace::Cmyk,
             Self::Unknown => ColorSpace::Unknown,
@@ -99,10 +128,10 @@ impl ColorModel {
     }
 
     /// Three planes that the integer row kernels turn into RGB: YCbCr through
-    /// the matrix, RGB as an identity. Every other model needs its own
-    /// conversion and stays off the integer fast paths.
+    /// the matrix, RGB as an identity, QYbr through the quadratic inverse.
+    /// Every other model needs its own conversion and stays off the integer fast paths.
     pub(crate) fn has_row_kernel(self) -> bool {
-        matches!(self, Self::YCbCr | Self::Rgb)
+        matches!(self, Self::YCbCr | Self::Rgb | Self::QYbr)
     }
 
     /// The plane conversion of this model for the integer row kernels: `None`
@@ -114,6 +143,7 @@ impl ColorModel {
                 mode: crate::color::ycbcr::YccMode::from_idct_method(idct_method),
             }),
             Self::Rgb => Some(PlaneMatrix::Identity),
+            Self::QYbr => Some(PlaneMatrix::QYbr),
             _ => None,
         }
     }
@@ -138,6 +168,9 @@ pub(crate) enum ChromaLayout {
     H2V2,
     /// Twice vertically (4:4:0).
     H1V2,
+    /// Components 0 and 1 full resolution, component 2 quarter resolution (`2x2, 2x2, 1x1`).
+    /// Used by `QYbr ByQuarter` (and `XYB BQuarter`).
+    C2H2V2,
     /// Anything else: other ratios, fractional ratios, asymmetric chroma,
     /// chroma sampled above component 0, more than three components.
     Other,
@@ -187,6 +220,9 @@ impl FrameShape {
                     }
                 };
                 (layout, (ch, cv) == (1, 1))
+            }
+            [c0, c1, c2] if f(c0) == f(c1) && f(c0).0 == f(c2).0 * 2 && f(c0).1 == f(c2).1 * 2 => {
+                (ChromaLayout::C2H2V2, f(c2) == (1, 1))
             }
             _ => (ChromaLayout::Other, false),
         };
@@ -238,7 +274,11 @@ impl PathPlan {
         let shape_ok = self.shape.unit_chroma
             && matches!(
                 self.shape.chroma,
-                ChromaLayout::Gray | ChromaLayout::S444 | ChromaLayout::H2V1 | ChromaLayout::H2V2
+                ChromaLayout::Gray
+                    | ChromaLayout::S444
+                    | ChromaLayout::H2V1
+                    | ChromaLayout::H2V2
+                    | ChromaLayout::C2H2V2
             );
         (self.interleaved && model_ok && shape_ok).then_some(self.shape.chroma)
     }
@@ -260,18 +300,22 @@ impl PathPlan {
     pub(crate) fn strip(self) -> bool {
         match self.shape.chroma {
             ChromaLayout::Gray => self.model == ColorModel::Gray && self.shape.unit_chroma,
-            ChromaLayout::Other => false,
+            ChromaLayout::Other | ChromaLayout::C2H2V2 => false,
             _ => self.model.has_row_kernel() && self.shape.max_h <= 2 && self.shape.max_v <= 2,
         }
     }
 
-    /// The fast integer coefficient paths: `S444` (any shared sampling) and
-    /// the three subsampled layouts, for models with a row kernel.
+    /// The fast integer coefficient paths: `S444` (any shared sampling),
+    /// the three subsampled layouts, and `C2H2V2` (`2x2, 2x2, 1x1`), for models with a row kernel.
     pub(crate) fn fast_integer(self) -> Option<ChromaLayout> {
         (self.model.has_row_kernel()
             && matches!(
                 self.shape.chroma,
-                ChromaLayout::S444 | ChromaLayout::H2V1 | ChromaLayout::H2V2 | ChromaLayout::H1V2
+                ChromaLayout::S444
+                    | ChromaLayout::H2V1
+                    | ChromaLayout::H2V2
+                    | ChromaLayout::H1V2
+                    | ChromaLayout::C2H2V2
             ))
         .then_some(self.shape.chroma)
     }
@@ -302,61 +346,69 @@ mod tests {
             adobe_transform,
         };
         assert_eq!(
-            ColorModel::decide(&ycc, m(false, None), false),
+            ColorModel::decide(&ycc, m(false, None), IccColorTransform::None),
             ColorModel::YCbCr
         );
         assert_eq!(
-            ColorModel::decide(&rgb, m(false, None), false),
+            ColorModel::decide(&rgb, m(false, None), IccColorTransform::None),
             ColorModel::Rgb
         );
         assert_eq!(
-            ColorModel::decide(&ycc, m(false, Some(0)), false),
+            ColorModel::decide(&ycc, m(false, Some(0)), IccColorTransform::None),
             ColorModel::Rgb
         );
         assert_eq!(
-            ColorModel::decide(&rgb, m(false, Some(1)), false),
+            ColorModel::decide(&rgb, m(false, Some(1)), IccColorTransform::None),
             ColorModel::YCbCr
         );
         for t in [3u8, 7, 255] {
             assert_eq!(
-                ColorModel::decide(&ycc, m(false, Some(t)), false),
+                ColorModel::decide(&ycc, m(false, Some(t)), IccColorTransform::None),
                 ColorModel::YCbCr
             );
         }
         assert_eq!(
-            ColorModel::decide(&ycc, m(true, Some(0)), false),
+            ColorModel::decide(&ycc, m(true, Some(0)), IccColorTransform::None),
             ColorModel::YCbCr
         );
         assert_eq!(
-            ColorModel::decide(&rgb, m(true, None), false),
+            ColorModel::decide(&rgb, m(true, None), IccColorTransform::None),
             ColorModel::YCbCr
         );
         assert_eq!(
-            ColorModel::decide(&rgb, m(false, None), true),
+            ColorModel::decide(&rgb, m(false, None), IccColorTransform::Xyb),
             ColorModel::Xyb
         );
         assert_eq!(
-            ColorModel::decide(&ycc, m(false, None), true),
+            ColorModel::decide(&rgb, m(false, None), IccColorTransform::QYbr),
+            ColorModel::QYbr
+        );
+        assert_eq!(
+            ColorModel::decide(&ycc, m(false, None), IccColorTransform::Xyb),
+            ColorModel::YCbCr
+        );
+        assert_eq!(
+            ColorModel::decide(&ycc, m(false, None), IccColorTransform::QYbr),
             ColorModel::YCbCr
         );
         let gray = comps(&[1], &[(1, 1)]);
         assert_eq!(
-            ColorModel::decide(&gray, m(true, Some(0)), true),
+            ColorModel::decide(&gray, m(true, Some(0)), IccColorTransform::Xyb),
             ColorModel::Gray
         );
         let four = comps(b"CMYK", &[(1, 1); 4]);
         for t in [1u8, 2, 3, 255] {
             assert_eq!(
-                ColorModel::decide(&four, m(false, Some(t)), false),
+                ColorModel::decide(&four, m(false, Some(t)), IccColorTransform::None),
                 ColorModel::Ycck
             );
         }
         assert_eq!(
-            ColorModel::decide(&four, m(false, Some(0)), false),
+            ColorModel::decide(&four, m(false, Some(0)), IccColorTransform::None),
             ColorModel::Cmyk
         );
         assert_eq!(
-            ColorModel::decide(&four, m(false, None), false),
+            ColorModel::decide(&four, m(false, None), IccColorTransform::None),
             ColorModel::Cmyk
         );
     }
@@ -375,7 +427,12 @@ mod tests {
         assert_eq!(s(&[(3, 1), (2, 1), (2, 1)]).chroma, ChromaLayout::Other);
         assert_eq!(s(&[(3, 2), (2, 1), (2, 1)]).chroma, ChromaLayout::Other);
         assert_eq!(s(&[(4, 1), (1, 1), (1, 1)]).chroma, ChromaLayout::Other);
-        assert_eq!(s(&[(2, 2), (2, 2), (1, 1)]).chroma, ChromaLayout::Other);
+        // C2H2V2 (2x2, 2x2, 1x1) is explicitly supported for QYbr ByQuarter.
+        assert_eq!(s(&[(2, 2), (2, 2), (1, 1)]).chroma, ChromaLayout::C2H2V2);
+        assert!(s(&[(2, 2), (2, 2), (1, 1)]).unit_chroma);
+        // Other asymmetric shapes remain Other.
+        assert_eq!(s(&[(2, 2), (1, 2), (1, 1)]).chroma, ChromaLayout::Other);
+        assert_eq!(s(&[(2, 1), (2, 1), (1, 1)]).chroma, ChromaLayout::Other);
         assert_eq!(s(&[(1, 1), (2, 2), (2, 2)]).chroma, ChromaLayout::Other);
         assert_eq!(s(&[(1, 1); 4]).chroma, ChromaLayout::Other);
         assert!(s(&[(1, 1)]).unit_chroma);

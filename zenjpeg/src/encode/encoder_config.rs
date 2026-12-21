@@ -3,7 +3,8 @@
 use super::byte_encoders::{BytesEncoder, RgbEncoder, YCbCrPlanarEncoder};
 use super::encoder_types::{
     AqMode, ChromaSubsampling, ColorMode, DownsamplingMethod, HuffmanStrategy, PixelLayout,
-    ProgressiveScanMode, Quality, QuantTableConfig, TinyFileMode, XybSubsampling,
+    ProgressiveScanMode, QYbrIccProfile, QYbrSubsampling, Quality, QuantTableConfig, TinyFileMode,
+    XybSubsampling,
 };
 use super::trellis::TrellisConfig;
 use crate::error::Result;
@@ -500,6 +501,8 @@ pub struct EncoderConfig {
     /// which activates the optimizations (shared Huffman tables etc.) when
     /// the image pixel count falls below the heuristic's threshold.
     pub(crate) tiny_file_mode: TinyFileMode,
+    /// Embedded ICC profile selection for QYbr output (default: [`QYbrIccProfile::Auto`]).
+    pub(crate) qybr_icc_profile: QYbrIccProfile,
     /// Whether the caller explicitly chose a Huffman strategy via `.huffman(...)`.
     /// Prevents subsequent `.progressive(true)` / `.auto_optimize(true)` calls
     /// from silently overwriting an explicit `HuffmanStrategy::Fixed` or custom table.
@@ -579,6 +582,24 @@ impl EncoderConfig {
             },
             // XYB doesn't need 16-bit quant tables (values >255 quantize to zero
             // anyway). SOF1 is forced separately via force_sof1 for DC categories.
+            allow_16bit_quant_tables: false,
+            ..Self::default_internal()
+        }
+    }
+
+    /// Create a QYbr constant-luminance opponent encoder configuration.
+    ///
+    /// QYbr codes sRGB into `[Y_cl, Rg, By]` in a standard 8-bit baseline or
+    /// progressive JPEG (`APP14 transform=0`, component IDs `'R','G','B'`) with
+    /// an embedded sRGB QYbr ICC v4 profile so external CMS-aware decoders
+    /// reproduce accurate sRGB while zenjpeg decodes directly in SIMD.
+    #[must_use]
+    pub fn qybr(quality: impl Into<Quality>, by_subsampling: QYbrSubsampling) -> Self {
+        Self {
+            quality: quality.into(),
+            color_mode: ColorMode::QYbr {
+                subsampling: by_subsampling,
+            },
             allow_16bit_quant_tables: false,
             ..Self::default_internal()
         }
@@ -681,6 +702,16 @@ impl EncoderConfig {
 
     #[doc(hidden)]
     #[must_use]
+    pub fn qybr_effort(
+        quality: impl Into<Quality>,
+        by_subsampling: QYbrSubsampling,
+        effort: super::encoder_types::Effort,
+    ) -> Self {
+        Self::qybr(quality, by_subsampling).optimization(effort.to_preset())
+    }
+
+    #[doc(hidden)]
+    #[must_use]
     pub fn grayscale_effort(
         quality: impl Into<Quality>,
         effort: super::encoder_types::Effort,
@@ -722,6 +753,7 @@ impl EncoderConfig {
             #[cfg(feature = "metadata")]
             record_history: Vec::new(),
             tiny_file_mode: TinyFileMode::Auto,
+            qybr_icc_profile: QYbrIccProfile::Auto,
             explicit_huffman: false,
             #[cfg(feature = "__boundary-rd")]
             boundary_rd_mode: BoundaryRd::Off,
@@ -1473,6 +1505,13 @@ impl EncoderConfig {
                     XybSubsampling::BQuarter => SubsamplingCode::Quarter,
                 },
             ),
+            ColorMode::QYbr { subsampling } => (
+                ColorFront::QYbr,
+                match subsampling {
+                    QYbrSubsampling::Full => SubsamplingCode::Full,
+                    QYbrSubsampling::ByQuarter => SubsamplingCode::Quarter,
+                },
+            ),
             ColorMode::Grayscale => (ColorFront::Grayscale, SubsamplingCode::NotApplicable),
             ColorMode::Rgb => (ColorFront::Rgb, SubsamplingCode::NotApplicable),
         };
@@ -1486,6 +1525,13 @@ impl EncoderConfig {
                 quality: self.quality,
                 table_config: &self.quant_table_config,
                 use_xyb: matches!(self.color_mode, ColorMode::Xyb { .. }),
+                use_qybr: matches!(self.color_mode, ColorMode::QYbr { .. }),
+                is_qybr_quarter: matches!(
+                    self.color_mode,
+                    ColorMode::QYbr {
+                        subsampling: QYbrSubsampling::ByQuarter
+                    }
+                ),
                 use_rgb: matches!(self.color_mode, ColorMode::Rgb),
                 is_420: matches!(
                     self.color_mode,
@@ -1579,6 +1625,23 @@ impl EncoderConfig {
         self.tiny_file_mode
     }
 
+    /// Control which sRGB ICC v4 profile is embedded in QYbr JPEGs.
+    ///
+    /// Defaults to [`QYbrIccProfile::Auto`], which embeds the compact 1,292-byte
+    /// (`4×9×7`) profile below 400,000 pixels and the accurate 2,024-byte (`5×11×9`)
+    /// profile at or above 400,000 pixels. Ignored for non-QYbr color modes.
+    #[must_use]
+    pub fn qybr_icc_profile(mut self, profile: QYbrIccProfile) -> Self {
+        self.qybr_icc_profile = profile;
+        self
+    }
+
+    /// Get the configured QYbr ICC profile selection mode.
+    #[must_use]
+    pub fn get_qybr_icc_profile(&self) -> QYbrIccProfile {
+        self.qybr_icc_profile
+    }
+
     // === Boundary-RD (issue #91, feature = "__boundary-rd") ===
 
     /// Enable or disable boundary-continuity refinement (issue #91).
@@ -1664,29 +1727,34 @@ impl EncoderConfig {
         // The 2-table shared-chroma layouts and Robidoux psychovisual
         // tables are YCbCr concepts; they have no defined meaning for
         // X,Y,B channels.
-        if matches!(self.color_mode, ColorMode::Xyb { .. }) {
+        if matches!(
+            self.color_mode,
+            ColorMode::Xyb { .. } | ColorMode::QYbr { .. }
+        ) {
+            let mode_name = if matches!(self.color_mode, ColorMode::QYbr { .. }) {
+                "QYbr"
+            } else {
+                "XYB"
+            };
             match self.quant_table_config {
                 QuantTableConfig::ZenSharedChroma { .. }
                 | QuantTableConfig::JpegliSharedChroma { .. } => {
-                    return Err(crate::error::Error::invalid_config(
-                        "XYB color mode requires per-component quant tables; \
+                    return Err(crate::error::Error::invalid_config(format!(
+                        "{mode_name} color mode requires per-component quant tables; \
                          shared-chroma tables are YCbCr-only"
-                            .into(),
-                    ));
+                    )));
                 }
                 QuantTableConfig::MozjpegRobidoux { .. } => {
-                    return Err(crate::error::Error::invalid_config(
+                    return Err(crate::error::Error::invalid_config(format!(
                         "MozjpegRobidoux tables are YCbCr psychovisual tables; \
-                         use QuantTableConfig::Zen (default), Jpegli, or Custom for XYB"
-                            .into(),
-                    ));
+                         use QuantTableConfig::Zen (default), Jpegli, or Custom for {mode_name}"
+                    )));
                 }
                 QuantTableConfig::PiecewiseV4 => {
-                    return Err(crate::error::Error::invalid_config(
+                    return Err(crate::error::Error::invalid_config(format!(
                         "PiecewiseV4 anchors are YCbCr-trained; \
-                         use QuantTableConfig::Zen (default), Jpegli, or Custom for XYB"
-                            .into(),
-                    ));
+                         use QuantTableConfig::Zen (default), Jpegli, or Custom for {mode_name}"
+                    )));
                 }
                 _ => {}
             }
@@ -1989,7 +2057,7 @@ impl EncoderConfig {
 
         let subsampling = match self.color_mode {
             ColorMode::YCbCr { subsampling } => subsampling.into(),
-            ColorMode::Xyb { .. } => crate::types::Subsampling::S444,
+            ColorMode::Xyb { .. } | ColorMode::QYbr { .. } => crate::types::Subsampling::S444,
             ColorMode::Grayscale => crate::types::Subsampling::S444,
             ColorMode::Rgb => crate::types::Subsampling::S444,
         };
@@ -2033,7 +2101,7 @@ impl EncoderConfig {
 
         let subsampling = match self.color_mode {
             ColorMode::YCbCr { subsampling } => subsampling.into(),
-            ColorMode::Xyb { .. } => crate::types::Subsampling::S444,
+            ColorMode::Xyb { .. } | ColorMode::QYbr { .. } => crate::types::Subsampling::S444,
             ColorMode::Grayscale => crate::types::Subsampling::S444,
             ColorMode::Rgb => crate::types::Subsampling::S444,
         };

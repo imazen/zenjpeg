@@ -802,7 +802,7 @@ impl<'a> JpegParser<'a> {
                         let base_px = bx * DCT_SIZE;
                         let cols_to_copy = DCT_SIZE.min(info.comp_width.saturating_sub(base_px));
 
-                        if is_xyb || dequant_bias {
+                        if is_xyb || self.color_model == ColorModel::QYbr || dequant_bias {
                             idct_block_f32_into_plane(
                                 &natural_coeffs,
                                 quant,
@@ -1039,6 +1039,18 @@ impl<'a> JpegParser<'a> {
                     );
                 }
             }
+            ColorModel::QYbr => {
+                for off in (0..output_size).step_by(STOP_PIXEL_BATCH) {
+                    stop.check()?;
+                    let end = (off + STOP_PIXEL_BATCH).min(output_size);
+                    crate::color::qybr::qybr_planes_f32_to_srgb_u8(
+                        &c0[off..end],
+                        &c1[off..end],
+                        &c2[off..end],
+                        &mut rgb[off * 3..end * 3],
+                    );
+                }
+            }
             // Level-shift from [-128..127] to [0..255] and interleave.
             ColorModel::Rgb => {
                 for off in (0..output_size).step_by(STOP_PIXEL_BATCH) {
@@ -1111,6 +1123,7 @@ impl<'a> JpegParser<'a> {
             | ColorModel::YCbCr
             | ColorModel::Rgb
             | ColorModel::Xyb
+            | ColorModel::QYbr
             | ColorModel::Unknown => {
                 return Err(Error::unsupported_feature(
                     "four-plane RGB conversion of a frame that is not CMYK or YCCK",
@@ -1163,6 +1176,7 @@ impl<'a> JpegParser<'a> {
             | ColorModel::YCbCr
             | ColorModel::Rgb
             | ColorModel::Xyb
+            | ColorModel::QYbr
             | ColorModel::Unknown => {
                 return Err(Error::unsupported_feature(
                     "CMYK output of a frame that is not CMYK or YCCK",
@@ -1557,6 +1571,18 @@ impl<'a> JpegParser<'a> {
                     stop.check()?;
                     let end = (off + STOP_PIXEL_BATCH).min(output_size);
                     crate::color::xyb::xyb_planes_to_srgb_f32_simd(
+                        &c0[off..end],
+                        &c1[off..end],
+                        &c2[off..end],
+                        &mut rgb[off * 3..end * 3],
+                    );
+                }
+            }
+            ColorModel::QYbr => {
+                for off in (0..output_size).step_by(STOP_PIXEL_BATCH) {
+                    stop.check()?;
+                    let end = (off + STOP_PIXEL_BATCH).min(output_size);
+                    crate::color::qybr::qybr_planes_f32_to_srgb_f32(
                         &c0[off..end],
                         &c1[off..end],
                         &c2[off..end],

@@ -970,7 +970,7 @@ impl<'a> JpegParser<'a> {
                     // IDCT directly to strip buffer
                     let dst_offset = mcu_x * 8;
                     let q3_idct = kernel.is_q3();
-                    if self.idct_method == super::super::IdctMethod::LibjpegFast {
+                    if !q3_idct && self.idct_method == super::super::IdctMethod::LibjpegFast {
                         // JDCT_IFAST: one fused dequantize + IDCT for every block
                         // (the kernel's DC-only shortcut gives the same lanes as
                         // its butterflies).
@@ -1164,6 +1164,15 @@ impl<'a> JpegParser<'a> {
         }
 
         // ---- Phase 1: geometry ----
+        if self.shape.chroma == super::super::color_model::ChromaLayout::C2H2V2 {
+            return baseline_streaming::decode_baseline_streaming_c2h2v2(
+                self,
+                scan_components,
+                stop,
+                progress,
+            );
+        }
+
         let geom = baseline_streaming::StreamingGeometry::from_parser(self);
 
         // Delegate to 4:4:4 path (already optimized)
@@ -1259,7 +1268,7 @@ impl<'a> JpegParser<'a> {
                 .unwrap_or(crate::color::ycbcr::YccMode::Turbo16),
             q3_idct,
             turbo_color: self.idct_method.uses_turbo_h2v2_bias(),
-            fast_integer: self.idct_method == super::super::IdctMethod::LibjpegFast,
+            fast_integer: !q3_idct && self.idct_method == super::super::IdctMethod::LibjpegFast,
         };
 
         if bufs.need_fancy {

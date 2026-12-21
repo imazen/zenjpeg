@@ -604,3 +604,7 @@ required-features = ["inventory"]
 [[bench]]
 name = "leaf_dispatch"
 harness = false
+
+[[bench]]
+name = "qybr_zenbench"
+harness = false

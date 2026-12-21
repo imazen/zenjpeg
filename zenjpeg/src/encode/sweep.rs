@@ -820,6 +820,7 @@ impl Stratum<'_> {
         let mut cfg = match self.color {
             ColorMode::YCbCr { subsampling } => EncoderConfig::ycbcr(q, subsampling),
             ColorMode::Xyb { subsampling } => EncoderConfig::xyb(q, subsampling),
+            ColorMode::QYbr { subsampling } => EncoderConfig::qybr(q, subsampling),
             ColorMode::Grayscale => EncoderConfig::grayscale(q),
             ColorMode::Rgb => EncoderConfig::rgb(q),
         };
@@ -958,6 +959,10 @@ impl Stratum<'_> {
                 super::encoder_types::XybSubsampling::BQuarter => "xybBq",
                 super::encoder_types::XybSubsampling::Full => "xybFull",
             },
+            ColorMode::QYbr { subsampling } => match subsampling {
+                super::encoder_types::QYbrSubsampling::ByQuarter => "qybrBq",
+                super::encoder_types::QYbrSubsampling::Full => "qybrFull",
+            },
             ColorMode::Grayscale => "gray",
             ColorMode::Rgb => "rgb",
         };
@@ -1075,6 +1080,8 @@ pub fn config_from_cell_id(base_id: &str, quality: f32) -> Result<EncoderConfig,
         "440" => EncoderConfig::ycbcr(quality, ChromaSubsampling::HalfVertical),
         "xybBq" => EncoderConfig::xyb(quality, super::encoder_types::XybSubsampling::BQuarter),
         "xybFull" => EncoderConfig::xyb(quality, super::encoder_types::XybSubsampling::Full),
+        "qybrBq" => EncoderConfig::qybr(quality, super::encoder_types::QYbrSubsampling::ByQuarter),
+        "qybrFull" => EncoderConfig::qybr(quality, super::encoder_types::QYbrSubsampling::Full),
         "gray" => EncoderConfig::grayscale(quality),
         other => return Err(format!("unknown color token {other:?} in {base_id:?}")),
     };

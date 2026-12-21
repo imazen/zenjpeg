@@ -56,6 +56,7 @@ pub(crate) fn resolved_fingerprint(config: &EncoderConfig, layout: PixelLayout) 
         #[cfg(feature = "metadata")]
         record_history,
         tiny_file_mode,
+        qybr_icc_profile,
         explicit_huffman: _,
         #[cfg(feature = "__boundary-rd")]
             boundary_rd_mode: _,
@@ -71,6 +72,13 @@ pub(crate) fn resolved_fingerprint(config: &EncoderConfig, layout: PixelLayout) 
         quality: *quality,
         table_config: quant_table_config,
         use_xyb: matches!(color_mode, ColorMode::Xyb { .. }),
+        use_qybr: matches!(color_mode, ColorMode::QYbr { .. }),
+        is_qybr_quarter: matches!(
+            color_mode,
+            ColorMode::QYbr {
+                subsampling: super::encoder_types::QYbrSubsampling::ByQuarter
+            }
+        ),
         use_rgb: matches!(color_mode, ColorMode::Rgb),
         is_420,
         allow_16bit: *allow_16bit_quant_tables,
@@ -128,7 +136,7 @@ pub(crate) fn resolved_fingerprint(config: &EncoderConfig, layout: PixelLayout) 
         hash,
         "{layout:?} {color_mode:?} {scan_mode:?} {huffman:?} {downsampling_method:?} \
          {edge_padding:?} {aq_enabled:?} {aq_mode:?} {deringing:?} {tiny_file_mode:?} \
-         {trellis:?} {trellis_rdo:?}"
+         {qybr_icc_profile:?} {trellis:?} {trellis_rdo:?}"
     )
     .expect("hashing native JPEG settings");
 

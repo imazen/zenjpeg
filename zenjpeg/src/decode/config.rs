@@ -1924,6 +1924,12 @@ impl JpegInfo {
         self.is_xyb
     }
 
+    /// Whether the embedded ICC profile is zenjpeg's sRGB QYbr profile.
+    #[must_use]
+    pub fn is_qybr(&self) -> bool {
+        self.color_space == crate::types::ColorSpace::QYbr
+    }
+
     /// Embedded ICC color profile bytes, if present and retained.
     #[must_use]
     pub fn icc_profile(&self) -> Option<&[u8]> {
