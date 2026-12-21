@@ -158,6 +158,7 @@ pub use crate::encode::diagnostics;
 pub use crate::codec::JpegCustomParams;
 pub use crate::encode::HuffmanSymbolFrequencies;
 pub use crate::encode::Stop;
+pub use crate::encode::auto_pick;
 pub use crate::encode::byte_encoders::{BytesEncoder, Pixel, RgbEncoder, YCbCrPlanarEncoder};
 pub use crate::encode::encoder_config::EncoderConfig;
 #[cfg(feature = "__boundary-rd")]
