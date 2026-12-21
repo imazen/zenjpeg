@@ -700,10 +700,6 @@ fn inject_record_inplace(jpeg: &mut Vec<u8>, payload: Option<&[u8]>) {
 
 /// Inject ICC profile into a JPEG in-place using splice.
 fn inject_icc_profile_inplace(jpeg: &mut Vec<u8>, icc_data: &[u8]) -> Result<()> {
-    if icc_data.is_empty() {
-        return Ok(());
-    }
-
     let insert_pos = find_icc_insert_position(jpeg);
     let icc_markers = build_icc_markers(icc_data)?;
     // Reserve the destination while its exact-size marker buffer is live.
@@ -763,10 +759,15 @@ impl OutputPlan {
         let mode = config.color_mode;
         let mut segments =
             drop_caller_colour_signals(config.segments.take().unwrap_or_default(), mode);
-        if let Some(data) = exif.and_then(|value| value.to_bytes()) {
+        // Empty request fields leave inherited markers intact.
+        if let Some(data) = exif.and_then(|value| value.to_bytes())
+            && !data.is_empty()
+        {
             segments.set_exif_mut(data);
         }
-        if let Some(data) = xmp {
+        if let Some(data) = xmp
+            && !data.is_empty()
+        {
             segments = segments.set_xmp(
                 core::str::from_utf8(data)
                     .map_err(|_| Error::invalid_config("XMP must be UTF-8".into()))?,
@@ -774,6 +775,7 @@ impl OutputPlan {
         }
         let mut direct_icc = None;
         if let Some(profile) = icc
+            && !profile.is_empty()
             && !matches!(mode, super::encoder_types::ColorMode::Xyb { .. })
         {
             icc_marker_len(profile.len())?;

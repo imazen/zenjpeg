@@ -188,3 +188,51 @@ fn xyb_replaces_every_caller_profile_and_invalid_xmp_fails_early() {
             .is_err()
     );
 }
+
+#[test]
+fn empty_metadata_keeps_existing_markers_and_mpf_offsets() {
+    let bare = config().encode_bytes(&RGB, 16, 16, LAYOUT).unwrap();
+    let bulk = EncoderSegments::new()
+        .set_icc(b"original profile".to_vec())
+        .set_exif(b"original exif".to_vec())
+        .set_xmp("original xmp");
+    let mpf = bulk
+        .clone()
+        .add_mpf_image(bare.clone(), zenjpeg::decoder::MpfImageType::Undefined);
+    for cfg in [
+        config(),
+        config().with_segments(bulk),
+        config().with_segments(mpf),
+    ] {
+        for planar in [false, true] {
+            let encode = |empty: bool| {
+                let mut req = cfg.request();
+                if empty {
+                    req = req.exif(Exif::raw(b"Exif\0\0")).xmp(b"").icc_profile(&[]);
+                }
+                if !planar {
+                    return req.encode_bytes(&RGB, 16, 16, LAYOUT).unwrap();
+                }
+                let mut enc = req.encode_from_ycbcr_planar(16, 16).unwrap();
+                enc.push(
+                    &YCbCrPlanes {
+                        y: &[74.; 256],
+                        y_stride: 16,
+                        cb: &[128.; 256],
+                        cb_stride: 16,
+                        cr: &[128.; 256],
+                        cr_stride: 16,
+                    },
+                    16,
+                    Unstoppable,
+                )
+                .unwrap();
+                enc.finish().unwrap()
+            };
+            let original = encode(false);
+            let with_empty = encode(true);
+            assert_eq!(with_empty.len(), original.len(), "planar={planar}");
+            assert_eq!(with_empty, original);
+        }
+    }
+}
