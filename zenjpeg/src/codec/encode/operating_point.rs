@@ -707,5 +707,8 @@ mod effort_tests {
             constrained.decode_complexity(),
             Some(DecodeComplexity::Fastest)
         );
+        let q_bq = EncoderConfig::qybr(85.0, crate::encoder::QYbrSubsampling::ByQuarter);
+        let q_full = EncoderConfig::qybr(85.0, crate::encoder::QYbrSubsampling::Full);
+        assert!(decode_cost(&q_bq, false) < decode_cost(&q_full, false));
     }
 }

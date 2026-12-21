@@ -194,7 +194,6 @@ impl ComputedConfig {
             }
         } else {
             let by_blocks_w = (width + 15) / 16;
-            let by_blocks_h = (height + 15) / 16;
             let mcu_h = (blocks_w + 1) / 2;
             let mcu_v = (blocks_h + 1) / 2;
             let total_mcus = mcu_h * mcu_v;
@@ -237,11 +236,7 @@ impl ComputedConfig {
                             prev_dc[1] = block[0];
                         }
                     }
-                    let by_block = if mcu_x < by_blocks_w && mcu_y < by_blocks_h {
-                        &by_blocks[mcu_y * by_blocks_w + mcu_x]
-                    } else {
-                        &ZERO_BLOCK
-                    };
+                    let by_block = &by_blocks[mcu_y * by_blocks_w + mcu_x];
                     Self::collect_block_frequencies(
                         by_block,
                         prev_dc[2],
@@ -348,7 +343,6 @@ impl ComputedConfig {
             }
         } else {
             let by_blocks_w = (width + 15) / 16;
-            let by_blocks_h = (height + 15) / 16;
             let mcu_h = (blocks_w + 1) / 2;
             let mcu_v = (blocks_h + 1) / 2;
             let total_mcus = mcu_h * mcu_v;
@@ -379,11 +373,7 @@ impl ComputedConfig {
                             encoder.encode_block(block, 1, chroma_slot, chroma_slot);
                         }
                     }
-                    let by_block = if mcu_x < by_blocks_w && mcu_y < by_blocks_h {
-                        &by_blocks[mcu_y * by_blocks_w + mcu_x]
-                    } else {
-                        &ZERO_BLOCK
-                    };
+                    let by_block = &by_blocks[mcu_y * by_blocks_w + mcu_x];
                     encoder.encode_block(by_block, 2, chroma_slot, chroma_slot);
 
                     mcu_idx += 1;

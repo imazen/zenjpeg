@@ -446,7 +446,6 @@ impl<'a> JpegParser<'a> {
                 ri,
                 group_stride,
                 matches!(fused, FusedKernel::C2H2v2Fancy),
-                idct_method,
                 kernel,
                 stop,
             )?,
@@ -2374,9 +2373,9 @@ impl<'a> JpegParser<'a> {
         ))
     }
 
-    /// Single-pass fused parallel decode for `C2H2V2` (`2x2, 2x2, 1x1`) frames
-    /// (e.g. `QYbr ByQuarter`), supporting both box (nearest-neighbor) and fancy
-    /// (triangle + 1-channel boundary fixup) upsampling of component 2.
+    /// Single-pass fused parallel decode for `C2H2V2` (`2x2, 2x2, 1x1`) QYbr frames,
+    /// supporting both box (nearest-neighbor) and fancy (triangle + 1-channel boundary
+    /// fixup) upsampling of component 2.
     #[allow(clippy::too_many_arguments)]
     fn decode_fused_c2h2v2(
         &self,
@@ -2390,12 +2389,9 @@ impl<'a> JpegParser<'a> {
         ri: usize,
         group_stride: usize,
         fancy: bool,
-        idct_method: IdctMethod,
         kernel: RowKernel,
         stop: &dyn enough::Stop,
     ) -> FusedDecodeResult {
-        debug_assert_eq!(kernel.layout(), Layout8::Rgb);
-
         let width = self.width as usize;
         let height = self.height as usize;
         let total_mcus = mcu_cols * mcu_rows;
@@ -2409,22 +2405,12 @@ impl<'a> JpegParser<'a> {
         let ext_h = if fancy { c2_h + 2 } else { c2_h };
         let c2_data_offset = if fancy { c2_w } else { 0 };
 
-        let (idct_fn, fast_integer) = select_fused_idct(idct_method, kernel.is_q3());
-        let upsample_fn: fn(&[i16], usize, usize, &mut [i16], usize, usize) =
-            if idct_method.uses_turbo_h2v2_bias() {
-                super::upsample::upsample_h2v2_i16_libjpeg_turbo
-            } else {
-                super::upsample::upsample_h2v2_i16_libjpeg
-            };
-
         let (dc_tables, ac_tables) = self.build_huffman_tables(scan_components);
-        let quant_tables: Vec<&[u16; DCT_BLOCK_SIZE]> = (0..3)
-            .map(|ci| {
-                self.quant_tables[self.components[ci].quant_table_idx as usize]
-                    .as_ref()
-                    .ok_or_else(|| Error::internal("missing quantization table"))
-            })
-            .collect::<Result<_>>()?;
+        let quant_tables: [&[u16; DCT_BLOCK_SIZE]; 3] = core::array::from_fn(|ci| {
+            self.quant_tables[self.components[ci].quant_table_idx as usize]
+                .as_ref()
+                .expect("quant table validated before fused decode")
+        });
 
         let scan_comps: Vec<(usize, u8, u8)> = scan_components.to_vec();
         let lenient = self.strictness.lenient_entropy_recovery();
@@ -2491,30 +2477,16 @@ impl<'a> JpegParser<'a> {
                 let mut c0_a = vec![0i16; full_size];
                 let mut c1_a = vec![0i16; full_size];
                 let mut c2_a = vec![0i16; c2_w * ext_h];
-                let mut c0_b = if fancy {
-                    vec![0i16; full_size]
+                let (mut c0_b, mut c1_b, mut c2_b, mut c2_up, mut boundaries) = if fancy {
+                    (
+                        vec![0i16; full_size],
+                        vec![0i16; full_size],
+                        vec![0i16; c2_w * ext_h],
+                        vec![0i16; upsample_out_height * full_w],
+                        Vec::with_capacity(last_raw_excl - first_raw),
+                    )
                 } else {
-                    Vec::new()
-                };
-                let mut c1_b = if fancy {
-                    vec![0i16; full_size]
-                } else {
-                    Vec::new()
-                };
-                let mut c2_b = if fancy {
-                    vec![0i16; c2_w * ext_h]
-                } else {
-                    Vec::new()
-                };
-                let mut c2_up = if fancy {
-                    vec![0i16; upsample_out_height * full_w]
-                } else {
-                    Vec::new()
-                };
-                let mut boundaries = if fancy {
-                    Vec::with_capacity(last_raw_excl - first_raw)
-                } else {
-                    Vec::new()
+                    (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
                 };
 
                 let fixup_h_padding = |buf: &mut [i16]| {
@@ -2538,65 +2510,63 @@ impl<'a> JpegParser<'a> {
                         (mcu_row * mcu_pixel_height).saturating_sub(group_first_pixel_row);
                     let pixel_rows_this =
                         mcu_pixel_height.min(height.saturating_sub(mcu_row * mcu_pixel_height));
-                    upsample_fn(ext_c2, c2_w, ext_h, c2_up, full_w, upsample_out_height);
+                    super::upsample::upsample_h2v2_i16_libjpeg_turbo(
+                        ext_c2,
+                        c2_w,
+                        ext_h,
+                        c2_up,
+                        full_w,
+                        upsample_out_height,
+                    );
                     for r in 0..pixel_rows_this {
                         let s = r * full_w;
                         let c = (2 + r) * full_w;
                         let o = (pixel_row_start + r) * rgb_row_bytes;
-                        if o + y_cols * 3 <= rgb_chunk.len() {
-                            kernel.row(
-                                &c0[s..s + y_cols],
-                                &c1[s..s + y_cols],
-                                &c2_up[c..c + y_cols],
-                                &mut rgb_chunk[o..o + y_cols * 3],
-                            );
-                        }
+                        kernel.row(
+                            &c0[s..s + y_cols],
+                            &c1[s..s + y_cols],
+                            &c2_up[c..c + y_cols],
+                            &mut rgb_chunk[o..o + y_cols * 3],
+                        );
                     }
                 };
 
                 for raw_idx in first_raw..last_raw_excl {
-                    if stop.should_stop() {
-                        return Err(Error::cancelled());
-                    }
+                    stop.check()?;
                     let start_mcu = raw_idx * ri;
                     let end_mcu = (start_mcu + ri).min(total_mcus);
-                    if start_mcu >= total_mcus {
-                        break;
-                    }
                     let first_mcu_row = start_mcu / mcu_cols;
                     let last_mcu_row = (end_mcu - 1) / mcu_cols;
                     let seg_mcu_rows = last_mcu_row - first_mcu_row + 1;
 
                     let seg_slice = &scan_data[seg_starts[raw_idx]..seg_ends[raw_idx]];
                     let mut decoder = EntropyDecoder::new(seg_slice);
-                    if lenient {
-                        decoder.set_lenient(true);
-                    }
-                    if permissive_rst {
-                        decoder.set_permissive_rst(true);
-                    }
+                    decoder.set_lenient(lenient);
+                    decoder.set_permissive_rst(permissive_rst);
                     for &(_ci, dc_t, ac_t) in &scan_comps {
                         let dc_idx = (dc_t as usize).min(MAX_HUFFMAN_TABLES - 1);
                         let ac_idx = (ac_t as usize).min(MAX_HUFFMAN_TABLES - 1);
-                        if let Some(ref table) = dc_tables[dc_idx] {
-                            decoder.set_dc_table(dc_idx, table);
-                        }
-                        if let Some(ref table) = ac_tables[ac_idx] {
-                            decoder.set_ac_table(ac_idx, table);
-                        }
+                        decoder.set_dc_table(
+                            dc_idx,
+                            dc_tables[dc_idx]
+                                .as_ref()
+                                .expect("build_huffman_tables populates needed DC table"),
+                        );
+                        decoder.set_ac_table(
+                            ac_idx,
+                            ac_tables[ac_idx]
+                                .as_ref()
+                                .expect("build_huffman_tables populates needed AC table"),
+                        );
                     }
 
-                    let mut boundary = if fancy {
-                        Some(C2Boundary {
-                            first_c0: vec![0i16; full_w],
-                            first_c1: vec![0i16; full_w],
-                            first_c2: vec![0i16; c2_w],
-                            last_c0: vec![0i16; full_w],
-                            last_c1: vec![0i16; full_w],
-                            last_c2: vec![0i16; c2_w],
-                        })
-                    } else {
-                        None
+                    let mut boundary = C2Boundary {
+                        first_c0: Vec::new(),
+                        first_c1: Vec::new(),
+                        first_c2: Vec::new(),
+                        last_c0: Vec::new(),
+                        last_c1: Vec::new(),
+                        last_c2: Vec::new(),
                     };
 
                     let mut prev_coeff_count: u8 = 64;
@@ -2610,9 +2580,6 @@ impl<'a> JpegParser<'a> {
 
                         for mcu_col in 0..mcu_cols {
                             let mcu_idx = mcu_row * mcu_cols + mcu_col;
-                            if mcu_idx >= end_mcu {
-                                break;
-                            }
                             for &(comp_idx, dc_t, ac_t) in &scan_comps {
                                 let h_samp = comp_h_samps[comp_idx];
                                 let v_samp = comp_v_samps[comp_idx];
@@ -2621,11 +2588,8 @@ impl<'a> JpegParser<'a> {
                                         let is_padding = mcu_col * h_samp + h
                                             >= actual_blocks_h[comp_idx]
                                             || mcu_row * v_samp + v >= actual_blocks_v[comp_idx];
-                                        let padding_state = if is_padding && !strict {
-                                            Some(decoder.save_state())
-                                        } else {
-                                            None
-                                        };
+                                        let padding_state =
+                                            (is_padding && !strict).then(|| decoder.save_state());
                                         let count = match decoder.decode_block_into(
                                             &mut coeffs_buf,
                                             prev_coeff_count,
@@ -2634,21 +2598,8 @@ impl<'a> JpegParser<'a> {
                                             ac_t as usize,
                                         ) {
                                             Ok(ScanRead::Value(c)) => c,
-                                            Ok(
-                                                end @ (ScanRead::EndOfScan | ScanRead::Truncated),
-                                            ) => {
-                                                if let Some(state) = padding_state
-                                                    && matches!(end, ScanRead::EndOfScan)
-                                                {
-                                                    decoder.restore_state(state);
-                                                    coeffs_buf = [0i16; DCT_BLOCK_SIZE];
-                                                    had_padding_error = true;
-                                                    prev_coeff_count = 64;
-                                                    continue;
-                                                }
-                                                if truncation_mcu.is_none() {
-                                                    truncation_mcu = Some(mcu_idx as u32);
-                                                }
+                                            Ok(ScanRead::EndOfScan | ScanRead::Truncated) => {
+                                                truncation_mcu.get_or_insert(mcu_idx as u32);
                                                 coeffs_buf = [0i16; DCT_BLOCK_SIZE];
                                                 1
                                             }
@@ -2686,35 +2637,23 @@ impl<'a> JpegParser<'a> {
                                                     + h * 8,
                                             )
                                         };
-                                        if fast_integer {
-                                            super::idct_int::idct_int_ifast_zigzag(
-                                                &coeffs_buf,
-                                                count,
-                                                &super::idct_int::ifast_multipliers(
-                                                    quant_tables[comp_idx],
-                                                ),
-                                                &mut strip[off..],
-                                                stride,
-                                            );
+                                        if count <= 1 {
+                                            dequant_buf[0] = coeffs_buf[0] as i32
+                                                * quant_tables[comp_idx][0] as i32;
                                         } else {
-                                            if count <= 1 {
-                                                dequant_buf[0] = coeffs_buf[0] as i32
-                                                    * quant_tables[comp_idx][0] as i32;
-                                            } else {
-                                                dequantize_unzigzag_i32_into_partial(
-                                                    &coeffs_buf,
-                                                    quant_tables[comp_idx],
-                                                    &mut dequant_buf,
-                                                    count,
-                                                );
-                                            }
-                                            idct_fn(
+                                            dequantize_unzigzag_i32_into_partial(
+                                                &coeffs_buf,
+                                                quant_tables[comp_idx],
                                                 &mut dequant_buf,
-                                                &mut strip[off..],
-                                                stride,
                                                 count,
                                             );
                                         }
+                                        idct_int_tiered_q3(
+                                            &mut dequant_buf,
+                                            &mut strip[off..],
+                                            stride,
+                                            count,
+                                        );
                                     }
                                 }
                             }
@@ -2723,6 +2662,9 @@ impl<'a> JpegParser<'a> {
                         if fancy {
                             if local_row == 0 {
                                 c2_b.copy_within(c2_w..2 * c2_w, 0);
+                                boundary.first_c0 = c0_b[..full_w].to_vec();
+                                boundary.first_c1 = c1_b[..full_w].to_vec();
+                                boundary.first_c2 = c2_b[c2_w..2 * c2_w].to_vec();
                             } else {
                                 let below_start = (c2_h + 1) * c2_w;
                                 c2_a[below_start..below_start + c2_w]
@@ -2739,22 +2681,12 @@ impl<'a> JpegParser<'a> {
                                 let last_data = c2_h * c2_w;
                                 c2_b[..c2_w].copy_from_slice(&c2_a[last_data..last_data + c2_w]);
                             }
-                            if let Some(ref mut b) = boundary {
-                                if local_row == 0 {
-                                    b.first_c0.copy_from_slice(&c0_b[..full_w]);
-                                    b.first_c1.copy_from_slice(&c1_b[..full_w]);
-                                    b.first_c2.copy_from_slice(&c2_b[c2_w..2 * c2_w]);
-                                }
-                                if local_row == seg_mcu_rows - 1 {
-                                    let last_full = (full_h - 1) * full_w;
-                                    let last_data = c2_h * c2_w;
-                                    b.last_c0
-                                        .copy_from_slice(&c0_b[last_full..last_full + full_w]);
-                                    b.last_c1
-                                        .copy_from_slice(&c1_b[last_full..last_full + full_w]);
-                                    b.last_c2
-                                        .copy_from_slice(&c2_b[last_data..last_data + c2_w]);
-                                }
+                            if local_row == seg_mcu_rows - 1 {
+                                let last_full = (full_h - 1) * full_w;
+                                let last_data = c2_h * c2_w;
+                                boundary.last_c0 = c0_b[last_full..last_full + full_w].to_vec();
+                                boundary.last_c1 = c1_b[last_full..last_full + full_w].to_vec();
+                                boundary.last_c2 = c2_b[last_data..last_data + c2_w].to_vec();
                             }
                             core::mem::swap(&mut c0_a, &mut c0_b);
                             core::mem::swap(&mut c1_a, &mut c1_b);
@@ -2768,14 +2700,12 @@ impl<'a> JpegParser<'a> {
                                 let s = r * full_w;
                                 let c = (r / 2).min(c2_h - 1) * c2_w;
                                 let o = (pixel_row_start + r) * rgb_row_bytes;
-                                if o + y_cols * 3 <= rgb_chunk.len() {
-                                    kernel.row_c2_h2(
-                                        &c0_a[s..s + y_cols],
-                                        &c1_a[s..s + y_cols],
-                                        &c2_a[c..c + c2_w],
-                                        &mut rgb_chunk[o..o + y_cols * 3],
-                                    );
-                                }
+                                kernel.row_c2_h2(
+                                    &c0_a[s..s + y_cols],
+                                    &c1_a[s..s + y_cols],
+                                    &c2_a[c..c + c2_w],
+                                    &mut rgb_chunk[o..o + y_cols * 3],
+                                );
                             }
                         }
                     }
@@ -2797,9 +2727,7 @@ impl<'a> JpegParser<'a> {
                         c2_a.copy_within(last_data..last_data + c2_w, below_start);
                         fixup_h_padding(&mut c2_a);
                         emit_fancy_row(last_mcu_row, &c0_a, &c1_a, &c2_a, &mut c2_up, rgb_chunk);
-                        if let Some(b) = boundary {
-                            boundaries.push(b);
-                        }
+                        boundaries.push(boundary);
                     }
 
                     had_ac_overflow |= decoder.had_ac_overflow;
@@ -2842,9 +2770,6 @@ impl<'a> JpegParser<'a> {
                 let boundary_pixel_row = (i + 1) * mcu_rows_per_ri * mcu_pixel_height;
                 let bot_pixel_row = boundary_pixel_row - 1;
                 let top_pixel_row = boundary_pixel_row;
-                if top_pixel_row >= height {
-                    continue;
-                }
 
                 // Bottom row of segment i
                 upsample_h2v2_libjpeg_row(
@@ -2853,17 +2778,15 @@ impl<'a> JpegParser<'a> {
                     &mut c2_row,
                     in_w,
                     y_cols,
-                    super::upsample::H2v2Bias::for_idct_method(idct_method, false),
+                    super::upsample::H2v2Bias::for_idct_method(IdctMethod::Fractional, false),
                 );
                 let bot_off = bot_pixel_row * rgb_row_bytes;
-                if bot_off + y_cols * 3 <= rgb.len() {
-                    kernel.row(
-                        &prev_seg.last_c0[..y_cols],
-                        &prev_seg.last_c1[..y_cols],
-                        &c2_row,
-                        &mut rgb[bot_off..bot_off + y_cols * 3],
-                    );
-                }
+                kernel.row(
+                    &prev_seg.last_c0[..y_cols],
+                    &prev_seg.last_c1[..y_cols],
+                    &c2_row,
+                    &mut rgb[bot_off..bot_off + y_cols * 3],
+                );
 
                 // Top row of segment i+1
                 upsample_h2v2_libjpeg_row(
@@ -2872,17 +2795,15 @@ impl<'a> JpegParser<'a> {
                     &mut c2_row,
                     in_w,
                     y_cols,
-                    super::upsample::H2v2Bias::for_idct_method(idct_method, true),
+                    super::upsample::H2v2Bias::for_idct_method(IdctMethod::Fractional, true),
                 );
                 let top_off = top_pixel_row * rgb_row_bytes;
-                if top_off + y_cols * 3 <= rgb.len() {
-                    kernel.row(
-                        &next_seg.first_c0[..y_cols],
-                        &next_seg.first_c1[..y_cols],
-                        &c2_row,
-                        &mut rgb[top_off..top_off + y_cols * 3],
-                    );
-                }
+                kernel.row(
+                    &next_seg.first_c0[..y_cols],
+                    &next_seg.first_c1[..y_cols],
+                    &c2_row,
+                    &mut rgb[top_off..top_off + y_cols * 3],
+                );
             }
         }
 

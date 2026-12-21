@@ -269,6 +269,7 @@ impl PathPlan {
     pub(crate) fn mcu_kernel(self) -> Option<ChromaLayout> {
         let model_ok = match self.shape.chroma {
             ChromaLayout::Gray => self.model == ColorModel::Gray,
+            ChromaLayout::C2H2V2 => self.model == ColorModel::QYbr,
             _ => self.model.has_row_kernel(),
         };
         let shape_ok = self.shape.unit_chroma
@@ -308,7 +309,11 @@ impl PathPlan {
     /// The fast integer coefficient paths: `S444` (any shared sampling),
     /// the three subsampled layouts, and `C2H2V2` (`2x2, 2x2, 1x1`), for models with a row kernel.
     pub(crate) fn fast_integer(self) -> Option<ChromaLayout> {
-        (self.model.has_row_kernel()
+        let model_ok = match self.shape.chroma {
+            ChromaLayout::C2H2V2 => self.model == ColorModel::QYbr,
+            _ => self.model.has_row_kernel(),
+        };
+        (model_ok
             && matches!(
                 self.shape.chroma,
                 ChromaLayout::S444

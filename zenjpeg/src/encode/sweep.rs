@@ -1968,4 +1968,33 @@ mod tests {
         let plan = SweepBuilder::new(tiny_axes(), QualityGrid::Explicit(vec![50.0, 80.0])).plan();
         assert_eq!(plan.encodes(50, 4), plan.cells.len() * 200);
     }
+
+    #[test]
+    fn qybr_stratum_and_cell_id_roundtrip() {
+        use super::super::encoder_types::QYbrSubsampling;
+        for (sub, tok) in [
+            (QYbrSubsampling::ByQuarter, "qybrBq"),
+            (QYbrSubsampling::Full, "qybrFull"),
+        ] {
+            let mut axes = tiny_axes();
+            axes.color_modes = vec![ColorMode::QYbr { subsampling: sub }];
+            let plan = SweepBuilder::new(axes, QualityGrid::Explicit(vec![80.0])).plan();
+            assert!(!plan.cells.is_empty());
+            assert!(plan.cells[0].id.contains(tok));
+            let cfg = &plan.cells[0].config;
+            assert!(matches!(
+                cfg.get_color_mode(),
+                ColorMode::QYbr { subsampling } if subsampling == sub
+            ));
+            let base_id = plan.cells[0]
+                .id
+                .rsplit_once("_q")
+                .map_or(plan.cells[0].id.as_str(), |(b, _)| b);
+            let parsed = config_from_cell_id(base_id, 80.0).expect("parse qybr cell");
+            assert!(matches!(
+                parsed.get_color_mode(),
+                ColorMode::QYbr { subsampling } if subsampling == sub
+            ));
+        }
+    }
 }

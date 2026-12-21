@@ -1085,7 +1085,7 @@ impl StripProcessor {
         let dimensions = [
             (layout.y_blocks_w, layout.y_blocks_h),
             (layout.c_blocks_w, layout.c_blocks_h),
-            if layout.has_c2_plane() {
+            if layout.use_xyb {
                 (layout.b_blocks_w, layout.b_blocks_h)
             } else {
                 (layout.c_blocks_w, layout.c_blocks_h)
@@ -1101,7 +1101,11 @@ impl StripProcessor {
             &self.quant.cb_zero_bias_simd,
             &self.quant.cr_zero_bias_simd,
         ];
-        let h = if layout.is_c2_quarter() {
+        let h = if layout.use_xyb
+            && matches!(
+                layout.xyb_subsampling,
+                super::encoder_types::XybSubsampling::BQuarter
+            ) {
             2
         } else {
             layout.h_samp as u8
@@ -1126,13 +1130,13 @@ impl StripProcessor {
             });
             sampling_factors.push(if gray {
                 (1, 1)
-            } else if i == 0 || (layout.has_c2_plane() && i == 1) {
+            } else if i == 0 || (layout.use_xyb && i == 1) {
                 (h, v)
             } else {
                 (1, 1)
             });
         }
-        if (self.use_rgb || layout.has_c2_plane()) && !gray {
+        if (self.use_rgb || layout.use_xyb) && !gray {
             components[0].component_id = b'R';
             components[1].component_id = b'G';
             components[2].component_id = b'B';
@@ -1144,8 +1148,6 @@ impl StripProcessor {
                 "Grayscale"
             } else if layout.use_xyb {
                 "XYB"
-            } else if layout.use_qybr {
-                "QYbr"
             } else if self.use_rgb {
                 "RGB"
             } else {
@@ -1173,7 +1175,7 @@ impl StripProcessor {
         let widths = [
             self.layout.y_blocks_w,
             self.layout.c_blocks_w,
-            if self.layout.has_c2_plane() {
+            if self.layout.use_xyb {
                 self.layout.b_blocks_w
             } else {
                 self.layout.c_blocks_w
@@ -1182,7 +1184,7 @@ impl StripProcessor {
         let heights = [
             self.layout.y_blocks_h,
             self.layout.c_blocks_h,
-            if self.layout.has_c2_plane() {
+            if self.layout.use_xyb {
                 self.layout.b_blocks_h
             } else {
                 self.layout.c_blocks_h
@@ -3489,4 +3491,87 @@ fn native_batch_preserves_sample_and_geometry_refusal_order() {
     assert_eq!(oracle.decode().unwrap(), [128; 25 * 32 * 3]);
     let info = oracle.info().unwrap();
     assert_eq!((info.width, info.height), (25, 32));
+}
+
+#[cfg(all(test, feature = "zencodec", feature = "parallel"))]
+#[test]
+fn qybr_strip_rejects_ycbcr_and_planar_inputs() {
+    use zenpixels::{PlanarBuf, PlaneFormat, PlaneRole, SampleType};
+
+    let proc = StripProcessor::with_color_modes(
+        16,
+        16,
+        Subsampling::S444,
+        PixelFormat::Rgb,
+        crate::encode::encoder_types::DownsamplingMethod::Box,
+        0,
+        false,
+        crate::encode::encoder_types::XybSubsampling::BQuarter,
+        false,
+        QuantContext::default_for_tests(),
+        false,
+    )
+    .unwrap();
+    assert!(!proc.layout.has_c2_plane());
+
+    let mut qproc = StripProcessor::with_color_modes_full(
+        16,
+        16,
+        Subsampling::S444,
+        PixelFormat::Rgb,
+        crate::encode::encoder_types::DownsamplingMethod::Box,
+        0,
+        false,
+        crate::encode::encoder_types::XybSubsampling::BQuarter,
+        true,
+        crate::encode::encoder_types::QYbrSubsampling::ByQuarter,
+        false,
+        QuantContext::default_for_tests(),
+        false,
+        false,
+    )
+    .unwrap();
+    let plane = vec![0.0f32; 16 * 16];
+    assert!(
+        qproc
+            .process_strip_ycbcr_f32(&plane, &plane, &plane, 0)
+            .is_err()
+    );
+    let ycc = crate::encode::encoder_types::YCbCrPlanes {
+        y: &plane,
+        y_stride: 16,
+        cb: &plane,
+        cb_stride: 16,
+        cr: &plane,
+        cr_stride: 16,
+    };
+    assert!(qproc.process_strip_ycbcr_f32_subsampled(&ycc, 0).is_err());
+    let planar = PlanarBuf::new_zeroed(
+        16,
+        16,
+        &[
+            PlaneFormat::new(PlaneRole::Y, SampleType::U8),
+            PlaneFormat::new(PlaneRole::Cb, SampleType::U8),
+            PlaneFormat::new(PlaneRole::Cr, SampleType::U8),
+        ],
+        zenpixels::RowAlign::Tight,
+    )
+    .unwrap();
+    assert!(qproc.validate_native_planar(&planar.as_view(), 0).is_err());
+
+    let rproc = StripProcessor::with_color_modes_streaming(
+        16,
+        16,
+        Subsampling::S444,
+        PixelFormat::Rgb,
+        crate::encode::encoder_types::DownsamplingMethod::Box,
+        0,
+        false,
+        crate::encode::encoder_types::XybSubsampling::BQuarter,
+        true,
+        QuantContext::default_for_tests(),
+        false,
+    )
+    .unwrap();
+    assert!(rproc.validate_native_planar(&planar.as_view(), 0).is_err());
 }

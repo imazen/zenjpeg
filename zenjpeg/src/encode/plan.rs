@@ -248,7 +248,7 @@ pub(crate) fn resolve_quant_tables(inputs: TableResolveInputs<'_>) -> ResolvedTa
             // chroma tables, matching jpeg_set_quality(). XYB always uses
             // per-component matrices (shared-chroma is rejected for XYB
             // by EncoderConfig::validate()).
-            let component1 = if table_config.separate_chroma_tables() || use_xyb || use_qybr {
+            let component1 = if use_xyb || use_qybr || table_config.separate_chroma_tables() {
                 1
             } else {
                 2

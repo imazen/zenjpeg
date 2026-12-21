@@ -939,66 +939,14 @@ pub(crate) fn generate_qybr_quant_table_with_distance(
     create_quant_table(values, allow_16bit)
 }
 
-/// Infers butteraugli distance from QYbr quantization tables (`0=Y_cl, 1=Rg, 2=By`).
-#[must_use]
-pub(crate) fn quant_vals_to_distance_qybr(
-    y_quant: &QuantTable,
-    rg_quant: &QuantTable,
-    by_quant: &QuantTable,
-) -> f32 {
+fn accumulate_qybr_distance_bounds(
+    quant: &QuantTable,
+    component: usize,
+    quant_max: u16,
+    dist_min: &mut f32,
+    dist_max: &mut f32,
+) {
     const DIST_MAX: f32 = 10000.0;
-    let is_extended = y_quant.precision > 0 || rg_quant.precision > 0 || by_quant.precision > 0;
-    let quant_max = if is_extended {
-        QUANT_MAX_EXTENDED
-    } else {
-        QUANT_MAX_BASELINE
-    };
-    let mut dist_min = 0.0f32;
-    let mut dist_max = DIST_MAX;
-    for (c, quant) in [y_quant, rg_quant, by_quant].iter().enumerate() {
-        let base_idx = c * DCT_BLOCK_SIZE;
-        let base_qm = &BASE_QUANT_MATRIX_QYBR[base_idx..base_idx + DCT_BLOCK_SIZE];
-        let exps = &FREQUENCY_EXPONENT_QYBR[base_idx..base_idx + DCT_BLOCK_SIZE];
-        for k in 0..DCT_BLOCK_SIZE {
-            let mut dmin = 0.0f32;
-            let mut dmax = DIST_MAX;
-            let invq = 1.0 / base_qm[k] / GLOBAL_SCALE_QYBR;
-            let qval = quant.values[k];
-            let exp = exps[k];
-            if qval > 1 {
-                dmin = scale_to_distance_with_exp((qval as f32 - 0.5) * invq, exp);
-            }
-            if qval < quant_max {
-                dmax = scale_to_distance_with_exp((qval as f32 + 0.5) * invq, exp);
-            }
-            if dmin <= dist_max {
-                dist_min = dist_min.max(dmin);
-            }
-            if dmax >= dist_min {
-                dist_max = dist_max.min(dmax);
-            }
-        }
-    }
-    if dist_min == 0.0 {
-        dist_max
-    } else if dist_max >= DIST_MAX {
-        dist_min
-    } else {
-        0.5 * (dist_min + dist_max)
-    }
-}
-
-/// Per-component QYbr distance inversion.
-#[must_use]
-pub(crate) fn quant_table_to_distance_component_qybr(quant: &QuantTable, component: usize) -> f32 {
-    const DIST_MAX: f32 = 10000.0;
-    let quant_max = if quant.precision > 0 {
-        QUANT_MAX_EXTENDED
-    } else {
-        QUANT_MAX_BASELINE
-    };
-    let mut dist_min = 0.0f32;
-    let mut dist_max = DIST_MAX;
     let base_idx = component.min(2) * DCT_BLOCK_SIZE;
     let base_qm = &BASE_QUANT_MATRIX_QYBR[base_idx..base_idx + DCT_BLOCK_SIZE];
     let exps = &FREQUENCY_EXPONENT_QYBR[base_idx..base_idx + DCT_BLOCK_SIZE];
@@ -1014,13 +962,17 @@ pub(crate) fn quant_table_to_distance_component_qybr(quant: &QuantTable, compone
         if qval < quant_max {
             dmax = scale_to_distance_with_exp((qval as f32 + 0.5) * invq, exp);
         }
-        if dmin <= dist_max {
-            dist_min = dist_min.max(dmin);
+        if dmin <= *dist_max {
+            *dist_min = (*dist_min).max(dmin);
         }
-        if dmax >= dist_min {
-            dist_max = dist_max.min(dmax);
+        if dmax >= *dist_min {
+            *dist_max = (*dist_max).min(dmax);
         }
     }
+}
+
+fn finish_qybr_distance_bounds(dist_min: f32, dist_max: f32) -> f32 {
+    const DIST_MAX: f32 = 10000.0;
     if dist_min == 0.0 {
         dist_max
     } else if dist_max >= DIST_MAX {
@@ -1028,6 +980,43 @@ pub(crate) fn quant_table_to_distance_component_qybr(quant: &QuantTable, compone
     } else {
         0.5 * (dist_min + dist_max)
     }
+}
+
+/// Infers butteraugli distance from QYbr quantization tables (`0=Y_cl, 1=Rg, 2=By`).
+#[must_use]
+pub(crate) fn quant_vals_to_distance_qybr(
+    y_quant: &QuantTable,
+    rg_quant: &QuantTable,
+    by_quant: &QuantTable,
+) -> f32 {
+    let quant_max = if [y_quant, rg_quant, by_quant]
+        .iter()
+        .any(|q| q.precision > 0)
+    {
+        QUANT_MAX_EXTENDED
+    } else {
+        QUANT_MAX_BASELINE
+    };
+    let mut dist_min = 0.0f32;
+    let mut dist_max = 10000.0f32;
+    for (c, quant) in [y_quant, rg_quant, by_quant].iter().enumerate() {
+        accumulate_qybr_distance_bounds(quant, c, quant_max, &mut dist_min, &mut dist_max);
+    }
+    finish_qybr_distance_bounds(dist_min, dist_max)
+}
+
+/// Per-component QYbr distance inversion.
+#[must_use]
+pub(crate) fn quant_table_to_distance_component_qybr(quant: &QuantTable, component: usize) -> f32 {
+    let quant_max = if quant.precision > 0 {
+        QUANT_MAX_EXTENDED
+    } else {
+        QUANT_MAX_BASELINE
+    };
+    let mut dist_min = 0.0f32;
+    let mut dist_max = 10000.0f32;
+    accumulate_qybr_distance_bounds(quant, component, quant_max, &mut dist_min, &mut dist_max);
+    finish_qybr_distance_bounds(dist_min, dist_max)
 }
 
 /// Generates a quantization table using jpegli's XYB-optimized matrices.
@@ -1983,5 +1972,34 @@ mod tests {
                 i, scalar_result[i], simd_result[i]
             );
         }
+    }
+
+    #[test]
+    fn qybr_quant_distance_inversion_edge_cases() {
+        let q_no_zen = generate_qybr_quant_table_with_distance(2.0, 0, true, false, false);
+        assert!(q_no_zen.values[0] >= 1);
+
+        let q_mid = generate_qybr_quant_table_with_distance(2.5, 1, false, false, true);
+        let d_mid = quant_table_to_distance_component_qybr(&q_mid, 1);
+        assert!(d_mid > 0.5 && d_mid < 10.0);
+
+        let q_ext = generate_qybr_quant_table_with_distance(80.0, 2, true, true, true);
+        assert_eq!(q_ext.precision, 1);
+        let d_ext = quant_table_to_distance_component_qybr(&q_ext, 2);
+        assert!(d_ext > 10.0);
+
+        let q_all_max = QuantTable {
+            values: [255; DCT_BLOCK_SIZE],
+            precision: 0,
+        };
+        let d_max = quant_table_to_distance_component_qybr(&q_all_max, 0);
+        assert!(d_max > 0.0);
+
+        let q_all_one = QuantTable {
+            values: [1; DCT_BLOCK_SIZE],
+            precision: 0,
+        };
+        let d_one = quant_table_to_distance_component_qybr(&q_all_one, 0);
+        assert!(d_one > 0.0);
     }
 }

@@ -916,10 +916,16 @@ impl StripProcessor {
                 PlaneStripMut::new(&mut self.y_strip, padded_width).pad_row_right(row, width);
                 PlaneStripMut::new(&mut self.cb_strip, padded_width).pad_row_right(row, width);
             }
-        } else if matches!(
-            self.pixel_format,
-            PixelFormat::Rgb16 | PixelFormat::Rgba16 | PixelFormat::RgbF32 | PixelFormat::RgbaF32
-        ) {
+        } else {
+            let is_16bit = match self.pixel_format {
+                PixelFormat::Rgb16 | PixelFormat::Rgba16 => true,
+                PixelFormat::RgbF32 | PixelFormat::RgbaF32 => false,
+                _ => {
+                    return Err(crate::error::Error::unsupported_feature(
+                        "QYbr encoding requires an RGB-family pixel format",
+                    ));
+                }
+            };
             for row in 0..strip_height {
                 let row_byte_start = row * width * bpp;
                 let padded_row_start = row * padded_width;
@@ -936,8 +942,8 @@ impl StripProcessor {
 
                 for x in 0..width {
                     let src_idx = row_byte_start + x * bpp;
-                    let (r_lin, g_lin, b_lin) = match self.pixel_format {
-                        PixelFormat::Rgb16 | PixelFormat::Rgba16 => (
+                    let (r_lin, g_lin, b_lin) = if is_16bit {
+                        (
                             u16::from_ne_bytes([rgb_strip[src_idx], rgb_strip[src_idx + 1]]) as f32
                                 / 65535.0,
                             u16::from_ne_bytes([rgb_strip[src_idx + 2], rgb_strip[src_idx + 3]])
@@ -946,8 +952,9 @@ impl StripProcessor {
                             u16::from_ne_bytes([rgb_strip[src_idx + 4], rgb_strip[src_idx + 5]])
                                 as f32
                                 / 65535.0,
-                        ),
-                        PixelFormat::RgbF32 | PixelFormat::RgbaF32 => (
+                        )
+                    } else {
+                        (
                             f32::from_ne_bytes([
                                 rgb_strip[src_idx],
                                 rgb_strip[src_idx + 1],
@@ -969,8 +976,7 @@ impl StripProcessor {
                                 rgb_strip[src_idx + 11],
                             ])
                             .clamp(0.0, 1.0),
-                        ),
-                        _ => unreachable!(),
+                        )
                     };
                     self.y_strip[padded_row_start + x] =
                         linear_srgb::default::linear_to_srgb(r_lin) * 255.0;
@@ -990,10 +996,6 @@ impl StripProcessor {
                     PlaneStripMut::new(&mut self.cr_down, padded_width).pad_row_right(row, width);
                 }
             }
-        } else {
-            return Err(crate::error::Error::unsupported_feature(
-                "QYbr encoding requires an RGB-family pixel format",
-            ));
         }
 
         let b_width = self.layout.b_width;
@@ -1011,7 +1013,7 @@ impl StripProcessor {
 
         // Vertically pad By plane for partial bottom strips.
         let b_target = self.layout.b_strip_height;
-        if b_height > 0 && b_height < b_target {
+        if b_height < b_target {
             let padded_b_width = self.layout.padded_b_width;
             let src = (b_height - 1) * padded_b_width;
             for row in b_height..b_target {

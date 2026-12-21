@@ -1498,7 +1498,7 @@ fn update_t1_closed_loop_streaming(
                 apply_log_centered_feedback(luma_lambda_map, &y_err, weight);
                 let cb_mapped = map_luma_to_plane(luma_lambda_map, y_bw, y_bh, cb_bw, cb_bh)?;
                 cb_lambda_map.copy_from_slice(&cb_mapped);
-                if cr_bw == cb_bw && cr_bh == cb_bh {
+                if (cr_bw, cr_bh) == (cb_bw, cb_bh) {
                     cr_lambda_map.copy_from_slice(&cb_mapped);
                 } else {
                     let cr_mapped = map_luma_to_plane(luma_lambda_map, y_bw, y_bh, cr_bw, cr_bh)?;

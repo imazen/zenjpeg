@@ -3852,11 +3852,8 @@ impl RowSrc<'_> {
                 let clamp = |v: i64| v.clamp(0, max) as u16;
                 match matrix {
                     PlaneMatrix::Gray => [clamp(y[x] as i64); 3],
-                    PlaneMatrix::Identity => {
+                    PlaneMatrix::Identity | PlaneMatrix::QYbr => {
                         [clamp(y[x] as i64), clamp(cb[x] as i64), clamp(cr[x] as i64)]
-                    }
-                    PlaneMatrix::QYbr => {
-                        crate::color::qybr::qybr_i16_to_rgb_u8(y[x], cb[x], cr[x]).map(u16::from)
                     }
                     PlaneMatrix::YCbCr { .. } => native_ycbcr(
                         [clamp(y[x] as i64), clamp(cb[x] as i64), clamp(cr[x] as i64)],

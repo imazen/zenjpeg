@@ -1209,10 +1209,22 @@ mod tests {
         let buf_gray = decode_result_to_pixel_buffer(dec_gray).unwrap();
         assert_eq!(buf_gray.format().layout(), SampleLayout::GRAY8);
 
-        // base_color maps XYB ICC profiles to BT.709 / sRGB.
+        // base_color and prepare_base_pixels map XYB and QYbr ICC profiles to BT.709 / sRGB.
         assert_eq!(
             base_color(Some(&crate::foundation::consts::XYB_ICC_PROFILE)).unwrap(),
             (Primaries::Bt709, Transfer::Srgb)
         );
+        assert_eq!(
+            base_color(Some(&crate::foundation::consts::QYBR_ICC_PROFILE)).unwrap(),
+            (Primaries::Bt709, Transfer::Srgb)
+        );
+        let sdr = PixelBuf::new(4, 4, zenpixels::PixelFormat::RGB8_SRGB).unwrap();
+        let prepared = prepare_base_pixels_with_stop(
+            sdr,
+            Some(&crate::foundation::consts::QYBR_ICC_PROFILE),
+            &Unstoppable,
+        )
+        .unwrap();
+        assert_eq!(prepared.width(), 4);
     }
 }

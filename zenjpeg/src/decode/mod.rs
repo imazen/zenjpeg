@@ -1414,13 +1414,14 @@ impl DecodeConfig {
         {
             parser.parallel_strategy = self.parallel_strategy;
         }
-        parser.decode(&stop)?;
-
         let output_format = if route.is_grayscale || self.buffer_gray(route.color_model) {
             PixelFormat::Gray
         } else {
             PixelFormat::Rgb
         };
+        parser.streaming_output_format = Some(output_format);
+        parser.decode(&stop)?;
+
         parser.to_pixels(
             output_format,
             self.chroma_upsampling,
@@ -3743,6 +3744,26 @@ mod tests {
             )
             .unwrap();
         assert_eq!(bytes, expected);
+    }
+
+    #[test]
+    fn qybr_f32_to_u8_pixels_path() {
+        let rgb = vec![140u8; 16 * 16 * 3];
+        let jpeg = EncoderConfig::qybr(85.0, crate::encoder::QYbrSubsampling::ByQuarter)
+            .encode_bytes(&rgb, 16, 16, PixelLayout::Rgb8Srgb)
+            .unwrap();
+        let mut parser = JpegParser::new(&jpeg, 1024, None).unwrap();
+        parser.decode_mode = parser::DecodeMode::Coefficient;
+        parser.decode(&Unstoppable).unwrap();
+        let bytes = parser
+            .to_pixels(
+                PixelFormat::Rgb,
+                ChromaUpsampling::Triangle,
+                OutputTarget::SrgbF32Precise,
+                &Unstoppable,
+            )
+            .unwrap();
+        assert_eq!(bytes.len(), 16 * 16 * 3);
     }
 
     #[test]

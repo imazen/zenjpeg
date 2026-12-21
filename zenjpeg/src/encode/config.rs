@@ -458,5 +458,11 @@ mod tests {
     fn test_resolve_restart_disabled() {
         assert_eq!(resolve_restart_rows(0, 512, 512, Subsampling::S420), 0);
         assert_eq!(resolve_restart_rows(0, 64, 64, Subsampling::S444), 0);
+        let def = ComputedConfig::default();
+        assert!(!def.use_qybr);
+        assert_eq!(
+            def.qybr_icc_profile,
+            crate::encode::encoder_types::QYbrIccProfile::Auto
+        );
     }
 }

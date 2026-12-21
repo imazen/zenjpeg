@@ -909,7 +909,7 @@ impl LoopInputs<'_, '_> {
     /// `fast_integer` (its DC path is not the islow one).
     #[inline(always)]
     fn dc_only_block(&self, coeffs: &[i16; 64], quant: &[u16; 64], out: &mut [i16], stride: usize) {
-        if self.fast_integer && !self.q3_idct {
+        if self.fast_integer {
             let mult = super::super::idct_int::ifast_multipliers(quant);
             super::super::idct_int::idct_int_ifast(coeffs, &mult, out, stride);
             return;
@@ -938,7 +938,7 @@ fn run_block_idct(
     stride: usize,
     coeff_count: u8,
 ) {
-    if inputs.fast_integer && !inputs.q3_idct {
+    if inputs.fast_integer {
         // JDCT_IFAST: fused dequantize + IDCT, the x86-64 SSE2 kernel's arithmetic.
         let mult = super::super::idct_int::ifast_multipliers(quant);
         super::super::idct_int::idct_int_ifast(coeffs, &mult, out, stride);
@@ -1525,9 +1525,9 @@ pub(super) fn finalize_streaming(
     Ok(())
 }
 
-/// Single-pass streaming baseline decoder for `C2H2V2` (`2x2, 2x2, 1x1`) frames
-/// (e.g. `QYbr ByQuarter`), where components 0 and 1 are full-resolution
-/// (`16 * mcu_cols × 16`) and ONLY component 2 is 2x2 subsampled (`8 * mcu_cols × 8`).
+/// Single-pass streaming baseline decoder for `C2H2V2` (`2x2, 2x2, 1x1`) QYbr frames,
+/// where components 0 and 1 are full-resolution (`16 * mcu_cols × 16`) and ONLY
+/// component 2 is 2x2 subsampled (`8 * mcu_cols × 8`).
 #[inline(never)]
 pub(super) fn decode_baseline_streaming_c2h2v2(
     parser: &mut JpegParser<'_>,
@@ -1535,12 +1535,6 @@ pub(super) fn decode_baseline_streaming_c2h2v2(
     stop: &impl enough::Stop,
     progress: Option<&dyn how_far::Report>,
 ) -> Result<Vec<u8>> {
-    if parser.height == 0 {
-        return Err(Error::unsupported_feature(
-            "DNL mode (height=0 in SOF) not supported for streaming decode",
-        ));
-    }
-
     let width = parser.width as usize;
     let height = parser.height as usize;
     let mcu_cols = width.div_ceil(16);
@@ -1550,36 +1544,19 @@ pub(super) fn decode_baseline_streaming_c2h2v2(
     let c2_w = mcu_cols * 8;
     let c2_h = 8usize;
 
-    {
-        let mut any_missing = false;
-        for (_comp_idx, dc_table, ac_table) in scan_components {
-            let dc_idx = (*dc_table as usize).min(MAX_HUFFMAN_TABLES - 1);
-            let ac_idx = (*ac_table as usize).min(MAX_HUFFMAN_TABLES - 1);
-            if parser.dc_tables[dc_idx].is_none() || parser.ac_tables[ac_idx].is_none() {
-                any_missing = true;
-                break;
-            }
-        }
-        if any_missing {
-            parser.warn(DecodeWarning::MissingHuffmanTables)?;
-        }
-    }
-
     let kernel = parser
         .color_model
         .row_kernel(parser.streaming_layout(), parser.idct_method)
-        .ok_or_else(|| Error::internal("streaming C2H2V2 decode without a row kernel"))?;
+        .expect("C2H2V2 streaming gated on QYbr row kernel");
     let out_bpp = kernel.layout().bytes_per_pixel();
     let out_size = checked_size_2d(width, height).and_then(|s| checked_size_2d(s, out_bpp))?;
     parser.charge_memory(out_size, "pixel output buffer")?;
 
-    let quant_tables: Vec<&[u16; DCT_BLOCK_SIZE]> = (0..3)
-        .map(|i| {
-            parser.quant_tables[parser.components[i].quant_table_idx as usize]
-                .as_ref()
-                .ok_or_else(|| Error::internal("missing quantization table"))
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let quant_tables: [&[u16; DCT_BLOCK_SIZE]; 3] = core::array::from_fn(|i| {
+        parser.quant_tables[parser.components[i].quant_table_idx as usize]
+            .as_ref()
+            .expect("quant table validated before scan decode")
+    });
 
     let fancy = !matches!(parser.chroma_upsampling, ChromaUpsampling::NearestNeighbor);
     let ext_h = if fancy { c2_h + 2 } else { c2_h };
@@ -1623,8 +1600,7 @@ pub(super) fn decode_baseline_streaming_c2h2v2(
     };
     let mut out: Vec<u8> = try_alloc_maybeuninit_pref(pref, true, out_size, "output buffer")?;
 
-    let q3_idct = kernel.is_q3();
-    let idct_fn = select_idct_fn(parser.idct_method, q3_idct);
+    let idct_fn = super::super::idct_int::idct_int_tiered_q3;
     let mut decoder = setup_entropy_decoder(parser, scan_components);
     let mut state = McuRowState::new();
     let inputs = LoopInputs {
@@ -1636,12 +1612,10 @@ pub(super) fn decode_baseline_streaming_c2h2v2(
         #[cfg(target_arch = "x86_64")]
         idct_v3: <archmage::X64V3Token as archmage::SimdToken>::summon(),
         kernel,
-        ycc_mode: kernel
-            .ycc_mode()
-            .unwrap_or(crate::color::ycbcr::YccMode::Turbo16),
-        q3_idct,
-        turbo_color: parser.idct_method.uses_turbo_h2v2_bias(),
-        fast_integer: !q3_idct && parser.idct_method == IdctMethod::LibjpegFast,
+        ycc_mode: crate::color::ycbcr::YccMode::Turbo16,
+        q3_idct: true,
+        turbo_color: true,
+        fast_integer: false,
     };
 
     let decode_c2h2v2_row = |decoder: &mut EntropyDecoder<'_, '_>,
@@ -1780,43 +1754,42 @@ pub(super) fn decode_baseline_streaming_c2h2v2(
                 stop.check()?;
             }
         }
-        if mcu_rows > 0 {
-            let real_rows_in_strip = c2_h.min(downsampled_h.saturating_sub((mcu_rows - 1) * c2_h));
-            if real_rows_in_strip < c2_h {
-                let last_real = c2_data_offset + (real_rows_in_strip - 1) * c2_w;
-                for pad_row in real_rows_in_strip..c2_h {
-                    let dst = c2_data_offset + pad_row * c2_w;
-                    c2_a.copy_within(last_real..last_real + c2_w, dst);
-                }
+        // Flush the final delayed MCU row (`height > 0` guarantees `mcu_rows >= 1`).
+        let real_rows_in_strip = c2_h.min(downsampled_h.saturating_sub((mcu_rows - 1) * c2_h));
+        if real_rows_in_strip < c2_h {
+            let last_real = c2_data_offset + (real_rows_in_strip - 1) * c2_w;
+            for pad_row in real_rows_in_strip..c2_h {
+                let dst = c2_data_offset + pad_row * c2_w;
+                c2_a.copy_within(last_real..last_real + c2_w, dst);
             }
-            let last_data = c2_h * c2_w;
-            let below_start = (c2_h + 1) * c2_w;
-            c2_a.copy_within(last_data..last_data + c2_w, below_start);
-            fixup_h_padding(&mut c2_a, downsampled_w, c2_w, ext_h);
-            upsample_h2v2_strip_ext(
-                &c2_a,
-                c2_w,
-                c2_w,
-                c2_h,
-                &mut c2_up,
-                full_w,
-                full_w,
-                inputs.turbo_color,
-                &mut cs_a,
-                &mut cs_b,
+        }
+        let last_data = c2_h * c2_w;
+        let below_start = (c2_h + 1) * c2_w;
+        c2_a.copy_within(last_data..last_data + c2_w, below_start);
+        fixup_h_padding(&mut c2_a, downsampled_w, c2_w, ext_h);
+        upsample_h2v2_strip_ext(
+            &c2_a,
+            c2_w,
+            c2_w,
+            c2_h,
+            &mut c2_up,
+            full_w,
+            full_w,
+            inputs.turbo_color,
+            &mut cs_a,
+            &mut cs_b,
+        );
+        let y_start = (mcu_rows - 1) * full_h;
+        let rows = full_h.min(height.saturating_sub(y_start));
+        for row in 0..rows {
+            let s = row * full_w;
+            let o = (y_start + row) * row_bytes;
+            kernel.row(
+                &c0_a[s..s + cols],
+                &c1_a[s..s + cols],
+                &c2_up[s..s + cols],
+                &mut out[o..o + row_bytes],
             );
-            let y_start = (mcu_rows - 1) * full_h;
-            let rows = full_h.min(height.saturating_sub(y_start));
-            for row in 0..rows {
-                let s = row * full_w;
-                let o = (y_start + row) * row_bytes;
-                kernel.row(
-                    &c0_a[s..s + cols],
-                    &c1_a[s..s + cols],
-                    &c2_up[s..s + cols],
-                    &mut out[o..o + row_bytes],
-                );
-            }
         }
     } else {
         for mcu_y in 0..mcu_rows {

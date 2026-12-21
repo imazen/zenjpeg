@@ -322,13 +322,6 @@ impl LayoutParams {
             || (self.use_qybr && matches!(self.qybr_subsampling, QYbrSubsampling::Full))
     }
 
-    /// True if component 2 is quarter-resolution (`XYB BQuarter` or `QYbr ByQuarter`).
-    #[cfg_attr(not(feature = "__diagnostics"), allow(dead_code))]
-    #[inline]
-    pub const fn is_c2_quarter(&self) -> bool {
-        self.has_c2_plane() && !self.is_c2_full()
-    }
-
     /// Chroma strip height for a given actual strip height.
     ///
     /// For full-height strips, this equals `self.c_strip_height`.

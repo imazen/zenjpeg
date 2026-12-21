@@ -740,3 +740,55 @@ impl StreamingEncoderBuilder {
         subtotal + subtotal / 20
     }
 }
+
+#[cfg(test)]
+mod qybr_validation_tests {
+    use super::*;
+
+    #[test]
+    fn qybr_builder_validation_and_lookahead() {
+        let mut b_ok = StreamingEncoderBuilder::new(64, 64);
+        b_ok.ycbcr_input = true;
+        assert!(b_ok.validate_input().is_ok());
+
+        let mut b_xyb = StreamingEncoderBuilder::new(64, 64);
+        b_xyb.ycbcr_input = true;
+        b_xyb.use_xyb = true;
+        assert!(b_xyb.validate_input().is_err());
+
+        let mut b = StreamingEncoderBuilder::new(64, 64);
+        b.ycbcr_input = true;
+        b.use_qybr = true;
+        assert!(b.validate_input().is_err());
+
+        let mut b_rgb_ycc = StreamingEncoderBuilder::new(64, 64);
+        b_rgb_ycc.ycbcr_input = true;
+        b_rgb_ycc.use_rgb = true;
+        assert!(b_rgb_ycc.validate_input().is_err());
+
+        let mut b2 = StreamingEncoderBuilder::new(64, 64);
+        b2.use_xyb = true;
+        b2.use_qybr = true;
+        assert!(b2.validate_input().is_err());
+
+        let mut b_rgb_xyb = StreamingEncoderBuilder::new(64, 64);
+        b_rgb_xyb.use_rgb = true;
+        b_rgb_xyb.use_xyb = true;
+        assert!(b_rgb_xyb.validate_input().is_err());
+
+        let mut b3 = StreamingEncoderBuilder::new(64, 64);
+        b3.use_rgb = true;
+        b3.use_qybr = true;
+        assert!(b3.validate_input().is_err());
+
+        let mut b4 = StreamingEncoderBuilder::new(64, 64);
+        b4.use_qybr = true;
+        b4.subsampling = Subsampling::S444;
+        assert!(!b4.has_extra_aq_lookahead());
+        b4.mode = JpegMode::Progressive;
+        b4.trellis = Some(crate::encode::trellis::TrellisConfig::default());
+        b4.trellis_rdo = crate::encode::trellis::TrellisRdoMode::EmpiricalFast;
+        assert!(b4.estimate_memory_usage() > 0);
+        assert!(b4.estimate_memory_ceiling() > 0);
+    }
+}
