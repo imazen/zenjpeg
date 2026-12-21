@@ -208,29 +208,51 @@ pub enum IdctMethod {
     /// targets receive the same saturated 8-bit samples (there is no unclamped
     /// fast-integer kernel).
     LibjpegFast,
+
+    /// 13-bit Loeffler IDCT retaining 3 fractional bits (`Q.3` centered:
+    /// `round((sample - 128) * 8)`, clamped `[-2047, 2047]`) into chroma
+    /// upsampling and YCbCr→RGB conversion instead of truncating each
+    /// component to 8-bit integers after IDCT.
+    ///
+    /// Eliminates intermediate 8-bit quantization between IDCT and color
+    /// conversion, matching floating-point `SrgbF32` decode within ~0.02%
+    /// BD-rate (~2.4% smaller equivalent bitrate on YCbCr 4:4:4 and ~1.6% on
+    /// YCbCr 4:2:0 versus default [`Libjpeg`](Self::Libjpeg)) while staying on
+    /// the integer SIMD decode paths (zero float planes, ~same throughput).
+    ///
+    /// Output differs from libjpeg-turbo by ±1 where fractional chroma or luma
+    /// rounds more accurately. Applies to 8-bit YCbCr frames; 1-component
+    /// grayscale, RGB identity, 12-bit, and raw native-i16 planar reads use
+    /// [`Libjpeg`](Self::Libjpeg).
+    Fractional,
 }
 
 impl IdctMethod {
     /// The method a frame with `num_components` components decodes with:
-    /// 1-component frames never use [`Jpegli`](Self::Jpegli) (#154) — they take
+    /// 1-component frames never use [`Jpegli`](Self::Jpegli) (#154) or
+    /// [`Fractional`](Self::Fractional) (with no chroma upsampling or color
+    /// matrix, `Q.3` rounded to `u8` would double-round) — they take
     /// [`Libjpeg`](Self::Libjpeg), so the gray plane is identical on every
     /// path; [`LibjpegFast`](Self::LibjpegFast) applies to gray as
     /// libjpeg-turbo's does. Every consumer of the requested method
     /// (`decode()`, the scanline strips, the wave reader) goes through this.
     pub(crate) fn for_components(self, num_components: usize) -> Self {
-        if num_components == 1 && self == IdctMethod::Jpegli {
+        if num_components == 1 && matches!(self, IdctMethod::Jpegli | IdctMethod::Fractional) {
             IdctMethod::Libjpeg
         } else {
             self
         }
     }
 
-    /// Whether the decode's h2v2 upsampling biases and YCbCr→RGB tables are
-    /// libjpeg-turbo's: [`Libjpeg`](Self::Libjpeg) and
-    /// [`LibjpegFast`](Self::LibjpegFast).
+    /// Whether the decode uses libjpeg-turbo's fixed `(8, 7)` h2v2 fancy
+    /// upsampling rounding bias: [`Libjpeg`](Self::Libjpeg),
+    /// [`LibjpegFast`](Self::LibjpegFast), and [`Fractional`](Self::Fractional).
     #[inline]
-    pub(crate) fn is_libjpeg_exact(self) -> bool {
-        matches!(self, IdctMethod::Libjpeg | IdctMethod::LibjpegFast)
+    pub(crate) fn uses_turbo_h2v2_bias(self) -> bool {
+        matches!(
+            self,
+            IdctMethod::Libjpeg | IdctMethod::LibjpegFast | IdctMethod::Fractional
+        )
     }
 }
 

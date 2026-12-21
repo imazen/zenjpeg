@@ -969,6 +969,7 @@ impl<'a> JpegParser<'a> {
 
                     // IDCT directly to strip buffer
                     let dst_offset = mcu_x * 8;
+                    let q3_idct = kernel.is_q3();
                     if self.idct_method == super::super::IdctMethod::LibjpegFast {
                         // JDCT_IFAST: one fused dequantize + IDCT for every block
                         // (the kernel's DC-only shortcut gives the same lanes as
@@ -981,19 +982,30 @@ impl<'a> JpegParser<'a> {
                         );
                     } else if coeff_count <= 1 {
                         let dc = coeffs[0] as i32 * quant[0] as i32;
-                        #[cfg(target_arch = "x86_64")]
-                        let is_turbo_v3 = self.idct_method == super::super::IdctMethod::Libjpeg
-                            && idct_v3.is_some();
-                        #[cfg(not(target_arch = "x86_64"))]
-                        let is_turbo_v3 = false;
-                        if is_turbo_v3 {
-                            super::super::idct_int::idct_int_dc_only_w16(
+                        if q3_idct {
+                            super::super::idct_int::idct_int_dc_only_q3(
                                 dc,
                                 &mut strip[dst_offset..],
                                 strip_width,
                             );
                         } else {
-                            idct_int_dc_only(dc, &mut strip[dst_offset..], strip_width);
+                            #[cfg(target_arch = "x86_64")]
+                            let is_turbo_v3 = matches!(
+                                self.idct_method,
+                                super::super::IdctMethod::Libjpeg
+                                    | super::super::IdctMethod::Fractional
+                            ) && idct_v3.is_some();
+                            #[cfg(not(target_arch = "x86_64"))]
+                            let is_turbo_v3 = false;
+                            if is_turbo_v3 {
+                                super::super::idct_int::idct_int_dc_only_w16(
+                                    dc,
+                                    &mut strip[dst_offset..],
+                                    strip_width,
+                                );
+                            } else {
+                                idct_int_dc_only(dc, &mut strip[dst_offset..], strip_width);
+                            }
                         }
                     } else {
                         let strip_out = &mut strip[dst_offset..];
@@ -1001,32 +1013,46 @@ impl<'a> JpegParser<'a> {
                         let mut handled = false;
                         #[cfg(target_arch = "x86_64")]
                         if let Some(token) = idct_v3 {
-                            match self.idct_method {
-                                super::super::IdctMethod::Libjpeg => {
-                                    // i16 pmaddwd kernel — bit-identical to
-                                    // mozjpeg's jidctint-avx2.asm on all inputs.
-                                    let ok =
-                                        super::super::idct_int::idct_int_libjpeg_streaming_avx2_w16(
+                            if q3_idct {
+                                super::super::idct_int::idct_int_q3_streaming_avx2_w16(
+                                    token,
+                                    &coeffs,
+                                    quant,
+                                    strip_out,
+                                    strip_width,
+                                );
+                            } else {
+                                match self.idct_method {
+                                    super::super::IdctMethod::Libjpeg
+                                    | super::super::IdctMethod::Fractional => {
+                                        // i16 pmaddwd kernel — bit-identical to
+                                        // mozjpeg's jidctint-avx2.asm on all inputs.
+                                        let ok = super::super::idct_int::idct_int_libjpeg_streaming_avx2_w16(
                                             token,
                                             &coeffs,
                                             quant,
                                             strip_out,
                                             strip_width,
                                         );
-                                    debug_assert!(ok);
-                                    let _ = ok;
-                                }
-                                super::super::IdctMethod::Jpegli => {
-                                    dequantize_natural_i32_into(&coeffs, quant, &mut dequant_buf);
-                                    super::super::idct_int::idct_int_streaming_avx2(
-                                        token,
-                                        &mut dequant_buf,
-                                        strip_out,
-                                        strip_width,
-                                    );
-                                }
-                                super::super::IdctMethod::LibjpegFast => {
-                                    unreachable!("handled above")
+                                        debug_assert!(ok);
+                                        let _ = ok;
+                                    }
+                                    super::super::IdctMethod::Jpegli => {
+                                        dequantize_natural_i32_into(
+                                            &coeffs,
+                                            quant,
+                                            &mut dequant_buf,
+                                        );
+                                        super::super::idct_int::idct_int_streaming_avx2(
+                                            token,
+                                            &mut dequant_buf,
+                                            strip_out,
+                                            strip_width,
+                                        );
+                                    }
+                                    super::super::IdctMethod::LibjpegFast => {
+                                        unreachable!("handled above")
+                                    }
                                 }
                             }
                             handled = true;
@@ -1034,24 +1060,33 @@ impl<'a> JpegParser<'a> {
                         if !handled {
                             // scalar fallback
                             dequantize_natural_i32_into(&coeffs, quant, &mut dequant_buf);
-                            match self.idct_method {
-                                super::super::IdctMethod::Libjpeg => {
-                                    super::super::idct_int::idct_int_libjpeg(
-                                        &mut dequant_buf,
-                                        strip_out,
-                                        strip_width,
-                                    );
-                                }
-                                super::super::IdctMethod::Jpegli => {
-                                    idct_int_tiered(
-                                        &mut dequant_buf,
-                                        strip_out,
-                                        strip_width,
-                                        coeff_count,
-                                    );
-                                }
-                                super::super::IdctMethod::LibjpegFast => {
-                                    unreachable!("handled above")
+                            if q3_idct {
+                                super::super::idct_int::idct_int_libjpeg_q3(
+                                    &dequant_buf,
+                                    strip_out,
+                                    strip_width,
+                                );
+                            } else {
+                                match self.idct_method {
+                                    super::super::IdctMethod::Libjpeg
+                                    | super::super::IdctMethod::Fractional => {
+                                        super::super::idct_int::idct_int_libjpeg(
+                                            &mut dequant_buf,
+                                            strip_out,
+                                            strip_width,
+                                        );
+                                    }
+                                    super::super::IdctMethod::Jpegli => {
+                                        idct_int_tiered(
+                                            &mut dequant_buf,
+                                            strip_out,
+                                            strip_width,
+                                            coeff_count,
+                                        );
+                                    }
+                                    super::super::IdctMethod::LibjpegFast => {
+                                        unreachable!("handled above")
+                                    }
                                 }
                             }
                         }
@@ -1195,7 +1230,8 @@ impl<'a> JpegParser<'a> {
             self.idct_method,
             use_fused_box,
         )?;
-        let idct_fn = baseline_streaming::select_idct_fn(self.idct_method);
+        let q3_idct = kernel.is_q3();
+        let idct_fn = baseline_streaming::select_idct_fn(self.idct_method, q3_idct);
 
         // ---- Phase 5: entropy decoder setup ----
         let mut decoder = baseline_streaming::setup_entropy_decoder(self, scan_components);
@@ -1218,7 +1254,11 @@ impl<'a> JpegParser<'a> {
             #[cfg(target_arch = "x86_64")]
             idct_v3: archmage::X64V3Token::summon(),
             kernel,
-            turbo_color: self.idct_method.is_libjpeg_exact(),
+            ycc_mode: kernel
+                .ycc_mode()
+                .unwrap_or(crate::color::ycbcr::YccMode::Turbo16),
+            q3_idct,
+            turbo_color: self.idct_method.uses_turbo_h2v2_bias(),
             fast_integer: self.idct_method == super::super::IdctMethod::LibjpegFast,
         };
 

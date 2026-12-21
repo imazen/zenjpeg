@@ -345,9 +345,9 @@ pub(super) fn select_upsample_fn(
     };
     Ok(Some(match (geom.h_ratio, geom.v_ratio) {
         (2, 2) => match chroma_upsampling {
-            // IdctMethod::Libjpeg / LibjpegFast => turbo's fixed rounding bias (H2v2Bias).
+            // IdctMethod::Libjpeg / LibjpegFast / Fractional => turbo's fixed rounding bias.
             ChromaUpsampling::Triangle => {
-                if idct_method.is_libjpeg_exact() {
+                if idct_method.uses_turbo_h2v2_bias() {
                     upsample_h2v2_i16_libjpeg_turbo
                 } else {
                     upsample_h2v2_i16_libjpeg
@@ -374,11 +374,20 @@ pub(super) fn select_upsample_fn(
     }))
 }
 
-/// Select the IDCT function pointer based on method config.
+/// Select the IDCT function pointer based on method config and whether the
+/// row kernel expects centered `Q.3` samples.
 #[inline]
-pub(super) fn select_idct_fn(method: IdctMethod) -> fn(&mut [i32; 64], &mut [i16], usize, u8) {
+pub(super) fn select_idct_fn(
+    method: IdctMethod,
+    q3_idct: bool,
+) -> fn(&mut [i32; 64], &mut [i16], usize, u8) {
+    if q3_idct {
+        return super::super::idct_int::idct_int_tiered_q3;
+    }
     match method {
-        IdctMethod::Libjpeg => super::super::idct_int::idct_int_tiered_libjpeg,
+        IdctMethod::Libjpeg | IdctMethod::Fractional => {
+            super::super::idct_int::idct_int_tiered_libjpeg
+        }
         IdctMethod::Jpegli => idct_int_tiered,
         // Never called: `LoopInputs::fast_integer` routes every block (DC-only
         // ones included) to the fused JDCT_IFAST kernel before this pointer.
@@ -605,16 +614,17 @@ pub(crate) fn output_fancy_strip_fused(
     width: usize,
     y_start: usize,
     rows: usize,
-    turbo: bool,
+    ycc_mode: crate::color::ycbcr::YccMode,
     swap_rb: bool,
     cs_cb: &mut [i16],
     cs_cr: &mut [i16],
 ) {
-    use crate::color::ycbcr::rgb_u8_swap_rb_inplace;
+    use crate::color::ycbcr::{YCC_Q3, YCC_TURBO16, YCC_ZUNE14, YccMode, rgb_u8_swap_rb_inplace};
     use crate::decode::upsample::h2v2_colsum_ext_avx2;
 
     let w = c_strip_width;
     let cols = width.min(y_strip_width);
+    let turbo_bias = !matches!(ycc_mode, YccMode::Zune14);
 
     for in_y in 0..c_strip_height {
         let upper = 2 * in_y;
@@ -632,8 +642,8 @@ pub(crate) fn output_fancy_strip_fused(
         h2v2_colsum_ext_avx2(_token, near_cr, &cr[far_a..far_a + w], cs_cr);
         let y_off = upper * y_strip_width;
         let rgb_off = (y_start + upper) * width * 3;
-        if turbo {
-            crate::color::ycbcr::fused_h2v2_fancy_ycbcr_row_avx2::<true>(
+        match ycc_mode {
+            YccMode::Q3 => crate::color::ycbcr::fused_h2v2_fancy_ycbcr_row_avx2::<YCC_Q3>(
                 _token,
                 &y_strip[y_off..y_off + cols],
                 cs_cb,
@@ -642,9 +652,20 @@ pub(crate) fn output_fancy_strip_fused(
                 cols,
                 8,
                 7,
-            );
-        } else {
-            crate::color::ycbcr::fused_h2v2_fancy_ycbcr_row_avx2::<false>(
+            ),
+            YccMode::Turbo16 => {
+                crate::color::ycbcr::fused_h2v2_fancy_ycbcr_row_avx2::<YCC_TURBO16>(
+                    _token,
+                    &y_strip[y_off..y_off + cols],
+                    cs_cb,
+                    cs_cr,
+                    &mut rgb[rgb_off..rgb_off + cols * 3],
+                    cols,
+                    8,
+                    7,
+                )
+            }
+            YccMode::Zune14 => crate::color::ycbcr::fused_h2v2_fancy_ycbcr_row_avx2::<YCC_ZUNE14>(
                 _token,
                 &y_strip[y_off..y_off + cols],
                 cs_cb,
@@ -653,14 +674,14 @@ pub(crate) fn output_fancy_strip_fused(
                 cols,
                 8,
                 7,
-            );
+            ),
         }
         if swap_rb {
             rgb_u8_swap_rb_inplace(&mut rgb[rgb_off..rgb_off + cols * 3]);
         }
 
         // Lower output row (far = row below near). Alternating bias swaps the
-        // rounding taps; turbo keeps (8,7) on both.
+        // rounding taps; turbo/Q3 keeps (8,7) on both.
         let lower = upper + 1;
         if lower >= rows {
             continue;
@@ -669,20 +690,13 @@ pub(crate) fn output_fancy_strip_fused(
         h2v2_colsum_ext_avx2(_token, near_cr, &cr[far_b..far_b + w], cs_cr);
         let y_off = lower * y_strip_width;
         let rgb_off = (y_start + lower) * width * 3;
-        let (bl, br) = if turbo { (8i16, 7i16) } else { (7i16, 8i16) };
-        if turbo {
-            crate::color::ycbcr::fused_h2v2_fancy_ycbcr_row_avx2::<true>(
-                _token,
-                &y_strip[y_off..y_off + cols],
-                cs_cb,
-                cs_cr,
-                &mut rgb[rgb_off..rgb_off + cols * 3],
-                cols,
-                bl,
-                br,
-            );
+        let (bl, br) = if turbo_bias {
+            (8i16, 7i16)
         } else {
-            crate::color::ycbcr::fused_h2v2_fancy_ycbcr_row_avx2::<false>(
+            (7i16, 8i16)
+        };
+        match ycc_mode {
+            YccMode::Q3 => crate::color::ycbcr::fused_h2v2_fancy_ycbcr_row_avx2::<YCC_Q3>(
                 _token,
                 &y_strip[y_off..y_off + cols],
                 cs_cb,
@@ -691,7 +705,29 @@ pub(crate) fn output_fancy_strip_fused(
                 cols,
                 bl,
                 br,
-            );
+            ),
+            YccMode::Turbo16 => {
+                crate::color::ycbcr::fused_h2v2_fancy_ycbcr_row_avx2::<YCC_TURBO16>(
+                    _token,
+                    &y_strip[y_off..y_off + cols],
+                    cs_cb,
+                    cs_cr,
+                    &mut rgb[rgb_off..rgb_off + cols * 3],
+                    cols,
+                    bl,
+                    br,
+                )
+            }
+            YccMode::Zune14 => crate::color::ycbcr::fused_h2v2_fancy_ycbcr_row_avx2::<YCC_ZUNE14>(
+                _token,
+                &y_strip[y_off..y_off + cols],
+                cs_cb,
+                cs_cr,
+                &mut rgb[rgb_off..rgb_off + cols * 3],
+                cols,
+                bl,
+                br,
+            ),
         }
         if swap_rb {
             rgb_u8_swap_rb_inplace(&mut rgb[rgb_off..rgb_off + cols * 3]);
@@ -765,14 +801,22 @@ fn output_fancy_h1v2_strip(
                 &cr[far_row..far_row + cols],
                 &mut rgb[rgb_off..rgb_off + cols * 3],
             );
-            if inputs.turbo_color {
-                crate::color::ycbcr::fused_h1v2_fancy_ycbcr_row_avx2::<true>(
-                    token, y_r, cb_n, cb_f, cr_n, cr_f, out, cols, bias,
-                );
-            } else {
-                crate::color::ycbcr::fused_h1v2_fancy_ycbcr_row_avx2::<false>(
-                    token, y_r, cb_n, cb_f, cr_n, cr_f, out, cols, bias,
-                );
+            match inputs.ycc_mode {
+                crate::color::ycbcr::YccMode::Q3 => {
+                    crate::color::ycbcr::fused_h1v2_fancy_ycbcr_row_avx2::<
+                        { crate::color::ycbcr::YCC_Q3 },
+                    >(token, y_r, cb_n, cb_f, cr_n, cr_f, out, cols, bias);
+                }
+                crate::color::ycbcr::YccMode::Turbo16 => {
+                    crate::color::ycbcr::fused_h1v2_fancy_ycbcr_row_avx2::<
+                        { crate::color::ycbcr::YCC_TURBO16 },
+                    >(token, y_r, cb_n, cb_f, cr_n, cr_f, out, cols, bias);
+                }
+                crate::color::ycbcr::YccMode::Zune14 => {
+                    crate::color::ycbcr::fused_h1v2_fancy_ycbcr_row_avx2::<
+                        { crate::color::ycbcr::YCC_ZUNE14 },
+                    >(token, y_r, cb_n, cb_f, cr_n, cr_f, out, cols, bias);
+                }
             }
             if fused_swap == Some(true) {
                 crate::color::ycbcr::rgb_u8_swap_rb_inplace(out);
@@ -830,9 +874,13 @@ pub(super) struct LoopInputs<'a, 'b> {
     pub idct_v3: Option<archmage::X64V3Token>,
     /// Planes → pixels for the frame's colour model and the output layout.
     pub kernel: RowKernel,
-    /// `IdctMethod::Libjpeg` or `LibjpegFast`: libjpeg-turbo's h2v2 upsampling
-    /// bias and (for a YCbCr kernel) colour tables; the kernel carries the
-    /// same flag. Under `Libjpeg` it also selects the wrap-faithful islow IDCT.
+    /// `YccMode` for YCbCr fused kernels (`Zune14`, `Turbo16`, `Q3`).
+    pub ycc_mode: crate::color::ycbcr::YccMode,
+    /// True when the row kernel expects centered `Q.3` IDCT samples.
+    pub q3_idct: bool,
+    /// `IdctMethod::Libjpeg` / `LibjpegFast` / `Fractional`: turbo's fixed
+    /// h2v2 upsampling bias. Under `Libjpeg` (when `!q3_idct && !fast_integer`),
+    /// also selects the wrap-faithful 16-bit islow IDCT.
     pub turbo_color: bool,
     /// `IdctMethod::LibjpegFast`: every block, DC-only ones included, goes
     /// through the fused JDCT_IFAST kernel (`idct_int_ifast`) instead of
@@ -844,11 +892,12 @@ impl LoopInputs<'_, '_> {
     /// Whether full blocks go through the wrap-faithful 16-bit IDCT (x86-64
     /// with AVX2, libjpeg-turbo colour): DC-only blocks must then take the
     /// matching 16-bit shortcut, or the two paths disagree on corrupt input.
+    /// Callers have already handled `fast_integer` and `q3_idct`.
     #[inline]
     fn w16_idct(&self) -> bool {
         #[cfg(target_arch = "x86_64")]
         {
-            self.turbo_color && !self.fast_integer && self.idct_v3.is_some()
+            self.turbo_color && self.idct_v3.is_some()
         }
         #[cfg(not(target_arch = "x86_64"))]
         {
@@ -866,7 +915,9 @@ impl LoopInputs<'_, '_> {
             return;
         }
         let dc = coeffs[0] as i32 * quant[0] as i32;
-        if self.w16_idct() {
+        if self.q3_idct {
+            super::super::idct_int::idct_int_dc_only_q3(dc, out, stride);
+        } else if self.w16_idct() {
             idct_int_dc_only_w16(dc, out, stride);
         } else {
             idct_int_dc_only(dc, out, stride);
@@ -896,9 +947,12 @@ fn run_block_idct(
     #[cfg(target_arch = "x86_64")]
     if let Some(token) = inputs.idct_v3 {
         use super::super::idct_int::{
-            idct_int_libjpeg, idct_int_libjpeg_streaming_avx2_w16, idct_int_streaming_avx2,
+            idct_int_libjpeg, idct_int_libjpeg_streaming_avx2_w16, idct_int_q3_streaming_avx2_w16,
+            idct_int_streaming_avx2,
         };
-        if inputs.turbo_color {
+        if inputs.q3_idct {
+            idct_int_q3_streaming_avx2_w16(token, coeffs, quant, out, stride);
+        } else if inputs.turbo_color {
             // IdctMethod::Libjpeg: fused dequantize + guarded kernel; the
             // scalar i64 fallback keeps bit-exactness outside the i16 window.
             if !idct_int_libjpeg_streaming_avx2_w16(token, coeffs, quant, out, stride) {
@@ -1026,7 +1080,7 @@ pub(super) fn run_fancy_h2v2_loop(
                         geom.width,
                         y_start,
                         rows,
-                        inputs.turbo_color,
+                        inputs.ycc_mode,
                         swap_rb,
                         &mut bufs.cs_a,
                         &mut bufs.cs_b,
@@ -1168,7 +1222,7 @@ pub(super) fn run_fancy_h2v2_loop(
                     geom.width,
                     y_start,
                     rows,
-                    inputs.turbo_color,
+                    inputs.ycc_mode,
                     swap_rb,
                     &mut bufs.cs_a,
                     &mut bufs.cs_b,
@@ -1328,26 +1382,40 @@ pub(super) fn run_simple_loop(
                     let y_off = r * y_strip_width;
                     let c_off = r * c_strip_width;
                     let rgb_off = (y_start + r) * width * 3;
-                    if inputs.turbo_color {
-                        fused_h2v1_fancy_ycbcr_row_avx2::<true>(
-                            token,
-                            &bufs.y_strip_a[y_off..y_off + cols],
-                            &bufs.cb_a[c_off..c_off + real_cw],
-                            &bufs.cr_a[c_off..c_off + real_cw],
-                            &mut bufs.rgb[rgb_off..rgb_off + cols * 3],
-                            cols,
-                            real_cw,
-                        );
-                    } else {
-                        fused_h2v1_fancy_ycbcr_row_avx2::<false>(
-                            token,
-                            &bufs.y_strip_a[y_off..y_off + cols],
-                            &bufs.cb_a[c_off..c_off + real_cw],
-                            &bufs.cr_a[c_off..c_off + real_cw],
-                            &mut bufs.rgb[rgb_off..rgb_off + cols * 3],
-                            cols,
-                            real_cw,
-                        );
+                    match inputs.ycc_mode {
+                        crate::color::ycbcr::YccMode::Q3 => {
+                            fused_h2v1_fancy_ycbcr_row_avx2::<{ crate::color::ycbcr::YCC_Q3 }>(
+                                token,
+                                &bufs.y_strip_a[y_off..y_off + cols],
+                                &bufs.cb_a[c_off..c_off + real_cw],
+                                &bufs.cr_a[c_off..c_off + real_cw],
+                                &mut bufs.rgb[rgb_off..rgb_off + cols * 3],
+                                cols,
+                                real_cw,
+                            );
+                        }
+                        crate::color::ycbcr::YccMode::Turbo16 => {
+                            fused_h2v1_fancy_ycbcr_row_avx2::<{ crate::color::ycbcr::YCC_TURBO16 }>(
+                                token,
+                                &bufs.y_strip_a[y_off..y_off + cols],
+                                &bufs.cb_a[c_off..c_off + real_cw],
+                                &bufs.cr_a[c_off..c_off + real_cw],
+                                &mut bufs.rgb[rgb_off..rgb_off + cols * 3],
+                                cols,
+                                real_cw,
+                            );
+                        }
+                        crate::color::ycbcr::YccMode::Zune14 => {
+                            fused_h2v1_fancy_ycbcr_row_avx2::<{ crate::color::ycbcr::YCC_ZUNE14 }>(
+                                token,
+                                &bufs.y_strip_a[y_off..y_off + cols],
+                                &bufs.cb_a[c_off..c_off + real_cw],
+                                &bufs.cr_a[c_off..c_off + real_cw],
+                                &mut bufs.rgb[rgb_off..rgb_off + cols * 3],
+                                cols,
+                                real_cw,
+                            );
+                        }
                     }
                     if swap_rb {
                         crate::color::ycbcr::rgb_u8_swap_rb_inplace(

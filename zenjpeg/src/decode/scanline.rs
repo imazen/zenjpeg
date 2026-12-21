@@ -318,6 +318,8 @@ impl<'a> ScanlineReader<'a> {
                 strip.chroma_upsampling = super::ChromaUpsampling::NearestNeighbor;
             }
         }
+        let planes = plane_matrix(color_model, strip.idct_method)?;
+        strip.q3_centered = planes.is_q3();
 
         // Knusperli needs coefficients; its requests never reach this reader.
         let deblock_strength = boundary_strength(
@@ -367,7 +369,7 @@ impl<'a> ScanlineReader<'a> {
             coeffs_buf: [0i16; DCT_BLOCK_SIZE],
             prev_coeff_counts: [64; 4],
             color_model,
-            planes: plane_matrix(color_model, idct_method)?,
+            planes,
             stored_coeffs: None,
             float: None,
             float_orientation: zenpixels::Orientation::Identity,
@@ -465,6 +467,8 @@ impl<'a> ScanlineReader<'a> {
                 strip.chroma_upsampling = super::ChromaUpsampling::NearestNeighbor;
             }
         }
+        let planes = plane_matrix(color_model, strip.idct_method)?;
+        strip.q3_centered = planes.is_q3();
 
         let deblock_strength = boundary_strength(
             deblock_mode,
@@ -513,7 +517,7 @@ impl<'a> ScanlineReader<'a> {
             coeffs_buf: [0i16; DCT_BLOCK_SIZE],
             prev_coeff_counts: [64; 4],
             color_model,
-            planes: plane_matrix(color_model, idct_method)?,
+            planes,
             stored_coeffs: Some(coeffs),
             float: None,
             float_orientation: zenpixels::Orientation::Identity,
@@ -1823,9 +1827,16 @@ impl<'a> ScanlineReader<'a> {
                                 &mut temp_pixels,
                                 8,
                             );
+                        } else if self.strip.q3_centered {
+                            super::idct_int::idct_int_tiered_q3(
+                                &mut dequant_buf,
+                                &mut temp_pixels,
+                                8,
+                                coeff_count,
+                            );
                         } else {
                             match self.strip.idct_method {
-                                super::IdctMethod::Libjpeg => {
+                                super::IdctMethod::Libjpeg | super::IdctMethod::Fractional => {
                                     super::idct_int::idct_int_tiered_libjpeg(
                                         &mut dequant_buf,
                                         &mut temp_pixels,
@@ -2801,6 +2812,23 @@ impl<'a> ScanlineReader<'a> {
                     }
                 }
                 RowSrc::Planes(c0, c1, c2) => match planes {
+                    PlaneMatrix::YCbCr {
+                        mode: crate::color::ycbcr::YccMode::Q3,
+                    } => {
+                        for (px, ((&y, &cb), &cr)) in c0.iter().zip(c1).zip(c2).enumerate() {
+                            let (r, g, b) = ycbcr_to_rgb_f32(
+                                y as f32 * 0.125 + 128.0,
+                                cb as f32 * 0.125 + 128.0,
+                                cr as f32 * 0.125 + 128.0,
+                            );
+                            put(
+                                px,
+                                srgb_to_linear_f32(r / 255.0),
+                                srgb_to_linear_f32(g / 255.0),
+                                srgb_to_linear_f32(b / 255.0),
+                            );
+                        }
+                    }
                     PlaneMatrix::YCbCr { .. } => {
                         for (px, ((&y, &cb), &cr)) in c0.iter().zip(c1).zip(c2).enumerate() {
                             let [r, g, b] = linear_ycbcr(y, cb, cr);
@@ -2954,6 +2982,20 @@ impl<'a> ScanlineReader<'a> {
                     }
                 }
                 RowSrc::Planes(c0, c1, c2) => match planes {
+                    PlaneMatrix::YCbCr {
+                        mode: crate::color::ycbcr::YccMode::Q3,
+                    } => {
+                        for (px, ((&a, &b), &c)) in c0.iter().zip(c1).zip(c2).enumerate() {
+                            put(
+                                px,
+                                (
+                                    (a as f32 * 0.125 + 128.0) / 255.0,
+                                    (b as f32 * 0.125) / 255.0,
+                                    (c as f32 * 0.125) / 255.0,
+                                ),
+                            );
+                        }
+                    }
                     PlaneMatrix::YCbCr { .. } => {
                         for (px, ((&a, &b), &c)) in c0.iter().zip(c1).zip(c2).enumerate() {
                             put(
@@ -3042,6 +3084,11 @@ impl<'a> ScanlineReader<'a> {
                         *o = rgb_luma_f32(u8c(r), u8c(g), u8c(b));
                     }
                 }
+                RowSrc::Planes(c0, _, _) if planes.is_q3() => {
+                    for (o, &v) in out.iter_mut().zip(c0) {
+                        *o = ((v as f32 * 0.125 + 128.0) / 255.0).clamp(0.0, 1.0);
+                    }
+                }
                 RowSrc::Planes(c0, _, _) => {
                     for (o, &v) in out.iter_mut().zip(c0) {
                         *o = v as f32 / 255.0;
@@ -3116,6 +3163,14 @@ impl<'a> ScanlineReader<'a> {
                     for (o, ((&r, &g), &b)) in out.iter_mut().zip(c0.iter().zip(c1).zip(c2)) {
                         *o = rgb_luma_f32(u8c(r), u8c(g), u8c(b));
                     }
+                }
+                RowSrc::Planes(c0, _, _) if planes.is_q3() => {
+                    for (o, &v) in out.iter_mut().zip(c0) {
+                        *o = srgb_to_linear_f32(
+                            ((v as f32 * 0.125 + 128.0) / 255.0).clamp(0.0, 1.0),
+                        );
+                    }
+                    return;
                 }
                 RowSrc::Planes(c0, _, _) => {
                     for (o, &v) in out.iter_mut().zip(c0) {
@@ -3804,6 +3859,9 @@ impl RowSrc<'_> {
         if let Self::Planes(y, _, _) = self
             && matrix != PlaneMatrix::Identity
         {
+            if matrix.is_q3() {
+                return ((i32::from(y[x]) + 1024 + 4) >> 3).clamp(0, 255) as u16;
+            }
             return (y[x] as i64).clamp(0, (1i64 << precision) - 1) as u16;
         }
         let [r, g, b] = self.rgb16(x, precision, matrix).map(u64::from);

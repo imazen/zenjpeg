@@ -125,17 +125,21 @@ impl<'a> JpegParser<'a> {
                 .ok_or_else(|| Error::internal("missing quantization table"))
         };
         let quant = [quant(0)?, quant(1)?, quant(2)?];
-        let idct_fn: IdctFn = match self.idct_method {
-            IdctMethod::Libjpeg => idct_int_tiered_libjpeg,
-            IdctMethod::Jpegli => idct_int_tiered,
-            // Never called: `fast_integer` routes every block to the fused
-            // JDCT_IFAST kernel in `idct_block_into`.
-            IdctMethod::LibjpegFast => idct_int_tiered_libjpeg,
+        let idct_fn: IdctFn = if kernel.is_q3() {
+            super::super::idct_int::idct_int_tiered_q3
+        } else {
+            match self.idct_method {
+                IdctMethod::Libjpeg | IdctMethod::Fractional => idct_int_tiered_libjpeg,
+                IdctMethod::Jpegli => idct_int_tiered,
+                // Never called: `fast_integer` routes every block to the fused
+                // JDCT_IFAST kernel in `idct_block_into`.
+                IdctMethod::LibjpegFast => idct_int_tiered_libjpeg,
+            }
         };
         let triangle = chroma_upsampling == ChromaUpsampling::Triangle;
         let upsample: Option<UpsampleFn> = match chroma {
-            // IdctMethod::Libjpeg / LibjpegFast => turbo's fixed h2v2 rounding bias.
-            ChromaLayout::H2V2 if triangle => Some(if self.idct_method.is_libjpeg_exact() {
+            // IdctMethod::Libjpeg / LibjpegFast / Fractional => turbo's fixed h2v2 rounding bias.
+            ChromaLayout::H2V2 if triangle => Some(if self.idct_method.uses_turbo_h2v2_bias() {
                 upsample_h2v2_i16_libjpeg_turbo
             } else {
                 upsample_h2v2_i16_libjpeg
@@ -478,7 +482,9 @@ impl<'a> JpegParser<'a> {
                             p.width,
                             y0 - start * p.mcu_height,
                             rows,
-                            self.idct_method.is_libjpeg_exact(),
+                            p.kernel
+                                .ycc_mode()
+                                .unwrap_or(crate::color::ycbcr::YccMode::Turbo16),
                             p.kernel.fused_ycbcr() == Some(true),
                             &mut cs_cb,
                             &mut cs_cr,

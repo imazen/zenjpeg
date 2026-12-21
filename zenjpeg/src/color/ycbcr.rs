@@ -1045,17 +1045,71 @@ const TURBO_CR_TO_G: i32 = -46802; // -FIX(0.71414)
 const TURBO_CB_TO_G: i32 = -22554; // -FIX(0.34414)
 const TURBO_ROUND: i32 = 32768; // ONE_HALF = 1 << 15
 
-/// Default-vs-turbo YCbCr→RGB fixed-point constant set, returned as
-/// `(y_coeff, round, cr_to_r, cr_to_g, cb_to_g, cb_to_b, shift)`. `turbo`
-/// selects libjpeg-turbo's 16-bit table constants (byte-exact mozjpeg
-/// parity, IdctMethod::Libjpeg); otherwise the default zune-style 14-bit
-/// set. The scalar fallbacks call this; the SIMD kernels select inline on
-/// their `const TURBO` parameter (so it const-folds — `TURBO == false`
-/// compiles to byte-identical code to the pre-turbo kernels).
+// Centered Q.3 (`round((sample - 128) * 8)`) uses the same 16-bit BT.601
+// matrix constants shifted 3 extra bits (`>> 19`):
+//   R = (y_q3 * 65536 + (128 << 19) + (1 << 18) + cr_q3 * 91881) >> 19
+// Since |y_q3|, |cb_q3|, |cr_q3| <= 2047, peak i32 magnitude is <4.4e8 (<21%
+// of i32::MAX) — zero overflow possible.
+const Q3_ROUND: i32 = (128 << 19) + (1 << 18); // 67_371_008
+
+/// Const-generic mode tag for the SIMD YCbCr→RGB kernels.
+pub(crate) const YCC_ZUNE14: u8 = 0;
+pub(crate) const YCC_TURBO16: u8 = 1;
+pub(crate) const YCC_Q3: u8 = 2;
+
+/// Fixed-point YCbCr→RGB conversion mode for `i16` planes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum YccMode {
+    /// 14-bit zune-style BT.601 on `Q.0` `[0, 255]` planes (`IdctMethod::Jpegli`).
+    Zune14,
+    /// 16-bit libjpeg-turbo exact BT.601 on `Q.0` `[0, 255]` planes (`IdctMethod::Libjpeg` / `LibjpegFast`).
+    Turbo16,
+    /// 16-bit BT.601 on centered `Q.3` `i16` planes (`round((sample - 128) * 8)`, `IdctMethod::Fractional`).
+    Q3,
+}
+
+impl YccMode {
+    #[inline]
+    pub(crate) const fn from_idct_method(method: crate::decode::IdctMethod) -> Self {
+        match method {
+            crate::decode::IdctMethod::Jpegli => Self::Zune14,
+            crate::decode::IdctMethod::Libjpeg | crate::decode::IdctMethod::LibjpegFast => {
+                Self::Turbo16
+            }
+            crate::decode::IdctMethod::Fractional => Self::Q3,
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn as_u8(self) -> u8 {
+        match self {
+            Self::Zune14 => YCC_ZUNE14,
+            Self::Turbo16 => YCC_TURBO16,
+            Self::Q3 => YCC_Q3,
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn is_q3(self) -> bool {
+        matches!(self, Self::Q3)
+    }
+}
+
+/// Fixed-point YCbCr→RGB constant set for `MODE`, returned as
+/// `(y_coeff, round, cr_to_r, cr_to_g, cb_to_g, cb_to_b, shift)`.
 #[inline(always)]
-const fn ycc_consts(turbo: bool) -> (i32, i32, i32, i32, i32, i32, u32) {
-    if turbo {
-        (
+const fn ycc_consts_mode(mode: u8) -> (i32, i32, i32, i32, i32, i32, u32) {
+    match mode {
+        YCC_Q3 => (
+            TURBO_Y_CF,
+            Q3_ROUND,
+            TURBO_CR_TO_R,
+            TURBO_CR_TO_G,
+            TURBO_CB_TO_G,
+            TURBO_CB_TO_B,
+            19,
+        ),
+        YCC_TURBO16 => (
             TURBO_Y_CF,
             TURBO_ROUND,
             TURBO_CR_TO_R,
@@ -1063,9 +1117,8 @@ const fn ycc_consts(turbo: bool) -> (i32, i32, i32, i32, i32, i32, u32) {
             TURBO_CB_TO_G,
             TURBO_CB_TO_B,
             16,
-        )
-    } else {
-        (
+        ),
+        _ => (
             Y_CF_INT,
             YUV_ROUND,
             CR_TO_R_INT,
@@ -1073,7 +1126,7 @@ const fn ycc_consts(turbo: bool) -> (i32, i32, i32, i32, i32, i32, u32) {
             CB_TO_G_INT,
             CB_TO_B_INT,
             14,
-        )
+        ),
     }
 }
 
@@ -1081,7 +1134,15 @@ const fn ycc_consts(turbo: bool) -> (i32, i32, i32, i32, i32, i32, u32) {
 /// `turbo`). `cb_c`/`cr_c` are already centered (sample − 128).
 #[inline(always)]
 fn ycc_rgb_pixel(y: i32, cb_c: i32, cr_c: i32, turbo: bool) -> (u8, u8, u8) {
-    let (yc, rnd, crr, crg, cbg, cbb, sh) = ycc_consts(turbo);
+    ycc_rgb_pixel_mode(y, cb_c, cr_c, if turbo { YCC_TURBO16 } else { YCC_ZUNE14 })
+}
+
+/// Scalar YCbCr→RGB for one pixel. For `YCC_ZUNE14`/`YCC_TURBO16`, `y` is in
+/// `[0, 255]` and `cb_c`/`cr_c` are centered (`sample - 128`). For `YCC_Q3`,
+/// all three inputs are centered `Q.3` (`round((sample - 128) * 8)`).
+#[inline(always)]
+fn ycc_rgb_pixel_mode(y: i32, cb_c: i32, cr_c: i32, mode: u8) -> (u8, u8, u8) {
+    let (yc, rnd, crr, crg, cbg, cbb, sh) = ycc_consts_mode(mode);
     let ys = y * yc + rnd;
     let r = ((ys + cr_c * crr) >> sh).clamp(0, 255) as u8;
     let g = ((ys + cr_c * crg + cb_c * cbg) >> sh).clamp(0, 255) as u8;
@@ -1093,6 +1154,7 @@ fn ycc_rgb_pixel(y: i32, cb_c: i32, cr_c: i32, turbo: bool) -> (u8, u8, u8) {
 ///
 /// This is the fast path for standard JPEG decoding, avoiding f32 entirely.
 /// Input planes should be i16 with values in [0, 255] range (level-shifted IDCT output).
+#[cfg_attr(not(feature = "__test-utils"), allow(dead_code))]
 pub fn ycbcr_planes_i16_to_rgb_u8(
     y_plane: &[i16],
     cb_plane: &[i16],
@@ -1122,9 +1184,13 @@ pub fn ycbcr_planes_i16_to_rgb_u8(
         }
         if let Some(token) = archmage::X64V3Token::summon() {
             if turbo {
-                ycbcr_planes_i16_to_rgb_u8_avx2::<true>(token, y_plane, cb_plane, cr_plane, rgb);
+                ycbcr_planes_i16_to_rgb_u8_avx2::<YCC_TURBO16>(
+                    token, y_plane, cb_plane, cr_plane, rgb,
+                );
             } else {
-                ycbcr_planes_i16_to_rgb_u8_avx2::<false>(token, y_plane, cb_plane, cr_plane, rgb);
+                ycbcr_planes_i16_to_rgb_u8_avx2::<YCC_ZUNE14>(
+                    token, y_plane, cb_plane, cr_plane, rgb,
+                );
             }
             return;
         }
@@ -1145,6 +1211,7 @@ pub fn ycbcr_planes_i16_to_rgb_u8(
             i32::from(cr_plane[i]) - 128,
             turbo,
         );
+
         let idx = i * 3;
         rgb[idx] = r;
         rgb[idx + 1] = g;
@@ -1152,11 +1219,50 @@ pub fn ycbcr_planes_i16_to_rgb_u8(
     }
 }
 
+/// Mode-dispatched batch conversion of i16 YCbCr planes (`Q.0` or centered
+/// `Q.3`) to interleaved RGB u8.
+pub(crate) fn ycbcr_planes_i16_to_rgb_u8_mode(
+    y_plane: &[i16],
+    cb_plane: &[i16],
+    cr_plane: &[i16],
+    rgb: &mut [u8],
+    mode: YccMode,
+) {
+    match mode {
+        YccMode::Zune14 => ycbcr_planes_i16_to_rgb_u8(y_plane, cb_plane, cr_plane, rgb, false),
+        YccMode::Turbo16 => ycbcr_planes_i16_to_rgb_u8(y_plane, cb_plane, cr_plane, rgb, true),
+        YccMode::Q3 => {
+            debug_assert_eq!(y_plane.len(), cb_plane.len());
+            debug_assert_eq!(y_plane.len(), cr_plane.len());
+            debug_assert_eq!(rgb.len(), y_plane.len() * 3);
+
+            #[cfg(target_arch = "x86_64")]
+            if let Some(token) = archmage::X64V3Token::summon() {
+                ycbcr_planes_i16_to_rgb_u8_avx2::<YCC_Q3>(token, y_plane, cb_plane, cr_plane, rgb);
+                return;
+            }
+
+            for i in 0..y_plane.len() {
+                let (r, g, b) = ycc_rgb_pixel_mode(
+                    i32::from(y_plane[i]),
+                    i32::from(cb_plane[i]),
+                    i32::from(cr_plane[i]),
+                    YCC_Q3,
+                );
+                let idx = i * 3;
+                rgb[idx] = r;
+                rgb[idx + 1] = g;
+                rgb[idx + 2] = b;
+            }
+        }
+    }
+}
+
 /// AVX2 batch conversion of YCbCr planes to interleaved RGB.
 /// Processes 16 pixels at a time with direct pointer loads.
 #[cfg(target_arch = "x86_64")]
 #[arcane]
-fn ycbcr_planes_i16_to_rgb_u8_avx2<const TURBO: bool>(
+fn ycbcr_planes_i16_to_rgb_u8_avx2<const MODE: u8>(
     _token: archmage::X64V3Token,
     y_plane: &[i16],
     cb_plane: &[i16],
@@ -1167,27 +1273,24 @@ fn ycbcr_planes_i16_to_rgb_u8_avx2<const TURBO: bool>(
 
     let len = y_plane.len();
 
-    // `TURBO` selects libjpeg-turbo's 16-bit constants + a >>16 descale;
-    // it const-folds, so `TURBO == false` is byte-identical to the 14-bit
-    // original. `srai!` picks the shift the same way.
     macro_rules! srai {
         ($x:expr) => {{
-            if TURBO {
-                _mm256_srai_epi32($x, 16)
-            } else {
-                _mm256_srai_epi32($x, 14)
+            match MODE {
+                YCC_Q3 => _mm256_srai_epi32($x, 19),
+                YCC_TURBO16 => _mm256_srai_epi32($x, 16),
+                _ => _mm256_srai_epi32($x, 14),
             }
         }};
     }
 
-    // Preload constants outside the loop
+    let (yc, rnd, crr, crg, cbg, cbb, _) = ycc_consts_mode(MODE);
     let bias = _mm256_set1_epi16(128);
-    let y_coeff = _mm256_set1_epi32(if TURBO { TURBO_Y_CF } else { Y_CF_INT });
-    let rounding = _mm256_set1_epi32(if TURBO { TURBO_ROUND } else { YUV_ROUND });
-    let cr_to_r = _mm256_set1_epi32(if TURBO { TURBO_CR_TO_R } else { CR_TO_R_INT });
-    let cr_to_g = _mm256_set1_epi32(if TURBO { TURBO_CR_TO_G } else { CR_TO_G_INT });
-    let cb_to_g = _mm256_set1_epi32(if TURBO { TURBO_CB_TO_G } else { CB_TO_G_INT });
-    let cb_to_b = _mm256_set1_epi32(if TURBO { TURBO_CB_TO_B } else { CB_TO_B_INT });
+    let y_coeff = _mm256_set1_epi32(yc);
+    let rounding = _mm256_set1_epi32(rnd);
+    let cr_to_r = _mm256_set1_epi32(crr);
+    let cr_to_g = _mm256_set1_epi32(crg);
+    let cb_to_g = _mm256_set1_epi32(cbg);
+    let cb_to_b = _mm256_set1_epi32(cbb);
     let zero = _mm256_setzero_si256();
 
     // Shuffle masks for RGB interleaving
@@ -1231,9 +1334,15 @@ fn ycbcr_planes_i16_to_rgb_u8_avx2<const TURBO: bool>(
             safe_simd::_mm256_loadu_si256(cr_chunk),
         );
 
-        // Subtract 128 from Cb and Cr
-        let cb_centered = _mm256_sub_epi16(cb_vec, bias);
-        let cr_centered = _mm256_sub_epi16(cr_vec, bias);
+        // Center Cb/Cr (Q.3 inputs are already centered around 0).
+        let (cb_centered, cr_centered) = if MODE == YCC_Q3 {
+            (cb_vec, cr_vec)
+        } else {
+            (
+                _mm256_sub_epi16(cb_vec, bias),
+                _mm256_sub_epi16(cr_vec, bias),
+            )
+        };
 
         // Sign-extend Y to 32-bit (unclamped strip rows can be negative;
         // the scalar tail and the AVX-512 kernel sign-extend too).
@@ -1322,12 +1431,21 @@ fn ycbcr_planes_i16_to_rgb_u8_avx2<const TURBO: bool>(
     // Handle remainder with scalar
     let remainder_start = len - remainder_len;
     for i in remainder_start..len {
-        let (r, g, b) = ycc_rgb_pixel(
-            i32::from(y_plane[i]),
-            i32::from(cb_plane[i]) - 128,
-            i32::from(cr_plane[i]) - 128,
-            TURBO,
-        );
+        let (r, g, b) = if MODE == YCC_Q3 {
+            ycc_rgb_pixel_mode(
+                i32::from(y_plane[i]),
+                i32::from(cb_plane[i]),
+                i32::from(cr_plane[i]),
+                YCC_Q3,
+            )
+        } else {
+            ycc_rgb_pixel_mode(
+                i32::from(y_plane[i]),
+                i32::from(cb_plane[i]) - 128,
+                i32::from(cr_plane[i]) - 128,
+                MODE,
+            )
+        };
 
         let idx = i * 3;
         rgb[idx] = r;
@@ -1340,6 +1458,7 @@ fn ycbcr_planes_i16_to_rgb_u8_avx2<const TURBO: bool>(
 ///
 /// Dispatches to AVX2 where available, scalar fallback otherwise.
 /// `swap_rb=false` writes R,G,B,255; `swap_rb=true` writes B,G,R,255.
+#[cfg_attr(not(feature = "__test-utils"), allow(dead_code))]
 pub fn ycbcr_planes_i16_to_xrgba_u8(
     y_plane: &[i16],
     cb_plane: &[i16],
@@ -1348,39 +1467,70 @@ pub fn ycbcr_planes_i16_to_xrgba_u8(
     swap_rb: bool,
     turbo: bool,
 ) {
+    ycbcr_planes_i16_to_xrgba_u8_mode(
+        y_plane,
+        cb_plane,
+        cr_plane,
+        rgba,
+        swap_rb,
+        if turbo {
+            YccMode::Turbo16
+        } else {
+            YccMode::Zune14
+        },
+    );
+}
+
+/// Mode-dispatched batch conversion of i16 YCbCr planes (`Q.0` or centered
+/// `Q.3`) to interleaved 4bpp RGBA or BGRA.
+pub(crate) fn ycbcr_planes_i16_to_xrgba_u8_mode(
+    y_plane: &[i16],
+    cb_plane: &[i16],
+    cr_plane: &[i16],
+    rgba: &mut [u8],
+    swap_rb: bool,
+    mode: YccMode,
+) {
     debug_assert_eq!(y_plane.len(), cb_plane.len());
     debug_assert_eq!(y_plane.len(), cr_plane.len());
     debug_assert_eq!(rgba.len(), y_plane.len() * 4);
 
-    // `turbo` selects libjpeg-turbo 16-bit color; the avx2 kernel is
-    // monomorphized on it (const-folds, default byte-identical).
     #[cfg(target_arch = "x86_64")]
     {
         if let Some(token) = archmage::X64V3Token::summon() {
-            if turbo {
-                ycbcr_planes_i16_to_xrgba_u8_avx2::<true>(
+            match mode {
+                YccMode::Zune14 => ycbcr_planes_i16_to_xrgba_u8_avx2::<YCC_ZUNE14>(
                     token, y_plane, cb_plane, cr_plane, rgba, swap_rb,
-                );
-            } else {
-                ycbcr_planes_i16_to_xrgba_u8_avx2::<false>(
+                ),
+                YccMode::Turbo16 => ycbcr_planes_i16_to_xrgba_u8_avx2::<YCC_TURBO16>(
                     token, y_plane, cb_plane, cr_plane, rgba, swap_rb,
-                );
+                ),
+                YccMode::Q3 => ycbcr_planes_i16_to_xrgba_u8_avx2::<YCC_Q3>(
+                    token, y_plane, cb_plane, cr_plane, rgba, swap_rb,
+                ),
             }
             return;
         }
     }
 
-    // Scalar fallback (aarch64/wasm32 production path). Intentionally
-    // scalar: LLVM autovectorizes this better than a magetypes/NEON
-    // converter on ARM (see `ycbcr_planes_i16_to_rgb_u8`; ~2.3x measured).
     let len = y_plane.len();
+    let mode_u8 = mode.as_u8();
     for i in 0..len {
-        let (r, g, b) = ycc_rgb_pixel(
-            i32::from(y_plane[i]),
-            i32::from(cb_plane[i]) - 128,
-            i32::from(cr_plane[i]) - 128,
-            turbo,
-        );
+        let (r, g, b) = if mode.is_q3() {
+            ycc_rgb_pixel_mode(
+                i32::from(y_plane[i]),
+                i32::from(cb_plane[i]),
+                i32::from(cr_plane[i]),
+                YCC_Q3,
+            )
+        } else {
+            ycc_rgb_pixel_mode(
+                i32::from(y_plane[i]),
+                i32::from(cb_plane[i]) - 128,
+                i32::from(cr_plane[i]) - 128,
+                mode_u8,
+            )
+        };
         let idx = i * 4;
         if swap_rb {
             rgba[idx] = b;
@@ -1402,7 +1552,7 @@ pub fn ycbcr_planes_i16_to_xrgba_u8(
 /// unpacks instead of the 3-byte shuffle sequence, which is cheaper for 4bpp.
 #[cfg(target_arch = "x86_64")]
 #[arcane]
-fn ycbcr_planes_i16_to_xrgba_u8_avx2<const TURBO: bool>(
+fn ycbcr_planes_i16_to_xrgba_u8_avx2<const MODE: u8>(
     _token: archmage::X64V3Token,
     y_plane: &[i16],
     cb_plane: &[i16],
@@ -1414,23 +1564,24 @@ fn ycbcr_planes_i16_to_xrgba_u8_avx2<const TURBO: bool>(
 
     macro_rules! srai {
         ($x:expr) => {{
-            if TURBO {
-                _mm256_srai_epi32($x, 16)
-            } else {
-                _mm256_srai_epi32($x, 14)
+            match MODE {
+                YCC_Q3 => _mm256_srai_epi32($x, 19),
+                YCC_TURBO16 => _mm256_srai_epi32($x, 16),
+                _ => _mm256_srai_epi32($x, 14),
             }
         }};
     }
 
     let len = y_plane.len();
 
+    let (yc, rnd, crr, crg, cbg, cbb, _) = ycc_consts_mode(MODE);
     let bias = _mm256_set1_epi16(128);
-    let y_coeff = _mm256_set1_epi32(if TURBO { TURBO_Y_CF } else { Y_CF_INT });
-    let rounding = _mm256_set1_epi32(if TURBO { TURBO_ROUND } else { YUV_ROUND });
-    let cr_to_r = _mm256_set1_epi32(if TURBO { TURBO_CR_TO_R } else { CR_TO_R_INT });
-    let cr_to_g = _mm256_set1_epi32(if TURBO { TURBO_CR_TO_G } else { CR_TO_G_INT });
-    let cb_to_g = _mm256_set1_epi32(if TURBO { TURBO_CB_TO_G } else { CB_TO_G_INT });
-    let cb_to_b = _mm256_set1_epi32(if TURBO { TURBO_CB_TO_B } else { CB_TO_B_INT });
+    let y_coeff = _mm256_set1_epi32(yc);
+    let rounding = _mm256_set1_epi32(rnd);
+    let cr_to_r = _mm256_set1_epi32(crr);
+    let cr_to_g = _mm256_set1_epi32(crg);
+    let cb_to_g = _mm256_set1_epi32(cbg);
+    let cb_to_b = _mm256_set1_epi32(cbb);
     let zero = _mm256_setzero_si256();
     let alpha_sse = _mm_set1_epi8(-1_i8); // 0xFF
 
@@ -1450,8 +1601,14 @@ fn ycbcr_planes_i16_to_xrgba_u8_avx2<const TURBO: bool>(
         let cb_vec = safe_simd::_mm256_loadu_si256(cb_chunk);
         let cr_vec = safe_simd::_mm256_loadu_si256(cr_chunk);
 
-        let cb_centered = _mm256_sub_epi16(cb_vec, bias);
-        let cr_centered = _mm256_sub_epi16(cr_vec, bias);
+        let (cb_centered, cr_centered) = if MODE == YCC_Q3 {
+            (cb_vec, cr_vec)
+        } else {
+            (
+                _mm256_sub_epi16(cb_vec, bias),
+                _mm256_sub_epi16(cr_vec, bias),
+            )
+        };
 
         // Sign-extend Y to i32 (unclamped strip rows can be negative; the
         // scalar tail sign-extends too).
@@ -1549,12 +1706,21 @@ fn ycbcr_planes_i16_to_xrgba_u8_avx2<const TURBO: bool>(
     // Scalar remainder.
     let remainder_start = len - remainder_len;
     for i in remainder_start..len {
-        let (r, g, b) = ycc_rgb_pixel(
-            i32::from(y_plane[i]),
-            i32::from(cb_plane[i]) - 128,
-            i32::from(cr_plane[i]) - 128,
-            TURBO,
-        );
+        let (r, g, b) = if MODE == YCC_Q3 {
+            ycc_rgb_pixel_mode(
+                i32::from(y_plane[i]),
+                i32::from(cb_plane[i]),
+                i32::from(cr_plane[i]),
+                YCC_Q3,
+            )
+        } else {
+            ycc_rgb_pixel_mode(
+                i32::from(y_plane[i]),
+                i32::from(cb_plane[i]) - 128,
+                i32::from(cr_plane[i]) - 128,
+                MODE,
+            )
+        };
         let idx = i * 4;
         if swap_rb {
             rgba[idx] = b;
@@ -1903,6 +2069,7 @@ fn fused_h2v2_box_ycbcr_to_rgb_u8_generic(
 /// `cr_row`: Cr values at half resolution (`width/2` elements)
 /// `rgb`: Output RGB buffer (`width * 3` bytes)
 /// `width`: Output width in pixels
+#[cfg_attr(not(feature = "__test-utils"), allow(dead_code))]
 pub fn fused_h2v2_box_ycbcr_to_rgb_u8(
     y_row: &[i16],
     cb_row: &[i16],
@@ -1911,48 +2078,85 @@ pub fn fused_h2v2_box_ycbcr_to_rgb_u8(
     width: usize,
     turbo: bool,
 ) {
+    fused_h2v2_box_ycbcr_to_rgb_u8_mode(
+        y_row,
+        cb_row,
+        cr_row,
+        rgb,
+        width,
+        if turbo {
+            YccMode::Turbo16
+        } else {
+            YccMode::Zune14
+        },
+    );
+}
+
+pub(crate) fn fused_h2v2_box_ycbcr_to_rgb_u8_mode(
+    y_row: &[i16],
+    cb_row: &[i16],
+    cr_row: &[i16],
+    rgb: &mut [u8],
+    width: usize,
+    mode: YccMode,
+) {
     debug_assert!(y_row.len() >= width);
     debug_assert!(cb_row.len() >= (width + 1) / 2);
     debug_assert!(cr_row.len() >= (width + 1) / 2);
     debug_assert!(rgb.len() >= width * 3);
 
-    // x86: const-generic AVX2 for both modes (turbo const-folds, default
-    // byte-identical). The hand kernel handles the box upsample + convert.
     #[cfg(target_arch = "x86_64")]
     {
         if let Some(token) = archmage::X64V3Token::summon() {
-            if turbo {
-                fused_h2v2_box_ycbcr_to_rgb_u8_avx2::<true>(
+            match mode {
+                YccMode::Zune14 => fused_h2v2_box_ycbcr_to_rgb_u8_avx2::<YCC_ZUNE14>(
                     token, y_row, cb_row, cr_row, rgb, width,
-                );
-            } else {
-                fused_h2v2_box_ycbcr_to_rgb_u8_avx2::<false>(
+                ),
+                YccMode::Turbo16 => fused_h2v2_box_ycbcr_to_rgb_u8_avx2::<YCC_TURBO16>(
                     token, y_row, cb_row, cr_row, rgb, width,
-                );
+                ),
+                YccMode::Q3 => fused_h2v2_box_ycbcr_to_rgb_u8_avx2::<YCC_Q3>(
+                    token, y_row, cb_row, cr_row, rgb, width,
+                ),
             }
             return;
         }
     }
 
-    if turbo {
-        // Non-x86 turbo: scalar box upsample + convert. (Default non-x86 uses
-        // the magetypes generic below; an ARM/WASM turbo SIMD path is a
-        // follow-up — the broader non-x86 plane-converter cliff is tracked
-        // separately.)
-        for px in 0..width {
-            let c = px / 2;
-            let (r, g, b) = ycc_rgb_pixel(
-                i32::from(y_row[px]),
-                i32::from(cb_row[c]) - 128,
-                i32::from(cr_row[c]) - 128,
-                true,
-            );
-            let idx = px * 3;
-            rgb[idx] = r;
-            rgb[idx + 1] = g;
-            rgb[idx + 2] = b;
+    match mode {
+        YccMode::Q3 => {
+            for px in 0..width {
+                let c = px / 2;
+                let (r, g, b) = ycc_rgb_pixel_mode(
+                    i32::from(y_row[px]),
+                    i32::from(cb_row[c]),
+                    i32::from(cr_row[c]),
+                    YCC_Q3,
+                );
+                let idx = px * 3;
+                rgb[idx] = r;
+                rgb[idx + 1] = g;
+                rgb[idx + 2] = b;
+            }
+            return;
         }
-        return;
+        YccMode::Turbo16 => {
+            for px in 0..width {
+                let c = px / 2;
+                let (r, g, b) = ycc_rgb_pixel_mode(
+                    i32::from(y_row[px]),
+                    i32::from(cb_row[c]) - 128,
+                    i32::from(cr_row[c]) - 128,
+                    YCC_TURBO16,
+                );
+                let idx = px * 3;
+                rgb[idx] = r;
+                rgb[idx + 1] = g;
+                rgb[idx + 2] = b;
+            }
+            return;
+        }
+        YccMode::Zune14 => {}
     }
 
     // Non-x86 default: magetypes generic (4 chroma px → 8 output px per pass).
@@ -1965,7 +2169,7 @@ pub fn fused_h2v2_box_ycbcr_to_rgb_u8(
 /// Processes 16 output pixels per iteration (8 chroma pixels → 16 output pixels).
 #[cfg(target_arch = "x86_64")]
 #[archmage::arcane]
-fn fused_h2v2_box_ycbcr_to_rgb_u8_avx2<const TURBO: bool>(
+fn fused_h2v2_box_ycbcr_to_rgb_u8_avx2<const MODE: u8>(
     _token: archmage::X64V3Token,
     y_row: &[i16],
     cb_row: &[i16],
@@ -1977,24 +2181,24 @@ fn fused_h2v2_box_ycbcr_to_rgb_u8_avx2<const TURBO: bool>(
 
     macro_rules! srai {
         ($x:expr) => {{
-            if TURBO {
-                _mm256_srai_epi32($x, 16)
-            } else {
-                _mm256_srai_epi32($x, 14)
+            match MODE {
+                YCC_Q3 => _mm256_srai_epi32($x, 19),
+                YCC_TURBO16 => _mm256_srai_epi32($x, 16),
+                _ => _mm256_srai_epi32($x, 14),
             }
         }};
     }
 
     let chunks = width / 16;
 
-    // Preload constants (TURBO selects libjpeg 16-bit; const-folds).
+    let (yc, rnd, crr, crg, cbg, cbb, _) = ycc_consts_mode(MODE);
     let bias = _mm256_set1_epi16(128);
-    let y_coeff = _mm256_set1_epi32(if TURBO { TURBO_Y_CF } else { Y_CF_INT });
-    let rounding = _mm256_set1_epi32(if TURBO { TURBO_ROUND } else { YUV_ROUND });
-    let cr_to_r = _mm256_set1_epi32(if TURBO { TURBO_CR_TO_R } else { CR_TO_R_INT });
-    let cr_to_g = _mm256_set1_epi32(if TURBO { TURBO_CR_TO_G } else { CR_TO_G_INT });
-    let cb_to_g = _mm256_set1_epi32(if TURBO { TURBO_CB_TO_G } else { CB_TO_G_INT });
-    let cb_to_b = _mm256_set1_epi32(if TURBO { TURBO_CB_TO_B } else { CB_TO_B_INT });
+    let y_coeff = _mm256_set1_epi32(yc);
+    let rounding = _mm256_set1_epi32(rnd);
+    let cr_to_r = _mm256_set1_epi32(crr);
+    let cr_to_g = _mm256_set1_epi32(crg);
+    let cb_to_g = _mm256_set1_epi32(cbg);
+    let cb_to_b = _mm256_set1_epi32(cbb);
     let zero = _mm256_setzero_si256();
 
     // RGB interleave masks (same as existing ycbcr_planes_i16_to_rgb_u8_avx2)
@@ -2047,9 +2251,14 @@ fn fused_h2v2_box_ycbcr_to_rgb_u8_avx2<const TURBO: bool>(
         let cr_hi = _mm_unpackhi_epi16(cr_half, cr_half);
         let cr_vec = _mm256_set_m128i(cr_hi, cr_lo);
 
-        // Subtract 128 from Cb and Cr
-        let cb_centered = _mm256_sub_epi16(cb_vec, bias);
-        let cr_centered = _mm256_sub_epi16(cr_vec, bias);
+        let (cb_centered, cr_centered) = if MODE == YCC_Q3 {
+            (cb_vec, cr_vec)
+        } else {
+            (
+                _mm256_sub_epi16(cb_vec, bias),
+                _mm256_sub_epi16(cr_vec, bias),
+            )
+        };
 
         // Sign-extend Y to 32-bit (unclamped strip rows can be negative;
         // the scalar tail and the AVX-512 kernel sign-extend too).
@@ -2141,12 +2350,20 @@ fn fused_h2v2_box_ycbcr_to_rgb_u8_avx2<const TURBO: bool>(
     let c_remainder_start = chunks * 8;
     let chroma_width = (width + 1) / 2;
     for cx in c_remainder_start..chroma_width {
-        let cb_val = i32::from(cb_row[cx]) - 128;
-        let cr_val = i32::from(cr_row[cx]) - 128;
+        let cb_val = if MODE == YCC_Q3 {
+            i32::from(cb_row[cx])
+        } else {
+            i32::from(cb_row[cx]) - 128
+        };
+        let cr_val = if MODE == YCC_Q3 {
+            i32::from(cr_row[cx])
+        } else {
+            i32::from(cr_row[cx]) - 128
+        };
 
         let px0 = cx * 2;
         if px0 < width {
-            let (r, g, b) = ycc_rgb_pixel(i32::from(y_row[px0]), cb_val, cr_val, TURBO);
+            let (r, g, b) = ycc_rgb_pixel_mode(i32::from(y_row[px0]), cb_val, cr_val, MODE);
             let idx = px0 * 3;
             rgb[idx] = r;
             rgb[idx + 1] = g;
@@ -2154,7 +2371,7 @@ fn fused_h2v2_box_ycbcr_to_rgb_u8_avx2<const TURBO: bool>(
         }
         let px1 = cx * 2 + 1;
         if px1 < width {
-            let (r, g, b) = ycc_rgb_pixel(i32::from(y_row[px1]), cb_val, cr_val, TURBO);
+            let (r, g, b) = ycc_rgb_pixel_mode(i32::from(y_row[px1]), cb_val, cr_val, MODE);
             let idx = px1 * 3;
             rgb[idx] = r;
             rgb[idx + 1] = g;
@@ -2177,7 +2394,7 @@ fn fused_h2v2_box_ycbcr_to_rgb_u8_avx2<const TURBO: bool>(
 #[cfg(target_arch = "x86_64")]
 #[arcane]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn fused_h2v2_fancy_ycbcr_row_avx2<const TURBO: bool>(
+pub(crate) fn fused_h2v2_fancy_ycbcr_row_avx2<const MODE: u8>(
     _token: archmage::X64V3Token,
     y_row: &[i16],
     cs_cb: &[i16],
@@ -2191,21 +2408,22 @@ pub(crate) fn fused_h2v2_fancy_ycbcr_row_avx2<const TURBO: bool>(
 
     macro_rules! srai {
         ($x:expr) => {{
-            if TURBO {
-                _mm256_srai_epi32($x, 16)
-            } else {
-                _mm256_srai_epi32($x, 14)
+            match MODE {
+                YCC_Q3 => _mm256_srai_epi32($x, 19),
+                YCC_TURBO16 => _mm256_srai_epi32($x, 16),
+                _ => _mm256_srai_epi32($x, 14),
             }
         }};
     }
 
+    let (yc, rnd, crr, crg, cbg, cbb, _) = ycc_consts_mode(MODE);
     let bias = _mm256_set1_epi16(128);
-    let y_coeff = _mm256_set1_epi32(if TURBO { TURBO_Y_CF } else { Y_CF_INT });
-    let rounding = _mm256_set1_epi32(if TURBO { TURBO_ROUND } else { YUV_ROUND });
-    let cr_to_r = _mm256_set1_epi32(if TURBO { TURBO_CR_TO_R } else { CR_TO_R_INT });
-    let cr_to_g = _mm256_set1_epi32(if TURBO { TURBO_CR_TO_G } else { CR_TO_G_INT });
-    let cb_to_g = _mm256_set1_epi32(if TURBO { TURBO_CB_TO_G } else { CB_TO_G_INT });
-    let cb_to_b = _mm256_set1_epi32(if TURBO { TURBO_CB_TO_B } else { CB_TO_B_INT });
+    let y_coeff = _mm256_set1_epi32(yc);
+    let rounding = _mm256_set1_epi32(rnd);
+    let cr_to_r = _mm256_set1_epi32(crr);
+    let cr_to_g = _mm256_set1_epi32(crg);
+    let cb_to_g = _mm256_set1_epi32(cbg);
+    let cb_to_b = _mm256_set1_epi32(cbb);
     let zero = _mm256_setzero_si256();
     let v_three = _mm256_set1_epi16(3);
     let v_bl = _mm256_set1_epi16(bias_left);
@@ -2268,12 +2486,27 @@ pub(crate) fn fused_h2v2_fancy_ycbcr_row_avx2<const TURBO: bool>(
         let y_vec =
             safe_simd::_mm256_loadu_si256(<&[i16; 16]>::try_from(&y_row[px..px + 16]).unwrap());
 
-        // Subtract 128 from Cb and Cr
-        let cb_centered = _mm256_sub_epi16(cb_vec, bias);
-        let cr_centered = _mm256_sub_epi16(cr_vec, bias);
+        let (cb_centered, cr_centered) = if MODE == YCC_Q3 {
+            (cb_vec, cr_vec)
+        } else {
+            (
+                _mm256_sub_epi16(cb_vec, bias),
+                _mm256_sub_epi16(cr_vec, bias),
+            )
+        };
 
-        let y_lo = _mm256_unpacklo_epi16(y_vec, zero);
-        let y_hi = _mm256_unpackhi_epi16(y_vec, zero);
+        let (y_lo, y_hi) = if MODE == YCC_Q3 {
+            let y_sign = _mm256_srai_epi16(y_vec, 15);
+            (
+                _mm256_unpacklo_epi16(y_vec, y_sign),
+                _mm256_unpackhi_epi16(y_vec, y_sign),
+            )
+        } else {
+            (
+                _mm256_unpacklo_epi16(y_vec, zero),
+                _mm256_unpackhi_epi16(y_vec, zero),
+            )
+        };
         let y_scaled_lo = _mm256_add_epi32(_mm256_mullo_epi32(y_lo, y_coeff), rounding);
         let y_scaled_hi = _mm256_add_epi32(_mm256_mullo_epi32(y_hi, y_coeff), rounding);
 
@@ -2357,7 +2590,11 @@ pub(crate) fn fused_h2v2_fancy_ycbcr_row_avx2<const TURBO: bool>(
             (cs_cr[col + 2] as i32, bias_right as i32)
         };
         let crv = (3 * cs_cr[col + 1] as i32 + tap + bias) >> 4;
-        let (r, g, b) = ycc_rgb_pixel(i32::from(y_row[px]), cbv - 128, crv - 128, TURBO);
+        let (r, g, b) = if MODE == YCC_Q3 {
+            ycc_rgb_pixel_mode(i32::from(y_row[px]), cbv, crv, YCC_Q3)
+        } else {
+            ycc_rgb_pixel_mode(i32::from(y_row[px]), cbv - 128, crv - 128, MODE)
+        };
         rgb[px * 3] = r;
         rgb[px * 3 + 1] = g;
         rgb[px * 3 + 2] = b;
@@ -2376,7 +2613,7 @@ pub(crate) fn fused_h2v2_fancy_ycbcr_row_avx2<const TURBO: bool>(
 #[cfg(target_arch = "x86_64")]
 #[arcane]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn fused_h2v1_fancy_ycbcr_row_avx2<const TURBO: bool>(
+pub(crate) fn fused_h2v1_fancy_ycbcr_row_avx2<const MODE: u8>(
     _token: archmage::X64V3Token,
     y_row: &[i16],
     cb_in: &[i16],
@@ -2389,21 +2626,22 @@ pub(crate) fn fused_h2v1_fancy_ycbcr_row_avx2<const TURBO: bool>(
 
     macro_rules! srai {
         ($x:expr) => {{
-            if TURBO {
-                _mm256_srai_epi32::<16>($x)
-            } else {
-                _mm256_srai_epi32::<14>($x)
+            match MODE {
+                YCC_Q3 => _mm256_srai_epi32::<19>($x),
+                YCC_TURBO16 => _mm256_srai_epi32::<16>($x),
+                _ => _mm256_srai_epi32::<14>($x),
             }
         }};
     }
 
+    let (yc, rnd, crr, crg, cbg, cbb, _) = ycc_consts_mode(MODE);
     let bias = _mm256_set1_epi16(128);
-    let y_coeff = _mm256_set1_epi32(if TURBO { TURBO_Y_CF } else { Y_CF_INT });
-    let rounding = _mm256_set1_epi32(if TURBO { TURBO_ROUND } else { YUV_ROUND });
-    let cr_to_r = _mm256_set1_epi32(if TURBO { TURBO_CR_TO_R } else { CR_TO_R_INT });
-    let cr_to_g = _mm256_set1_epi32(if TURBO { TURBO_CR_TO_G } else { CR_TO_G_INT });
-    let cb_to_g = _mm256_set1_epi32(if TURBO { TURBO_CB_TO_G } else { CB_TO_G_INT });
-    let cb_to_b = _mm256_set1_epi32(if TURBO { TURBO_CB_TO_B } else { CB_TO_B_INT });
+    let y_coeff = _mm256_set1_epi32(yc);
+    let rounding = _mm256_set1_epi32(rnd);
+    let cr_to_r = _mm256_set1_epi32(crr);
+    let cr_to_g = _mm256_set1_epi32(crg);
+    let cb_to_g = _mm256_set1_epi32(cbg);
+    let cb_to_b = _mm256_set1_epi32(cbb);
     let zero = _mm256_setzero_si256();
     let v_three = _mm_set1_epi16(3);
     let v_one = _mm_set1_epi16(1);
@@ -2471,10 +2709,26 @@ pub(crate) fn fused_h2v1_fancy_ycbcr_row_avx2<const TURBO: bool>(
         let y_vec =
             safe_simd::_mm256_loadu_si256(<&[i16; 16]>::try_from(&y_row[px..px + 16]).unwrap());
 
-        let cb_centered = _mm256_sub_epi16(cb_vec, bias);
-        let cr_centered = _mm256_sub_epi16(cr_vec, bias);
-        let y_lo = _mm256_unpacklo_epi16(y_vec, zero);
-        let y_hi = _mm256_unpackhi_epi16(y_vec, zero);
+        let (cb_centered, cr_centered) = if MODE == YCC_Q3 {
+            (cb_vec, cr_vec)
+        } else {
+            (
+                _mm256_sub_epi16(cb_vec, bias),
+                _mm256_sub_epi16(cr_vec, bias),
+            )
+        };
+        let (y_lo, y_hi) = if MODE == YCC_Q3 {
+            let y_sign = _mm256_srai_epi16(y_vec, 15);
+            (
+                _mm256_unpacklo_epi16(y_vec, y_sign),
+                _mm256_unpackhi_epi16(y_vec, y_sign),
+            )
+        } else {
+            (
+                _mm256_unpacklo_epi16(y_vec, zero),
+                _mm256_unpackhi_epi16(y_vec, zero),
+            )
+        };
         let y_scaled_lo = _mm256_add_epi32(_mm256_mullo_epi32(y_lo, y_coeff), rounding);
         let y_scaled_hi = _mm256_add_epi32(_mm256_mullo_epi32(y_hi, y_coeff), rounding);
         let cb_sign = _mm256_srai_epi16(cb_centered, 15);
@@ -2555,7 +2809,11 @@ pub(crate) fn fused_h2v1_fancy_ycbcr_row_avx2<const TURBO: bool>(
         } else {
             (3 * cc + next + 2) >> 2
         };
-        let (r, g, b) = ycc_rgb_pixel(i32::from(y_row[px]), cbv - 128, crv - 128, TURBO);
+        let (r, g, b) = if MODE == YCC_Q3 {
+            ycc_rgb_pixel_mode(i32::from(y_row[px]), cbv, crv, YCC_Q3)
+        } else {
+            ycc_rgb_pixel_mode(i32::from(y_row[px]), cbv - 128, crv - 128, MODE)
+        };
         rgb[px * 3] = r;
         rgb[px * 3 + 1] = g;
         rgb[px * 3 + 2] = b;
@@ -2571,7 +2829,7 @@ pub(crate) fn fused_h2v1_fancy_ycbcr_row_avx2<const TURBO: bool>(
 #[cfg(target_arch = "x86_64")]
 #[arcane]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn fused_h1v2_fancy_ycbcr_row_avx2<const TURBO: bool>(
+pub(crate) fn fused_h1v2_fancy_ycbcr_row_avx2<const MODE: u8>(
     _token: archmage::X64V3Token,
     y_row: &[i16],
     cb_near: &[i16],
@@ -2586,21 +2844,22 @@ pub(crate) fn fused_h1v2_fancy_ycbcr_row_avx2<const TURBO: bool>(
 
     macro_rules! srai {
         ($x:expr) => {{
-            if TURBO {
-                _mm256_srai_epi32::<16>($x)
-            } else {
-                _mm256_srai_epi32::<14>($x)
+            match MODE {
+                YCC_Q3 => _mm256_srai_epi32::<19>($x),
+                YCC_TURBO16 => _mm256_srai_epi32::<16>($x),
+                _ => _mm256_srai_epi32::<14>($x),
             }
         }};
     }
 
+    let (yc, rnd, crr, crg, cbg, cbb, _) = ycc_consts_mode(MODE);
     let bias = _mm256_set1_epi16(128);
-    let y_coeff = _mm256_set1_epi32(if TURBO { TURBO_Y_CF } else { Y_CF_INT });
-    let rounding = _mm256_set1_epi32(if TURBO { TURBO_ROUND } else { YUV_ROUND });
-    let cr_to_r = _mm256_set1_epi32(if TURBO { TURBO_CR_TO_R } else { CR_TO_R_INT });
-    let cr_to_g = _mm256_set1_epi32(if TURBO { TURBO_CR_TO_G } else { CR_TO_G_INT });
-    let cb_to_g = _mm256_set1_epi32(if TURBO { TURBO_CB_TO_G } else { CB_TO_G_INT });
-    let cb_to_b = _mm256_set1_epi32(if TURBO { TURBO_CB_TO_B } else { CB_TO_B_INT });
+    let y_coeff = _mm256_set1_epi32(yc);
+    let rounding = _mm256_set1_epi32(rnd);
+    let cr_to_r = _mm256_set1_epi32(crr);
+    let cr_to_g = _mm256_set1_epi32(crg);
+    let cb_to_g = _mm256_set1_epi32(cbg);
+    let cb_to_b = _mm256_set1_epi32(cbb);
     let zero = _mm256_setzero_si256();
     let v_three = _mm256_set1_epi16(3);
     let v_bias = _mm256_set1_epi16(up_bias);
@@ -2651,10 +2910,26 @@ pub(crate) fn fused_h1v2_fancy_ycbcr_row_avx2<const TURBO: bool>(
         let y_vec =
             safe_simd::_mm256_loadu_si256(<&[i16; 16]>::try_from(&y_row[px..px + 16]).unwrap());
 
-        let cb_centered = _mm256_sub_epi16(cb_vec, bias);
-        let cr_centered = _mm256_sub_epi16(cr_vec, bias);
-        let y_lo = _mm256_unpacklo_epi16(y_vec, zero);
-        let y_hi = _mm256_unpackhi_epi16(y_vec, zero);
+        let (cb_centered, cr_centered) = if MODE == YCC_Q3 {
+            (cb_vec, cr_vec)
+        } else {
+            (
+                _mm256_sub_epi16(cb_vec, bias),
+                _mm256_sub_epi16(cr_vec, bias),
+            )
+        };
+        let (y_lo, y_hi) = if MODE == YCC_Q3 {
+            let y_sign = _mm256_srai_epi16(y_vec, 15);
+            (
+                _mm256_unpacklo_epi16(y_vec, y_sign),
+                _mm256_unpackhi_epi16(y_vec, y_sign),
+            )
+        } else {
+            (
+                _mm256_unpacklo_epi16(y_vec, zero),
+                _mm256_unpackhi_epi16(y_vec, zero),
+            )
+        };
         let y_scaled_lo = _mm256_add_epi32(_mm256_mullo_epi32(y_lo, y_coeff), rounding);
         let y_scaled_hi = _mm256_add_epi32(_mm256_mullo_epi32(y_hi, y_coeff), rounding);
         let cb_sign = _mm256_srai_epi16(cb_centered, 15);
@@ -2719,7 +2994,11 @@ pub(crate) fn fused_h1v2_fancy_ycbcr_row_avx2<const TURBO: bool>(
     for px in chunks * 16..width {
         let cbv = (3 * cb_near[px] as i32 + cb_far[px] as i32 + up_bias as i32) >> 2;
         let crv = (3 * cr_near[px] as i32 + cr_far[px] as i32 + up_bias as i32) >> 2;
-        let (r, g, b) = ycc_rgb_pixel(i32::from(y_row[px]), cbv - 128, crv - 128, TURBO);
+        let (r, g, b) = if MODE == YCC_Q3 {
+            ycc_rgb_pixel_mode(i32::from(y_row[px]), cbv, crv, YCC_Q3)
+        } else {
+            ycc_rgb_pixel_mode(i32::from(y_row[px]), cbv - 128, crv - 128, MODE)
+        };
         rgb[px * 3] = r;
         rgb[px * 3 + 1] = g;
         rgb[px * 3 + 2] = b;
@@ -3434,5 +3713,34 @@ mod fused_matrix_tests {
                 reference = Some(pixels.to_vec());
             }
         });
+    }
+
+    #[test]
+    fn test_legacy_bool_wrappers_both_modes() {
+        use super::{
+            YccMode, fused_h2v2_box_ycbcr_to_rgb_u8, fused_h2v2_box_ycbcr_to_rgb_u8_mode,
+            ycbcr_planes_i16_to_xrgba_u8, ycbcr_planes_i16_to_xrgba_u8_mode,
+        };
+        let y = [100i16; 19];
+        let cb = [110i16; 19];
+        let cr = [150i16; 19];
+        for turbo in [false, true] {
+            let mode = if turbo {
+                YccMode::Turbo16
+            } else {
+                YccMode::Zune14
+            };
+            let mut xrgba_a = vec![0u8; 19 * 4];
+            let mut xrgba_b = vec![0u8; 19 * 4];
+            ycbcr_planes_i16_to_xrgba_u8(&y, &cb, &cr, &mut xrgba_a, false, turbo);
+            ycbcr_planes_i16_to_xrgba_u8_mode(&y, &cb, &cr, &mut xrgba_b, false, mode);
+            assert_eq!(xrgba_a, xrgba_b);
+
+            let mut box_a = vec![0u8; 19 * 3];
+            let mut box_b = vec![0u8; 19 * 3];
+            fused_h2v2_box_ycbcr_to_rgb_u8(&y, &cb[..10], &cr[..10], &mut box_a, 19, turbo);
+            fused_h2v2_box_ycbcr_to_rgb_u8_mode(&y, &cb[..10], &cr[..10], &mut box_b, 19, mode);
+            assert_eq!(box_a, box_b);
+        }
     }
 }

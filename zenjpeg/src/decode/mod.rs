@@ -1021,7 +1021,7 @@ impl DecodeConfig {
             ..
         }) = &self.output
         {
-            if *method == IdctMethod::LibjpegFast
+            if matches!(method, IdctMethod::LibjpegFast | IdctMethod::Fractional)
                 || matches!(
                     self.rows,
                     Rows::NativeStrip | Rows::Components16 | Rows::Cmyk16
@@ -1050,6 +1050,13 @@ impl DecodeConfig {
         }
         if config.rows == Rows::NativeStrip {
             config.num_threads = 1;
+        }
+        // Raw native i16 planar reads return [0, 255] Q.0 samples; keep them
+        // on Libjpeg even if Fractional was requested.
+        if matches!(config.rows, Rows::NativeStrip | Rows::NativeI16)
+            && config.idct_method == Some(IdctMethod::Fractional)
+        {
+            config.idct_method = Some(IdctMethod::Libjpeg);
         }
         let mut reader = config.scanline_reader_inner(input, stop, offers)?;
         reader.row_method = config.rows;
