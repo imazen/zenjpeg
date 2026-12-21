@@ -44,8 +44,11 @@ use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout, XybSubsamp
 /// Previous values archived to tests/locked_values/history/2026-11-26_archmage_pre_zen_defaults.csv.
 /// Re-locked 2026-11-28: compact [i16; 64] raw_dct + trellis DP/DC optimizations.
 /// Previous values archived to tests/locked_values/history/2026-11-28_archmage_pre_perf_mem.csv.
+/// Re-locked 2026-12-20: multi-table Huffman clustering for sequential XYB (SOF1).
+/// Only the 3 `baseline,xyb,opt` rows changed (all smaller by 1.64%-2.27%).
+/// Previous values archived to tests/locked_values/history/2026-12-20_archmage_pre_xyb_multitable.csv.
 #[cfg(target_arch = "x86_64")]
-const VALUES_FILE_HASH: &str = "60fcf87b1850762f0395f5ed5d8376b47c95e668b45b718b5048fa2d468d5c5e";
+const VALUES_FILE_HASH: &str = "9dae6c9748dc5929dd14cb53d00881ad8b42d409263d4ed729e1b87621c5c03c";
 
 /// SHA-256 hash of normalized values_wide.csv (LF line endings, no trailing whitespace).
 #[cfg(not(target_arch = "x86_64"))]

@@ -142,15 +142,16 @@ impl ComputedConfig {
         dc_table: &crate::huffman::optimize::OptimizedTable,
         ac_table: &crate::huffman::optimize::OptimizedTable,
     ) -> Result<()> {
-        let freqs = if xyb_full {
-            self.build_optimized_tables_shared_full(x_blocks, y_blocks, b_blocks)?
-                .2
-        } else {
-            self.build_optimized_tables_xyb_raster_with_counts(x_blocks, y_blocks, b_blocks)?
-                .2
-        };
-        Self::check_coverage(&freqs.dc_luma, &dc_table.table, "dc (shared)")?;
-        Self::check_coverage(&freqs.ac_luma, &ac_table.table, "ac (shared)")?;
+        let (dc_freqs, ac_freqs) =
+            self.count_block_frequencies_xyb_per_comp(x_blocks, y_blocks, b_blocks, xyb_full);
+        let mut dc_all = dc_freqs[0].clone();
+        dc_all.add(&dc_freqs[1]);
+        dc_all.add(&dc_freqs[2]);
+        let mut ac_all = ac_freqs[0].clone();
+        ac_all.add(&ac_freqs[1]);
+        ac_all.add(&ac_freqs[2]);
+        Self::check_coverage(&dc_all, &dc_table.table, "dc (shared)")?;
+        Self::check_coverage(&ac_all, &ac_table.table, "ac (shared)")?;
         Ok(())
     }
 
@@ -708,249 +709,8 @@ fn scalar_build_nonzero_mask(coeffs: &[i16; DCT_BLOCK_SIZE]) -> u64 {
 }
 
 impl ComputedConfig {
-    /// Builds optimized Huffman tables for XYB mode with raster-ordered blocks.
-    ///
-    /// This function handles blocks that are stored in raster order (row by row),
-    /// as produced by the strip encoder, rather than MCU-interleaved order.
-    ///
-    /// XYB uses a single shared table for all components (luminance tables).
-    pub(crate) fn build_optimized_tables_xyb_raster(
-        &self,
-        x_blocks: &[[i16; DCT_BLOCK_SIZE]],
-        y_blocks: &[[i16; DCT_BLOCK_SIZE]],
-        b_blocks: &[[i16; DCT_BLOCK_SIZE]],
-    ) -> Result<(
-        crate::huffman::optimize::OptimizedTable,
-        crate::huffman::optimize::OptimizedTable,
-    )> {
-        let mut dc_freq = FrequencyCounter::new();
-        let mut ac_freq = FrequencyCounter::new();
-
-        let width = self.width as usize;
-        let height = self.height as usize;
-
-        // X and Y are full resolution
-        let xy_blocks_w = (width + 7) / 8;
-        let xy_blocks_h = (height + 7) / 8;
-
-        // B is 2x2 downsampled
-        let b_blocks_w = (width + 15) / 16;
-        let b_blocks_h = (height + 15) / 16;
-
-        // MCU is 16x16 pixels (2x2 blocks for X/Y, 1x1 for B)
-        let mcu_h = (xy_blocks_w + 1) / 2;
-        let mcu_v = (xy_blocks_h + 1) / 2;
-
-        // Zero block for padding
-        const ZERO_BLOCK: [i16; DCT_BLOCK_SIZE] = [0i16; DCT_BLOCK_SIZE];
-
-        // Each component maintains its own DC prediction
-        let mut prev_dc_x: i16 = 0;
-        let mut prev_dc_y: i16 = 0;
-        let mut prev_dc_b: i16 = 0;
-        let restart_interval = self.restart_interval as usize;
-        let total_mcus = mcu_h * mcu_v;
-        let mut mcu_idx = 0usize;
-
-        for mcu_y in 0..mcu_v {
-            for mcu_x in 0..mcu_h {
-                // X blocks (4 per MCU in 2x2 arrangement)
-                for dy in 0..2 {
-                    for dx in 0..2 {
-                        let bx = mcu_x * 2 + dx;
-                        let by = mcu_y * 2 + dy;
-                        let block = if bx < xy_blocks_w && by < xy_blocks_h {
-                            let idx = by * xy_blocks_w + bx;
-                            &x_blocks[idx]
-                        } else {
-                            &ZERO_BLOCK
-                        };
-                        Self::collect_block_frequencies(
-                            block,
-                            prev_dc_x,
-                            &mut dc_freq,
-                            &mut ac_freq,
-                        );
-                        prev_dc_x = block[0];
-                    }
-                }
-
-                // Y blocks (4 per MCU in 2x2 arrangement)
-                for dy in 0..2 {
-                    for dx in 0..2 {
-                        let bx = mcu_x * 2 + dx;
-                        let by = mcu_y * 2 + dy;
-                        let block = if bx < xy_blocks_w && by < xy_blocks_h {
-                            let idx = by * xy_blocks_w + bx;
-                            &y_blocks[idx]
-                        } else {
-                            &ZERO_BLOCK
-                        };
-                        Self::collect_block_frequencies(
-                            block,
-                            prev_dc_y,
-                            &mut dc_freq,
-                            &mut ac_freq,
-                        );
-                        prev_dc_y = block[0];
-                    }
-                }
-
-                // B block (1 per MCU)
-                let b_block = if mcu_x < b_blocks_w && mcu_y < b_blocks_h {
-                    let idx = mcu_y * b_blocks_w + mcu_x;
-                    &b_blocks[idx]
-                } else {
-                    &ZERO_BLOCK
-                };
-                Self::collect_block_frequencies(b_block, prev_dc_b, &mut dc_freq, &mut ac_freq);
-                prev_dc_b = b_block[0];
-
-                // Reset DC prediction at restart boundaries — must mirror the
-                // paired emitter's check_restart() (called after every MCU
-                // except the last) EXACTLY, or post-restart DC diffs produce
-                // categories this count never saw and the optimized table
-                // emits them as zero bits (sweep issue #197, same mechanism
-                // as #194).
-                mcu_idx += 1;
-                if restart_interval > 0 && mcu_idx < total_mcus && mcu_idx % restart_interval == 0 {
-                    prev_dc_x = 0;
-                    prev_dc_y = 0;
-                    prev_dc_b = 0;
-                }
-            }
-        }
-
-        // Use jpegli's Huffman algorithm (matches C++ behavior)
-        let huffman_method = crate::types::HuffmanMethod::JpegliCreateTree;
-
-        // Generate optimized tables
-        let dc_table = dc_freq.generate_table_with_method(huffman_method)?;
-        let ac_table = ac_freq.generate_table_with_method(huffman_method)?;
-
-        Ok((dc_table, ac_table))
-    }
-
-    /// Like [`Self::build_optimized_tables_xyb_raster`], but also returns the
-    /// raw frequency counters for multi-image aggregation.
-    ///
-    /// The returned `HuffmanSymbolFrequencies` stores XYB's shared DC/AC
-    /// frequencies in the `dc_luma`/`ac_luma` slots. The `dc_chroma` and
-    /// `ac_chroma` slots are empty (XYB uses a single table pair for all
-    /// three components).
-    pub(crate) fn build_optimized_tables_xyb_raster_with_counts(
-        &self,
-        x_blocks: &[[i16; DCT_BLOCK_SIZE]],
-        y_blocks: &[[i16; DCT_BLOCK_SIZE]],
-        b_blocks: &[[i16; DCT_BLOCK_SIZE]],
-    ) -> Result<(
-        crate::huffman::optimize::OptimizedTable,
-        crate::huffman::optimize::OptimizedTable,
-        Box<HuffmanSymbolFrequencies>,
-    )> {
-        let mut dc_freq = FrequencyCounter::new();
-        let mut ac_freq = FrequencyCounter::new();
-
-        let width = self.width as usize;
-        let height = self.height as usize;
-
-        let xy_blocks_w = (width + 7) / 8;
-        let xy_blocks_h = (height + 7) / 8;
-        let b_blocks_w = (width + 15) / 16;
-        let b_blocks_h = (height + 15) / 16;
-        let mcu_h = (xy_blocks_w + 1) / 2;
-        let mcu_v = (xy_blocks_h + 1) / 2;
-
-        const ZERO_BLOCK: [i16; DCT_BLOCK_SIZE] = [0i16; DCT_BLOCK_SIZE];
-
-        let mut prev_dc_x: i16 = 0;
-        let mut prev_dc_y: i16 = 0;
-        let mut prev_dc_b: i16 = 0;
-        let restart_interval = self.restart_interval as usize;
-        let total_mcus = mcu_h * mcu_v;
-        let mut mcu_idx = 0usize;
-
-        for mcu_y in 0..mcu_v {
-            for mcu_x in 0..mcu_h {
-                for dy in 0..2 {
-                    for dx in 0..2 {
-                        let bx = mcu_x * 2 + dx;
-                        let by = mcu_y * 2 + dy;
-                        let block = if bx < xy_blocks_w && by < xy_blocks_h {
-                            &x_blocks[by * xy_blocks_w + bx]
-                        } else {
-                            &ZERO_BLOCK
-                        };
-                        Self::collect_block_frequencies(
-                            block,
-                            prev_dc_x,
-                            &mut dc_freq,
-                            &mut ac_freq,
-                        );
-                        prev_dc_x = block[0];
-                    }
-                }
-
-                for dy in 0..2 {
-                    for dx in 0..2 {
-                        let bx = mcu_x * 2 + dx;
-                        let by = mcu_y * 2 + dy;
-                        let block = if bx < xy_blocks_w && by < xy_blocks_h {
-                            &y_blocks[by * xy_blocks_w + bx]
-                        } else {
-                            &ZERO_BLOCK
-                        };
-                        Self::collect_block_frequencies(
-                            block,
-                            prev_dc_y,
-                            &mut dc_freq,
-                            &mut ac_freq,
-                        );
-                        prev_dc_y = block[0];
-                    }
-                }
-
-                let b_block = if mcu_x < b_blocks_w && mcu_y < b_blocks_h {
-                    &b_blocks[mcu_y * b_blocks_w + mcu_x]
-                } else {
-                    &ZERO_BLOCK
-                };
-                Self::collect_block_frequencies(b_block, prev_dc_b, &mut dc_freq, &mut ac_freq);
-                prev_dc_b = b_block[0];
-
-                // Reset DC prediction at restart boundaries — must mirror the
-                // paired emitter's check_restart() (called after every MCU
-                // except the last) EXACTLY, or post-restart DC diffs produce
-                // categories this count never saw and the optimized table
-                // emits them as zero bits (sweep issue #197, same mechanism
-                // as #194).
-                mcu_idx += 1;
-                if restart_interval > 0 && mcu_idx < total_mcus && mcu_idx % restart_interval == 0 {
-                    prev_dc_x = 0;
-                    prev_dc_y = 0;
-                    prev_dc_b = 0;
-                }
-            }
-        }
-
-        let huffman_method = crate::types::HuffmanMethod::JpegliCreateTree;
-        let dc_table = dc_freq.generate_table_with_method(huffman_method)?;
-        let ac_table = ac_freq.generate_table_with_method(huffman_method)?;
-
-        // Store shared XYB frequencies in the luma slots; chroma slots stay empty.
-        let frequencies = Box::new(HuffmanSymbolFrequencies {
-            dc_luma: dc_freq,
-            ac_luma: ac_freq,
-            dc_chroma: FrequencyCounter::new(),
-            ac_chroma: FrequencyCounter::new(),
-        });
-
-        Ok((dc_table, ac_table, frequencies))
-    }
-
-    /// Like [`Self::build_optimized_tables_xyb_raster`] but for XYB Full
-    /// (R:1×1, G:1×1, B:1×1). One block per component per MCU; B is at the
-    /// same resolution as X and Y. Mirror of the raster (BQuarter) version.
+    /// Builds a single shared optimized Huffman table pair for 1×1×1 full-res
+    /// blocks (used by RGB passthrough).
     pub(crate) fn build_optimized_tables_shared_full(
         &self,
         x_blocks: &[[i16; DCT_BLOCK_SIZE]],
@@ -1016,6 +776,283 @@ impl ComputedConfig {
         });
 
         Ok((dc_table, ac_table, frequencies))
+    }
+
+    /// Counts per-component DC and AC symbol frequencies for sequential XYB (`[X, Y, B]`).
+    ///
+    /// Mirrors MCU order and restart-interval DC resets for both `XYB Full` (1+1+1 per MCU)
+    /// and `XYB BQuarter` (4+4+1 per MCU) in a single pass.
+    pub(crate) fn count_block_frequencies_xyb_per_comp(
+        &self,
+        x_blocks: &[[i16; DCT_BLOCK_SIZE]],
+        y_blocks: &[[i16; DCT_BLOCK_SIZE]],
+        b_blocks: &[[i16; DCT_BLOCK_SIZE]],
+        xyb_full: bool,
+    ) -> ([FrequencyCounter; 3], [FrequencyCounter; 3]) {
+        let mut dc_freqs = [
+            FrequencyCounter::new(),
+            FrequencyCounter::new(),
+            FrequencyCounter::new(),
+        ];
+        let mut ac_freqs = [
+            FrequencyCounter::new(),
+            FrequencyCounter::new(),
+            FrequencyCounter::new(),
+        ];
+
+        let width = self.width as usize;
+        let height = self.height as usize;
+        let xy_blocks_w = width.div_ceil(8);
+        let xy_blocks_h = height.div_ceil(8);
+        const ZERO_BLOCK: [i16; DCT_BLOCK_SIZE] = [0i16; DCT_BLOCK_SIZE];
+
+        let mut prev_dc = [0i16; 3];
+        let restart_interval = self.restart_interval as usize;
+        let mut mcu_idx = 0usize;
+
+        if xyb_full {
+            let total_mcus = xy_blocks_w * xy_blocks_h;
+            for by in 0..xy_blocks_h {
+                for bx in 0..xy_blocks_w {
+                    let idx = by * xy_blocks_w + bx;
+                    let comps: [&[[i16; DCT_BLOCK_SIZE]]; 3] = [x_blocks, y_blocks, b_blocks];
+                    for (c, blocks) in comps.iter().enumerate() {
+                        let block = blocks.get(idx).unwrap_or(&ZERO_BLOCK);
+                        Self::collect_block_frequencies(
+                            block,
+                            prev_dc[c],
+                            &mut dc_freqs[c],
+                            &mut ac_freqs[c],
+                        );
+                        prev_dc[c] = block[0];
+                    }
+                    mcu_idx += 1;
+                    if restart_interval > 0
+                        && mcu_idx < total_mcus
+                        && mcu_idx % restart_interval == 0
+                    {
+                        prev_dc = [0i16; 3];
+                    }
+                }
+            }
+        } else {
+            let mcu_h = xy_blocks_w.div_ceil(2);
+            let mcu_v = xy_blocks_h.div_ceil(2);
+            let total_mcus = mcu_h * mcu_v;
+
+            for mcu_y in 0..mcu_v {
+                for mcu_x in 0..mcu_h {
+                    for dy in 0..2 {
+                        for dx in 0..2 {
+                            let bx = mcu_x * 2 + dx;
+                            let by = mcu_y * 2 + dy;
+                            let block = if bx < xy_blocks_w && by < xy_blocks_h {
+                                &x_blocks[by * xy_blocks_w + bx]
+                            } else {
+                                &ZERO_BLOCK
+                            };
+                            Self::collect_block_frequencies(
+                                block,
+                                prev_dc[0],
+                                &mut dc_freqs[0],
+                                &mut ac_freqs[0],
+                            );
+                            prev_dc[0] = block[0];
+                        }
+                    }
+                    for dy in 0..2 {
+                        for dx in 0..2 {
+                            let bx = mcu_x * 2 + dx;
+                            let by = mcu_y * 2 + dy;
+                            let block = if bx < xy_blocks_w && by < xy_blocks_h {
+                                &y_blocks[by * xy_blocks_w + bx]
+                            } else {
+                                &ZERO_BLOCK
+                            };
+                            Self::collect_block_frequencies(
+                                block,
+                                prev_dc[1],
+                                &mut dc_freqs[1],
+                                &mut ac_freqs[1],
+                            );
+                            prev_dc[1] = block[0];
+                        }
+                    }
+                    let b_block = &b_blocks[mcu_y * mcu_h + mcu_x];
+                    Self::collect_block_frequencies(
+                        b_block,
+                        prev_dc[2],
+                        &mut dc_freqs[2],
+                        &mut ac_freqs[2],
+                    );
+                    prev_dc[2] = b_block[0];
+
+                    mcu_idx += 1;
+                    if restart_interval > 0
+                        && mcu_idx < total_mcus
+                        && mcu_idx % restart_interval == 0
+                    {
+                        prev_dc = [0i16; 3];
+                    }
+                }
+            }
+        }
+
+        (dc_freqs, ac_freqs)
+    }
+
+    /// Picks the minimum-byte Huffman table clustering for 3 XYB channels `[X, Y, B]`.
+    ///
+    /// Evaluates exact DHT header bits + Huffman symbol bits for:
+    /// - 1 shared table (`X+Y+B` -> `[0, 0, 0]`)
+    /// - 2 tables (`Y` luma at slot 0, `X+B` chroma at slot 1 -> `[1, 0, 1]`)
+    /// - 3 tables (`X` slot 0, `Y` slot 1, `B` slot 2 -> `[0, 1, 2]`, valid in SOF1)
+    ///
+    /// When `force_single` is true (`TinyFileMode::Force`), always emits the single shared table.
+    pub(crate) fn select_xyb_sequential_tables(
+        freqs: &[FrequencyCounter; 3],
+        force_single: bool,
+    ) -> Result<(Vec<crate::huffman::optimize::OptimizedTable>, [u8; 3])> {
+        let method = crate::types::HuffmanMethod::JpegliCreateTree;
+        let cost_bits =
+            |f: &FrequencyCounter, t: &crate::huffman::optimize::OptimizedTable| -> u64 {
+                let dht_bits = ((1 + 16 + t.values.len()) as u64) * 8;
+                let mut sym_bits = 0u64;
+                for sym in 0..256usize {
+                    let c = f.get_count(sym as u8);
+                    if c > 0 {
+                        sym_bits += (c as u64) * (t.table.lengths[sym] as u64);
+                    }
+                }
+                dht_bits + sym_bits
+            };
+
+        // Candidate 1: 1 shared table (X + Y + B)
+        let mut f_all = freqs[0].clone();
+        f_all.add(&freqs[1]);
+        f_all.add(&freqs[2]);
+        let t_all = f_all.generate_table_with_method(method)?;
+        let c1 = cost_bits(&f_all, &t_all);
+
+        if force_single {
+            return Ok((vec![t_all], [0, 0, 0]));
+        }
+
+        // Candidate 2: 2 tables — slot 0 = Y (luma), slot 1 = X + B (chroma)
+        let mut f_xb = freqs[0].clone();
+        f_xb.add(&freqs[2]);
+        let t_y = freqs[1].generate_table_with_method(method)?;
+        let t_xb = f_xb.generate_table_with_method(method)?;
+        let c_y = cost_bits(&freqs[1], &t_y);
+        let c2 = c_y + cost_bits(&f_xb, &t_xb);
+
+        // Candidate 3: 3 separate tables — slot 0 = X, slot 1 = Y, slot 2 = B (SOF1 allows 0..=3)
+        let t_x = freqs[0].generate_table_with_method(method)?;
+        let t_b = freqs[2].generate_table_with_method(method)?;
+        let c3 = cost_bits(&freqs[0], &t_x) + c_y + cost_bits(&freqs[2], &t_b);
+
+        if c3 < c1.min(c2) {
+            Ok((vec![t_x, t_y, t_b], [0, 1, 2]))
+        } else if c2 < c1 {
+            Ok((vec![t_y, t_xb], [1, 0, 1]))
+        } else {
+            Ok((vec![t_all], [0, 0, 0]))
+        }
+    }
+
+    /// Encodes sequential XYB blocks using per-component DC/AC Huffman table mappings.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_with_tables_xyb_mapped(
+        &self,
+        x_blocks: &[[i16; DCT_BLOCK_SIZE]],
+        y_blocks: &[[i16; DCT_BLOCK_SIZE]],
+        b_blocks: &[[i16; DCT_BLOCK_SIZE]],
+        xyb_full: bool,
+        dc_tables: &[&HuffmanEncodeTable],
+        ac_tables: &[&HuffmanEncodeTable],
+        dc_sel: [u8; 3],
+        ac_sel: [u8; 3],
+    ) -> Result<Vec<u8>> {
+        let width = self.width as usize;
+        let height = self.height as usize;
+        let xy_blocks_w = width.div_ceil(8);
+        let xy_blocks_h = height.div_ceil(8);
+        const ZERO_BLOCK: [i16; DCT_BLOCK_SIZE] = [0i16; DCT_BLOCK_SIZE];
+
+        let total_blocks = x_blocks.len() + y_blocks.len() + b_blocks.len();
+        let mut encoder = EntropyEncoder::with_capacity(total_blocks * 3);
+        for (slot, t) in dc_tables.iter().enumerate() {
+            encoder.set_dc_table(slot, t);
+        }
+        for (slot, t) in ac_tables.iter().enumerate() {
+            encoder.set_ac_table(slot, t);
+        }
+        if self.restart_interval > 0 {
+            encoder.set_restart_interval(self.restart_interval);
+        }
+
+        let d0 = dc_sel[0] as usize;
+        let a0 = ac_sel[0] as usize;
+        let d1 = dc_sel[1] as usize;
+        let a1 = ac_sel[1] as usize;
+        let d2 = dc_sel[2] as usize;
+        let a2 = ac_sel[2] as usize;
+
+        let mut mcu_idx = 0usize;
+        if xyb_full {
+            let total_mcus = xy_blocks_w * xy_blocks_h;
+            for by in 0..xy_blocks_h {
+                for bx in 0..xy_blocks_w {
+                    let idx = by * xy_blocks_w + bx;
+                    encoder.encode_block(x_blocks.get(idx).unwrap_or(&ZERO_BLOCK), 0, d0, a0);
+                    encoder.encode_block(y_blocks.get(idx).unwrap_or(&ZERO_BLOCK), 1, d1, a1);
+                    encoder.encode_block(b_blocks.get(idx).unwrap_or(&ZERO_BLOCK), 2, d2, a2);
+                    mcu_idx += 1;
+                    if mcu_idx < total_mcus {
+                        encoder.check_restart();
+                    }
+                }
+            }
+        } else {
+            let mcu_h = xy_blocks_w.div_ceil(2);
+            let mcu_v = xy_blocks_h.div_ceil(2);
+            let total_mcus = mcu_h * mcu_v;
+            for mcu_y in 0..mcu_v {
+                for mcu_x in 0..mcu_h {
+                    for dy in 0..2 {
+                        for dx in 0..2 {
+                            let bx = mcu_x * 2 + dx;
+                            let by = mcu_y * 2 + dy;
+                            let block = if bx < xy_blocks_w && by < xy_blocks_h {
+                                &x_blocks[by * xy_blocks_w + bx]
+                            } else {
+                                &ZERO_BLOCK
+                            };
+                            encoder.encode_block(block, 0, d0, a0);
+                        }
+                    }
+                    for dy in 0..2 {
+                        for dx in 0..2 {
+                            let bx = mcu_x * 2 + dx;
+                            let by = mcu_y * 2 + dy;
+                            let block = if bx < xy_blocks_w && by < xy_blocks_h {
+                                &y_blocks[by * xy_blocks_w + bx]
+                            } else {
+                                &ZERO_BLOCK
+                            };
+                            encoder.encode_block(block, 1, d1, a1);
+                        }
+                    }
+                    encoder.encode_block(&b_blocks[mcu_y * mcu_h + mcu_x], 2, d2, a2);
+                    mcu_idx += 1;
+                    if mcu_idx < total_mcus {
+                        encoder.check_restart();
+                    }
+                }
+            }
+        }
+
+        Ok(encoder.finish())
     }
 
     /// Encodes XYB Full raster-ordered blocks using optimized Huffman tables.

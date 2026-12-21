@@ -1,6 +1,6 @@
 # Locked encoder output values for frymire.png (1118x1105)
-# Generated: 2026-11-28
-# Reason: [FILL IN JUSTIFICATION]
+# Generated: 2026-12-20
+# Reason: Multi-table Huffman clustering for sequential XYB
 # SIMD variant: archmage
 #
 # Fields: mode,subsampling,huffman,quality,simd,hash,size
@@ -28,9 +28,9 @@ baseline,440,opt,90,archmage,bcac20cde133aefbac718ed70dbd92cc608c3e4df74eff8ee25
 baseline,440,fixed,50,archmage,86e6f1803275b23cab9f9a465fd012b31b08c3afd64644d1e24c4a9ba1b7d412,311462
 baseline,440,fixed,75,archmage,97e9f204ffeac53d16f949cbfce93d99cdafcf61daad5c2cff7c3c2e46a985ee,444551
 baseline,440,fixed,90,archmage,51126fb8ea68f5eaa51c2736c33638557f1f69c643999b76cb4279a382758d74,653859
-baseline,xyb,opt,50,archmage,55e508a322340d3e22fc3aa68b80961563ff5a4cd2ffdada7cab6466e606a9ca,268440
-baseline,xyb,opt,75,archmage,05d8d18df154b94cd151b5aeda27e1e86de35052452bc34e54642f35f312a655,395788
-baseline,xyb,opt,90,archmage,5392aea3eb3dfdb70c5e7c12f0a48132b834a5004a0af60e0fe668337f8aa0f5,597227
+baseline,xyb,opt,50,archmage,45fe86ae39e1748f1dda0ee75f24ce664e43e855789482be60dd173613e43c9a,263749
+baseline,xyb,opt,75,archmage,b6f36eb4fbec8ec7463ea912ff746aa61386bc12aec63fff3b1298f4afb62a0b,389309
+baseline,xyb,opt,90,archmage,194e8c7cad406bf29cfdaa19100892101176d4a512f67e01ffa200b4e046bdbb,583662
 progressive,444,opt,50,archmage,149582c86b52243baa4bed8851b37098cd2775deb6fec2c0aeb07c29bfa30d94,312143
 progressive,444,opt,75,archmage,97fcf962c2413aee7225204c81e7bdd508630f0eac4c06582850dc349f7bbdd7,461753
 progressive,444,opt,90,archmage,16145b78d9211b2d8ecc1639b38ac96d5d204c4b17e92088cc6503c77ac8afbb,711731

@@ -1529,8 +1529,38 @@ fn build_empirical_sequential_tables(
     is_color: bool,
     unseen_bits: u8,
 ) -> Result<([RateTable; 3], [RateTable; 3])> {
-    if config.use_xyb || config.use_rgb {
-        // Sequential XYB and RGB passthrough emit a shared single (DC, AC) pair.
+    if config.use_xyb {
+        // Sequential XYB selects minimum-byte 1/2/3-table Huffman clustering across [X, Y, B]
+        // (matching `encode_sequential_xyb`). Model each plane's actual selected table so Pass-2
+        // trellis optimizes against the emitted bit costs.
+        let xyb_full = config.xyb_subsampling == crate::encode::encoder_types::XybSubsampling::Full;
+        let (dc_freqs, ac_freqs) =
+            config.count_block_frequencies_xyb_per_comp(y_blocks, cb_blocks, cr_blocks, xyb_full);
+        let force_single = matches!(
+            config.tiny_file_mode,
+            crate::encode::encoder_types::TinyFileMode::Force
+        );
+        let (dc_tables, dc_sel) =
+            ComputedConfig::select_xyb_sequential_tables(&dc_freqs, force_single)?;
+        let (ac_tables, ac_sel) =
+            ComputedConfig::select_xyb_sequential_tables(&ac_freqs, force_single)?;
+        let dc_rts: [RateTable; 3] = core::array::from_fn(|c| {
+            RateTable::from_lengths_with_fallback(
+                &dc_tables[dc_sel[c] as usize].table.lengths,
+                unseen_bits,
+            )
+        });
+        let ac_rts: [RateTable; 3] = core::array::from_fn(|c| {
+            RateTable::from_lengths_with_fallback(
+                &ac_tables[ac_sel[c] as usize].table.lengths,
+                unseen_bits,
+            )
+        });
+        return Ok((ac_rts, dc_rts));
+    }
+
+    if config.use_rgb {
+        // Sequential RGB passthrough emits a shared single (DC, AC) pair.
         let mut dc_freq = FrequencyCounter::new();
         let mut ac_freq = FrequencyCounter::new();
         count_single_plane_seq(y_blocks, &mut dc_freq, &mut ac_freq);

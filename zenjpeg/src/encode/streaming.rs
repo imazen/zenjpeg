@@ -2020,52 +2020,67 @@ impl StreamingEncoder {
         let xyb_full = config.xyb_subsampling == crate::encode::encoder_types::XybSubsampling::Full;
 
         if matches!(config.huffman, HuffmanStrategy::Optimize) {
-            let (dc_table, ac_table, frequencies) = if xyb_full {
-                let (dc, ac, f) = config.build_optimized_tables_shared_full(
-                    &strip_output.y_blocks,
-                    &strip_output.cb_blocks,
-                    &strip_output.cr_blocks,
-                )?;
-                (dc, ac, if collect_frequencies { Some(f) } else { None })
-            } else if collect_frequencies {
-                let (dc, ac, f) = config.build_optimized_tables_xyb_raster_with_counts(
-                    &strip_output.y_blocks,
-                    &strip_output.cb_blocks,
-                    &strip_output.cr_blocks,
-                )?;
-                (dc, ac, Some(f))
-            } else {
-                let (dc, ac) = config.build_optimized_tables_xyb_raster(
-                    &strip_output.y_blocks,
-                    &strip_output.cb_blocks,
-                    &strip_output.cr_blocks,
-                )?;
-                (dc, ac, None)
-            };
+            let (dc_freqs, ac_freqs) = config.count_block_frequencies_xyb_per_comp(
+                &strip_output.y_blocks,
+                &strip_output.cb_blocks,
+                &strip_output.cr_blocks,
+                xyb_full,
+            );
+            // Force a single shared table pair only when TinyFileMode::Force explicitly
+            // requests it; otherwise pick the exact minimum-byte clustering across
+            // 1, 2 (Y vs X+B), and 3 (X, Y, B — SOF1 supports up to 4 DC/AC slots) tables.
+            let force_single = matches!(
+                config.tiny_file_mode,
+                super::encoder_types::TinyFileMode::Force
+            );
+            let (dc_tables, dc_sel) =
+                ComputedConfig::select_xyb_sequential_tables(&dc_freqs, force_single)?;
+            let (ac_tables, ac_sel) =
+                ComputedConfig::select_xyb_sequential_tables(&ac_freqs, force_single)?;
 
-            config.write_huffman_tables_shared_pair(output, &dc_table, &ac_table);
+            let dc_opt_refs: Vec<&crate::huffman::optimize::OptimizedTable> =
+                dc_tables.iter().collect();
+            let ac_opt_refs: Vec<&crate::huffman::optimize::OptimizedTable> =
+                ac_tables.iter().collect();
+            config.write_huffman_tables_slice(output, &dc_opt_refs, &ac_opt_refs);
 
             if config.restart_interval > 0 {
                 config.write_restart_interval(output)?;
             }
-            config.write_scan_header_rgb_ids(output)?;
+            config.write_scan_header_rgb_ids_mapped(output, dc_sel, ac_sel)?;
 
-            let scan_data = if xyb_full {
-                config.encode_with_tables_shared_full(
-                    &strip_output.y_blocks,
-                    &strip_output.cb_blocks,
-                    &strip_output.cr_blocks,
-                    &dc_table,
-                    &ac_table,
-                )?
+            let dc_enc_refs: Vec<&crate::huffman::HuffmanEncodeTable> =
+                dc_tables.iter().map(|t| &t.table).collect();
+            let ac_enc_refs: Vec<&crate::huffman::HuffmanEncodeTable> =
+                ac_tables.iter().map(|t| &t.table).collect();
+            let scan_data = config.encode_with_tables_xyb_mapped(
+                &strip_output.y_blocks,
+                &strip_output.cb_blocks,
+                &strip_output.cr_blocks,
+                xyb_full,
+                &dc_enc_refs,
+                &ac_enc_refs,
+                dc_sel,
+                ac_sel,
+            )?;
+
+            let frequencies = if collect_frequencies {
+                // Keep harvested Custom-table frequencies merged in dc_luma/ac_luma
+                // to match `HuffmanStrategy::Custom`'s shared-table XYB path.
+                let mut dc_all = dc_freqs[0].clone();
+                dc_all.add(&dc_freqs[1]);
+                dc_all.add(&dc_freqs[2]);
+                let mut ac_all = ac_freqs[0].clone();
+                ac_all.add(&ac_freqs[1]);
+                ac_all.add(&ac_freqs[2]);
+                Some(Box::new(super::blocks::HuffmanSymbolFrequencies {
+                    dc_luma: dc_all,
+                    ac_luma: ac_all,
+                    dc_chroma: crate::huffman::optimize::FrequencyCounter::new(),
+                    ac_chroma: crate::huffman::optimize::FrequencyCounter::new(),
+                }))
             } else {
-                config.encode_with_tables_xyb_raster(
-                    &strip_output.y_blocks,
-                    &strip_output.cb_blocks,
-                    &strip_output.cr_blocks,
-                    &dc_table,
-                    &ac_table,
-                )?
+                None
             };
             Ok((scan_data, frequencies))
         } else if let HuffmanStrategy::Custom(ref tables) = config.huffman {

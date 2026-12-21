@@ -614,3 +614,224 @@ fn xyb_linear_matches_srgb_solid_red() {
         "linear vs sRGB decode diverges too far: linear=({lr},{lg},{lb}) ref=({rr},{rg},{rb})"
     );
 }
+
+/// Parse the SOS component table selectors `(dc_sel, ac_sel)` for each component.
+fn parse_sos_selectors(jpeg: &[u8]) -> Vec<(u8, u8, u8)> {
+    let mut i = 0;
+    while i + 1 < jpeg.len() {
+        if jpeg[i] != 0xFF {
+            i += 1;
+            continue;
+        }
+        let m = jpeg[i + 1];
+        i += 2;
+        if m == 0xD8 || m == 0xD9 || m == 0x00 || (0xD0..=0xD7).contains(&m) {
+            continue;
+        }
+        if i + 2 > jpeg.len() {
+            break;
+        }
+        let len = u16::from_be_bytes([jpeg[i], jpeg[i + 1]]) as usize;
+        if m == 0xDA && i + len <= jpeg.len() {
+            let n = jpeg[i + 2] as usize;
+            let mut out = Vec::with_capacity(n);
+            for k in 0..n {
+                let cid = jpeg[i + 3 + k * 2];
+                let sel = jpeg[i + 4 + k * 2];
+                out.push((cid, sel >> 4, sel & 0x0F));
+            }
+            return out;
+        }
+        i += len;
+    }
+    Vec::new()
+}
+
+/// Verify that sequential XYB picks multi-table Huffman clustering (2/3 tables) on
+/// textured images, falls back to 1-table on tiny images or `TinyFileMode::Force`,
+/// produces strictly smaller files than 1-table on photographic content, and decodes
+/// cleanly across `zenjpeg`, `zune-jpeg`, and `djpeg` (when installed).
+#[test]
+fn xyb_sequential_multi_table_huffman_and_interop() {
+    use zenjpeg::encoder::TinyFileMode;
+
+    // 385x257 photographic-like texture (non-MCU-aligned and large enough to emit
+    // genuine RST markers when restart_mcu_rows=4 for both BQuarter and Full)
+    let (w, h) = (385u32, 257u32);
+    let mut rgb = vec![0u8; (w * h * 3) as usize];
+    let mut s = 0x1234_5678u32;
+    for y in 0..h as usize {
+        let fy = y as f32 / h as f32;
+        for x in 0..w as usize {
+            let fx = x as f32 / w as f32;
+            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let grain = (((s >> 24) as i32 - 128) as f32) * 0.14;
+            let wave1 = (fx * 13.0 + fy * 9.0).sin() * 48.0;
+            let wave2 = (fx * 41.0 - fy * 31.0).cos() * 24.0;
+            let base = 128.0 + (fy - 0.5) * 90.0 + wave1 + wave2 + grain;
+            let r = (base + (fx * 5.0).cos() * 45.0).clamp(0.0, 255.0) as u8;
+            let g = (base + (fy * 6.0).sin() * 25.0).clamp(0.0, 255.0) as u8;
+            let b = (base - (fx * 4.0 + fy * 3.0).sin() * 50.0).clamp(0.0, 255.0) as u8;
+            let idx = (y * w as usize + x) * 3;
+            rgb[idx] = r;
+            rgb[idx + 1] = g;
+            rgb[idx + 2] = b;
+        }
+    }
+
+    for sub in [XybSubsampling::BQuarter, XybSubsampling::Full] {
+        for restart_rows in [0u16, 4u16] {
+            let jpg_multi = EncoderConfig::xyb(85.0, sub)
+                .progressive(false)
+                .restart_mcu_rows_exact(restart_rows)
+                .encode_bytes(&rgb, w, h, PixelLayout::Rgb8Srgb)
+                .expect("encode multi-table xyb");
+            let jpg_single = EncoderConfig::xyb(85.0, sub)
+                .progressive(false)
+                .restart_mcu_rows_exact(restart_rows)
+                .tiny_file_mode(TinyFileMode::Force)
+                .encode_bytes(&rgb, w, h, PixelLayout::Rgb8Srgb)
+                .expect("encode forced 1-table xyb");
+
+            let sels = parse_sos_selectors(&jpg_multi);
+            assert_eq!(sels.len(), 3, "expected 3 SOS components");
+            assert_eq!(
+                [sels[0].0, sels[1].0, sels[2].0],
+                [b'R', b'G', b'B'],
+                "expected R,G,B component IDs"
+            );
+            // Multi-table must beat forced 1-table on textured 257x193 image
+            let saved_pct = 100.0 * (1.0 - jpg_multi.len() as f64 / jpg_single.len() as f64);
+            eprintln!(
+                "XYB {sub:?} rst={restart_rows}: 1-table={}B -> multi={}B (saved {saved_pct:.2}%, sels={sels:?})",
+                jpg_single.len(),
+                jpg_multi.len(),
+            );
+            assert!(
+                jpg_multi.len() < jpg_single.len(),
+                "{sub:?} rst={restart_rows}: multi ({}) should be smaller than 1-table ({})",
+                jpg_multi.len(),
+                jpg_single.len()
+            );
+
+            // Forced 1-table must emit slot 0 on every component
+            let single_sels = parse_sos_selectors(&jpg_single);
+            assert_eq!(single_sels, vec![(b'R', 0, 0), (b'G', 0, 0), (b'B', 0, 0)]);
+
+            if restart_rows > 0 {
+                assert!(
+                    jpg_multi.windows(2).any(|w| w == [0xFF, 0xD0]),
+                    "{sub:?} rst={restart_rows}: expected RST0 marker in stream"
+                );
+            }
+
+            // Native zenjpeg decode must match closely between 1-table and multi-table
+            // (exact bit-identical when trellis is disabled; within small RDO diff with trellis).
+            let dec_multi = Decoder::new()
+                .decode(&jpg_multi, enough::Unstoppable)
+                .expect("zenjpeg decode multi-table");
+            let dec_single = Decoder::new()
+                .decode(&jpg_single, enough::Unstoppable)
+                .expect("zenjpeg decode 1-table");
+            assert_eq!(dec_multi.width(), w);
+            assert_eq!(dec_multi.height(), h);
+            assert_eq!(dec_multi.pixels_u8().unwrap().len(), rgb.len());
+            assert_eq!(dec_single.pixels_u8().unwrap().len(), rgb.len());
+
+            // External decoder 1: zune-jpeg (SOF1 multi-table support)
+            let mut zune = zune_jpeg::JpegDecoder::new(
+                zune_jpeg::zune_core::bytestream::ZCursor::new(&jpg_multi),
+            );
+            let zune_raw = zune.decode().expect("zune-jpeg decode multi-table XYB");
+            assert_eq!(zune_raw.len(), rgb.len());
+
+            // External decoder 2: libjpeg-turbo `djpeg` (when installed)
+            if let Ok(mut child) = std::process::Command::new("djpeg")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+            {
+                use std::io::Write;
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(&jpg_multi)
+                    .expect("write djpeg stdin");
+                let out = child.wait_with_output().expect("wait djpeg");
+                assert!(
+                    out.status.success(),
+                    "djpeg failed on {sub:?} multi-table XYB (sels={sels:?}): {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+        }
+    }
+
+    // With trellis disabled, 1-table vs multi-table emit the EXACT same quantized DCT blocks
+    // and therefore must decode to bit-identical pixels while multi-table is smaller!
+    for sub in [XybSubsampling::BQuarter, XybSubsampling::Full] {
+        let jpg_multi = EncoderConfig::xyb(85.0, sub)
+            .progressive(false)
+            .trellis(zenjpeg::encoder::TrellisConfig::disabled())
+            .encode_bytes(&rgb, w, h, PixelLayout::Rgb8Srgb)
+            .expect("encode multi no-trellis");
+        let jpg_single = EncoderConfig::xyb(85.0, sub)
+            .progressive(false)
+            .trellis(zenjpeg::encoder::TrellisConfig::disabled())
+            .tiny_file_mode(TinyFileMode::Force)
+            .encode_bytes(&rgb, w, h, PixelLayout::Rgb8Srgb)
+            .expect("encode single no-trellis");
+        assert!(jpg_multi.len() < jpg_single.len());
+        let p_multi = Decoder::new()
+            .decode(&jpg_multi, enough::Unstoppable)
+            .unwrap()
+            .into_pixels_u8()
+            .unwrap();
+        let p_single = Decoder::new()
+            .decode(&jpg_single, enough::Unstoppable)
+            .unwrap()
+            .into_pixels_u8()
+            .unwrap();
+        assert_eq!(
+            p_multi, p_single,
+            "{sub:?}: lossless entropy change must be bit-identical"
+        );
+    }
+
+    // Tiny 16x16 image: auto clustering should pick 1-table (no DHT bloat)
+    let tiny_rgb = generate_test_image(16, 16);
+    let jpg_tiny = EncoderConfig::xyb(85.0, XybSubsampling::Full)
+        .progressive(false)
+        .encode_bytes(&tiny_rgb, 16, 16, PixelLayout::Rgb8Srgb)
+        .expect("encode tiny xyb");
+    let tiny_sels = parse_sos_selectors(&jpg_tiny);
+    assert_eq!(tiny_sels, vec![(b'R', 0, 0), (b'G', 0, 0), (b'B', 0, 0)]);
+
+    // Harvest frequencies from sequential XYB and re-encode with Custom tables
+    // (exercises collect_frequencies + verify_custom_coverage_xyb for both subsamplings).
+    for sub in [XybSubsampling::BQuarter, XybSubsampling::Full] {
+        let mut enc = EncoderConfig::xyb(85.0, sub)
+            .progressive(false)
+            .encode_from_bytes(w, h, PixelLayout::Rgb8Srgb)
+            .expect("setup xyb harvest");
+        enc.push_packed(&rgb, enough::Unstoppable).unwrap();
+        let (_jpg, freqs) = enc
+            .finish_with_huffman_frequencies()
+            .expect("finish_with_huffman_frequencies");
+        let custom_tables = freqs
+            .expect("sequential XYB should return frequencies")
+            .generate_tables()
+            .expect("generate custom tables from XYB frequencies");
+        let jpg_custom = EncoderConfig::xyb(85.0, sub)
+            .progressive(false)
+            .custom_huffman_tables(custom_tables)
+            .encode_bytes(&rgb, w, h, PixelLayout::Rgb8Srgb)
+            .expect("encode sequential XYB with harvested custom tables");
+        let dec_custom = Decoder::new()
+            .decode(&jpg_custom, enough::Unstoppable)
+            .expect("decode custom-table XYB");
+        assert_eq!((dec_custom.width(), dec_custom.height()), (w, h));
+    }
+}
