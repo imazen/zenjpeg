@@ -242,13 +242,26 @@ impl zencodec::decode::DecoderConfig for JpegDecoderConfig {
     ) -> zencodec::estimate::ResourceEstimate {
         use zencodec::estimate::{ResourceEstimate, ThreadingInformation};
         let layout = image.pixel_format().layout();
+        let bpp = layout.bytes_per_pixel();
         let e = crate::heuristics::decode_layout(
             image.width(),
             image.height(),
-            layout.bytes_per_pixel(),
+            bpp,
             layout.sample() == SampleType::F32,
             false,
         );
+        // Buffered decode paths hold 32x32-padded i16 coefficients and f32
+        // sample planes for up to 4 source components, plus native interleaved
+        // and converted output buffers (2x frame buffer).
+        let padded_pixels = u64::from(image.width())
+            .next_multiple_of(32)
+            .saturating_mul(u64::from(image.height()).next_multiple_of(32));
+        let buffered_planes = padded_pixels.saturating_mul(4 * (2 + 4));
+        let frame_bytes = u64::from(image.width())
+            .saturating_mul(u64::from(image.height()))
+            .saturating_mul((bpp as u64).max(4));
+        let buffered_bound = buffered_planes.saturating_add(frame_bytes.saturating_mul(2));
+        let peak_max = e.peak_memory_bytes_max.max(buffered_bound);
         #[cfg(feature = "fast-restoration")]
         if let Some(spec) = self.inner.restoration {
             let (peak, peak_max, time_ms, threads) =
@@ -257,9 +270,9 @@ impl zencodec::decode::DecoderConfig for JpegDecoderConfig {
                     spec,
                     image.width(),
                     image.height(),
-                    layout.bytes_per_pixel() as u64,
+                    bpp as u64,
                     e.peak_memory_bytes,
-                    e.peak_memory_bytes_max,
+                    peak_max,
                     e.time_ms,
                 );
             let threading = if threads > 1 {
@@ -273,7 +286,7 @@ impl zencodec::decode::DecoderConfig for JpegDecoderConfig {
                 .at_cores(compute.cores());
         }
         ResourceEstimate::new(e.peak_memory_bytes, e.time_ms as u64)
-            .with_peak_memory_bytes_max(e.peak_memory_bytes_max)
+            .with_peak_memory_bytes_max(peak_max)
             .with_threading(ThreadingInformation::SERIAL)
             .at_cores(compute.cores())
     }
@@ -453,8 +466,10 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
         if let Some(stop) = &self.stop {
             stop.check().map_err(Error::from)?;
         }
-        #[cfg_attr(not(feature = "metadata"), allow(unused_mut))]
         let mut image_info = to_image_info(&info);
+        if !image_info.supplements.gain_map && super::info::jpeg_headers_indicate_gain_map(data) {
+            image_info.supplements.gain_map = true;
+        }
         #[cfg(feature = "metadata")]
         if let Ok(probe) = crate::detect::probe(data) {
             image_info = image_info.with_source_encoding_details(probe);
@@ -479,6 +494,9 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
         // Header probes deliberately retain Unknown.
         stop.check().map_err(Error::from)?;
         super::info::populate_complete_container_scope(data, &mut image_info);
+        if !image_info.supplements.gain_map && super::info::jpeg_headers_indicate_gain_map(data) {
+            image_info.supplements.gain_map = true;
+        }
         stop.check().map_err(Error::from)?;
         #[cfg(feature = "metadata")]
         if let Ok(probe) = crate::detect::probe(data) {

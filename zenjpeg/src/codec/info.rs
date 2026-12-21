@@ -7,6 +7,79 @@ use super::decode::{select_decode_descriptor, will_auto_orient};
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
+/// Zero-allocation byte-slice substring check (`needle` in `haystack`).
+#[inline]
+fn bytes_contains(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Fast, feature-independent substring check for UltraHDR / ISO 21496-1 gain-map
+/// XMP markers (`hdrgm:` namespace or GContainer `Item:Semantic="GainMap"`).
+pub(super) fn xmp_indicates_gain_map(xmp: &[u8]) -> bool {
+    bytes_contains(xmp, b"hdrgm:")
+        || bytes_contains(xmp, b"http://ns.adobe.com/hdr-gain-map/")
+        || (bytes_contains(xmp, b"Item:Semantic") && bytes_contains(xmp, b"GainMap"))
+}
+
+/// Scan JPEG APP1 XMP segments before the first `SOS` (`0xFF 0xDA`) for gain-map
+/// XMP markers using pure byte-slice substring matching.
+///
+/// Works in every feature configuration (including builds without `metadata`)
+/// and even when `DecodePolicy` disables XMP preservation (`allow_xmp = false`).
+pub(super) fn jpeg_headers_indicate_gain_map(data: &[u8]) -> bool {
+    const XMP_STD_PREFIX: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+    const XMP_EXT_PREFIX: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
+
+    if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+        return false;
+    }
+    let mut i = 2usize;
+    while i + 1 < data.len() {
+        // Skip any non-marker fill bytes or padding 0xFF bytes.
+        if data[i] != 0xFF {
+            i += 1;
+            continue;
+        }
+        while i < data.len() && data[i] == 0xFF {
+            i += 1;
+        }
+        if i >= data.len() {
+            break;
+        }
+        let marker = data[i];
+        i += 1;
+        // Stop at SOS (0xDA) or EOI (0xD9).
+        if marker == 0xDA || marker == 0xD9 {
+            break;
+        }
+        // Standalone markers (RST0..RST7, TEM, SOI) have no length field.
+        if marker == 0x00 || marker == 0x01 || (0xD0..=0xD8).contains(&marker) {
+            continue;
+        }
+        if i + 2 > data.len() {
+            break;
+        }
+        let seg_len = u16::from_be_bytes([data[i], data[i + 1]]) as usize;
+        if seg_len < 2 {
+            break;
+        }
+        let payload_start = i + 2;
+        let payload_end = payload_start.saturating_add(seg_len - 2).min(data.len());
+        if marker == 0xE1 {
+            let payload = &data[payload_start..payload_end];
+            if let Some(xmp) = payload
+                .strip_prefix(XMP_STD_PREFIX)
+                .or_else(|| payload.strip_prefix(XMP_EXT_PREFIX))
+                && xmp_indicates_gain_map(xmp)
+            {
+                return true;
+            }
+        }
+        i = payload_end;
+    }
+    false
+}
+
 /// Convert JpegInfo to zc ImageInfo.
 pub(super) fn to_image_info(info: &crate::decode::JpegInfo) -> ImageInfo {
     let mut img_info = ImageInfo::new(
@@ -30,6 +103,18 @@ pub(super) fn to_image_info(info: &crate::decode::JpegInfo) -> ImageInfo {
     }
     if let Some(ref xmp) = info.xmp {
         img_info = img_info.with_xmp(xmp.as_bytes().to_vec());
+        // Fast unconditional substring check works even without `feature = "metadata"`.
+        if xmp_indicates_gain_map(xmp.as_bytes()) {
+            img_info.supplements.gain_map = true;
+            // When `metadata` is compiled in, also parse full numeric gain-map
+            // parameters into `GainMapPresence::Available` without decoding pixels.
+            #[cfg(feature = "metadata")]
+            if let Ok((metadata, _item_len)) = crate::container::xmp::parse_xmp(xmp) {
+                img_info.gain_map = zencodec::gainmap::GainMapPresence::Available(
+                    alloc::boxed::Box::new(zencodec::gainmap::GainMapInfo::new(metadata, 0, 0, 0)),
+                );
+            }
+        }
     }
 
     if let Some(ref jfif) = info.jfif
@@ -74,7 +159,12 @@ fn populate_probe_scope(probe: &crate::container::ContainerProbe, info: &mut Ima
             random_access: true,
         };
     }
-    if !probe.truncated() && !gain_map && !auxiliary && probe.image_ranges().len() == 1 {
+    if !probe.truncated()
+        && !gain_map
+        && !auxiliary
+        && probe.image_ranges().len() == 1
+        && matches!(info.gain_map, zencodec::gainmap::GainMapPresence::Unknown)
+    {
         info.gain_map = zencodec::gainmap::GainMapPresence::Absent;
     }
 }

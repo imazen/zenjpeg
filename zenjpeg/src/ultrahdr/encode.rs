@@ -75,6 +75,10 @@ pub fn compute_gainmap(
 
 /// Encode an HDR image as UltraHDR JPEG.
 ///
+/// Accepts HDR inputs directly in linear/PQ/HLG `RGBF32`, `RGBAF32`, `RGBF16`,
+/// `RGBAF16`, or 8-bit layouts without requiring callers to pad 3-channel RGB
+/// inputs to RGBA.
+///
 /// Performs the full UltraHDR encoding workflow:
 /// 1. Tonemap HDR to BT.709 sRGB8 via ITU-R BT.2446 Method A (`zenpixels-convert`)
 /// 2. Compute gain map from HDR/SDR pair
@@ -249,7 +253,7 @@ fn hlg_eotf_1000(c: f32) -> f32 {
 
 /// Read one HDR row, linearize via the descriptor's transfer function, and
 /// emit interleaved RGBA f32 (alpha forced to 1.0 — the gain map flow is
-/// alpha-agnostic). Supports `RGBA8`, `RGB8`, `RGBAF32`, `RGBAF16`, `RGBF16`, `GRAY8`.
+/// alpha-agnostic). Supports `RGBA8`, `RGB8`, `RGBAF32`, `RGBF32`, `RGBAF16`, `RGBF16`, `GRAY8`.
 fn extract_hdr_row_rgba_linear(hdr: &PixelBuf, y: u32, out: &mut [f32]) {
     use linear_srgb::default::{pq_to_linear, srgb_to_linear};
 
@@ -296,6 +300,14 @@ fn extract_hdr_row_rgba_linear(hdr: &PixelBuf, y: u32, out: &mut [f32]) {
                     f32::from_le_bytes([data[i + 8], data[i + 9], data[i + 10], data[i + 11]]),
                 )
             }
+            SampleLayout::RGBF32 => {
+                let i = x * 12;
+                (
+                    f32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]),
+                    f32::from_le_bytes([data[i + 4], data[i + 5], data[i + 6], data[i + 7]]),
+                    f32::from_le_bytes([data[i + 8], data[i + 9], data[i + 10], data[i + 11]]),
+                )
+            }
             SampleLayout::RGBAF16 => {
                 let i = x * 8;
                 (
@@ -320,9 +332,10 @@ fn extract_hdr_row_rgba_linear(hdr: &PixelBuf, y: u32, out: &mut [f32]) {
         };
 
         let (lr, lg, lb) = match format {
-            SampleLayout::RGBAF32 | SampleLayout::RGBAF16 | SampleLayout::RGBF16 => {
-                (linearize(r), linearize(g), linearize(b))
-            }
+            SampleLayout::RGBAF32
+            | SampleLayout::RGBF32
+            | SampleLayout::RGBAF16
+            | SampleLayout::RGBF16 => (linearize(r), linearize(g), linearize(b)),
             _ => match trc {
                 Transfer::Linear => (r, g, b),
                 _ => (srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b)),
@@ -1070,6 +1083,7 @@ mod tests {
             (SampleLayout::RGBA8, Transfer::Linear),
             (SampleLayout::RGB8, Transfer::Srgb),
             (SampleLayout::GRAY8, Transfer::Srgb),
+            (SampleLayout::RGBF32, Transfer::Linear),
             (SampleLayout::RGBAF16, Transfer::Linear),
             (SampleLayout::RGBF16, Transfer::Bt709),
             (SampleLayout::BGRA8, Transfer::Srgb),
@@ -1293,5 +1307,64 @@ mod banded_ultrahdr_tests {
         assert_eq!(transfer(&untagged_fmt), Transfer::Unknown);
         let untagged_sdr = PixelBuf::new(4, 4, untagged_fmt).unwrap();
         assert!(base_icc_profile(&untagged_sdr).unwrap().is_none());
+    }
+
+    #[test]
+    fn encode_ultrahdr_direct_rgbf32_matches_rgbaf32() {
+        let _guard = archmage::testing::lock_token_testing();
+        let (w, h) = (16u32, 16u32);
+
+        for gamut in [Primaries::Bt709, Primaries::DisplayP3, Primaries::Bt2020] {
+            let mut rgb_bytes = Vec::with_capacity((w * h) as usize * 12);
+            let mut rgba_bytes = Vec::with_capacity((w * h) as usize * 16);
+            for y in 0..h {
+                for x in 0..w {
+                    let r = (x as f32 / 15.0) * 3.0;
+                    let g = (y as f32 / 15.0) * 2.0;
+                    let b = 0.4_f32;
+                    for v in [r, g, b] {
+                        rgb_bytes.extend_from_slice(&v.to_le_bytes());
+                        rgba_bytes.extend_from_slice(&v.to_le_bytes());
+                    }
+                    rgba_bytes.extend_from_slice(&1.0_f32.to_le_bytes());
+                }
+            }
+            let hdr_rgb = pixel_buf_from_vec(
+                rgb_bytes,
+                w,
+                h,
+                SampleLayout::RGBF32,
+                gamut,
+                Transfer::Linear,
+            )
+            .unwrap();
+            let hdr_rgba = pixel_buf_from_vec(
+                rgba_bytes,
+                w,
+                h,
+                SampleLayout::RGBAF32,
+                gamut,
+                Transfer::Linear,
+            )
+            .unwrap();
+
+            let enc_cfg = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter);
+            let gm_cfg = GainMapConfig::default();
+
+            let jpeg_rgb = encode_ultrahdr(&hdr_rgb, &gm_cfg, &enc_cfg, 75.0, Unstoppable).unwrap();
+            let jpeg_rgba =
+                encode_ultrahdr(&hdr_rgba, &gm_cfg, &enc_cfg, 75.0, Unstoppable).unwrap();
+            assert_eq!(
+                jpeg_rgb, jpeg_rgba,
+                "encode_ultrahdr RGBF32 must match RGBAF32 (a=1.0) for {gamut:?}"
+            );
+
+            let luma_rgb = encode_ultrahdr_luma(&hdr_rgb).unwrap();
+            let luma_rgba = encode_ultrahdr_luma(&hdr_rgba).unwrap();
+            assert_eq!(
+                luma_rgb, luma_rgba,
+                "encode_ultrahdr_luma RGBF32 must match RGBAF32 (a=1.0) for {gamut:?}"
+            );
+        }
     }
 }
