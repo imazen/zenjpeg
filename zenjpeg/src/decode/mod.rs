@@ -1021,12 +1021,13 @@ impl DecodeConfig {
             ..
         }) = &self.output
         {
-            if matches!(method, IdctMethod::LibjpegFast | IdctMethod::Fractional)
-                || matches!(
-                    self.rows,
-                    Rows::NativeStrip | Rows::Components16 | Rows::Cmyk16
-                )
-            {
+            if matches!(
+                method,
+                IdctMethod::LibjpegFast | IdctMethod::Fractional | IdctMethod::Auto
+            ) || matches!(
+                self.rows,
+                Rows::NativeStrip | Rows::Components16 | Rows::Cmyk16
+            ) {
                 return Err(Error::unsupported_feature(
                     "unclamped output requires signed integer IDCT strips",
                 ));
@@ -1052,9 +1053,12 @@ impl DecodeConfig {
             config.num_threads = 1;
         }
         // Raw native i16 planar reads return [0, 255] Q.0 samples; keep them
-        // on Libjpeg even if Fractional was requested.
+        // on Libjpeg even if Fractional or Auto was requested.
         if matches!(config.rows, Rows::NativeStrip | Rows::NativeI16)
-            && config.idct_method == Some(IdctMethod::Fractional)
+            && matches!(
+                config.idct_method,
+                Some(IdctMethod::Fractional | IdctMethod::Auto)
+            )
         {
             config.idct_method = Some(IdctMethod::Libjpeg);
         }
@@ -1678,12 +1682,11 @@ impl DecodeConfig {
         {
             return Ok(None);
         }
-        let Some(kernel) = plan.model.row_kernel(
-            crate::color::planes::Layout8::Rgb,
-            self.effective_idct_method(),
-        ) else {
-            return Ok(None);
-        };
+        let idct_method = scan_data.resolve_idct_method(self.effective_idct_method());
+        let kernel = plan
+            .model
+            .row_kernel(crate::color::planes::Layout8::Rgb, idct_method)
+            .expect("mcu_kernel models always have an Rgb RowKernel");
 
         let max_h = scan_data.h_samp[..num_comps]
             .iter()
@@ -1753,7 +1756,7 @@ impl DecodeConfig {
             seg_starts,
             seg_ends,
             self.strictness,
-            self.effective_idct_method(),
+            idct_method,
             kernel,
             wave_size,
         )?;

@@ -23,6 +23,7 @@ impl IncrementalNativeWave {
         idct: IdctMethod,
         strictness: Strictness,
     ) -> Result<Option<Self>> {
+        let idct = scan.resolve_idct_method(idct);
         let cols = (scan.width as usize).div_ceil(scan.h_samp[0] as usize * 8);
         let ri = scan.restart_interval as usize;
         if threads < 2 || ri == 0 || ri % cols != 0 || ri / cols > 8 {

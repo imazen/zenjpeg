@@ -15,7 +15,7 @@
 #   free functions                            384
 #   inherent methods                         1249
 #   struct fields                             806
-#   enum variants                             587
+#   enum variants                             588
 #   re-exports                                 14
 #   trait roster entries (type × trait)       701
 #   auto-trait-complete types                 137
@@ -26,7 +26,7 @@
 #   alloc                             1
 #   color                           131
 #   container                        31
-#   decode                          426
+#   decode                          427
 #   decoder                          50
 #   detect                           46
 #   encode                         1519
@@ -45,7 +45,7 @@
 #   types                           139
 #   ultrahdr                         11
 
-## items (3620 lines)
+## items (3621 lines)
 
 #[non_exhaustive] #[repr(u8)] pub enum types::ColorSpace [also: decode]
 #[non_exhaustive] pub enum decode::ChromaUpsampling
@@ -2406,6 +2406,7 @@ pub decode::GainMapMemory::Streaming
 pub decode::IccPreserve::All
 pub decode::IccPreserve::DropStandard
 pub decode::IccPreserve::None
+pub decode::IdctMethod::Auto
 pub decode::IdctMethod::Fractional
 pub decode::IdctMethod::Jpegli
 pub decode::IdctMethod::Libjpeg
