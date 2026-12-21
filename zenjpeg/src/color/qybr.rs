@@ -156,21 +156,72 @@ pub fn rgb_u8_row_to_qybr_planes(
     is_bgr: bool,
 ) {
     #[cfg(target_arch = "x86_64")]
-    let done = if let Some(t) = X64V3Token::summon() {
-        if bpp == 3 {
+    let mut done = if bpp == 3 {
+        if let Some(t) = X64V4xToken::summon() {
             if is_bgr {
-                rgb3_u8_row_to_qybr_v3::<true>(t, src, y_out, rg_out, by_out, width)
+                rgb3_u8_row_to_qybr_v4x::<true>(t, src, y_out, rg_out, by_out, width)
             } else {
-                rgb3_u8_row_to_qybr_v3::<false>(t, src, y_out, rg_out, by_out, width)
+                rgb3_u8_row_to_qybr_v4x::<false>(t, src, y_out, rg_out, by_out, width)
             }
-        } else if is_bgr {
-            rgb4_u8_row_to_qybr_v3::<true>(t, src, y_out, rg_out, by_out, width)
         } else {
-            rgb4_u8_row_to_qybr_v3::<false>(t, src, y_out, rg_out, by_out, width)
+            0
+        }
+    } else if let Some(t) = X64V4Token::summon() {
+        if is_bgr {
+            rgb4_u8_row_to_qybr_v4::<true>(t, src, y_out, rg_out, by_out, width)
+        } else {
+            rgb4_u8_row_to_qybr_v4::<false>(t, src, y_out, rg_out, by_out, width)
         }
     } else {
         0
     };
+    #[cfg(target_arch = "x86_64")]
+    if let Some(t) = X64V3Token::summon() {
+        let rem = width - done;
+        if bpp == 3 {
+            if rem >= 16 {
+                done += if is_bgr {
+                    rgb3_u8_row_to_qybr_v3::<true>(
+                        t,
+                        &src[done * 3..],
+                        &mut y_out[done..width],
+                        &mut rg_out[done..width],
+                        &mut by_out[done..width],
+                        rem,
+                    )
+                } else {
+                    rgb3_u8_row_to_qybr_v3::<false>(
+                        t,
+                        &src[done * 3..],
+                        &mut y_out[done..width],
+                        &mut rg_out[done..width],
+                        &mut by_out[done..width],
+                        rem,
+                    )
+                };
+            }
+        } else if rem >= 8 {
+            done += if is_bgr {
+                rgb4_u8_row_to_qybr_v3::<true>(
+                    t,
+                    &src[done * 4..],
+                    &mut y_out[done..width],
+                    &mut rg_out[done..width],
+                    &mut by_out[done..width],
+                    rem,
+                )
+            } else {
+                rgb4_u8_row_to_qybr_v3::<false>(
+                    t,
+                    &src[done * 4..],
+                    &mut y_out[done..width],
+                    &mut rg_out[done..width],
+                    &mut by_out[done..width],
+                    rem,
+                )
+            };
+        }
+    }
     #[cfg(not(target_arch = "x86_64"))]
     let done = 0;
 
@@ -194,10 +245,249 @@ pub fn rgb_u8_row_to_qybr_planes(
 /// linear-to-sRGB conversion.
 pub fn srgb_f32_planes_to_qybr_inplace(r_y: &mut [f32], g_rg: &mut [f32], b_by: &mut [f32]) {
     let n = r_y.len().min(g_rg.len()).min(b_by.len());
-    incant!(
-        srgb_f32_to_qybr_impl(&mut r_y[..n], &mut g_rg[..n], &mut b_by[..n],),
-        [v3, neon, wasm128, scalar]
-    );
+    #[cfg(target_arch = "x86_64")]
+    let done = if let Some(t) = X64V4Token::summon() {
+        srgb_f32_to_qybr_v4(t, &mut r_y[..n], &mut g_rg[..n], &mut b_by[..n])
+    } else {
+        0
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let done = 0;
+    if done < n {
+        incant!(
+            srgb_f32_to_qybr_impl(&mut r_y[done..n], &mut g_rg[done..n], &mut b_by[done..n],),
+            [v3, neon, wasm128, scalar]
+        );
+    }
+}
+
+/// VBMI (`vpermt2b`) deinterleave tables for 32 packed RGB3 pixels (96 bytes).
+/// `DEILV_RGB32_C01` extracts channel 0 into bytes `0..32` and channel 1 into `32..64`.
+/// `DEILV_RGB32_C2` extracts channel 2 into bytes `0..32`.
+#[cfg(target_arch = "x86_64")]
+static DEILV_RGB32_C01: [u8; 64] = {
+    let mut t = [0u8; 64];
+    let mut i = 0;
+    while i < 32 {
+        t[i] = (i * 3) as u8;
+        t[32 + i] = (i * 3 + 1) as u8;
+        i += 1;
+    }
+    t
+};
+
+#[cfg(target_arch = "x86_64")]
+static DEILV_RGB32_C2: [u8; 64] = {
+    let mut t = [0u8; 64];
+    let mut i = 0;
+    while i < 32 {
+        t[i] = (i * 3 + 2) as u8;
+        i += 1;
+    }
+    t
+};
+
+/// AVX-512 V4x (VBMI): 32 RGB3/BGR3 pixels per iteration via two `vpermt2b` deinterleaves.
+#[cfg(target_arch = "x86_64")]
+#[arcane(import_intrinsics)]
+fn rgb3_u8_row_to_qybr_v4x<const IS_BGR: bool>(
+    _t: X64V4xToken,
+    src: &[u8],
+    y_out: &mut [f32],
+    rg_out: &mut [f32],
+    by_out: &mut [f32],
+    width: usize,
+) -> usize {
+    let groups = width / 32;
+    if groups == 0 {
+        return 0;
+    }
+
+    let vwr = _mm512_set1_ps(WR);
+    let vwg = _mm512_set1_ps(WG);
+    let vwb = _mm512_set1_ps(WB);
+    let vk0 = _mm512_set1_ps(K0_255);
+    let vk2 = _mm512_set1_ps(K2_255);
+    let valpha = _mm512_set1_ps(ALPHA_255);
+    let one = _mm512_set1_ps(1.0);
+    let c128 = _mm512_set1_ps(128.0);
+    let s_rg = _mm512_set1_ps(FWD_RG_SCALE);
+    let s_by = _mm512_set1_ps(FWD_BY_SCALE);
+    let v_zero = _mm512_setzero_ps();
+    let v_255 = _mm512_set1_ps(255.0);
+
+    let idx_c01 = _mm512_loadu_si512(&DEILV_RGB32_C01);
+    let idx_c2 = _mm512_loadu_si512(&DEILV_RGB32_C2);
+
+    let done = groups * 32;
+    let src_chunks = src[..groups * 96].as_chunks::<96>().0;
+    let yc = y_out[..done].as_chunks_mut::<32>().0;
+    let rgc = rg_out[..done].as_chunks_mut::<32>().0;
+    let byc = by_out[..done].as_chunks_mut::<32>().0;
+
+    for (chunk_idx, ((yo, rgo), byo)) in yc.iter_mut().zip(rgc).zip(byc).enumerate() {
+        let (s0, s1) = src_chunks[chunk_idx].split_at(64);
+        let a = _mm512_loadu_si512(<&[u8; 64]>::try_from(s0).unwrap());
+        let b_lo = _mm256_loadu_si256(<&[u8; 32]>::try_from(s1).unwrap());
+        let b = _mm512_castsi256_si512(b_lo);
+
+        let c01 = _mm512_permutex2var_epi8(a, idx_c01, b);
+        let c2v = _mm512_permutex2var_epi8(a, idx_c2, b);
+
+        // First 16 pixels
+        let ch0_0 = _mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm512_castsi512_si128(c01)));
+        let g0 = _mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32::<2>(c01)));
+        let ch2_0 = _mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm512_castsi512_si128(c2v)));
+        let (r0, b0) = if IS_BGR {
+            (ch2_0, ch0_0)
+        } else {
+            (ch0_0, ch2_0)
+        };
+
+        let s_gam0 = _mm512_add_ps(
+            _mm512_add_ps(_mm512_mul_ps(vwr, r0), _mm512_mul_ps(vwg, g0)),
+            _mm512_mul_ps(vwb, b0),
+        );
+        let rg0 = _mm512_sub_ps(r0, g0);
+        let by0 = _mm512_sub_ps(b0, s_gam0);
+        let q0 = _mm512_add_ps(
+            _mm512_mul_ps(vk0, _mm512_mul_ps(rg0, rg0)),
+            _mm512_mul_ps(vk2, _mm512_mul_ps(by0, by0)),
+        );
+        let s_cl0 = _mm512_min_ps(
+            _mm512_max_ps(
+                _mm512_div_ps(
+                    _mm512_add_ps(s_gam0, q0),
+                    _mm512_add_ps(one, _mm512_mul_ps(valpha, q0)),
+                ),
+                v_zero,
+            ),
+            v_255,
+        );
+        let (yo0, yo1) = yo.split_at_mut(16);
+        let (rgo0, rgo1) = rgo.split_at_mut(16);
+        let (byo0, byo1) = byo.split_at_mut(16);
+        _mm512_storeu_ps(<&mut [f32; 16]>::try_from(yo0).unwrap(), s_cl0);
+        _mm512_storeu_ps(
+            <&mut [f32; 16]>::try_from(rgo0).unwrap(),
+            _mm512_add_ps(c128, _mm512_mul_ps(s_rg, rg0)),
+        );
+        _mm512_storeu_ps(
+            <&mut [f32; 16]>::try_from(byo0).unwrap(),
+            _mm512_add_ps(c128, _mm512_mul_ps(s_by, by0)),
+        );
+
+        // Second 16 pixels
+        let ch0_1 = _mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32::<1>(c01)));
+        let g1 = _mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32::<3>(c01)));
+        let ch2_1 = _mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32::<1>(c2v)));
+        let (r1, b1) = if IS_BGR {
+            (ch2_1, ch0_1)
+        } else {
+            (ch0_1, ch2_1)
+        };
+
+        let s_gam1 = _mm512_add_ps(
+            _mm512_add_ps(_mm512_mul_ps(vwr, r1), _mm512_mul_ps(vwg, g1)),
+            _mm512_mul_ps(vwb, b1),
+        );
+        let rg1 = _mm512_sub_ps(r1, g1);
+        let by1 = _mm512_sub_ps(b1, s_gam1);
+        let q1 = _mm512_add_ps(
+            _mm512_mul_ps(vk0, _mm512_mul_ps(rg1, rg1)),
+            _mm512_mul_ps(vk2, _mm512_mul_ps(by1, by1)),
+        );
+        let s_cl1 = _mm512_min_ps(
+            _mm512_max_ps(
+                _mm512_div_ps(
+                    _mm512_add_ps(s_gam1, q1),
+                    _mm512_add_ps(one, _mm512_mul_ps(valpha, q1)),
+                ),
+                v_zero,
+            ),
+            v_255,
+        );
+        _mm512_storeu_ps(<&mut [f32; 16]>::try_from(yo1).unwrap(), s_cl1);
+        _mm512_storeu_ps(
+            <&mut [f32; 16]>::try_from(rgo1).unwrap(),
+            _mm512_add_ps(c128, _mm512_mul_ps(s_rg, rg1)),
+        );
+        _mm512_storeu_ps(
+            <&mut [f32; 16]>::try_from(byo1).unwrap(),
+            _mm512_add_ps(c128, _mm512_mul_ps(s_by, by1)),
+        );
+    }
+    done
+}
+
+/// AVX-512 V4: 16 RGBA4/BGRA4 pixels per iteration via single 64-byte load + shift/mask.
+#[cfg(target_arch = "x86_64")]
+#[arcane(import_intrinsics)]
+fn rgb4_u8_row_to_qybr_v4<const IS_BGR: bool>(
+    _t: X64V4Token,
+    src: &[u8],
+    y_out: &mut [f32],
+    rg_out: &mut [f32],
+    by_out: &mut [f32],
+    width: usize,
+) -> usize {
+    let groups = width / 16;
+    if groups == 0 {
+        return 0;
+    }
+
+    let vwr = _mm512_set1_ps(WR);
+    let vwg = _mm512_set1_ps(WG);
+    let vwb = _mm512_set1_ps(WB);
+    let vk0 = _mm512_set1_ps(K0_255);
+    let vk2 = _mm512_set1_ps(K2_255);
+    let valpha = _mm512_set1_ps(ALPHA_255);
+    let one = _mm512_set1_ps(1.0);
+    let c128 = _mm512_set1_ps(128.0);
+    let s_rg = _mm512_set1_ps(FWD_RG_SCALE);
+    let s_by = _mm512_set1_ps(FWD_BY_SCALE);
+    let mask_ff = _mm512_set1_epi32(0xFF);
+    let v_zero = _mm512_setzero_ps();
+    let v_255 = _mm512_set1_ps(255.0);
+
+    let done = groups * 16;
+    let src_chunks = src[..groups * 64].as_chunks::<64>().0;
+    let yc = y_out[..done].as_chunks_mut::<16>().0;
+    let rgc = rg_out[..done].as_chunks_mut::<16>().0;
+    let byc = by_out[..done].as_chunks_mut::<16>().0;
+
+    for (chunk_idx, ((yo, rgo), byo)) in yc.iter_mut().zip(rgc).zip(byc).enumerate() {
+        let px = _mm512_loadu_si512(&src_chunks[chunk_idx]);
+        let ch0 = _mm512_cvtepi32_ps(_mm512_and_si512(px, mask_ff));
+        let g = _mm512_cvtepi32_ps(_mm512_and_si512(_mm512_srli_epi32::<8>(px), mask_ff));
+        let ch2 = _mm512_cvtepi32_ps(_mm512_and_si512(_mm512_srli_epi32::<16>(px), mask_ff));
+        let (r, b) = if IS_BGR { (ch2, ch0) } else { (ch0, ch2) };
+
+        let s_gam = _mm512_add_ps(
+            _mm512_add_ps(_mm512_mul_ps(vwr, r), _mm512_mul_ps(vwg, g)),
+            _mm512_mul_ps(vwb, b),
+        );
+        let rg = _mm512_sub_ps(r, g);
+        let by = _mm512_sub_ps(b, s_gam);
+        let q = _mm512_add_ps(
+            _mm512_mul_ps(vk0, _mm512_mul_ps(rg, rg)),
+            _mm512_mul_ps(vk2, _mm512_mul_ps(by, by)),
+        );
+        let s_cl = _mm512_min_ps(
+            _mm512_max_ps(
+                _mm512_div_ps(
+                    _mm512_add_ps(s_gam, q),
+                    _mm512_add_ps(one, _mm512_mul_ps(valpha, q)),
+                ),
+                v_zero,
+            ),
+            v_255,
+        );
+        _mm512_storeu_ps(yo, s_cl);
+        _mm512_storeu_ps(rgo, _mm512_add_ps(c128, _mm512_mul_ps(s_rg, rg)));
+        _mm512_storeu_ps(byo, _mm512_add_ps(c128, _mm512_mul_ps(s_by, by)));
+    }
+    done
 }
 
 /// AVX2 V3: 16 RGB3/BGR3 pixels per iteration via `pshufb` 48-byte deinterleave.
@@ -212,9 +502,6 @@ fn rgb3_u8_row_to_qybr_v3<const IS_BGR: bool>(
     width: usize,
 ) -> usize {
     let groups = width / 16;
-    if groups == 0 {
-        return 0;
-    }
 
     let vwr = _mm256_set1_ps(WR);
     let vwg = _mm256_set1_ps(WG);
@@ -355,9 +642,6 @@ fn rgb4_u8_row_to_qybr_v3<const IS_BGR: bool>(
     width: usize,
 ) -> usize {
     let groups = width / 8;
-    if groups == 0 {
-        return 0;
-    }
 
     let vwr = _mm256_set1_ps(WR);
     let vwg = _mm256_set1_ps(WG);
@@ -499,6 +783,43 @@ fn rgb_u8_row_to_qybr_impl(
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+#[arcane]
+fn srgb_f32_to_qybr_v4(token: X64V4Token, p0: &mut [f32], p1: &mut [f32], p2: &mut [f32]) -> usize {
+    use magetypes::simd::generic::f32x16;
+
+    let n = p0.len().min(p1.len()).min(p2.len());
+    let done = n / 16 * 16;
+    let vwr = f32x16::splat_t(token, WR);
+    let vwg = f32x16::splat_t(token, WG);
+    let vwb = f32x16::splat_t(token, WB);
+    let vk0 = f32x16::splat_t(token, K0_255);
+    let vk2 = f32x16::splat_t(token, K2_255);
+    let valpha = f32x16::splat_t(token, ALPHA_255);
+    let one = f32x16::splat_t(token, 1.0);
+    let c128 = f32x16::splat_t(token, 128.0);
+    let s_rg = f32x16::splat_t(token, FWD_RG_SCALE);
+    let s_by = f32x16::splat_t(token, FWD_BY_SCALE);
+
+    let (c0, _) = p0[..done].as_chunks_mut::<16>();
+    let (c1, _) = p1[..done].as_chunks_mut::<16>();
+    let (c2, _) = p2[..done].as_chunks_mut::<16>();
+    for ((a, b), c) in c0.iter_mut().zip(c1).zip(c2) {
+        let r = f32x16::load_t(token, a);
+        let g = f32x16::load_t(token, b);
+        let bl = f32x16::load_t(token, c);
+        let s_gam = (vwr * r + vwg * g) + vwb * bl;
+        let rg = r - g;
+        let by = bl - s_gam;
+        let q = vk0 * (rg * rg) + vk2 * (by * by);
+        let s_cl = (s_gam + q) / (one + valpha * q);
+        s_cl.store(a);
+        (c128 + s_rg * rg).store(b);
+        (c128 + s_by * by).store(c);
+    }
+    done
+}
+
 #[magetypes(v3, neon, wasm128, scalar)]
 fn srgb_f32_to_qybr_impl(token: Token, p0: &mut [f32], p1: &mut [f32], p2: &mut [f32]) {
     #[allow(non_camel_case_types)]
@@ -544,10 +865,23 @@ fn srgb_f32_to_qybr_impl(token: Token, p0: &mut [f32], p1: &mut [f32], p2: &mut 
 // SIMD Inverse (Decoder): i16 IDCT planes -> RGB8 / BGR8 / RGBA8 / BGRA8
 // ============================================================================
 
+/// Byte permute table for AVX-512 VBMI (`vpermt2b`) interleaving 32 RGB pixels:
+/// byte `n` picks R (`0..32`), G (`32..64`) or B (`64..96`) of pixel `n / 3`.
+#[cfg(target_arch = "x86_64")]
+static ILV_RGB32: [u8; 128] = {
+    let mut t = [0u8; 128];
+    let mut n = 0;
+    while n < 96 {
+        t[n] = ((n % 3) * 32 + n / 3) as u8;
+        n += 1;
+    }
+    t
+};
+
 /// Convert one row of level-shifted `i16` QYbr planes (`[Y_cl, Rg, By]` in `[0, 255]`)
 /// into packed 3-byte RGB or BGR (`swap_rb = true`).
 ///
-/// Bit-identical across AVX2 V3, NEON, WASM128, and scalar.
+/// Bit-identical across AVX-512 V4x, AVX2 V3, NEON, WASM128, and scalar.
 pub fn qybr_planes_i16_to_rgb_u8(
     c0: &[i16],
     c1: &[i16],
@@ -558,15 +892,39 @@ pub fn qybr_planes_i16_to_rgb_u8(
     let n = c0.len();
 
     #[cfg(target_arch = "x86_64")]
-    let done = if let Some(t) = X64V3Token::summon() {
+    let mut done = if let Some(t) = X64V4xToken::summon() {
         if swap_rb {
-            qybr_i16_to_rgb3_v3::<true>(t, c0, c1, c2, out, n)
+            qybr_i16_to_rgb3_v4x::<true>(t, c0, c1, c2, out, n)
         } else {
-            qybr_i16_to_rgb3_v3::<false>(t, c0, c1, c2, out, n)
+            qybr_i16_to_rgb3_v4x::<false>(t, c0, c1, c2, out, n)
         }
     } else {
         0
     };
+    #[cfg(target_arch = "x86_64")]
+    if n - done >= 16
+        && let Some(t) = X64V3Token::summon()
+    {
+        done += if swap_rb {
+            qybr_i16_to_rgb3_v3::<true>(
+                t,
+                &c0[done..n],
+                &c1[done..n],
+                &c2[done..n],
+                &mut out[done * 3..n * 3],
+                n - done,
+            )
+        } else {
+            qybr_i16_to_rgb3_v3::<false>(
+                t,
+                &c0[done..n],
+                &c1[done..n],
+                &c2[done..n],
+                &mut out[done * 3..n * 3],
+                n - done,
+            )
+        };
+    }
     #[cfg(not(target_arch = "x86_64"))]
     let done = 0;
 
@@ -598,7 +956,7 @@ pub fn qybr_planes_i16_to_rgb_u8(
 /// Convert one row of level-shifted `i16` QYbr planes (`[Y_cl, Rg, By]`)
 /// into packed 4-byte RGBX (`swap_rb = false`) or BGRX (`swap_rb = true`), alpha = 255.
 ///
-/// Bit-identical across AVX2 V3, NEON, WASM128, and scalar.
+/// Bit-identical across AVX-512 V4, AVX2 V3, NEON, WASM128, and scalar.
 pub fn qybr_planes_i16_to_xrgba_u8(
     c0: &[i16],
     c1: &[i16],
@@ -609,15 +967,39 @@ pub fn qybr_planes_i16_to_xrgba_u8(
     let n = c0.len();
 
     #[cfg(target_arch = "x86_64")]
-    let done = if let Some(t) = X64V3Token::summon() {
+    let mut done = if let Some(t) = X64V4Token::summon() {
         if swap_rb {
-            qybr_i16_to_rgb4_v3::<true>(t, c0, c1, c2, out, n)
+            qybr_i16_to_rgb4_v4::<true>(t, c0, c1, c2, out, n)
         } else {
-            qybr_i16_to_rgb4_v3::<false>(t, c0, c1, c2, out, n)
+            qybr_i16_to_rgb4_v4::<false>(t, c0, c1, c2, out, n)
         }
     } else {
         0
     };
+    #[cfg(target_arch = "x86_64")]
+    if n - done >= 16
+        && let Some(t) = X64V3Token::summon()
+    {
+        done += if swap_rb {
+            qybr_i16_to_rgb4_v3::<true>(
+                t,
+                &c0[done..n],
+                &c1[done..n],
+                &c2[done..n],
+                &mut out[done * 4..n * 4],
+                n - done,
+            )
+        } else {
+            qybr_i16_to_rgb4_v3::<false>(
+                t,
+                &c0[done..n],
+                &c1[done..n],
+                &c2[done..n],
+                &mut out[done * 4..n * 4],
+                n - done,
+            )
+        };
+    }
     #[cfg(not(target_arch = "x86_64"))]
     let done = 0;
 
@@ -646,6 +1028,273 @@ pub fn qybr_planes_i16_to_xrgba_u8(
     }
 }
 
+/// AVX-512 V4x (BW + VBMI): 32 pixels per iteration, direct i16 -> f32 -> u8
+/// with two `vpermt2b` RGB interleaves. Zero FMA, exact banker's rounding.
+#[cfg(target_arch = "x86_64")]
+#[arcane(import_intrinsics)]
+fn qybr_i16_to_rgb3_v4x<const SWAP_RB: bool>(
+    _t: X64V4xToken,
+    c0: &[i16],
+    c1: &[i16],
+    c2: &[i16],
+    out: &mut [u8],
+    n: usize,
+) -> usize {
+    let groups = n / 32;
+    if groups == 0 {
+        return 0;
+    }
+
+    let min_q3 = _mm256_set1_epi16(Q3_MIN);
+    let max_q3 = _mm256_set1_epi16(Q3_MAX);
+    let add_1024 = _mm256_set1_epi16(1024);
+
+    let q3_scale = _mm512_set1_ps(Q3_SCALE);
+    let inv_rg = _mm512_set1_ps(INV_RG_SCALE_Q3);
+    let inv_by = _mm512_set1_ps(INV_BY_SCALE_Q3);
+    let k0 = _mm512_set1_ps(K0_255);
+    let k2 = _mm512_set1_ps(K2_255);
+    let alpha = _mm512_set1_ps(ALPHA_255);
+    let one = _mm512_set1_ps(1.0);
+    let g1 = _mm512_set1_ps(G1);
+    let g2 = _mm512_set1_ps(G2);
+    let zero_f = _mm512_setzero_ps();
+    let max255_f = _mm512_set1_ps(255.0);
+
+    let ilv0 = _mm512_loadu_si512(<&[u8; 64]>::try_from(&ILV_RGB32[..64]).unwrap());
+    let ilv1 = _mm512_loadu_si512(<&[u8; 64]>::try_from(&ILV_RGB32[64..]).unwrap());
+
+    let c0_chunks = c0[..groups * 32].as_chunks::<32>().0;
+    let c1_chunks = c1[..groups * 32].as_chunks::<32>().0;
+    let c2_chunks = c2[..groups * 32].as_chunks::<32>().0;
+    let out_chunks = out[..groups * 96].as_chunks_mut::<96>().0;
+
+    for (g_idx, dst) in out_chunks.iter_mut().enumerate() {
+        let (a0, a1) = c0_chunks[g_idx].split_at(16);
+        let (b0, b1) = c1_chunks[g_idx].split_at(16);
+        let (d0, d1) = c2_chunks[g_idx].split_at(16);
+
+        // First 16 pixels
+        let y_i0 = _mm256_add_epi16(
+            _mm256_min_epi16(
+                _mm256_max_epi16(
+                    _mm256_loadu_si256(<&[i16; 16]>::try_from(a0).unwrap()),
+                    min_q3,
+                ),
+                max_q3,
+            ),
+            add_1024,
+        );
+        let rg_i0 = _mm256_min_epi16(
+            _mm256_max_epi16(
+                _mm256_loadu_si256(<&[i16; 16]>::try_from(b0).unwrap()),
+                min_q3,
+            ),
+            max_q3,
+        );
+        let by_i0 = _mm256_min_epi16(
+            _mm256_max_epi16(
+                _mm256_loadu_si256(<&[i16; 16]>::try_from(d0).unwrap()),
+                min_q3,
+            ),
+            max_q3,
+        );
+
+        let s_cl0 = _mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi16_epi32(y_i0)), q3_scale);
+        let rg0 = _mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi16_epi32(rg_i0)), inv_rg);
+        let by0 = _mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi16_epi32(by_i0)), inv_by);
+        let q0 = _mm512_add_ps(
+            _mm512_mul_ps(k0, _mm512_mul_ps(rg0, rg0)),
+            _mm512_mul_ps(k2, _mm512_mul_ps(by0, by0)),
+        );
+        let s_gam0 = _mm512_sub_ps(
+            s_cl0,
+            _mm512_mul_ps(q0, _mm512_sub_ps(one, _mm512_mul_ps(alpha, s_cl0))),
+        );
+        let bv0 = _mm512_min_ps(_mm512_max_ps(_mm512_add_ps(s_gam0, by0), zero_f), max255_f);
+        let gv0_raw = _mm512_sub_ps(
+            _mm512_sub_ps(s_gam0, _mm512_mul_ps(g1, rg0)),
+            _mm512_mul_ps(g2, by0),
+        );
+        let rv0 = _mm512_min_ps(_mm512_max_ps(_mm512_add_ps(gv0_raw, rg0), zero_f), max255_f);
+        let gv0 = _mm512_min_ps(_mm512_max_ps(gv0_raw, zero_f), max255_f);
+
+        // Second 16 pixels
+        let y_i1 = _mm256_add_epi16(
+            _mm256_min_epi16(
+                _mm256_max_epi16(
+                    _mm256_loadu_si256(<&[i16; 16]>::try_from(a1).unwrap()),
+                    min_q3,
+                ),
+                max_q3,
+            ),
+            add_1024,
+        );
+        let rg_i1 = _mm256_min_epi16(
+            _mm256_max_epi16(
+                _mm256_loadu_si256(<&[i16; 16]>::try_from(b1).unwrap()),
+                min_q3,
+            ),
+            max_q3,
+        );
+        let by_i1 = _mm256_min_epi16(
+            _mm256_max_epi16(
+                _mm256_loadu_si256(<&[i16; 16]>::try_from(d1).unwrap()),
+                min_q3,
+            ),
+            max_q3,
+        );
+
+        let s_cl1 = _mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi16_epi32(y_i1)), q3_scale);
+        let rg1 = _mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi16_epi32(rg_i1)), inv_rg);
+        let by1 = _mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi16_epi32(by_i1)), inv_by);
+        let q1 = _mm512_add_ps(
+            _mm512_mul_ps(k0, _mm512_mul_ps(rg1, rg1)),
+            _mm512_mul_ps(k2, _mm512_mul_ps(by1, by1)),
+        );
+        let s_gam1 = _mm512_sub_ps(
+            s_cl1,
+            _mm512_mul_ps(q1, _mm512_sub_ps(one, _mm512_mul_ps(alpha, s_cl1))),
+        );
+        let bv1 = _mm512_min_ps(_mm512_max_ps(_mm512_add_ps(s_gam1, by1), zero_f), max255_f);
+        let gv1_raw = _mm512_sub_ps(
+            _mm512_sub_ps(s_gam1, _mm512_mul_ps(g1, rg1)),
+            _mm512_mul_ps(g2, by1),
+        );
+        let rv1 = _mm512_min_ps(_mm512_max_ps(_mm512_add_ps(gv1_raw, rg1), zero_f), max255_f);
+        let gv1 = _mm512_min_ps(_mm512_max_ps(gv1_raw, zero_f), max255_f);
+
+        let (ch0_lo, ch0_hi, ch2_lo, ch2_hi) = if SWAP_RB {
+            (bv0, bv1, rv0, rv1)
+        } else {
+            (rv0, rv1, bv0, bv1)
+        };
+
+        let p0_lo = _mm512_cvtusepi32_epi8(_mm512_cvt_roundps_epi32::<
+            { _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC },
+        >(ch0_lo));
+        let p0_hi = _mm512_cvtusepi32_epi8(_mm512_cvt_roundps_epi32::<
+            { _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC },
+        >(ch0_hi));
+        let p1_lo = _mm512_cvtusepi32_epi8(_mm512_cvt_roundps_epi32::<
+            { _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC },
+        >(gv0));
+        let p1_hi = _mm512_cvtusepi32_epi8(_mm512_cvt_roundps_epi32::<
+            { _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC },
+        >(gv1));
+        let p2_lo = _mm512_cvtusepi32_epi8(_mm512_cvt_roundps_epi32::<
+            { _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC },
+        >(ch2_lo));
+        let p2_hi = _mm512_cvtusepi32_epi8(_mm512_cvt_roundps_epi32::<
+            { _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC },
+        >(ch2_hi));
+
+        let r256 = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(p0_lo), p0_hi);
+        let g256 = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(p1_lo), p1_hi);
+        let b256 = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(p2_lo), p2_hi);
+
+        let rg512 = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(r256), g256);
+        let b512 = _mm512_castsi256_si512(b256);
+        let o0 = _mm512_permutex2var_epi8(rg512, ilv0, b512);
+        let o1 = _mm512_permutex2var_epi8(rg512, ilv1, b512);
+        let (h0, h1) = dst.split_at_mut(64);
+        _mm512_storeu_si512(<&mut [u8; 64]>::try_from(h0).unwrap(), o0);
+        _mm256_storeu_si256(
+            <&mut [u8; 32]>::try_from(h1).unwrap(),
+            _mm512_castsi512_si256(o1),
+        );
+    }
+    groups * 32
+}
+
+/// AVX-512 V4: 16 pixels per iteration directly into packed RGBA8 / BGRA8 (alpha = 255).
+#[cfg(target_arch = "x86_64")]
+#[arcane(import_intrinsics)]
+fn qybr_i16_to_rgb4_v4<const SWAP_RB: bool>(
+    _t: X64V4Token,
+    c0: &[i16],
+    c1: &[i16],
+    c2: &[i16],
+    out: &mut [u8],
+    n: usize,
+) -> usize {
+    let groups = n / 16;
+    if groups == 0 {
+        return 0;
+    }
+
+    let min_q3 = _mm256_set1_epi16(Q3_MIN);
+    let max_q3 = _mm256_set1_epi16(Q3_MAX);
+    let add_1024 = _mm256_set1_epi16(1024);
+
+    let q3_scale = _mm512_set1_ps(Q3_SCALE);
+    let inv_rg = _mm512_set1_ps(INV_RG_SCALE_Q3);
+    let inv_by = _mm512_set1_ps(INV_BY_SCALE_Q3);
+    let k0 = _mm512_set1_ps(K0_255);
+    let k2 = _mm512_set1_ps(K2_255);
+    let alpha = _mm512_set1_ps(ALPHA_255);
+    let one = _mm512_set1_ps(1.0);
+    let g1 = _mm512_set1_ps(G1);
+    let g2 = _mm512_set1_ps(G2);
+    let zero_f = _mm512_setzero_ps();
+    let max255_f = _mm512_set1_ps(255.0);
+    let alpha_ff = _mm512_set1_epi32(0xff00_0000u32 as i32);
+
+    let c0_chunks = c0[..groups * 16].as_chunks::<16>().0;
+    let c1_chunks = c1[..groups * 16].as_chunks::<16>().0;
+    let c2_chunks = c2[..groups * 16].as_chunks::<16>().0;
+    let out_chunks = out[..groups * 64].as_chunks_mut::<64>().0;
+
+    for (g_idx, dst) in out_chunks.iter_mut().enumerate() {
+        let y_i = _mm256_add_epi16(
+            _mm256_min_epi16(
+                _mm256_max_epi16(_mm256_loadu_si256(&c0_chunks[g_idx]), min_q3),
+                max_q3,
+            ),
+            add_1024,
+        );
+        let rg_i = _mm256_min_epi16(
+            _mm256_max_epi16(_mm256_loadu_si256(&c1_chunks[g_idx]), min_q3),
+            max_q3,
+        );
+        let by_i = _mm256_min_epi16(
+            _mm256_max_epi16(_mm256_loadu_si256(&c2_chunks[g_idx]), min_q3),
+            max_q3,
+        );
+
+        let s_cl = _mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi16_epi32(y_i)), q3_scale);
+        let rg = _mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi16_epi32(rg_i)), inv_rg);
+        let by = _mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi16_epi32(by_i)), inv_by);
+        let q = _mm512_add_ps(
+            _mm512_mul_ps(k0, _mm512_mul_ps(rg, rg)),
+            _mm512_mul_ps(k2, _mm512_mul_ps(by, by)),
+        );
+        let s_gam = _mm512_sub_ps(
+            s_cl,
+            _mm512_mul_ps(q, _mm512_sub_ps(one, _mm512_mul_ps(alpha, s_cl))),
+        );
+        let bv = _mm512_min_ps(_mm512_max_ps(_mm512_add_ps(s_gam, by), zero_f), max255_f);
+        let gv_raw = _mm512_sub_ps(
+            _mm512_sub_ps(s_gam, _mm512_mul_ps(g1, rg)),
+            _mm512_mul_ps(g2, by),
+        );
+        let rv = _mm512_min_ps(_mm512_max_ps(_mm512_add_ps(gv_raw, rg), zero_f), max255_f);
+        let gv = _mm512_min_ps(_mm512_max_ps(gv_raw, zero_f), max255_f);
+
+        let (ch0, ch2) = if SWAP_RB { (bv, rv) } else { (rv, bv) };
+        let i0 = _mm512_cvt_roundps_epi32::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(ch0);
+        let i1 = _mm512_cvt_roundps_epi32::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(gv);
+        let i2 = _mm512_cvt_roundps_epi32::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(ch2);
+        // Pack 4 bytes per lane: ch0 | (ch1 << 8) | (ch2 << 16) | (255 << 24)
+        let packed = _mm512_or_si512(
+            _mm512_or_si512(i0, _mm512_slli_epi32::<8>(i1)),
+            _mm512_or_si512(_mm512_slli_epi32::<16>(i2), alpha_ff),
+        );
+        _mm512_storeu_si512(dst, packed);
+    }
+    groups * 16
+}
+
 /// AVX2 V3: 16 pixels per iteration, direct i16 -> f32 -> u8 with 128-bit `pshufb` RGB3 interleave.
 /// Zero FMA, exact banker's rounding (bit-identical to scalar and AVX-512 V4x).
 #[cfg(target_arch = "x86_64")]
@@ -659,9 +1308,6 @@ fn qybr_i16_to_rgb3_v3<const SWAP_RB: bool>(
     n: usize,
 ) -> usize {
     let groups = n / 16;
-    if groups == 0 {
-        return 0;
-    }
 
     let z16 = _mm256_setzero_si256();
     let min_q3 = _mm256_set1_epi16(Q3_MIN);
@@ -824,9 +1470,6 @@ fn qybr_i16_to_rgb4_v3<const SWAP_RB: bool>(
     n: usize,
 ) -> usize {
     let groups = n / 16;
-    if groups == 0 {
-        return 0;
-    }
 
     let min_q3 = _mm256_set1_epi16(Q3_MIN);
     let max_q3 = _mm256_set1_epi16(Q3_MAX);
@@ -1235,12 +1878,12 @@ mod tests {
 
     #[test]
     fn simd_tiers_bit_identical_inverse_and_forward() {
-        // Test across small (<8, hits groups==0), exact 16 (done==width), and non-multiple (97)
-        // widths, including out-of-range Q.3 ringing and float-plane helpers.
+        // Test across small (<8, hits groups==0), V3/V4 boundaries (16, 24, 32, 48), and
+        // non-multiple (97) widths, including out-of-range Q.3 ringing and float-plane helpers.
         let report = archmage::testing::for_each_token_permutation(
             archmage::testing::CompileTimePolicy::Warn,
             |perm| {
-                for n in [7usize, 16, 97] {
+                for n in [7usize, 16, 24, 32, 48, 97] {
                     let mut c0 = vec![0i16; n];
                     let mut c1 = vec![0i16; n];
                     let mut c2 = vec![0i16; n];
