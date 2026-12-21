@@ -10,28 +10,27 @@
 ## summary
 #
 #   pub modules                                88
-#   pub types (struct/enum/trait/alias)       347
-#   pub consts/statics                        372
+#   pub types (struct/enum/trait/alias)       344
+#   pub consts/statics                        371
 #   free functions                            385
-#   inherent methods                         1302
+#   inherent methods                         1290
 #   struct fields                             812
 #   enum variants                             590
 #   re-exports                                 14
-#   trait roster entries (type × trait)       728
-#   conditional trait impls (verbatim)          2
-#   auto-trait-complete types                 142
-#   auto-trait exceptions                      12
+#   trait roster entries (type × trait)       719
+#   auto-trait-complete types                 141
+#   auto-trait exceptions                       9
 #
 # per-module pub lines:
-#   (root)                           96
+#   (root)                           95
 #   alloc                             1
 #   color                           131
 #   container                        31
 #   decode                          426
 #   decoder                          50
 #   detect                           46
-#   encode                         1597
-#   encoder                         190
+#   encode                         1583
+#   encoder                         189
 #   entropy                         100
 #   foundation                      360
 #   heuristics                        3
@@ -46,7 +45,7 @@
 #   types                           139
 #   ultrahdr                         11
 
-## items (3716 lines)
+## items (3700 lines)
 
 #[non_exhaustive] #[repr(u8)] pub enum types::ColorSpace [also: decode]
 #[non_exhaustive] pub enum decode::ChromaUpsampling
@@ -135,7 +134,6 @@ pub const fn encode::auto_pick::CandidateOutcome::quality(&self) -> f32
 pub const fn encode::auto_pick::CandidateOutcome::rd_utility(&self) -> core::option::Option<f64>
 pub const fn encode::auto_pick::CandidateOutcome::score(&self) -> f64
 pub const fn encode::auto_pick::CandidateOutcome::target_met(&self) -> bool
-pub const fn encode::auto_pick::FnScorer<F>::new(F) -> Self
 pub const fn encode::auto_pick::PickObjective::max_bytes(usize) -> Self
 pub const fn encode::auto_pick::PickObjective::rate_distortion() -> Self
 pub const fn encode::auto_pick::PickObjective::rate_distortion_with_lambda(f64) -> Self
@@ -716,9 +714,9 @@ pub fn detect::record::TableSource::assert_fields_are_eq(&self)
 pub fn encode::auto_pick::AutoPick::candidates(self, encode::auto_pick::CandidateSet) -> Self
 pub fn encode::auto_pick::AutoPick::clone(&self) -> encode::auto_pick::AutoPick
 pub fn encode::auto_pick::AutoPick::decoder(self, decoder::DecodeConfig) -> Self
-pub fn encode::auto_pick::AutoPick::encode_bytes<S: encode::auto_pick::QualityScorer>(&self, &[u8], u32, u32, encode::encoder_types::PixelLayout, &S, impl enough::Stop) -> encoder::Result<encode::auto_pick::AutoPickResult>
+pub fn encode::auto_pick::AutoPick::encode_bytes<S: encoder::auto_pick::QualityScorer>(&self, &[u8], u32, u32, encode::encoder_types::PixelLayout, &S, impl enough::Stop) -> encoder::Result<encode::auto_pick::AutoPickResult>
 pub fn encode::auto_pick::AutoPick::encode_bytes_zensim(&self, &[u8], u32, u32, encode::encoder_types::PixelLayout, impl enough::Stop) -> encoder::Result<encode::auto_pick::AutoPickResult>
-pub fn encode::auto_pick::AutoPick::encode_rgb8<S: encode::auto_pick::QualityScorer>(&self, &[u8], u32, u32, &S, impl enough::Stop) -> encoder::Result<encode::auto_pick::AutoPickResult>
+pub fn encode::auto_pick::AutoPick::encode_rgb8<S: encoder::auto_pick::QualityScorer>(&self, &[u8], u32, u32, &S, impl enough::Stop) -> encoder::Result<encode::auto_pick::AutoPickResult>
 pub fn encode::auto_pick::AutoPick::encode_rgb8_zensim(&self, &[u8], u32, u32, impl enough::Stop) -> encoder::Result<encode::auto_pick::AutoPickResult>
 pub fn encode::auto_pick::AutoPick::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn encode::auto_pick::AutoPick::new(encode::encoder_config::EncoderConfig) -> Self
@@ -747,24 +745,12 @@ pub fn encode::auto_pick::CandidateSet::len(&self) -> usize
 pub fn encode::auto_pick::CandidateSet::modes(&self) -> &[encode::encoder_types::ColorMode]
 pub fn encode::auto_pick::CandidateSet::subsampled() -> Self
 pub fn encode::auto_pick::CandidateSet::ycbcr_only() -> Self
-pub fn encode::auto_pick::FnScorer<F>::clone(&self) -> encode::auto_pick::FnScorer<F>
-pub fn encode::auto_pick::FnScorer<F>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn encode::auto_pick::FnScorer<F>::prepare<'a>(&'a self, &'a [u8], u32, u32) -> encoder::Result<Self::Prepared>
 pub fn encode::auto_pick::PickObjective::clone(&self) -> encode::auto_pick::PickObjective
 pub fn encode::auto_pick::PickObjective::default() -> Self
 pub fn encode::auto_pick::PickObjective::eq(&self, &encode::auto_pick::PickObjective) -> bool
 pub fn encode::auto_pick::PickObjective::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn encode::auto_pick::PreparedFnScorer<'_, F>::score(&self, &[u8]) -> encoder::Result<f64>
 pub fn encode::auto_pick::PreparedScorer::score(&self, &[u8]) -> encoder::Result<f64>
-pub fn encode::auto_pick::PreparedZensimScorer::score(&self, &[u8]) -> encoder::Result<f64>
 pub fn encode::auto_pick::QualityScorer::prepare<'a>(&'a self, &'a [u8], u32, u32) -> encoder::Result<Self::Prepared>
-pub fn encode::auto_pick::ZensimScorer::clone(&self) -> encode::auto_pick::ZensimScorer
-pub fn encode::auto_pick::ZensimScorer::default() -> Self
-pub fn encode::auto_pick::ZensimScorer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn encode::auto_pick::ZensimScorer::new() -> Self
-pub fn encode::auto_pick::ZensimScorer::prepare<'a>(&'a self, &'a [u8], u32, u32) -> encoder::Result<Self::Prepared>
-pub fn encode::auto_pick::ZensimScorer::with_parallel(self, bool) -> Self
-pub fn encode::auto_pick::ZensimScorer::with_profile(zensim::profile::ZensimProfile) -> Self
 pub fn encode::auto_pick::default_rd_lambda(f32) -> f64
 pub fn encode::bdrd_trace::BdrdBlockEntry::clone(&self) -> encode::bdrd_trace::BdrdBlockEntry
 pub fn encode::bdrd_trace::BdrdBlockEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -2337,12 +2323,9 @@ pub trait encode::auto_pick::PreparedScorer: core::marker::Send + core::marker::
 pub trait encode::auto_pick::QualityScorer
 pub trait foundation::alloc::ProfiledVecExt<T> [also: foundation::instrumented_vec]
 pub type decode::Decoder = decoder::DecodeConfig
-pub type encode::auto_pick::FnScorer<F>::Prepared<'a> where Self: 'a = encode::auto_pick::PreparedFnScorer<'a, F>
-pub type encode::auto_pick::QualityScorer::Prepared<'a> where Self: 'a: encode::auto_pick::PreparedScorer
-pub type encode::auto_pick::ZensimScorer::Prepared<'a> where Self: 'a = encode::auto_pick::PreparedZensimScorer
+pub type encode::auto_pick::QualityScorer::Prepared<'a> where Self: 'a: encoder::auto_pick::PreparedScorer
 pub type encode::tuning::XybComponents<T> = encode::tuning::PerComponent<T>
 pub type encode::tuning::YCbCrComponents<T> = encode::tuning::PerComponent<T>
-pub type encoder::auto_pick::QualityScorer::Prepared<'a> where Self: 'a: encode::auto_pick::PreparedScorer
 pub type foundation::aligned_alloc::Align32 = aligned_vec::ConstAlign<32>
 pub type foundation::aligned_alloc::AlignedVec<T> = aligned_vec::AVec<T, foundation::aligned_alloc::Align32>
 pub type foundation::alloc::ProfiledVec<T> = foundation::instrumented_vec::InstrumentedVec<T> [also: foundation::instrumented_vec]
@@ -3765,7 +3748,7 @@ pub types::Subsampling::S422
 pub types::Subsampling::S440
 pub types::Subsampling::S444
 
-## trait impls (241 types)
+## trait impls (239 types)
 
 CmykHandling: TrivialClone
 alloc::vec::Vec<T>: From<foundation::instrumented_vec::InstrumentedVec<T>>
@@ -3835,10 +3818,7 @@ encode::auto_pick::AutoPick: Clone, Debug
 encode::auto_pick::AutoPickResult: Clone, Debug
 encode::auto_pick::CandidateOutcome: Clone, Debug
 encode::auto_pick::CandidateSet: Clone, Debug, Default, Eq, PartialEq
-encode::auto_pick::FnScorer<F>: Clone, Copy, Debug
 encode::auto_pick::PickObjective: Clone, Copy, Debug, Default, PartialEq, TrivialClone
-encode::auto_pick::PreparedZensimScorer: encode::auto_pick::PreparedScorer
-encode::auto_pick::ZensimScorer: Clone, Copy, Debug, Default, TrivialClone, encode::auto_pick::QualityScorer
 encode::bdrd_trace::BdrdBlockEntry: Clone, Copy, Debug, TrivialClone
 encode::bdrd_trace::BoundaryRdTrace: Debug, Default
 encode::config::ComputedConfig: Clone, Debug, Default
@@ -3908,6 +3888,7 @@ encode::tuning::EncodingTables: Clone, Debug, PartialEq
 encode::tuning::PerComponent<T>: Clone, Debug, PartialEq
 encode::tuning::ScalingParams: Clone, Debug, PartialEq
 encoder::Error: From<foundation::aligned_alloc::AllocError>
+encoder::auto_pick::ZensimScorer: TrivialClone
 entropy::StreamingEntropyState: Clone, Debug, Default
 entropy::decoder::EntropyDecoderState: Clone, Copy, TrivialClone
 entropy::encoder::EntropyEncoder<'_>: Default
@@ -4008,16 +3989,11 @@ ultrahdr::GainMapEncodingFormat: TrivialClone
 ultrahdr::GainMapMemory: TrivialClone
 ultrahdr::HdrOutputFormat: TrivialClone
 ultrahdr::UltraHdrMode: TrivialClone
-impl<F> encode::auto_pick::PreparedScorer for encode::auto_pick::PreparedFnScorer<'_, F> where F: core::ops::function::Fn(&[u8], &[u8], u32, u32) -> encoder::Result<f64> + core::marker::Send + core::marker::Sync
-impl<F> encode::auto_pick::QualityScorer for encode::auto_pick::FnScorer<F> where F: core::ops::function::Fn(&[u8], &[u8], u32, u32) -> encoder::Result<f64> + core::marker::Send + core::marker::Sync
 
 ## auto traits
 
-142 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+141 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 encode::auto_pick::AutoPick: !RefUnwindSafe !UnwindSafe
-encode::auto_pick::FnScorer<F>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
-encode::auto_pick::PreparedFnScorer<'a, F>: !RefUnwindSafe !Send !Sync !UnwindSafe
-encode::auto_pick::PreparedZensimScorer: !RefUnwindSafe !UnwindSafe
 encode::byte_encoders::BytesEncoder: !RefUnwindSafe !Sync !UnwindSafe
 encode::byte_encoders::RgbEncoder<P>: !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
 encode::byte_encoders::YCbCrPlanarEncoder: !RefUnwindSafe !Sync !UnwindSafe
