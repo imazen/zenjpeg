@@ -30,7 +30,7 @@ use crate::foundation::consts::{DCT_BLOCK_SIZE, MAX_HUFFMAN_TABLES};
 use crate::huffman::HuffmanDecodeTable;
 use crate::quant::dequantize_unzigzag_i32_into_partial;
 
-use super::idct_int::{idct_int_tiered, idct_int_tiered_libjpeg};
+use super::idct_int::{idct_int_tiered, idct_int_tiered_libjpeg, idct_int_tiered_q3};
 use super::rst_scan::compute_segments;
 #[derive(Default)]
 pub(super) struct NativeWaveScratch {
@@ -569,12 +569,16 @@ impl<'a> JpegParser<'a> {
         let strip_width = mcu_cols * 8; // padded width
 
         // Select IDCT function
-        let idct_fn: fn(&mut [i32; 64], &mut [i16], usize, u8) = match idct_method {
-            IdctMethod::Libjpeg => idct_int_tiered_libjpeg,
-            IdctMethod::Jpegli => idct_int_tiered,
-            // Never called: LibjpegFast blocks take the fused JDCT_IFAST kernel
-            // at every block site below.
-            IdctMethod::LibjpegFast => idct_int_tiered_libjpeg,
+        let idct_fn: fn(&mut [i32; 64], &mut [i16], usize, u8) = if kernel.is_q3() {
+            idct_int_tiered_q3
+        } else {
+            match idct_method {
+                IdctMethod::Libjpeg | IdctMethod::Fractional => idct_int_tiered_libjpeg,
+                IdctMethod::Jpegli => idct_int_tiered,
+                // Never called: LibjpegFast blocks take the fused JDCT_IFAST kernel
+                // at every block site below.
+                IdctMethod::LibjpegFast => idct_int_tiered_libjpeg,
+            }
         };
 
         // Build thread-safe Huffman tables
@@ -905,12 +909,16 @@ impl<'a> JpegParser<'a> {
         let c_strip_height = self.components[1].v_samp_factor as usize * 8;
 
         // Select IDCT function
-        let idct_fn: fn(&mut [i32; 64], &mut [i16], usize, u8) = match idct_method {
-            IdctMethod::Libjpeg => idct_int_tiered_libjpeg,
-            IdctMethod::Jpegli => idct_int_tiered,
-            // Never called: LibjpegFast blocks take the fused JDCT_IFAST kernel
-            // at every block site below.
-            IdctMethod::LibjpegFast => idct_int_tiered_libjpeg,
+        let idct_fn: fn(&mut [i32; 64], &mut [i16], usize, u8) = if kernel.is_q3() {
+            idct_int_tiered_q3
+        } else {
+            match idct_method {
+                IdctMethod::Libjpeg | IdctMethod::Fractional => idct_int_tiered_libjpeg,
+                IdctMethod::Jpegli => idct_int_tiered,
+                // Never called: LibjpegFast blocks take the fused JDCT_IFAST kernel
+                // at every block site below.
+                IdctMethod::LibjpegFast => idct_int_tiered_libjpeg,
+            }
         };
 
         let (dc_tables, ac_tables) = self.build_huffman_tables(scan_components);
@@ -1236,12 +1244,16 @@ impl<'a> JpegParser<'a> {
         let real_chroma_width = width.div_ceil(h_ratio);
 
         // Select IDCT function
-        let idct_fn: fn(&mut [i32; 64], &mut [i16], usize, u8) = match idct_method {
-            IdctMethod::Libjpeg => idct_int_tiered_libjpeg,
-            IdctMethod::Jpegli => idct_int_tiered,
-            // Never called: LibjpegFast blocks take the fused JDCT_IFAST kernel
-            // at every block site below.
-            IdctMethod::LibjpegFast => idct_int_tiered_libjpeg,
+        let idct_fn: fn(&mut [i32; 64], &mut [i16], usize, u8) = if kernel.is_q3() {
+            idct_int_tiered_q3
+        } else {
+            match idct_method {
+                IdctMethod::Libjpeg | IdctMethod::Fractional => idct_int_tiered_libjpeg,
+                IdctMethod::Jpegli => idct_int_tiered,
+                // Never called: LibjpegFast blocks take the fused JDCT_IFAST kernel
+                // at every block site below.
+                IdctMethod::LibjpegFast => idct_int_tiered_libjpeg,
+            }
         };
 
         // Select h2v1 upsample function (strided: real widths, padded strides).
@@ -1354,26 +1366,49 @@ impl<'a> JpegParser<'a> {
                             if rgb_off + y_cols_this * 3 > rgb_chunk.len() {
                                 break;
                             }
-                            if idct_method.is_libjpeg_exact() {
-                                crate::color::ycbcr::fused_h2v1_fancy_ycbcr_row_avx2::<true>(
-                                    token,
-                                    &y_strip[y_off..y_off + y_cols_this],
-                                    &cb_strip[c_off..c_off + real_chroma_width],
-                                    &cr_strip[c_off..c_off + real_chroma_width],
-                                    &mut rgb_chunk[rgb_off..rgb_off + y_cols_this * 3],
-                                    y_cols_this,
-                                    real_chroma_width,
-                                );
-                            } else {
-                                crate::color::ycbcr::fused_h2v1_fancy_ycbcr_row_avx2::<false>(
-                                    token,
-                                    &y_strip[y_off..y_off + y_cols_this],
-                                    &cb_strip[c_off..c_off + real_chroma_width],
-                                    &cr_strip[c_off..c_off + real_chroma_width],
-                                    &mut rgb_chunk[rgb_off..rgb_off + y_cols_this * 3],
-                                    y_cols_this,
-                                    real_chroma_width,
-                                );
+                            match kernel
+                                .ycc_mode()
+                                .unwrap_or(crate::color::ycbcr::YccMode::Turbo16)
+                            {
+                                crate::color::ycbcr::YccMode::Q3 => {
+                                    crate::color::ycbcr::fused_h2v1_fancy_ycbcr_row_avx2::<
+                                        { crate::color::ycbcr::YCC_Q3 },
+                                    >(
+                                        token,
+                                        &y_strip[y_off..y_off + y_cols_this],
+                                        &cb_strip[c_off..c_off + real_chroma_width],
+                                        &cr_strip[c_off..c_off + real_chroma_width],
+                                        &mut rgb_chunk[rgb_off..rgb_off + y_cols_this * 3],
+                                        y_cols_this,
+                                        real_chroma_width,
+                                    );
+                                }
+                                crate::color::ycbcr::YccMode::Turbo16 => {
+                                    crate::color::ycbcr::fused_h2v1_fancy_ycbcr_row_avx2::<
+                                        { crate::color::ycbcr::YCC_TURBO16 },
+                                    >(
+                                        token,
+                                        &y_strip[y_off..y_off + y_cols_this],
+                                        &cb_strip[c_off..c_off + real_chroma_width],
+                                        &cr_strip[c_off..c_off + real_chroma_width],
+                                        &mut rgb_chunk[rgb_off..rgb_off + y_cols_this * 3],
+                                        y_cols_this,
+                                        real_chroma_width,
+                                    );
+                                }
+                                crate::color::ycbcr::YccMode::Zune14 => {
+                                    crate::color::ycbcr::fused_h2v1_fancy_ycbcr_row_avx2::<
+                                        { crate::color::ycbcr::YCC_ZUNE14 },
+                                    >(
+                                        token,
+                                        &y_strip[y_off..y_off + y_cols_this],
+                                        &cb_strip[c_off..c_off + real_chroma_width],
+                                        &cr_strip[c_off..c_off + real_chroma_width],
+                                        &mut rgb_chunk[rgb_off..rgb_off + y_cols_this * 3],
+                                        y_cols_this,
+                                        real_chroma_width,
+                                    );
+                                }
                             }
                             if swap_rb {
                                 crate::color::ycbcr::rgb_u8_swap_rb_inplace(
@@ -1656,18 +1691,22 @@ impl<'a> JpegParser<'a> {
         let ext_height = c_strip_height + 2;
 
         // Select IDCT function
-        let idct_fn: fn(&mut [i32; 64], &mut [i16], usize, u8) = match idct_method {
-            IdctMethod::Libjpeg => idct_int_tiered_libjpeg,
-            IdctMethod::Jpegli => idct_int_tiered,
-            // Never called: LibjpegFast blocks take the fused JDCT_IFAST kernel
-            // at every block site below.
-            IdctMethod::LibjpegFast => idct_int_tiered_libjpeg,
+        let idct_fn: fn(&mut [i32; 64], &mut [i16], usize, u8) = if kernel.is_q3() {
+            idct_int_tiered_q3
+        } else {
+            match idct_method {
+                IdctMethod::Libjpeg | IdctMethod::Fractional => idct_int_tiered_libjpeg,
+                IdctMethod::Jpegli => idct_int_tiered,
+                // Never called: LibjpegFast blocks take the fused JDCT_IFAST kernel
+                // at every block site below.
+                IdctMethod::LibjpegFast => idct_int_tiered_libjpeg,
+            }
         };
 
         // Only Triangle reaches this path (NearestNeighbor uses box path).
-        // IdctMethod::Libjpeg / LibjpegFast => turbo's fixed h2v2 rounding bias (H2v2Bias).
+        // IdctMethod::Libjpeg / LibjpegFast / Fractional => turbo's fixed h2v2 rounding bias.
         type UpsampleFn = fn(&[i16], usize, usize, &mut [i16], usize, usize);
-        let upsample_fn: UpsampleFn = if idct_method.is_libjpeg_exact() {
+        let upsample_fn: UpsampleFn = if idct_method.uses_turbo_h2v2_bias() {
             super::upsample::upsample_h2v2_i16_libjpeg_turbo
         } else {
             upsample_h2v2_i16_libjpeg
@@ -1843,7 +1882,9 @@ impl<'a> JpegParser<'a> {
                                 width,
                                 pixel_row_start,
                                 pixel_rows_this,
-                                idct_method.is_libjpeg_exact(),
+                                kernel
+                                    .ycc_mode()
+                                    .unwrap_or(crate::color::ycbcr::YccMode::Turbo16),
                                 swap_rb,
                                 cs_cb,
                                 cs_cr,
@@ -2613,12 +2654,16 @@ impl WaveParallelState {
         let y_strip_width = self.mcu_cols * y_h * 8;
         let c_strip_width = self.mcu_cols * self.comp_h_samps[1] * 8;
 
-        let idct_fn: fn(&mut [i32; 64], &mut [i16], usize, u8) = match self.idct_method {
-            IdctMethod::Libjpeg => idct_int_tiered_libjpeg,
-            IdctMethod::Jpegli => idct_int_tiered,
-            // Never called: LibjpegFast blocks take the fused JDCT_IFAST kernel
-            // at every block site below.
-            IdctMethod::LibjpegFast => idct_int_tiered_libjpeg,
+        let idct_fn: fn(&mut [i32; 64], &mut [i16], usize, u8) = if self.kernel.is_q3() {
+            idct_int_tiered_q3
+        } else {
+            match self.idct_method {
+                IdctMethod::Libjpeg | IdctMethod::Fractional => idct_int_tiered_libjpeg,
+                IdctMethod::Jpegli => idct_int_tiered,
+                // Never called: LibjpegFast blocks take the fused JDCT_IFAST kernel
+                // at every block site below.
+                IdctMethod::LibjpegFast => idct_int_tiered_libjpeg,
+            }
         };
 
         wave_buf[..wave_count * seg_pixels]
@@ -2894,7 +2939,7 @@ impl WaveParallelState {
         };
 
         let idct_fn: fn(&mut [i32; 64], &mut [i16], usize, u8) = match self.idct_method {
-            IdctMethod::Libjpeg => idct_int_tiered_libjpeg,
+            IdctMethod::Libjpeg | IdctMethod::Fractional => idct_int_tiered_libjpeg,
             IdctMethod::Jpegli => idct_int_tiered,
             // Never called: LibjpegFast blocks take the fused JDCT_IFAST kernel
             // at every block site below.

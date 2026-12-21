@@ -98,6 +98,7 @@ pub(super) struct StripProcessor {
     pub idct_method: IdctMethod,
     pub output_target: OutputTarget,
     pub unclamped_idct: bool,
+    pub q3_centered: bool,
     pub precision: u8,
 }
 
@@ -138,6 +139,7 @@ impl StripProcessor {
             idct_method: IdctMethod::default(),
             output_target: OutputTarget::default(),
             unclamped_idct: false,
+            q3_centered: false,
             precision: 8,
         }
     }
@@ -351,6 +353,7 @@ impl StripProcessor {
             idct_method: idct_method.for_components(num_components as usize),
             output_target,
             unclamped_idct: output_target.needs_unclamped_idct(),
+            q3_centered: false,
             precision: 8,
         })
     }
@@ -430,15 +433,20 @@ impl StripProcessor {
         } else {
             dequantize_unzigzag_i32_into_partial(coeffs, quant, &mut self.dequant_buf, coeff_count);
         }
+        if self.q3_centered {
+            // `q3_centered` is only enabled for clamped 8-bit YCbCr decodes.
+            super::idct_int::idct_int_tiered_q3(&mut self.dequant_buf, strip, stride, coeff_count);
+            return;
+        }
         match (unclamped, method) {
             (_, IdctMethod::LibjpegFast) => unreachable!("handled above"),
-            (false, IdctMethod::Libjpeg) => {
+            (false, IdctMethod::Libjpeg | IdctMethod::Fractional) => {
                 idct_int_tiered_libjpeg(&mut self.dequant_buf, strip, stride, coeff_count);
             }
             (false, IdctMethod::Jpegli) => {
                 idct_int_tiered(&mut self.dequant_buf, strip, stride, coeff_count);
             }
-            (true, IdctMethod::Libjpeg) => {
+            (true, IdctMethod::Libjpeg | IdctMethod::Fractional) => {
                 idct_int_tiered_libjpeg_unclamped(
                     &mut self.dequant_buf,
                     strip,
@@ -680,14 +688,16 @@ impl StripProcessor {
             // IdctMethod::Libjpeg selects turbo's fixed rounding bias so the
             // whole decode is libjpeg-turbo-exact (see H2v2Bias).
             ChromaUpsampling::Triangle => match self.idct_method {
-                super::IdctMethod::Libjpeg | super::IdctMethod::LibjpegFast
+                super::IdctMethod::Libjpeg
+                | super::IdctMethod::LibjpegFast
+                | super::IdctMethod::Fractional
                     if crate::decode::precision::is_12_bit(self.precision) =>
                 {
                     super::upsample::upsample_h2v2_12bit
                 }
-                super::IdctMethod::Libjpeg | super::IdctMethod::LibjpegFast => {
-                    upsample_h2v2_i16_libjpeg_strided_turbo
-                }
+                super::IdctMethod::Libjpeg
+                | super::IdctMethod::LibjpegFast
+                | super::IdctMethod::Fractional => upsample_h2v2_i16_libjpeg_strided_turbo,
                 _ => upsample_h2v2_i16_libjpeg_strided,
             },
             ChromaUpsampling::NearestNeighbor => upsample_h2v2_i16_nearest_strided,

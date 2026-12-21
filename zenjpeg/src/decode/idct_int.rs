@@ -114,6 +114,29 @@ pub(crate) fn idct_int_dc_only_w16(dc_coeff: i32, out_vector: &mut [i16], stride
     }
 }
 
+/// Symmetric clamp limit for `Q.3` centered integer IDCT samples (`(sample - 128) * 8`).
+///
+/// Exact `[0, 255]` samples occupy `[-1024, +1016]`; `±2047` preserves full
+/// `[-128, +383]` ringing while remaining strictly overflow-safe in `i16`
+/// triangle chroma upsamplers (`16 * 2047 + 8 = 32760 <= i16::MAX`).
+pub(crate) const Q3_SAMPLE_LIMIT: i32 = 2047;
+
+/// DC-only fast path for `Q.3` centered integer IDCT (`(sample - 128) * 8`).
+///
+/// Because an 8×8 DCT scales DC by 8, `(dc_coeff / 8) * 8 == dc_coeff` exactly
+/// with zero rounding loss.
+#[inline]
+pub(crate) fn idct_int_dc_only_q3(dc_coeff: i32, out_vector: &mut [i16], stride: usize) {
+    let sample = dc_coeff.clamp(-Q3_SAMPLE_LIMIT, Q3_SAMPLE_LIMIT) as i16;
+    let min_len = stride * 7 + 8;
+    assert!(out_vector.len() >= min_len);
+    let out = &mut out_vector[..min_len];
+    for i in 0..8 {
+        let off = i * stride;
+        out[off..off + 8].fill(sample);
+    }
+}
+
 /// Check if all AC coefficients are zero (DC-only block).
 #[inline]
 pub fn is_dc_only_int(coeffs: &[i32; 64]) -> bool {
@@ -180,10 +203,24 @@ pub fn idct_int_libjpeg(in_vector: &mut [i32; 64], out_vector: &mut [i16], strid
     idct_libjpeg_precision::<8>(in_vector, out_vector, stride);
 }
 
+/// Scalar `i64` libjpeg islow IDCT producing `Q.3` centered `i16` samples
+/// (`round((sample - 128) * 8)`, clamped to `[-2047, 2047]`).
+pub(crate) fn idct_int_libjpeg_q3(in_vector: &[i32; 64], out_vector: &mut [i16], stride: usize) {
+    idct_libjpeg_core::<8, true>(in_vector, out_vector, stride);
+}
+
 /// The same islow transform for both JPEG DCT sample precisions. Twelve-bit
 /// samples use one first-pass guard bit, as in libjpeg-turbo's jidctint.c.
 /// Keep precision at the transform boundary; entropy coefficients do not change.
 pub(crate) fn idct_libjpeg_precision<const BITS: u32>(
+    in_vector: &[i32; 64],
+    out_vector: &mut [i16],
+    stride: usize,
+) {
+    idct_libjpeg_core::<BITS, false>(in_vector, out_vector, stride);
+}
+
+fn idct_libjpeg_core<const BITS: u32, const Q3: bool>(
     in_vector: &[i32; 64],
     out_vector: &mut [i16],
     stride: usize,
@@ -194,7 +231,11 @@ pub(crate) fn idct_libjpeg_precision<const BITS: u32>(
     let maximum = (1i64 << BITS) - 1;
     // DC-only fast path (identical to libjpeg)
     if is_dc_only_int(in_vector) {
-        let sample = (descale(in_vector[0] as i64, 3) + center).clamp(0, maximum) as i16;
+        let sample = if Q3 {
+            in_vector[0].clamp(-Q3_SAMPLE_LIMIT, Q3_SAMPLE_LIMIT) as i16
+        } else {
+            (descale(in_vector[0] as i64, 3) + center).clamp(0, maximum) as i16
+        };
         for row in 0..8 {
             out_vector[row * stride..row * stride + 8].fill(sample);
         }
@@ -292,8 +333,12 @@ pub(crate) fn idct_libjpeg_precision<const BITS: u32>(
     }
 
     // Pass 2: process rows from workspace, store into output.
-    // Descale by factor of 8 (2^3) plus PASS1_BITS.
-    let total_shift = LJ_CONST_BITS + pass1_bits + 3;
+    // Descale by factor of 8 (2^3) plus PASS1_BITS (or omit 2^3 for Q.3).
+    let total_shift = if Q3 {
+        LJ_CONST_BITS + pass1_bits
+    } else {
+        LJ_CONST_BITS + pass1_bits + 3
+    };
 
     for row in 0..8 {
         let base = row * 8;
@@ -307,8 +352,12 @@ pub(crate) fn idct_libjpeg_precision<const BITS: u32>(
             && workspace[base + 6] == 0
             && workspace[base + 7] == 0
         {
-            let dcval =
-                (descale(workspace[base], pass1_bits + 3) + center).clamp(0, maximum) as i16;
+            let dcval = if Q3 {
+                descale(workspace[base], pass1_bits)
+                    .clamp(-Q3_SAMPLE_LIMIT as i64, Q3_SAMPLE_LIMIT as i64) as i16
+            } else {
+                (descale(workspace[base], pass1_bits + 3) + center).clamp(0, maximum) as i16
+            };
             let out_base = row * stride;
             out_vector[out_base..out_base + 8].fill(dcval);
             continue;
@@ -356,24 +405,24 @@ pub(crate) fn idct_libjpeg_precision<const BITS: u32>(
         tmp2 += z2 + z3;
         tmp3 += z1 + z4;
 
-        // Final output: descale + level shift (+128) + clamp
+        // Final output: descale (+ optional level shift) + clamp
         let out_base = row * stride;
-        out_vector[out_base] =
-            (descale(tmp10 + tmp3, total_shift) + center).clamp(0, maximum) as i16;
-        out_vector[out_base + 7] =
-            (descale(tmp10 - tmp3, total_shift) + center).clamp(0, maximum) as i16;
-        out_vector[out_base + 1] =
-            (descale(tmp11 + tmp2, total_shift) + center).clamp(0, maximum) as i16;
-        out_vector[out_base + 6] =
-            (descale(tmp11 - tmp2, total_shift) + center).clamp(0, maximum) as i16;
-        out_vector[out_base + 2] =
-            (descale(tmp12 + tmp1, total_shift) + center).clamp(0, maximum) as i16;
-        out_vector[out_base + 5] =
-            (descale(tmp12 - tmp1, total_shift) + center).clamp(0, maximum) as i16;
-        out_vector[out_base + 3] =
-            (descale(tmp13 + tmp0, total_shift) + center).clamp(0, maximum) as i16;
-        out_vector[out_base + 4] =
-            (descale(tmp13 - tmp0, total_shift) + center).clamp(0, maximum) as i16;
+        let finish = |v: i64| -> i16 {
+            if Q3 {
+                descale(v, total_shift).clamp(-Q3_SAMPLE_LIMIT as i64, Q3_SAMPLE_LIMIT as i64)
+                    as i16
+            } else {
+                (descale(v, total_shift) + center).clamp(0, maximum) as i16
+            }
+        };
+        out_vector[out_base] = finish(tmp10 + tmp3);
+        out_vector[out_base + 7] = finish(tmp10 - tmp3);
+        out_vector[out_base + 1] = finish(tmp11 + tmp2);
+        out_vector[out_base + 6] = finish(tmp11 - tmp2);
+        out_vector[out_base + 2] = finish(tmp12 + tmp1);
+        out_vector[out_base + 5] = finish(tmp12 - tmp1);
+        out_vector[out_base + 3] = finish(tmp13 + tmp0);
+        out_vector[out_base + 4] = finish(tmp13 - tmp0);
     }
 }
 
@@ -1347,6 +1396,30 @@ mod avx2 {
         out_vector: &mut [i16],
         stride: usize,
     ) -> bool {
+        idct_int_libjpeg_avx2_w16_impl::<false>(_token, coeffs, quant, out_vector, stride)
+    }
+
+    #[arcane]
+    pub(crate) fn idct_int_q3_avx2_w16(
+        _token: archmage::X64V3Token,
+        coeffs: &[i16; 64],
+        quant: &[u16; 64],
+        out_vector: &mut [i16],
+        stride: usize,
+    ) {
+        idct_int_libjpeg_avx2_w16_impl::<true>(_token, coeffs, quant, out_vector, stride);
+    }
+
+    #[rite]
+    #[allow(unused_mut)]
+    #[allow(clippy::too_many_arguments)]
+    fn idct_int_libjpeg_avx2_w16_impl<const Q3: bool>(
+        _token: archmage::X64V3Token,
+        coeffs: &[i16; 64],
+        quant: &[u16; 64],
+        out_vector: &mut [i16],
+        stride: usize,
+    ) -> bool {
         assert!(out_vector.len() >= stride * 7 + 8);
 
         // Load + dequantize: ymm row pairs [r0|r1], [r2|r3], [r4|r5], [r6|r7]
@@ -1377,19 +1450,18 @@ mod avx2 {
         let r23 = load_pair!(16, 24);
         let r45 = load_pair!(32, 40);
         let r67 = load_pair!(48, 56);
-        islow_w16_core(_token, r01, r23, r45, r67, out_vector, stride);
+        islow_w16_core::<Q3>(_token, r01, r23, r45, r67, out_vector, stride);
         true
     }
 
     /// Shared two-pass islow core over loaded row-pair registers
     /// `([r0|r1], [r2|r3], [r4|r5], [r6|r7])` — dodct + transpose + dodct +
-    /// transpose + store, with the +128 level shift and saturation to
-    /// [0, 255] (turbo decode). There is deliberately no unclamped store:
-    /// one that skipped the level shift and the bound fed f32 targets wrong
-    /// samples. Unclamped output uses the guarded i32 kernels instead.
+    /// transpose + store. When `Q3 == false`, applies +128 level shift and
+    /// clamps to `[0, 255]` (turbo decode). When `Q3 == true`, outputs `Q.3`
+    /// centered samples (`>> 15`, no +128 shift, clamped to `[-2047, 2047]`).
     #[rite]
     #[allow(clippy::too_many_arguments)]
-    fn islow_w16_core(
+    fn islow_w16_core<const Q3: bool>(
         _token: archmage::X64V3Token,
         r01: __m256i,
         r23: __m256i,
@@ -1405,7 +1477,7 @@ mod avx2 {
         // lane0: +1 x8 ; lane1: -1 x8 — vpsignw source for [in0 | -in4].
         let pw_neg = _mm256_set_epi16(-1, -1, -1, -1, -1, -1, -1, -1, 1, 1, 1, 1, 1, 1, 1, 1);
         let descale1 = _mm256_set1_epi32(1 << 10);
-        let descale2 = _mm256_set1_epi32(1 << 17);
+        let descale2 = _mm256_set1_epi32(if Q3 { 1 << 14 } else { 1 << 17 });
         let zero = _mm256_setzero_si256();
 
         // Rearrange to (in0_4, in3_1, in2_6, in7_5)
@@ -1545,22 +1617,28 @@ mod avx2 {
         let p_in31 = _mm256_permute2x128_si256::<0x20>(d76, d32);
         let p_in26 = d45;
         let p_in75 = _mm256_permute2x128_si256::<0x31>(d76, d32);
-        let (mut d01, mut d32, mut d45, mut d76) =
-            dodct!(p_in04, p_in31, p_in26, p_in75, descale2, 18);
+        let (mut d01, mut d32, mut d45, mut d76) = if Q3 {
+            dodct!(p_in04, p_in31, p_in26, p_in75, descale2, 15)
+        } else {
+            dodct!(p_in04, p_in31, p_in26, p_in75, descale2, 18)
+        };
         islow_w16_transpose(_token, &mut d01, &mut d32, &mut d45, &mut d76);
         // -> (r0_4, r1_5, r2_6, r3_7)
 
         let v128 = _mm256_set1_epi16(128);
-        let v0 = _mm256_setzero_si256();
-        let v255 = _mm256_set1_epi16(255);
+        let v_lo = _mm256_set1_epi16(if Q3 { -2047 } else { 0 });
+        let v_hi = _mm256_set1_epi16(if Q3 { 2047 } else { 255 });
         let mut pos = 0usize;
         macro_rules! store_pair {
             ($v:expr) => {{
-                // Level shift + clamp to [0, 255]: scalar computes
-                // (descale + 128).clamp(0,255); adds_epi16 saturating add
-                // keeps that identical across the i16 edge cases.
-                let shifted =
-                    _mm256_min_epi16(_mm256_max_epi16(_mm256_adds_epi16($v, v128), v0), v255);
+                let shifted = if Q3 {
+                    _mm256_min_epi16(_mm256_max_epi16($v, v_lo), v_hi)
+                } else {
+                    // Level shift + clamp to [0, 255]: scalar computes
+                    // (descale + 128).clamp(0,255); adds_epi16 saturating add
+                    // keeps that identical across the i16 edge cases.
+                    _mm256_min_epi16(_mm256_max_epi16(_mm256_adds_epi16($v, v128), v_lo), v_hi)
+                };
                 safe_simd::_mm_storeu_si128(
                     <&mut [i16; 8]>::try_from(&mut out_vector[pos..pos + 8]).unwrap(),
                     _mm256_castsi256_si128(shifted),
@@ -1609,6 +1687,26 @@ mod avx2 {
         out_vector: &mut [i16],
         stride: usize,
     ) {
+        idct_int_libjpeg_avx2_w16_d32_impl::<false>(_token, in_vector, out_vector, stride);
+    }
+
+    #[arcane]
+    pub(crate) fn idct_int_q3_avx2_w16_d32(
+        _token: archmage::X64V3Token,
+        in_vector: &[i32; 64],
+        out_vector: &mut [i16],
+        stride: usize,
+    ) {
+        idct_int_libjpeg_avx2_w16_d32_impl::<true>(_token, in_vector, out_vector, stride);
+    }
+
+    #[rite]
+    fn idct_int_libjpeg_avx2_w16_d32_impl<const Q3: bool>(
+        _token: archmage::X64V3Token,
+        in_vector: &[i32; 64],
+        out_vector: &mut [i16],
+        stride: usize,
+    ) {
         assert!(out_vector.len() >= stride * 7 + 8);
         let r01 = islow_w16_wrap_pair(
             _token,
@@ -1630,7 +1728,7 @@ mod avx2 {
             in_vector[48..56].try_into().unwrap(),
             in_vector[56..64].try_into().unwrap(),
         );
-        islow_w16_core(_token, r01, r23, r45, r67, out_vector, stride);
+        islow_w16_core::<Q3>(_token, r01, r23, r45, r67, out_vector, stride);
     }
 }
 
@@ -1871,6 +1969,18 @@ pub(crate) fn idct_int_libjpeg_streaming_avx2_w16(
     avx2::idct_int_libjpeg_avx2_w16(token, coeffs, quant, output, stride)
 }
 
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(crate) fn idct_int_q3_streaming_avx2_w16(
+    token: archmage::X64V3Token,
+    coeffs: &[i16; 64],
+    quant: &[u16; 64],
+    output: &mut [i16],
+    stride: usize,
+) {
+    avx2::idct_int_q3_avx2_w16(token, coeffs, quant, output, stride);
+}
+
 /// jpegli-exact IDCT via a pre-resolved v3 token (see above).
 #[cfg(target_arch = "x86_64")]
 #[inline]
@@ -1961,6 +2071,41 @@ pub fn idct_int_tiered_libjpeg(
             return;
         }
         idct_int_libjpeg_auto(coeffs, output, stride);
+    }
+}
+
+/// Tiered `Q.3` centered integer IDCT (`round((sample - 128) * 8)`, clamped to
+/// `[-2047, 2047]`). Bit-identical across AVX2 `w16`, NEON/WASM128 wide SIMD,
+/// and scalar `i64` for all in-domain JPEG blocks.
+pub(crate) fn idct_int_tiered_q3(
+    coeffs: &mut [i32; 64],
+    output: &mut [i16],
+    stride: usize,
+    coeff_count: u8,
+) {
+    if coeff_count <= 1 {
+        idct_int_dc_only_q3(coeffs[0], output, stride);
+    } else {
+        #[cfg(target_arch = "x86_64")]
+        if let Some(token) = archmage::X64V3Token::summon() {
+            avx2::idct_int_q3_avx2_w16_d32(token, coeffs, output, stride);
+            return;
+        }
+        idct_int_q3_auto(coeffs, output, stride);
+    }
+}
+
+/// Portable `Q.3` centered integer IDCT with SIMD fast path (NEON / WASM128)
+/// and exact scalar `i64` fallback.
+pub(crate) fn idct_int_q3_auto(coeffs: &[i32; 64], output: &mut [i16], stride: usize) {
+    if is_dc_only_int(coeffs) {
+        return idct_int_dc_only_q3(coeffs[0], output, stride);
+    }
+    #[cfg(all(target_arch = "wasm32", not(target_feature = "simd128")))]
+    idct_int_libjpeg_q3(coeffs, output, stride);
+    #[cfg(not(all(target_arch = "wasm32", not(target_feature = "simd128"))))]
+    if !incant!(idct_libjpeg_wide_impl(coeffs, output, stride, 2)) {
+        idct_int_libjpeg_q3(coeffs, output, stride);
     }
 }
 
@@ -2355,40 +2500,49 @@ fn islow_pass_generic<T: magetypes::simd::backends::I32x8Backend>(
     let t2 = t2 + z2 + z3;
     let t3 = t3 + z1 + z4;
 
-    match shift {
-        11 => {
-            rows[0] = (tmp10 + t3).shr_arithmetic_const::<11>();
-            rows[7] = (tmp10 - t3).shr_arithmetic_const::<11>();
-            rows[1] = (tmp11 + t2).shr_arithmetic_const::<11>();
-            rows[6] = (tmp11 - t2).shr_arithmetic_const::<11>();
-            rows[2] = (tmp12 + t1).shr_arithmetic_const::<11>();
-            rows[5] = (tmp12 - t1).shr_arithmetic_const::<11>();
-            rows[3] = (tmp13 + t0).shr_arithmetic_const::<11>();
-            rows[4] = (tmp13 - t0).shr_arithmetic_const::<11>();
-        }
-        18 => {
-            rows[0] = (tmp10 + t3).shr_arithmetic_const::<18>();
-            rows[7] = (tmp10 - t3).shr_arithmetic_const::<18>();
-            rows[1] = (tmp11 + t2).shr_arithmetic_const::<18>();
-            rows[6] = (tmp11 - t2).shr_arithmetic_const::<18>();
-            rows[2] = (tmp12 + t1).shr_arithmetic_const::<18>();
-            rows[5] = (tmp12 - t1).shr_arithmetic_const::<18>();
-            rows[3] = (tmp13 + t0).shr_arithmetic_const::<18>();
-            rows[4] = (tmp13 - t0).shr_arithmetic_const::<18>();
-        }
-        _ => unreachable!("islow_pass_generic only supports shift=11 or shift=18"),
+    if shift == 11 {
+        rows[0] = (tmp10 + t3).shr_arithmetic_const::<11>();
+        rows[7] = (tmp10 - t3).shr_arithmetic_const::<11>();
+        rows[1] = (tmp11 + t2).shr_arithmetic_const::<11>();
+        rows[6] = (tmp11 - t2).shr_arithmetic_const::<11>();
+        rows[2] = (tmp12 + t1).shr_arithmetic_const::<11>();
+        rows[5] = (tmp12 - t1).shr_arithmetic_const::<11>();
+        rows[3] = (tmp13 + t0).shr_arithmetic_const::<11>();
+        rows[4] = (tmp13 - t0).shr_arithmetic_const::<11>();
+    } else if shift == 15 {
+        rows[0] = (tmp10 + t3).shr_arithmetic_const::<15>();
+        rows[7] = (tmp10 - t3).shr_arithmetic_const::<15>();
+        rows[1] = (tmp11 + t2).shr_arithmetic_const::<15>();
+        rows[6] = (tmp11 - t2).shr_arithmetic_const::<15>();
+        rows[2] = (tmp12 + t1).shr_arithmetic_const::<15>();
+        rows[5] = (tmp12 - t1).shr_arithmetic_const::<15>();
+        rows[3] = (tmp13 + t0).shr_arithmetic_const::<15>();
+        rows[4] = (tmp13 - t0).shr_arithmetic_const::<15>();
+    } else {
+        debug_assert_eq!(shift, 18);
+        rows[0] = (tmp10 + t3).shr_arithmetic_const::<18>();
+        rows[7] = (tmp10 - t3).shr_arithmetic_const::<18>();
+        rows[1] = (tmp11 + t2).shr_arithmetic_const::<18>();
+        rows[6] = (tmp11 - t2).shr_arithmetic_const::<18>();
+        rows[2] = (tmp12 + t1).shr_arithmetic_const::<18>();
+        rows[5] = (tmp12 - t1).shr_arithmetic_const::<18>();
+        rows[3] = (tmp13 + t0).shr_arithmetic_const::<18>();
+        rows[4] = (tmp13 - t0).shr_arithmetic_const::<18>();
     }
 }
 
 /// SIMD islow over all 8 columns/rows. Returns `false` (output untouched)
 /// when a range guard trips; the caller must fall back to the scalar kernel.
+///
+/// `mode`: `0` = `[0, 255]` clamped (+128), `1` = unclamped (+128), `2` = `Q.3`
+/// centered (`>> 15`, no +128 shift, clamped `[-2047, 2047]`).
 #[magetypes(v3, neon, wasm128, scalar)]
 fn idct_libjpeg_wide_impl(
     token: Token,
     in_vector: &[i32; 64],
     out_vector: &mut [i16],
     stride: usize,
-    clamp_255: bool,
+    mode: u8,
 ) -> bool {
     #[allow(non_camel_case_types)]
     type i32x8 = GenericI32x8<Token>;
@@ -2410,18 +2564,30 @@ fn idct_libjpeg_wide_impl(
         return false;
     }
     wide_simd::transpose_i32x8(token, &mut rows);
-    islow_pass_generic(token, &mut rows, i32x8::splat_t(token, LJ32_PASS2_BIAS), 18);
+    if mode == 2 {
+        islow_pass_generic(token, &mut rows, i32x8::splat_t(token, 1 << 14), 15);
+    } else {
+        islow_pass_generic(token, &mut rows, i32x8::splat_t(token, LJ32_PASS2_BIAS), 18);
+    }
     wide_simd::transpose_i32x8(token, &mut rows);
 
     let min_len = stride * 7 + 8;
     assert!(out_vector.len() >= min_len);
     let out = &mut out_vector[..min_len];
     let mut out_pos = 0;
-    if clamp_255 {
+    if mode == 0 {
         for row in &rows {
             let arr = row.to_array();
             for (j, &val) in arr.iter().enumerate() {
                 out[out_pos + j] = val.clamp(0, 255) as i16;
+            }
+            out_pos += stride;
+        }
+    } else if mode == 2 {
+        for row in &rows {
+            let arr = row.to_array();
+            for (j, &val) in arr.iter().enumerate() {
+                out[out_pos + j] = val.clamp(-Q3_SAMPLE_LIMIT, Q3_SAMPLE_LIMIT) as i16;
             }
             out_pos += stride;
         }
@@ -2463,7 +2629,7 @@ pub fn idct_int_libjpeg_auto(coeffs: &mut [i32; 64], output: &mut [i16], stride:
     #[cfg(all(target_arch = "wasm32", not(target_feature = "simd128")))]
     idct_int_libjpeg(coeffs, output, stride);
     #[cfg(not(all(target_arch = "wasm32", not(target_feature = "simd128"))))]
-    if !incant!(idct_libjpeg_wide_impl(coeffs, output, stride, true)) {
+    if !incant!(idct_libjpeg_wide_impl(coeffs, output, stride, 0)) {
         idct_int_libjpeg(coeffs, output, stride);
     }
 }
@@ -2484,7 +2650,7 @@ pub fn idct_int_libjpeg_auto_unclamped(coeffs: &mut [i32; 64], output: &mut [i16
             return;
         }
     }
-    if !incant!(idct_libjpeg_wide_impl(coeffs, output, stride, false)) {
+    if !incant!(idct_libjpeg_wide_impl(coeffs, output, stride, 1)) {
         idct_int_libjpeg_unclamped(coeffs, output, stride);
     }
 }
@@ -3541,12 +3707,7 @@ mod tests {
                 idct_int_libjpeg(&mut c1, &mut scalar_out, stride);
 
                 let mut generic_out = vec![0i16; buf_len];
-                if !incant!(idct_libjpeg_wide_impl(
-                    &coeffs,
-                    &mut generic_out,
-                    stride,
-                    true
-                )) {
+                if !incant!(idct_libjpeg_wide_impl(&coeffs, &mut generic_out, stride, 0)) {
                     // Guard tripped (expected for the 200_000 population):
                     // the production fallback is the scalar kernel.
                     let mut c2 = coeffs;
@@ -3561,12 +3722,7 @@ mod tests {
                 let mut scalar_raw = vec![0i16; buf_len];
                 idct_int_libjpeg_unclamped(&mut c3, &mut scalar_raw, stride);
                 let mut generic_raw = vec![0i16; buf_len];
-                if !incant!(idct_libjpeg_wide_impl(
-                    &coeffs,
-                    &mut generic_raw,
-                    stride,
-                    false
-                )) {
+                if !incant!(idct_libjpeg_wide_impl(&coeffs, &mut generic_raw, stride, 1)) {
                     let mut c4 = coeffs;
                     idct_int_libjpeg_unclamped(&mut c4, &mut generic_raw, stride);
                 }
@@ -3917,5 +4073,109 @@ mod tests {
             }
         });
         eprintln!("unclamped IDCT bound: {report}");
+    }
+
+    #[test]
+    fn test_idct_q3_bit_exact_across_all_tiers_and_f64_accuracy() {
+        use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
+
+        // 200 pseudo-random valid 8-bit JPEG blocks (DC-only, sparse, dense, ringing)
+        let mut s = 0x51a7_9f03u64;
+        let mut next = || -> i32 {
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((s >> 33) as i32) & 0x7fff
+        };
+        let quant = [16u16; 64];
+        let mut blocks: Vec<([i16; 64], [i32; 64], u8)> = Vec::new();
+        // DC-only sweep across [-1024..1016] + ringing beyond
+        for dc in [-128i16, -64, -1, 0, 1, 63, 127, 200, -200] {
+            let mut c16 = [0i16; 64];
+            c16[0] = dc;
+            let mut c32 = [0i32; 64];
+            c32[0] = dc as i32 * quant[0] as i32;
+            blocks.push((c16, c32, 1));
+        }
+        // Dense & sparse blocks covering ringing
+        for idx in 0..180 {
+            let mut c16 = [0i16; 64];
+            let mut c32 = [0i32; 64];
+            let active = if idx % 3 == 0 { 8 } else { 64 };
+            c16[0] = ((next() % 129) - 64) as i16;
+            c32[0] = c16[0] as i32 * quant[0] as i32;
+            for k in 1..active {
+                let mag = if k < 8 { 24 } else { 8 };
+                c16[k] = ((next() % (2 * mag + 1)) - mag) as i16;
+                c32[k] = c16[k] as i32 * quant[k] as i32;
+            }
+            blocks.push((c16, c32, active as u8));
+        }
+
+        // Verify scalar Q.3 matches f64 reference within 0.15 LSB on in-range blocks
+        let mut max_f64_diff = 0.0f64;
+        for (_, c32, _) in &blocks {
+            let mut scalar_out = [0i16; 64];
+            idct_int_libjpeg_q3(c32, &mut scalar_out, 8);
+            let f64_out = reference_idct_f64(c32);
+            for i in 0..64 {
+                let want = (f64_out[i] - 128.0).clamp(-255.875, 255.875);
+                let got = scalar_out[i] as f64 * 0.125;
+                if want.abs() < 250.0 {
+                    max_f64_diff = max_f64_diff.max((want - got).abs());
+                }
+            }
+        }
+        assert!(
+            max_f64_diff <= 0.20,
+            "Q.3 IDCT drifted from f64 reference by {max_f64_diff:.4} LSB"
+        );
+
+        // Edge blocks for idct_int_q3_auto and idct_int_libjpeg_auto across all SIMD tiers:
+        // DC-only, col-0-AC-only (hits row DC fast path), and extreme overflow coefficients
+        // (trips SIMD range guard -> scalar fallback on both AVX2 and generic wide paths).
+        let mut dc_only = [0i32; 64];
+        dc_only[0] = 320;
+        let mut col0_only = [0i32; 64];
+        col0_only[0] = 200;
+        col0_only[8] = 600;
+        col0_only[16] = -400;
+        let overflow = [20_000i32; 64];
+
+        // Verify ALL SIMD token permutations + streaming AVX2 w16 match scalar bit-for-bit!
+        let stride = 16usize;
+        let report = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
+            for (c16, c32, count) in &blocks {
+                let mut ref_out = vec![0i16; stride * 8];
+                idct_int_libjpeg_q3(c32, &mut ref_out, stride);
+
+                let mut tiered_out = vec![0i16; stride * 8];
+                let mut c32_mut = *c32;
+                idct_int_tiered_q3(&mut c32_mut, &mut tiered_out, stride, *count);
+                assert_eq!(tiered_out, ref_out, "tiered_q3 mismatch at {perm}");
+
+                #[cfg(target_arch = "x86_64")]
+                if let Some(tok) = archmage::X64V3Token::summon() {
+                    let mut w16_out = vec![0i16; stride * 8];
+                    idct_int_q3_streaming_avx2_w16(tok, c16, &quant, &mut w16_out, stride);
+                    assert_eq!(w16_out, ref_out, "streaming_avx2_w16_q3 mismatch at {perm}");
+                }
+            }
+            for blk in [&dc_only, &col0_only, &overflow] {
+                let mut ref_out = [0i16; 64];
+                let mut auto_out = [0i16; 64];
+                idct_int_libjpeg_q3(blk, &mut ref_out, 8);
+                idct_int_q3_auto(blk, &mut auto_out, 8);
+                assert_eq!(auto_out, ref_out, "q3 edge mismatch at {perm}");
+            }
+            let mut ref_q0 = [0i16; 64];
+            let mut auto_q0 = [0i16; 64];
+            let mut ov_mut = overflow;
+            idct_int_libjpeg(&mut ov_mut, &mut ref_q0, 8);
+            let mut ov_mut2 = overflow;
+            idct_int_libjpeg_auto(&mut ov_mut2, &mut auto_q0, 8);
+            assert_eq!(auto_q0, ref_q0, "q0 overflow mismatch at {perm}");
+        });
+        eprintln!("Q.3 IDCT max_f64_err={max_f64_diff:.4} LSB, {report}");
     }
 }

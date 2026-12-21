@@ -13,8 +13,8 @@
 //! order swapped.
 
 use super::ycbcr::{
-    fused_h2v2_box_ycbcr_to_rgb_u8, rgb_u8_swap_rb_inplace, ycbcr_planes_i16_to_rgb_u8,
-    ycbcr_planes_i16_to_xrgba_u8,
+    YccMode, fused_h2v2_box_ycbcr_to_rgb_u8_mode, rgb_u8_swap_rb_inplace,
+    ycbcr_planes_i16_to_rgb_u8_mode, ycbcr_planes_i16_to_xrgba_u8_mode,
 };
 use archmage::autoversion;
 
@@ -23,11 +23,17 @@ use archmage::autoversion;
 pub(crate) enum PlaneMatrix {
     /// One luminance plane.
     Gray,
-    /// BT.601 YCbCr. `turbo` selects libjpeg-turbo's 16-bit fixed point
-    /// (`IdctMethod::Libjpeg`) over the default 14-bit set.
-    YCbCr { turbo: bool },
+    /// BT.601 YCbCr (`Zune14`, `Turbo16`, or centered `Q3`).
+    YCbCr { mode: YccMode },
     /// The planes are R, G, B already.
     Identity,
+}
+
+impl PlaneMatrix {
+    #[inline]
+    pub(crate) const fn is_q3(self) -> bool {
+        matches!(self, Self::YCbCr { mode: YccMode::Q3 })
+    }
 }
 
 /// Bound on the i16 samples the row kernels and the upsamplers are exact for
@@ -96,6 +102,18 @@ impl RowKernel {
         self.layout
     }
 
+    pub(crate) const fn is_q3(self) -> bool {
+        self.matrix.is_q3()
+    }
+
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    pub(crate) const fn ycc_mode(self) -> Option<YccMode> {
+        match self.matrix {
+            PlaneMatrix::YCbCr { mode } => Some(mode),
+            _ => None,
+        }
+    }
+
     #[cfg(feature = "parallel")]
     pub(crate) const fn matrix(self) -> PlaneMatrix {
         self.matrix
@@ -131,18 +149,18 @@ impl RowKernel {
             (matrix @ (PlaneMatrix::YCbCr { .. } | PlaneMatrix::Identity), Layout8::Gray) => {
                 color_to_gray_row(matrix, c0, &c1[..n], &c2[..n], out)
             }
-            (PlaneMatrix::YCbCr { turbo }, Layout8::Rgb) => {
-                ycbcr_planes_i16_to_rgb_u8(c0, &c1[..n], &c2[..n], out, turbo)
+            (PlaneMatrix::YCbCr { mode }, Layout8::Rgb) => {
+                ycbcr_planes_i16_to_rgb_u8_mode(c0, &c1[..n], &c2[..n], out, mode)
             }
-            (PlaneMatrix::YCbCr { turbo }, Layout8::Bgr) => {
-                ycbcr_planes_i16_to_rgb_u8(c0, &c1[..n], &c2[..n], out, turbo);
+            (PlaneMatrix::YCbCr { mode }, Layout8::Bgr) => {
+                ycbcr_planes_i16_to_rgb_u8_mode(c0, &c1[..n], &c2[..n], out, mode);
                 rgb_u8_swap_rb_inplace(out);
             }
-            (PlaneMatrix::YCbCr { turbo }, Layout8::Rgbx) => {
-                ycbcr_planes_i16_to_xrgba_u8(c0, &c1[..n], &c2[..n], out, false, turbo)
+            (PlaneMatrix::YCbCr { mode }, Layout8::Rgbx) => {
+                ycbcr_planes_i16_to_xrgba_u8_mode(c0, &c1[..n], &c2[..n], out, false, mode)
             }
-            (PlaneMatrix::YCbCr { turbo }, Layout8::Bgrx) => {
-                ycbcr_planes_i16_to_xrgba_u8(c0, &c1[..n], &c2[..n], out, true, turbo)
+            (PlaneMatrix::YCbCr { mode }, Layout8::Bgrx) => {
+                ycbcr_planes_i16_to_xrgba_u8_mode(c0, &c1[..n], &c2[..n], out, true, mode)
             }
             (PlaneMatrix::Identity, Layout8::Rgb) => interleave3(c0, &c1[..n], &c2[..n], out),
             (PlaneMatrix::Identity, Layout8::Bgr) => interleave3(&c2[..n], &c1[..n], c0, out),
@@ -163,11 +181,11 @@ impl RowKernel {
         let out = &mut out[..n * self.layout.bytes_per_pixel()];
         match (self.matrix, self.layout) {
             (PlaneMatrix::Gray, layout) => gray_row(c0, out, layout),
-            (PlaneMatrix::YCbCr { turbo }, Layout8::Rgb) => {
-                fused_h2v2_box_ycbcr_to_rgb_u8(c0, &c1[..cn], &c2[..cn], out, n, turbo)
+            (PlaneMatrix::YCbCr { mode }, Layout8::Rgb) => {
+                fused_h2v2_box_ycbcr_to_rgb_u8_mode(c0, &c1[..cn], &c2[..cn], out, n, mode)
             }
-            (PlaneMatrix::YCbCr { turbo }, Layout8::Bgr) => {
-                fused_h2v2_box_ycbcr_to_rgb_u8(c0, &c1[..cn], &c2[..cn], out, n, turbo);
+            (PlaneMatrix::YCbCr { mode }, Layout8::Bgr) => {
+                fused_h2v2_box_ycbcr_to_rgb_u8_mode(c0, &c1[..cn], &c2[..cn], out, n, mode);
                 rgb_u8_swap_rb_inplace(out);
             }
             (PlaneMatrix::Identity, Layout8::Rgb) => {
@@ -221,7 +239,15 @@ fn color_to_gray_row(matrix: PlaneMatrix, c0: &[i16], c1: &[i16], c2: &[i16], ou
                 *o = rgb_luma_u8(clamp_u8(r), clamp_u8(g), clamp_u8(b));
             }
         }
+        PlaneMatrix::YCbCr { mode: YccMode::Q3 } => clamp_q3_row(c0, out),
         PlaneMatrix::YCbCr { .. } | PlaneMatrix::Gray => clamp_row(c0, out),
+    }
+}
+
+#[autoversion]
+fn clamp_q3_row(src: &[i16], out: &mut [u8]) {
+    for (o, &v) in out.iter_mut().zip(src) {
+        *o = ((i32::from(v) + 1024 + 4) >> 3).clamp(0, 255) as u8;
     }
 }
 
@@ -529,21 +555,46 @@ mod tests {
                     let l = (t[0][p[0] as usize] + t[1][p[1] as usize] + t[2][p[2] as usize]) >> 16;
                     (p, l as u8)
                 }
-                PlaneMatrix::YCbCr { turbo } => (
-                    ycbcr_ref(c[0][x], c[1][cx], c[2][cx], turbo),
-                    clamp8(c[0][x]),
-                ),
+                PlaneMatrix::YCbCr { mode } => {
+                    let (rgb, luma) = match mode {
+                        YccMode::Q3 => {
+                            let y = i32::from(c[0][x]);
+                            let cb = i32::from(c[1][cx]);
+                            let cr = i32::from(c[2][cx]);
+                            let ys = y * 65536 + ((128 << 19) + (1 << 18));
+                            let r = ((ys + cr * 91881) >> 19).clamp(0, 255) as u8;
+                            let g = ((ys + cr * -46802 + cb * -22554) >> 19).clamp(0, 255) as u8;
+                            let b = ((ys + cb * 116130) >> 19).clamp(0, 255) as u8;
+                            let l = ((y + 1024 + 4) >> 3).clamp(0, 255) as u8;
+                            ([r, g, b], l)
+                        }
+                        YccMode::Turbo16 => (
+                            ycbcr_ref(c[0][x], c[1][cx], c[2][cx], true),
+                            clamp8(c[0][x]),
+                        ),
+                        YccMode::Zune14 => (
+                            ycbcr_ref(c[0][x], c[1][cx], c[2][cx], false),
+                            clamp8(c[0][x]),
+                        ),
+                    };
+                    (rgb, luma)
+                }
             };
             put(&mut out, layout, rgb, luma);
         }
         out
     }
 
-    const MATRICES: [PlaneMatrix; 4] = [
+    const MATRICES: [PlaneMatrix; 5] = [
         PlaneMatrix::Gray,
         PlaneMatrix::Identity,
-        PlaneMatrix::YCbCr { turbo: false },
-        PlaneMatrix::YCbCr { turbo: true },
+        PlaneMatrix::YCbCr {
+            mode: YccMode::Zune14,
+        },
+        PlaneMatrix::YCbCr {
+            mode: YccMode::Turbo16,
+        },
+        PlaneMatrix::YCbCr { mode: YccMode::Q3 },
     ];
     const LAYOUTS: [Layout8; 5] = [
         Layout8::Gray,
@@ -741,8 +792,8 @@ mod tests {
                     (0..cn).map(|x| t(x).1).collect(),
                     (0..cn).map(|x| t(x).2).collect(),
                 ];
-                for turbo in [false, true] {
-                    let matrix = PlaneMatrix::YCbCr { turbo };
+                for mode in [YccMode::Zune14, YccMode::Turbo16] {
+                    let matrix = PlaneMatrix::YCbCr { mode };
                     for layout in [Layout8::Rgb, Layout8::Bgr, Layout8::Rgbx, Layout8::Bgrx] {
                         let k = RowKernel::new(matrix, layout);
                         let bpp = layout.bytes_per_pixel();

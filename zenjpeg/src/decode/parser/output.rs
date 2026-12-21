@@ -230,6 +230,7 @@ fn idct_block_i16_into_plane(
     let mut pixels_i16 = [0i16; DCT_BLOCK_SIZE];
     // The parser's IDCT method, as on every other integer path (it is
     // already the libjpeg kernel for 1-component sources, #154).
+    let is_q3 = matches!(idct_method, super::super::IdctMethod::Fractional);
     match idct_method {
         super::super::IdctMethod::Libjpeg => idct_int_libjpeg(&mut dequant_i32, &mut pixels_i16, 8),
         super::super::IdctMethod::Jpegli => idct_int_auto(&mut dequant_i32, &mut pixels_i16, 8),
@@ -239,22 +240,21 @@ fn idct_block_i16_into_plane(
             &mut pixels_i16,
             8,
         ),
+        super::super::IdctMethod::Fractional => {
+            super::super::idct_int::idct_int_libjpeg_q3(&dequant_i32, &mut pixels_i16, 8)
+        }
     }
 
-    if cols_to_copy == DCT_SIZE {
-        for y in 0..rows_to_copy {
-            let dst_offset = (base_py + y) * comp_width + base_px;
-            let src_offset = y * DCT_SIZE;
-            for x in 0..DCT_SIZE {
-                comp_plane_f32[dst_offset + x] = pixels_i16[src_offset + x] as f32 - 128.0;
-            }
-        }
+    let (scale, offset) = if is_q3 {
+        (0.125f32, 0.0f32)
     } else {
-        for y in 0..rows_to_copy {
-            for x in 0..cols_to_copy {
-                comp_plane_f32[(base_py + y) * comp_width + base_px + x] =
-                    pixels_i16[y * DCT_SIZE + x] as f32 - 128.0;
-            }
+        (1.0f32, -128.0f32)
+    };
+    for y in 0..rows_to_copy {
+        let dst_offset = (base_py + y) * comp_width + base_px;
+        let src_offset = y * DCT_SIZE;
+        for x in 0..cols_to_copy {
+            comp_plane_f32[dst_offset + x] = pixels_i16[src_offset + x] as f32 * scale + offset;
         }
     }
 }

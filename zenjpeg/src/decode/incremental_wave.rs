@@ -35,7 +35,7 @@ impl IncrementalNativeWave {
                 PlaneMatrix::Gray
             } else {
                 PlaneMatrix::YCbCr {
-                    turbo: idct == IdctMethod::Libjpeg,
+                    mode: crate::color::ycbcr::YccMode::from_idct_method(idct),
                 }
             },
             Layout8::Rgb,

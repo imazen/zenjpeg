@@ -142,7 +142,7 @@ impl H2v2Bias {
     /// and [`super::IdctMethod::LibjpegFast`].
     #[inline]
     pub(crate) fn for_idct_method(method: super::IdctMethod, is_upper: bool) -> Self {
-        if method.is_libjpeg_exact() {
+        if method.uses_turbo_h2v2_bias() {
             H2v2Bias::Turbo
         } else {
             H2v2Bias::Alternating { is_upper }
