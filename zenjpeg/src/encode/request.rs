@@ -168,8 +168,9 @@ impl<'a> EncodeRequest<'a> {
         height: u32,
         layout: PixelLayout,
     ) -> Result<Option<u32>> {
-        let (config, _) = self.prepare(width, height, false)?;
-        BytesEncoder::plan_output(&config, width, height, layout, None)
+        let (config, output) = self.prepare(width, height, false)?;
+        let lag = BytesEncoder::plan_output(&config, width, height, layout, None)?;
+        Ok(lag.filter(|_| output.max_output.is_none()))
     }
 
     /// Create a streaming encoder from raw byte input with explicit pixel layout.
@@ -275,6 +276,13 @@ impl<'a> EncodeRequest<'a> {
 
     fn prepare(self, width: u32, height: u32, planar: bool) -> Result<(EncoderConfig, OutputPlan)> {
         use zencodec::errors::LimitKind;
+        if width == 0 || height == 0 {
+            return Err(Error::invalid_dimensions(
+                width,
+                height,
+                "dimensions cannot be zero",
+            ));
+        }
         let limits = self.limits.unwrap_or_default();
         let pixels = u64::from(width) * u64::from(height);
         if let Some(max) = limits.max_pixels
@@ -306,7 +314,7 @@ impl<'a> EncodeRequest<'a> {
                     Some(fields) => fields.to_bytes().map_or(0, |data| data.len()),
                     None => 0,
                 };
-            for set in self.config.segments.iter().chain(self.segments.iter()) {
+            if let Some(set) = self.segments.as_ref().or(self.config.get_segments()) {
                 metadata += set
                     .segments()
                     .iter()
@@ -330,7 +338,7 @@ impl<'a> EncodeRequest<'a> {
         }
         let mut config = self.config.clone();
         if let Some(segments) = self.segments {
-            config.segments = Some(segments);
+            config = config.with_segments(segments);
         }
         let output = OutputPlan::new(
             &mut config,
@@ -341,4 +349,27 @@ impl<'a> EncodeRequest<'a> {
         )?;
         Ok((config, output))
     }
+}
+
+#[cfg(all(test, feature = "zencodec"))]
+#[test]
+fn planning_respects_output_staging() {
+    let cfg = EncoderConfig::ycbcr(90, crate::encoder::ChromaSubsampling::Quarter)
+        .progressive(false)
+        .huffman(false);
+    let layout = PixelLayout::Rgb8Srgb;
+    assert!(
+        cfg.request()
+            .plan_byte_output(16, 16, layout)
+            .unwrap()
+            .is_some()
+    );
+    let limited = || cfg.request().limits(Limits::default().max_output(8192));
+    assert_eq!(limited().plan_byte_output(16, 16, layout).unwrap(), None);
+    assert!(
+        !limited()
+            .encode_from_bytes(16, 16, layout)
+            .unwrap()
+            .can_stream_output()
+    );
 }

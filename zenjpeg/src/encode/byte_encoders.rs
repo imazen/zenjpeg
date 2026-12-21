@@ -744,7 +744,7 @@ fn drop_caller_colour_signals(
 /// marker in the segment list when computing its image offsets.
 pub(crate) struct OutputPlan {
     direct_icc: Option<Vec<u8>>,
-    max_output: Option<u64>,
+    pub(super) max_output: Option<u64>,
 }
 
 impl OutputPlan {
@@ -757,8 +757,14 @@ impl OutputPlan {
     ) -> Result<Self> {
         validate_metadata(config, exif.as_ref())?;
         let mode = config.color_mode;
-        let mut segments =
-            drop_caller_colour_signals(config.segments.take().unwrap_or_default(), mode);
+        let mut segments = drop_caller_colour_signals(
+            config
+                .segments
+                .take()
+                .map(alloc::sync::Arc::unwrap_or_clone)
+                .unwrap_or_default(),
+            mode,
+        );
         // Empty request fields leave inherited markers intact.
         if let Some(data) = exif.and_then(|value| value.to_bytes())
             && !data.is_empty()
@@ -787,7 +793,7 @@ impl OutputPlan {
             }
         }
         if !segments.is_empty() {
-            config.segments = Some(segments);
+            config.segments = Some(alloc::sync::Arc::new(segments));
         }
         Ok(Self {
             direct_icc,

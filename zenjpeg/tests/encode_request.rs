@@ -236,3 +236,37 @@ fn empty_metadata_keeps_existing_markers_and_mpf_offsets() {
         }
     }
 }
+
+#[test]
+fn zero_dimensions_precede_resource_limits() {
+    let cfg = config();
+    for (width, height) in [(0, 16), (16, 0)] {
+        let err = cfg
+            .request()
+            .limits(Limits::default().max_memory(100))
+            .encode_from_ycbcr_planar(width, height)
+            .err()
+            .unwrap();
+        assert!(matches!(err.kind(), ErrorKind::InvalidDimensions { .. }));
+    }
+}
+
+#[test]
+fn memory_budget_charges_only_selected_segments() {
+    let cfg = config();
+    let budget = cfg.estimate_memory_ceiling(16, 16) as u64;
+    let expected = cfg.encode_bytes(&RGB, 16, 16, LAYOUT).unwrap();
+    let inherited = cfg.add_mpf_image(expected.clone(), zenjpeg::decoder::MpfImageType::Undefined);
+    let request = || {
+        inherited
+            .request()
+            .limits(Limits::default().max_memory(budget))
+    };
+    assert!(request().encode_from_bytes(16, 16, LAYOUT).is_err());
+    let actual = request()
+        .segments(EncoderSegments::new())
+        .encode_bytes(&RGB, 16, 16, LAYOUT)
+        .unwrap();
+    assert_eq!(actual, expected);
+    assert!(inherited.get_segments().unwrap().has_mpf_images());
+}
