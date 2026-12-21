@@ -1395,7 +1395,7 @@ impl DecodeResult {
         }
         if let Some(px) = self.pixels_f32.take() {
             // f32 buffers are packed with one element per channel.
-            let ch = self.format.num_channels();
+            let ch = self.format.stored_channels();
             self.pixels_f32 = Some(permute_interleaved(&px, w, h, ch, transform));
         }
         if let Some(px) = self.pixels_u16.take() {
@@ -1403,7 +1403,7 @@ impl DecodeResult {
                 &px,
                 w,
                 h,
-                self.format.num_channels(),
+                self.format.stored_channels(),
                 transform,
             ));
         }
@@ -1425,7 +1425,7 @@ impl DecodeResult {
             self.pixels_u8 = Some(crop_interleaved(&px, w, x, y, new_w, new_h, ch));
         }
         if let Some(px) = self.pixels_f32.take() {
-            let ch = self.format.num_channels();
+            let ch = self.format.stored_channels();
             self.pixels_f32 = Some(crop_interleaved(&px, w, x, y, new_w, new_h, ch));
         }
         if let Some(px) = self.pixels_u16.take() {
@@ -1436,7 +1436,7 @@ impl DecodeResult {
                 y,
                 new_w,
                 new_h,
-                self.format.num_channels(),
+                self.format.stored_channels(),
             ));
         }
         self.width = new_w as u32;
@@ -1555,11 +1555,7 @@ impl DecodeResult {
     /// For u8: bytes per row. For u16/f32: samples per row.
     #[must_use]
     pub fn stride(&self) -> usize {
-        if self.output_target.is_f32() {
-            self.width as usize * self.format.num_channels()
-        } else {
-            self.width as usize * self.bytes_per_pixel()
-        }
+        self.width as usize * self.format.stored_channels()
     }
 
     /// Access preserved extras (metadata and secondary images).

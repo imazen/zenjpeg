@@ -90,6 +90,8 @@ pub struct ScanlineReader<'a> {
     // Buffered mode for progressive JPEGs
     // When Some, we serve from this buffer instead of decoding on-the-fly
     buffered_rgb: Option<Vec<u8>>,
+    buffered_float: Option<Vec<f32>>,
+    pub(super) rgb_encoded: bool,
     precision: u8,
     component_rows: Option<super::parser::component_rows::ComponentRows>,
     component_ids: [u8; MAX_COMPONENTS],
@@ -217,6 +219,18 @@ pub struct Cmyk16 {
 use super::Rows;
 
 impl<'a> ScanlineReader<'a> {
+    pub(super) fn bind_unclamped(&mut self, rows: Rows) -> Result<()> {
+        // Buffered and predictive readers have a dummy strip with no samples.
+        if self.precision != 8 || self.strip.y_strip.is_empty() {
+            return Err(Error::unsupported_feature(
+                "unclamped output requires 8-bit DCT strips",
+            ));
+        }
+        self.strip.unclamped_idct = true;
+        self.row_method = rows;
+        Ok(())
+    }
+
     pub(super) fn bind_output(mut self, output: &super::Output) -> Result<Self> {
         let format = output
             .format()
@@ -328,6 +342,8 @@ impl<'a> ScanlineReader<'a> {
             predictive: None,
             component_rows: None,
             buffered_native: None,
+            buffered_float: None,
+            rgb_encoded: false,
             strip,
             current_row: 0,
             current_mcu_row: 0,
@@ -472,6 +488,8 @@ impl<'a> ScanlineReader<'a> {
             predictive: None,
             component_rows: None,
             buffered_native: None,
+            buffered_float: None,
+            rgb_encoded: false,
             strip,
             current_row: 0,
             current_mcu_row: 0,
@@ -557,6 +575,8 @@ impl<'a> ScanlineReader<'a> {
             predictive: None,
             component_rows: None,
             buffered_native: None,
+            buffered_float: None,
+            rgb_encoded: false,
             strip: StripProcessor::new_dummy(subsampling),
             current_row: 0,
             current_mcu_row: 0,
@@ -861,6 +881,8 @@ impl<'a> ScanlineReader<'a> {
             predictive: None,
             component_rows: None,
             buffered_native: None,
+            buffered_float: None,
+            rgb_encoded: false,
             strip: StripProcessor::new_dummy(wave_state.subsampling()),
             current_row: 0,
             current_mcu_row: 0,
@@ -1075,7 +1097,7 @@ impl<'a> ScanlineReader<'a> {
     /// chroma sampling). Callers can use this to skip per-MCU-strip loops and
     /// request the whole image in a single `read_rows_*` call.
     pub fn is_buffered(&self) -> bool {
-        self.buffered_rgb.is_some()
+        self.buffered_rgb.is_some() || self.buffered_float.is_some()
     }
 
     /// Returns the number of chroma rows per MCU row at native resolution.
@@ -2104,7 +2126,12 @@ impl<'a> ScanlineReader<'a> {
         buffer_len: usize,
         out_height: usize,
     ) -> Result<(usize, usize, usize)> {
-        let bpp = if self.num_components == 1 { 1 } else { 3 };
+        // A three-component frame may have been rendered directly to Y.
+        let bpp = if buffer_len == self.width as usize * self.height as usize {
+            1
+        } else {
+            3
+        };
         let src_row_bytes = self.width as usize * bpp;
         let crop_y = self.crop.map_or(0, |c| c.y as usize);
         if (crop_y + out_height) * src_row_bytes > buffer_len {
@@ -2428,7 +2455,7 @@ impl<'a> ScanlineReader<'a> {
         let out = rows.row_mut(y);
         if let Some(buffer) = &self.buffered_rgb {
             // `set_deblock` readers hold the whole image (`new_buffered`).
-            let bpp = if self.num_components == 1 { 1 } else { 3 };
+            let (bpp, _, _) = self.buffered_geometry(buffer.len(), 0)?;
             let src = &buffer[y * width * bpp..(y + 1) * width * bpp];
             if bpp == 1 {
                 gray8_row(src, layout, out);
@@ -2676,6 +2703,27 @@ impl<'a> ScanlineReader<'a> {
         self.read_rgb_float(output, true)
     }
 
+    pub(super) fn buffer_float(&mut self, pixels: Vec<f32>) {
+        self.buffered_rgb = None;
+        self.buffered_float = Some(pixels);
+    }
+
+    fn copy_float_rows(&mut self, mut dst: ImgRefMut<'_, f32>, row_len: usize) -> Result<usize> {
+        let pixels = self.buffered_float.as_ref().unwrap();
+        let n = dst.height().min(self.height as usize - self.current_row);
+        let stride = dst.stride();
+        for row in dst.buf_mut().chunks_mut(stride).take(n) {
+            self.stop.check()?;
+            let start = self.current_row * row_len;
+            row[..row_len].copy_from_slice(&pixels[start..start + row_len]);
+            self.current_row += 1;
+            if let Some(progress) = self.progress {
+                progress.advance(1);
+            }
+        }
+        Ok(n)
+    }
+
     pub(crate) fn read_rgb_float(
         &mut self,
         mut output: ImgRefMut<'_, f32>,
@@ -2686,6 +2734,9 @@ impl<'a> ScanlineReader<'a> {
         let row_len = self.width() as usize * channels;
         if output.width() < row_len {
             return Err(Error::invalid_buffer_size(row_len, output.width()));
+        }
+        if self.buffered_float.is_some() {
+            return self.copy_float_rows(output, row_len);
         }
         #[cfg(feature = "parallel")]
         if let WaveRows::RgbaFloat(wave) = &mut self.wave_rows {
@@ -2710,6 +2761,8 @@ impl<'a> ScanlineReader<'a> {
             let encoded = !self.strip.output_target.is_linear();
             return self.read_float_rows(output, channels, encoded);
         }
+        let encoded = self.rgb_encoded;
+        let native_transfer = |v: f32| if encoded { v } else { srgb_to_linear_f32(v) };
         // YCbCr frames convert their planes in f32, not rounded RGB rows.
         let planes = self.planes;
         let (max_rows, stride) = (output.height(), output.stride());
@@ -2727,7 +2780,7 @@ impl<'a> ScanlineReader<'a> {
                     for x in 0..row.len() {
                         let [r, g, b] = row
                             .rgb16(x, precision, planes)
-                            .map(|v| srgb_to_linear_f32(v as f32 / max));
+                            .map(|v| native_transfer(v as f32 / max));
                         put(x, r, g, b);
                     }
                 }
@@ -2736,7 +2789,7 @@ impl<'a> ScanlineReader<'a> {
                     for x in 0..row.len() {
                         let [r, g, b] = row
                             .rgb16(x, precision, planes)
-                            .map(|v| srgb_to_linear_f32(v as f32 / max));
+                            .map(|v| native_transfer(v as f32 / max));
                         put(x, r, g, b);
                     }
                 }
@@ -2957,6 +3010,9 @@ impl<'a> ScanlineReader<'a> {
         if output.width() < out_width {
             return Err(Error::invalid_buffer_size(out_width, output.width()));
         }
+        if self.buffered_float.is_some() {
+            return self.copy_float_rows(output, out_width);
+        }
         if self.use_float_rows(true) {
             return self.read_float_rows(output, 1, true);
         }
@@ -3026,6 +3082,9 @@ impl<'a> ScanlineReader<'a> {
         let out_width = self.width() as usize;
         if output.width() < out_width {
             return Err(Error::invalid_buffer_size(out_width, output.width()));
+        }
+        if self.buffered_float.is_some() {
+            return self.copy_float_rows(output, out_width);
         }
         if self.use_float_rows(true) {
             return self.read_float_rows(output, 1, false);
@@ -3843,7 +3902,12 @@ mod tests {
                 via: Reconstruction::Unclamped(IdctMethod::Libjpeg),
             })
             .transform(crate::lossless::LosslessTransform::Rotate90);
-        let mut reader = oriented.scanline_reader(&data).unwrap();
+        // A pixel-domain rotation cannot retain signed source planes.
+        assert!(oriented.scanline_reader(&data).is_err());
+        let mut reader = oriented
+            .with_output(Rows::Rgb8)
+            .scanline_reader(&data)
+            .unwrap();
         let mut turned = [0; 48];
         assert_eq!(
             reader

@@ -21,6 +21,7 @@ impl DecodeConfig {
             ));
         }
         let row_format = match format {
+            PixelFormat::RgbF32 if self.output_target.is_f32() => PixelFormat::Rgb,
             PixelFormat::GrayF32 if self.output_target.is_f32() => PixelFormat::Gray,
             PixelFormat::RgbaF32 if self.output_target.is_f32() => PixelFormat::Rgba,
             other => other,
@@ -58,6 +59,12 @@ impl DecodeConfig {
         if self.max_memory != 0 && self.max_memory != u64::MAX {
             row_config.max_memory = (self.max_memory - output_bytes as u64).max(1);
         }
+        row_config.rows = match row_format {
+            PixelFormat::Gray => super::Rows::Gray16,
+            PixelFormat::Cmyk => super::Rows::Cmyk16,
+            _ => super::Rows::Rgb16,
+        };
+        row_config.row_layout = row_config.rows.layout();
         let mut reader = if parser.mode == JpegMode::Lossless {
             let predictive = parser.predictive_reader(stop)?;
             let mut reader = ScanlineReader::from_predictive(
@@ -75,11 +82,7 @@ impl DecodeConfig {
         } else {
             row_config.scanline_reader_stopped(data, stop)?
         };
-        reader.row_method = match row_format {
-            PixelFormat::Gray => super::Rows::Gray16,
-            PixelFormat::Cmyk => super::Rows::Cmyk16,
-            _ => super::Rows::Rgb16,
-        };
+        reader.row_method = row_config.rows;
         reader.stop = stop;
         reader.progress = progress;
         let (width, height) = (reader.width(), reader.height());

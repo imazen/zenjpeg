@@ -124,6 +124,11 @@ impl PixelFormat {
         }
     }
 
+    /// Interleaved samples per pixel, including alpha or padding.
+    pub(crate) const fn stored_channels(self) -> usize {
+        self.num_channels() + self.has_alpha_or_padding() as usize
+    }
+
     /// Returns the number of color channels (excluding alpha/padding).
     #[must_use]
     pub const fn num_channels(self) -> usize {

@@ -97,6 +97,7 @@ pub(super) struct StripProcessor {
     pub chroma_upsampling: ChromaUpsampling,
     pub idct_method: IdctMethod,
     pub output_target: OutputTarget,
+    pub unclamped_idct: bool,
     pub precision: u8,
 }
 
@@ -136,6 +137,7 @@ impl StripProcessor {
             chroma_upsampling: ChromaUpsampling::default(),
             idct_method: IdctMethod::default(),
             output_target: OutputTarget::default(),
+            unclamped_idct: false,
             precision: 8,
         }
     }
@@ -348,6 +350,7 @@ impl StripProcessor {
             chroma_upsampling,
             idct_method: idct_method.for_components(num_components as usize),
             output_target,
+            unclamped_idct: output_target.needs_unclamped_idct(),
             precision: 8,
         })
     }
@@ -411,7 +414,7 @@ impl StripProcessor {
             super::idct_int::idct_libjpeg_precision::<12>(&self.dequant_buf, strip, stride);
             return;
         }
-        let unclamped = self.output_target.needs_unclamped_idct();
+        let unclamped = self.unclamped_idct;
         // Gray-normalized in `new` (`IdctMethod::for_components`, #154).
         let method = self.idct_method;
 

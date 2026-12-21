@@ -454,21 +454,37 @@ fn float_reader_preserves_alternate_modes() {
         target: OutputTarget::LinearF32,
     });
     let filtered = linear.clone().deblock(DeblockMode::Boundary4Tap);
-    // Deblocking filters integer pixels, so a deblocked reader serves those
-    // pixels. A rotation no longer refuses: its rows equal the collected
-    // integer pixels linearized through the exact 8-bit table.
+    // Check both reconstruction choices under the same filter and rotation.
+    // Integer reconstruction must use the exact byte transfer table.
     for mode in [DeblockMode::Boundary4Tap, DeblockMode::Knusperli] {
         let cfg = Decoder::new().deblock(mode).transform(Transform::Rotate90);
         let bytes = cfg.decode(&data, Unstoppable).unwrap();
         let (w, h) = (bytes.width() as usize, bytes.height() as usize);
         let mut rows = vec![f32::NAN; w * 4 * h];
+        let float = cfg.clone().with_output(zenjpeg::decoder::Output::Source {
+            format: zenjpeg::decoder::Rows::RgbaF32,
+            via: zenjpeg::decoder::Reconstruction::Float(
+                zenjpeg::decoder::Dequantization::Midpoint,
+            ),
+        });
+        let mut reader = float.scanline_reader(&data).unwrap();
+        assert_eq!(
+            reader
+                .read_rows_rgba_f32(ImgRefMut::new(&mut rows, w * 4, h))
+                .unwrap(),
+            h
+        );
+        assert_eq!(
+            rows,
+            float
+                .decode(&data, Unstoppable)
+                .unwrap()
+                .pixels_f32()
+                .unwrap()
+        );
+        rows.fill(f32::NAN);
         let mut reader = cfg
-            .with_output(zenjpeg::decoder::Output::Source {
-                format: zenjpeg::decoder::Rows::RgbaF32,
-                via: zenjpeg::decoder::Reconstruction::Float(
-                    zenjpeg::decoder::Dequantization::Midpoint,
-                ),
-            })
+            .with_output(zenjpeg::decoder::Rows::RgbaF32)
             .scanline_reader(&data)
             .unwrap();
         let mut y = 0;

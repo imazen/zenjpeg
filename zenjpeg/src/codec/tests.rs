@@ -1721,6 +1721,59 @@ mod push_decode_stride_tests {
     }
 
     #[test]
+    fn negotiated_layout_overrides_inner_exact_output() {
+        use crate::decoder::{DecodeConfig, IdctMethod, Output, Reconstruction};
+        use zencodec::decode::{DecodeJob as _, DecoderConfig as _, StreamingDecode as _};
+        let jpeg =
+            crate::encoder::EncoderConfig::ycbcr(85, crate::encode::ChromaSubsampling::Quarter)
+                .encode(&[rgb::RGB8::new(44, 99, 153); 16 * 16], 16, 16)
+                .unwrap();
+        let preferred = [ZenPixelFormat::RGB8_SRGB];
+        let mut cfg = JpegDecoderConfig::new();
+        *cfg.inner_mut() = DecodeConfig::new().with_output(Output::Bounded {
+            format: ZenPixelFormat::GRAY8_SRGB,
+            via: Reconstruction::Integer(IdctMethod::Libjpeg),
+        });
+        let expected = DecodeConfig::new()
+            .decode(&jpeg, enough::Unstoppable)
+            .unwrap()
+            .into_pixels_u8()
+            .unwrap();
+        let output = cfg
+            .dyn_job()
+            .into_decoder(Cow::Borrowed(&jpeg), &preferred)
+            .unwrap()
+            .decode()
+            .unwrap();
+        let mut stream = cfg
+            .clone()
+            .job()
+            .streaming_decoder(Cow::Borrowed(&jpeg), &preferred)
+            .unwrap();
+        let mut sink = StridedSink {
+            data: vec![],
+            stride: 0,
+            w: 0,
+            h: 0,
+        };
+        cfg.dyn_job()
+            .push_decode(Cow::Borrowed(&jpeg), &mut sink, &preferred)
+            .unwrap();
+        let mut rows = 0;
+        while let Some((y, batch)) = stream.next_batch().unwrap() {
+            for dy in 0..batch.height() {
+                let row = (y + dy) as usize;
+                let want = &expected[row * 48..row * 48 + 48];
+                assert_eq!(output.pixels().row(y + dy), want);
+                assert_eq!(batch.row(dy), want);
+                assert_eq!(&sink.data[row * sink.stride..row * sink.stride + 48], want);
+                rows += 1;
+            }
+        }
+        assert_eq!(rows, 16);
+    }
+
+    #[test]
     fn push_decode_bgra_matches_buffered() {
         let config =
             crate::encoder::EncoderConfig::ycbcr(85, crate::encode::ChromaSubsampling::Quarter)

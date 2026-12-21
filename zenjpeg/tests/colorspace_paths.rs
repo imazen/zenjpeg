@@ -5158,6 +5158,8 @@ fn buffered_gray_reads_share_the_budget_and_report_rows() {
         let mut reader = decoder(budget)
             .with_output(zenjpeg::decoder::Rows::Gray8)
             .scanline_reader_with_pulse(&jpeg, pulse)?;
+        assert_eq!(reader.num_components(), 3);
+        assert!(!reader.is_grayscale());
         let mut out = vec![0u8; w * h];
         for (i, rows) in out.chunks_mut(w * 7).enumerate() {
             let n = rows.len() / w;
@@ -5176,6 +5178,25 @@ fn buffered_gray_reads_share_the_budget_and_report_rows() {
         }
         lo
     };
+    let float_cfg = decoder(0).with_output(Output::Pixels {
+        format: Some(PixelFormat::Rgb),
+        target: OutputTarget::SrgbF32,
+    });
+    let expected = float_cfg.decode(&jpeg, Unstoppable).unwrap();
+    let float_rows = Rows(AtomicU64::new(0));
+    let mut reader = float_cfg
+        .scanline_reader_with_pulse(&jpeg, Some(&float_rows))
+        .unwrap();
+    assert!(reader.is_buffered());
+    let mut samples = vec![f32::NAN; w * h * 3];
+    assert_eq!(
+        reader
+            .read_rows_rgb_f32(ImgRefMut::new(&mut samples, w * 3, h))
+            .unwrap(),
+        h
+    );
+    assert_eq!(samples, expected.pixels_f32().unwrap());
+    assert_eq!(float_rows.0.load(Ordering::Relaxed), h as u64);
     let want = decode_gray(0).expect("unlimited decode(Gray)");
     let fits = least(&|b| read_gray(b, None).is_ok());
     let gray_needs = least(&|b| decode_gray(b).is_ok());

@@ -8,12 +8,10 @@
 //! Decoder
 //!     │
 //!     ├── Configuration
-//!     │   ├── .output_format()       pixel format (Rgb, Gray, Rgba, ...)
-//!     │   ├── .output_target()       precision/transfer (Srgb8, SrgbF32, LinearF32, ...)
+//!     │   ├── .with_output()         destination, transfer and reconstruction
 //!     │   ├── .chroma_upsampling()   filter method (Triangle, NearestNeighbor, LibjpegCompat)
 //!     │   ├── .fancy_upsampling()    convenience bool
 //!     │   ├── .block_smoothing()     smooth progressive display
-//!     │   ├── .dequant_bias()        Laplacian dequantization
 //!     │   ├── .strictness()          error handling (Strict, Balanced, Lenient)
 //!     │   ├── .strict() / .lenient() convenience shortcuts
 //!     │   ├── .preserve()            metadata preservation
@@ -163,7 +161,7 @@ fn basic_decode() {
 // 3. Output format — pixel channel layouts
 // ============================================================================
 
-/// `.output_format()` controls the channel layout of decoded pixels.
+/// `.with_output()` selects the channel layout of decoded pixels.
 #[test]
 fn output_format_rgb() {
     let jpeg = test_jpeg_420();

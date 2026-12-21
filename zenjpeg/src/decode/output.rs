@@ -114,7 +114,7 @@ impl Rows {
         }
     }
 
-    fn pixel(self) -> PixelFormat {
+    pub(super) fn pixel(self) -> PixelFormat {
         match self {
             Self::Bgr8 => PixelFormat::Bgr,
             Self::Bgra8 => PixelFormat::Bgra,
@@ -257,33 +257,55 @@ impl DecodeConfig {
                 (PixelFormat::Bgrx, _) => Rows::Bgrx8,
                 _ => Rows::Rgb8,
             };
-        } else if let Output::Source { format, via } = output {
-            self.output = None;
-            self.rows = format;
-            self.output_format = Some(format.pixel());
-            self.idct_method = None;
-            self.output_target = match via {
-                Reconstruction::Integer(method) => {
-                    self.idct_method = Some(method);
-                    OutputTarget::Srgb8
-                }
-                Reconstruction::Unclamped(method) => {
-                    self.idct_method = Some(method);
-                    target(
-                        matches!(format, Rows::GrayLinearF32 | Rows::RgbF32 | Rows::RgbaF32),
-                        Dequantization::Midpoint,
-                    )
-                }
-                Reconstruction::Native => OutputTarget::Native16,
-                Reconstruction::Float(dequant) => {
-                    let linear =
-                        matches!(format, Rows::GrayLinearF32 | Rows::RgbF32 | Rows::RgbaF32);
-                    target(linear, dequant)
-                }
-            };
-        } else {
-            self.output = Some(output);
+            return self;
         }
+
+        self.idct_method = None;
+        let (rows, via, linear) = if let Output::Source { format, via } = output {
+            // Keep row-only and incompatible declarations for preparation.
+            self.output = match (format, via) {
+                (_, Reconstruction::Integer(_))
+                | (
+                    Rows::RgbF32 | Rows::RgbaF32 | Rows::GrayF32 | Rows::GrayLinearF32,
+                    Reconstruction::Float(_),
+                )
+                | (
+                    Rows::Rgb16
+                    | Rows::Gray16
+                    | Rows::Cmyk16
+                    | Rows::Components16
+                    | Rows::NativeI16,
+                    Reconstruction::Native,
+                ) => None,
+                _ => Some(output),
+            };
+            (
+                format,
+                via,
+                matches!(format, Rows::GrayLinearF32 | Rows::RgbF32 | Rows::RgbaF32),
+            )
+        } else {
+            let (format, via) = output.exact().unwrap();
+            let rows = Rows::packed(format.layout());
+            let linear = [
+                Space::GRAY_LINEAR,
+                Space::LINEAR_SRGB,
+                Space::LINEAR_SRGB_ALPHA,
+            ]
+            .contains(format.color());
+            self.output = Some(output);
+            (rows, via, linear)
+        };
+        self.rows = rows;
+        self.output_format = Some(rows.pixel());
+        self.output_target = match via {
+            Reconstruction::Integer(method) | Reconstruction::Unclamped(method) => {
+                self.idct_method = Some(method);
+                OutputTarget::Srgb8
+            }
+            Reconstruction::Native => OutputTarget::Native16,
+            Reconstruction::Float(dequant) => target(linear, dequant),
+        };
         self
     }
 
@@ -321,6 +343,9 @@ impl DecodeConfig {
         stop: &dyn Stop,
     ) -> Result<Self> {
         stop.check()?;
+        let (format, via) = output.exact().ok_or_else(|| {
+            Error::unsupported_feature("incompatible reconstruction or row-only output")
+        })?;
         let preserve = super::PreserveConfig::none().icc(super::IccPreserve::All);
         let mut parser = super::JpegParser::with_strictness(
             data,
@@ -342,57 +367,33 @@ impl DecodeConfig {
                 "exact output requires an untagged RGB, YCbCr or gray source",
             ));
         }
-        let (format, via) = output
-            .exact()
-            .ok_or_else(|| Error::invalid_state("expected exact format"))?;
         let layout = format.layout();
         let mut cfg = self.for_rows(layout);
         cfg.output = None;
         let dct8 = info.precision == 8 && info.mode != JpegMode::Lossless;
         let unsupported =
             || Error::unsupported_feature("unsupported JPEG reconstruction and destination format");
-        let (target, pixel) = match via {
-            Reconstruction::Unclamped(_) => return Err(unsupported()),
-            Reconstruction::Integer(idct) => {
-                if !dct8 {
-                    return Err(unsupported());
-                }
-                cfg.idct_method = Some(idct);
-                let pixel = [
-                    (Format::RGB8_SRGB, PixelFormat::Rgb),
-                    (Format::BGR8_SRGB, PixelFormat::Bgr),
-                    (Format::RGBA8_SRGB, PixelFormat::Rgba),
-                    (Format::BGRA8_SRGB, PixelFormat::Bgra),
-                    (Format::BGRX8_SRGB, PixelFormat::Bgrx),
-                    (Format::GRAY8_SRGB, PixelFormat::Gray),
+        let supported = match via {
+            Reconstruction::Unclamped(_) => false,
+            Reconstruction::Integer(_) => {
+                dct8 && [
+                    Format::RGB8_SRGB,
+                    Format::BGR8_SRGB,
+                    Format::RGBA8_SRGB,
+                    Format::BGRA8_SRGB,
+                    Format::BGRX8_SRGB,
+                    Format::GRAY8_SRGB,
                 ]
-                .into_iter()
-                .find(|(f, _)| f == format)
-                .ok_or_else(unsupported)?
-                .1;
-                (OutputTarget::Srgb8, pixel)
+                .contains(format)
             }
-            Reconstruction::Float(dequant) => {
-                if !dct8 || self.deblock_mode != DeblockMode::Off {
-                    return Err(unsupported());
-                }
-                let (pixel, encoded, linear) = match layout {
-                    SampleLayout::RGBF32 => (PixelFormat::Rgb, Space::SRGB, Space::LINEAR_SRGB),
-                    SampleLayout::RGBAF32 => (
-                        PixelFormat::Rgba,
-                        Space::SRGB_ALPHA,
-                        Space::LINEAR_SRGB_ALPHA,
-                    ),
-                    SampleLayout::GRAYF32 => {
-                        (PixelFormat::Gray, Space::GRAY_SRGB, Space::GRAY_LINEAR)
-                    }
+            Reconstruction::Float(_) => {
+                let colors = match layout {
+                    SampleLayout::RGBF32 => [Space::SRGB, Space::LINEAR_SRGB],
+                    SampleLayout::RGBAF32 => [Space::SRGB_ALPHA, Space::LINEAR_SRGB_ALPHA],
+                    SampleLayout::GRAYF32 => [Space::GRAY_SRGB, Space::GRAY_LINEAR],
                     _ => return Err(unsupported()),
                 };
-                if format.color() != &encoded && format.color() != &linear {
-                    return Err(unsupported());
-                }
-                let target = target(format.color() == &linear, dequant);
-                (target, pixel)
+                dct8 && self.deblock_mode == DeblockMode::Off && colors.contains(format.color())
             }
             Reconstruction::Native => {
                 let packing = if info.precision == 16 {
@@ -400,19 +401,19 @@ impl DecodeConfig {
                 } else {
                     BitPacking::lsb(info.precision).ok_or_else(unsupported)?
                 };
-                if dct8 || layout.sample() != SampleType::U16 || layout.packing() != packing {
-                    return Err(unsupported());
-                }
-                let pixel = match layout.order() {
-                    ChannelOrder::Gray if format.color() == &Space::GRAY_SRGB => PixelFormat::Gray,
-                    ChannelOrder::Rgb if format.color() == &Space::SRGB => PixelFormat::Rgb,
-                    _ => return Err(unsupported()),
-                };
-                (OutputTarget::Native16, pixel)
+                !dct8
+                    && layout.sample() == SampleType::U16
+                    && layout.packing() == packing
+                    && match layout.order() {
+                        ChannelOrder::Gray => format.color() == &Space::GRAY_SRGB,
+                        ChannelOrder::Rgb => format.color() == &Space::SRGB,
+                        _ => false,
+                    }
             }
         };
-        cfg.output_target = target;
-        cfg.output_format = Some(pixel);
+        if !supported {
+            return Err(unsupported());
+        }
         Ok(cfg)
     }
 }

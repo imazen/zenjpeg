@@ -1333,7 +1333,12 @@ pub(super) fn build_decode_config(
     orientation: zencodec::OrientationHint,
     policy: Option<&zencodec::decode::DecodePolicy>,
 ) -> crate::decode::DecodeConfig {
-    let mut cfg = inner.clone().preserve(metadata_preserve(policy));
+    // Each job negotiates its own destination, even when the wrapped
+    // decoder was previously configured for an exact format.
+    let mut cfg = inner
+        .clone()
+        .with_output(crate::decode::Rows::Rgb8)
+        .preserve(metadata_preserve(policy));
     // Per-site allocation-fallibility preference travels with the rest of the
     // resource governance: big untrusted output/coefficient buffers stay
     // fallible by default, small bounded MCU scratch stays infallible, and an

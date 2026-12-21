@@ -16,7 +16,15 @@ The separate `output_format`, `output_target`, `idct_method` and `dequant_bias`
 setters have been retired. For precise floating reconstruction, use
 `Dequantization::Laplacian`. For a specific integer kernel, use
 `Reconstruction::Integer(method)`. Use `Reconstruction::Unclamped(method)`
-for source rows that need the signed integer IDCT values before conversion.
+for source rows that need signed integer IDCT values before conversion.
+This requires a scanline reader with 8-bit DCT strips and a kernel that
+retains overshoot. Whole-image decode and routes that buffer converted
+pixels reject this request.
+
+For floating-point pixels, deblocking and sampling layouts that cannot be
+served as strips use the full floating-point reconstruction. The reader
+reports this via `is_buffered()`. For integer reconstruction followed by
+conversion to linear RGBA, select `Rows::RgbaF32` directly.
 
 Integer output supports sRGB gray, RGB, BGR, RGBA, BGRA and BGRX. Float output supports encoded or linear gray, RGB and RGBA with deblocking off. Native gray and RGB codes require U16 words with packing matching the source precision. The decoder refuses a request that would need a profile conversion, unsupported reconstruction or another layout.
 

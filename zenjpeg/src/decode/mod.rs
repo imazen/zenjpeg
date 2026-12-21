@@ -261,6 +261,7 @@ impl DecodeConfig {
     /// Sets the output pixel format (`None` selects the source format).
     #[cfg(any(feature = "zencodec", test))]
     pub(crate) fn output_format(mut self, format: impl Into<Option<PixelFormat>>) -> Self {
+        self.output = None;
         self.output_format = format.into();
         self
     }
@@ -562,6 +563,7 @@ impl DecodeConfig {
     /// See [`OutputTarget`] for available options.
     #[cfg(any(feature = "zencodec", test))]
     pub(crate) fn output_target(mut self, target: OutputTarget) -> Self {
+        self.output = None;
         self.output_target = target;
         self
     }
@@ -891,19 +893,8 @@ impl DecodeConfig {
     /// ```
     #[must_use]
     pub fn estimate_memory_usage(&self, width: u32, height: u32) -> usize {
-        if let Some(format) = self.output.as_ref().and_then(Output::format) {
-            let layout = format.layout();
-            let estimate = crate::heuristics::decode_layout(
-                width,
-                height,
-                layout.bytes_per_pixel(),
-                layout.sample() == zenpixels::SampleType::F32,
-                false,
-            );
-            return usize::try_from(estimate.peak_memory_bytes_max).unwrap_or(usize::MAX);
-        }
         let format = self.output_format.unwrap_or(PixelFormat::Rgb);
-        let channels = format.num_channels();
+        let channels = format.stored_channels();
         let sample_bytes = if self.output_target.is_f32() {
             4
         } else if self.output_target == OutputTarget::Native16 {
@@ -911,7 +902,10 @@ impl DecodeConfig {
         } else {
             1
         };
-        let bpp = format.bytes_per_pixel().max(channels * sample_bytes);
+        let bpp = self.output.as_ref().and_then(Output::format).map_or_else(
+            || format.bytes_per_pixel().max(channels * sample_bytes),
+            |f| f.layout().bytes_per_pixel(),
+        );
         let estimate =
             crate::heuristics::decode_layout(width, height, bpp, bpp == channels * 4, false);
         #[cfg(feature = "fast-restoration")]
@@ -1022,6 +1016,28 @@ impl DecodeConfig {
         offers: RequestOffers<'_>,
     ) -> Result<ScanlineReader<'a>> {
         stop.check()?;
+        if let Some(Output::Source {
+            via: Reconstruction::Unclamped(method),
+            ..
+        }) = &self.output
+        {
+            if *method == IdctMethod::LibjpegFast
+                || matches!(
+                    self.rows,
+                    Rows::NativeStrip | Rows::Components16 | Rows::Cmyk16
+                )
+            {
+                return Err(Error::unsupported_feature(
+                    "unclamped output requires signed integer IDCT strips",
+                ));
+            }
+            let mut config = self.clone();
+            config.output = None;
+            config.num_threads = 1;
+            let mut reader = config.scanline_reader_inner(input, stop, offers)?;
+            reader.bind_unclamped(self.rows)?;
+            return Ok(reader);
+        }
         if let Some(output) = &self.output {
             let cfg = self.prepare_output(output, &input, stop)?;
             return cfg
@@ -1037,6 +1053,7 @@ impl DecodeConfig {
         }
         let mut reader = config.scanline_reader_inner(input, stop, offers)?;
         reader.row_method = config.rows;
+        reader.rgb_encoded = self.output_target.is_f32() && !self.output_target.is_linear();
         if config.rows == Rows::NativeStrip {
             reader.enable_native_planar()?;
         }
@@ -1056,7 +1073,11 @@ impl DecodeConfig {
             return self.scanline_reader_deblock_fallback(input, stop, inbound_offers);
         }
 
-        // Check if we need a transform — if so, use the buffered pixel-domain path
+        // The streaming boundary filter operates on bytes. A declared
+        // floating reconstruction must instead filter the same planes as decode().
+        if self.output_target.is_f32() && self.deblock_mode != DeblockMode::Off {
+            return self.buffered_float_reader(input, stop);
+        }
         let effective_transform = self.compute_effective_transform_from_data(data);
         if effective_transform != crate::lossless::LosslessTransform::None {
             if self.output_target.is_f32()
@@ -1151,11 +1172,10 @@ impl DecodeConfig {
                 return Ok(reader);
             }
             ScanlineMode::Pixels => {
-                let num_components = if self.buffer_gray(route.color_model) {
-                    1
-                } else {
-                    parser.num_components
-                };
+                if self.output_target.is_f32() && parser.num_components <= 3 {
+                    return self.buffered_float_reader(input, stop);
+                }
+                let num_components = parser.num_components;
                 let subsampling = compute_subsampling(&parser.components, parser.num_components);
                 let pixels = self.decode_buffered_pixels(&mut parser, &route, stop)?;
                 let deblock = self.scanline_deblock(&parser);
@@ -1439,13 +1459,7 @@ impl DecodeConfig {
                 "scanline reader does not support DNL mode (height=0 in SOF)",
             ));
         }
-        // Deblocking filters integer pixels in decode(): the transform route
-        // serves it.
-        if parser.precision != 8
-            || !parser.plan().strip()
-            || parser.mode == JpegMode::Lossless
-            || self.deblock_mode != DeblockMode::Off
-        {
+        if parser.precision != 8 || !parser.plan().strip() || parser.mode == JpegMode::Lossless {
             return Ok(None);
         }
         // Precise rows keep one bias checkpoint per four source MCU rows for
@@ -1502,6 +1516,35 @@ impl DecodeConfig {
 
     // Select Y or filtered gray before buffering. Converting clipped RGB
     // back to luma would change the samples of a YCbCr image.
+    // Preserve the requested transfer and precision on routes that cannot
+    // reconstruct float strips. Never round through an intermediate RGB8 image.
+    fn buffered_float_reader<'a>(
+        &self,
+        input: alloc::borrow::Cow<'a, [u8]>,
+        stop: &dyn Stop,
+    ) -> Result<ScanlineReader<'a>> {
+        let header = self.source_header(&input, stop)?;
+        let mut cfg = self.clone();
+        cfg.row_layout = None;
+        cfg.output_format = Some(self.rows.pixel());
+        let image = cfg.decode_dyn(&input, stop)?;
+        let mut reader = ScanlineReader::new_buffered(
+            input,
+            image.width(),
+            image.height(),
+            header.num_components,
+            Subsampling::S444,
+            Vec::new(),
+            header.color_model,
+        );
+        reader.buffer_float(
+            image
+                .into_pixels_f32()
+                .ok_or_else(|| Error::internal("expected float pixels"))?,
+        );
+        Ok(reader)
+    }
+
     fn buffered_fallback_config(&self, model: color_model::ColorModel) -> Self {
         let mut config = self.clone();
         config.output_format = Some(
@@ -1549,6 +1592,7 @@ impl DecodeConfig {
                 .saturating_mul(128)
         };
         Ok(SourceHeader {
+            num_components: parser.num_components,
             mcu_height: parser.shape.max_v as usize * 8,
             color_model: parser.color_model,
             #[cfg(feature = "fast-restoration")]
@@ -1722,11 +1766,7 @@ impl DecodeConfig {
             None,
             inbound_offers,
         )?;
-        let (vis_w, vis_h, num_ch) = (
-            result.width(),
-            result.height(),
-            result.format().num_channels() as u8,
-        );
+        let (vis_w, vis_h) = (result.width(), result.height());
         let pixels = result
             .into_pixels_u8()
             .ok_or_else(|| Error::internal("expected u8 pixels from deblock fallback"))?;
@@ -1734,7 +1774,7 @@ impl DecodeConfig {
             input,
             vis_w,
             vis_h,
-            num_ch,
+            header.num_components,
             Subsampling::S444,
             pixels,
             header.color_model,
@@ -1754,11 +1794,15 @@ impl DecodeConfig {
     ) -> Result<ScanlineReader<'a>> {
         let data = input.as_ref();
         let SourceHeader {
+            num_components,
             mcu_height,
             color_model,
             native,
             ..
         } = self.source_header(data, stop)?;
+        if !native && self.output_target.is_f32() && num_components <= 3 {
+            return self.buffered_float_reader(input, stop);
+        }
         let mut config_no_crop = self.buffered_fallback_config(color_model);
         config_no_crop.crop_region = None;
         if native {
@@ -1773,7 +1817,6 @@ impl DecodeConfig {
         let result = config_no_crop.decode(data, stop)?;
         let vis_w = result.width();
         let vis_h = result.height();
-        let num_components = result.format().num_channels() as u8;
         if native {
             let mut reader = ScanlineReader::from_native_result(input, result)?;
             self.apply_crop(&mut reader, vis_w, vis_h, mcu_height)?;
@@ -2295,11 +2338,12 @@ impl DecodeConfig {
         let mut result = if self.output_target.is_f32() {
             // Reconstruct color before adding opaque alpha, so the transfer
             // and any orientation operate on exactly the same RGB samples.
-            let rgba = self.row_layout == Some(zenpixels::SampleLayout::RGBAF32);
-            let render = if rgba {
-                PixelFormat::Rgb
-            } else {
-                output_format
+            let rgba = matches!(output_format, PixelFormat::Rgba | PixelFormat::RgbaF32)
+                || self.row_layout == Some(zenpixels::SampleLayout::RGBAF32);
+            let render = match output_format {
+                PixelFormat::GrayF32 => PixelFormat::Gray,
+                PixelFormat::RgbF32 | PixelFormat::Rgba | PixelFormat::RgbaF32 => PixelFormat::Rgb,
+                other => other,
             };
             let mut pixels = parser.render_pixels_f32(
                 render,
@@ -2341,6 +2385,7 @@ impl DecodeConfig {
             if rgba {
                 let len = crate::foundation::alloc::checked_size_2d(pixels.len() / 3, 4)?;
                 parser.charge_memory(len.saturating_mul(4), "opaque float RGBA")?;
+                parser.charge_memory(len.saturating_mul(size_of::<f32>()), "opaque float RGBA")?;
                 let mut out =
                     crate::foundation::alloc::try_alloc_zeroed_f32(len, "opaque float RGBA")?;
                 for (dst, src) in out.chunks_mut(16384).zip(pixels.chunks(12288)) {
@@ -2556,6 +2601,11 @@ impl DecodeConfig {
                 ));
             }
             return cfg.decode_into_dyn(data, format, dst, stop);
+        }
+        if matches!(self.rows, Rows::Rgb16 | Rows::Gray16) {
+            return Err(Error::unsupported_feature(
+                "byte destination cannot store word rows",
+            ));
         }
         // Eligibility for the direct path, which decodes straight into `dst`
         // and therefore runs NONE of `decode()`'s post-decode stages.
@@ -3295,7 +3345,13 @@ impl DecodeConfig {
         let (gainmap_range, metadata) = parser.extract_gainmap_early(data)?;
 
         // Create base scanline reader
-        let base_reader = self.clone().with_output(Rows::Rgb8).scanline_reader(data)?;
+        let base_reader = self
+            .clone()
+            .with_output(Output::Source {
+                format: Rows::Rgb8,
+                via: Reconstruction::Integer(self.effective_idct_method()),
+            })
+            .scanline_reader(data)?;
 
         // Extract extras if preserving metadata
         let extras = if config.preserve_metadata {
@@ -3365,6 +3421,7 @@ impl DecodeConfig {
 
 /// Header summary returned by [`DecodeConfig::source_header`].
 pub(crate) struct SourceHeader {
+    num_components: u8,
     pub(crate) mcu_height: usize,
     pub(crate) color_model: color_model::ColorModel,
     #[cfg(feature = "fast-restoration")]
