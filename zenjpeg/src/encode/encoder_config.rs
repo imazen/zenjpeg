@@ -2874,4 +2874,14 @@ mod tests {
         assert_eq!(dec.width(), w);
         assert_eq!(dec.height(), h);
     }
+
+    #[test]
+    fn qybr_icc_profile_builder_roundtrip() {
+        let cfg = EncoderConfig::qybr(85.0, QYbrSubsampling::ByQuarter);
+        assert_eq!(cfg.get_qybr_icc_profile(), QYbrIccProfile::Auto);
+        let cfg = cfg.qybr_icc_profile(QYbrIccProfile::Accurate);
+        assert_eq!(cfg.get_qybr_icc_profile(), QYbrIccProfile::Accurate);
+        let cfg = cfg.qybr_icc_profile(QYbrIccProfile::Compact);
+        assert_eq!(cfg.get_qybr_icc_profile(), QYbrIccProfile::Compact);
+    }
 }

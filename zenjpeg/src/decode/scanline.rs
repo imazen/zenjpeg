@@ -7114,4 +7114,25 @@ mod restart_strictness_parity_tests {
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
+
+    #[test]
+    fn scanline_info_is_qybr_distinguishes_color_spaces() {
+        use super::{ColorSpace, Dimensions, ScanlineInfo, Subsampling};
+        let qybr = ScanlineInfo {
+            dimensions: Dimensions {
+                width: 8,
+                height: 8,
+            },
+            color_space: ColorSpace::QYbr,
+            is_xyb: false,
+            subsampling: Subsampling::S444,
+        };
+        assert!(qybr.is_qybr());
+
+        let ycbcr = ScanlineInfo {
+            color_space: ColorSpace::YCbCr,
+            ..qybr
+        };
+        assert!(!ycbcr.is_qybr());
+    }
 }
