@@ -708,8 +708,13 @@ impl ComputedConfig {
         Ok(())
     }
 
-    /// Writes scan header for XYB mode.
-    pub(crate) fn write_scan_header_rgb_ids(&self, output: &mut Vec<u8>) -> Result<()> {
+    /// Writes scan header for XYB / RGB mode with explicit per-component DC/AC table selectors.
+    pub(crate) fn write_scan_header_rgb_ids_mapped(
+        &self,
+        output: &mut Vec<u8>,
+        dc_sel: [u8; 3],
+        ac_sel: [u8; 3],
+    ) -> Result<()> {
         output.push(0xFF);
         output.push(MARKER_SOS);
 
@@ -720,23 +725,50 @@ impl ComputedConfig {
 
         output.push(3); // Number of components
 
-        // R component: DC table 0, AC table 0
-        output.push(b'R');
-        output.push(0x00);
-
-        // G component: DC table 0, AC table 0
-        output.push(b'G');
-        output.push(0x00);
-
-        // B component: DC table 0, AC table 0
-        output.push(b'B');
-        output.push(0x00);
+        for (i, &comp_id) in b"RGB".iter().enumerate() {
+            output.push(comp_id);
+            output.push((dc_sel[i] << 4) | ac_sel[i]);
+        }
 
         output.push(0x00); // Ss (spectral selection start)
         output.push(0x3F); // Se (spectral selection end = 63)
         output.push(0x00); // Ah/Al (successive approximation)
 
         Ok(())
+    }
+
+    /// Writes scan header for XYB / RGB mode (shared table slot 0 on all components).
+    pub(crate) fn write_scan_header_rgb_ids(&self, output: &mut Vec<u8>) -> Result<()> {
+        self.write_scan_header_rgb_ids_mapped(output, [0, 0, 0], [0, 0, 0])
+    }
+
+    /// Writes a slice of DC and AC optimized Huffman tables in a single combined DHT marker.
+    pub(crate) fn write_huffman_tables_slice(
+        &self,
+        output: &mut Vec<u8>,
+        dc_tables: &[&OptimizedTable],
+        ac_tables: &[&OptimizedTable],
+    ) {
+        output.push(0xFF);
+        output.push(MARKER_DHT);
+
+        let mut total_len = 2usize;
+        for t in dc_tables.iter().chain(ac_tables.iter()) {
+            total_len += 1 + 16 + t.values.len();
+        }
+        output.push((total_len >> 8) as u8);
+        output.push(total_len as u8);
+
+        for (id, t) in dc_tables.iter().enumerate() {
+            output.push(id as u8); // class 0 (DC)
+            output.extend_from_slice(&t.bits);
+            output.extend_from_slice(&t.values);
+        }
+        for (id, t) in ac_tables.iter().enumerate() {
+            output.push(0x10 | (id as u8)); // class 1 (AC)
+            output.extend_from_slice(&t.bits);
+            output.extend_from_slice(&t.values);
+        }
     }
 
     /// Writes DHT markers for XYB optimized tables.
