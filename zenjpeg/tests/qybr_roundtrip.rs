@@ -643,8 +643,8 @@ fn qybr_coverage_matrix() {
     };
     use zenjpeg::encode::Effort;
     use zenjpeg::encoder::{
-        ChromaSubsampling, ColorMode, EncoderSegments, HuffmanStrategy, OptimizationPreset,
-        PixelLayout, QYbrIccProfile, QYbrSubsampling, QuantTableConfig,
+        ChromaSubsampling, EncoderSegments, HuffmanStrategy, OptimizationPreset, PixelLayout,
+        QYbrIccProfile, QYbrSubsampling, QuantTableConfig,
     };
 
     struct AlwaysStop;
@@ -845,6 +845,7 @@ fn qybr_coverage_matrix() {
     // ExpertConfig with QYbr
     #[cfg(feature = "__expert")]
     {
+        use zenjpeg::encoder::ColorMode;
         let exp = zenjpeg::encoder::ExpertConfig::default_ycbcr(85.0).to_encoder_config(
             ColorMode::QYbr {
                 subsampling: QYbrSubsampling::ByQuarter,
@@ -1342,6 +1343,7 @@ fn qybr_coverage_matrix() {
     }
 
     // 6h. ParallelEncoding::Auto + restart_mcu_rows(0) auto-DRI on baseline QYbr ByQuarter, Full, and YCbCr
+    #[cfg(feature = "parallel")]
     {
         use zenjpeg::encoder::ParallelEncoding;
         for cfg in [
