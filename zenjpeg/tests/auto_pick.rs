@@ -300,19 +300,19 @@ fn auto_pick_candidate_presets_layouts_decoder_override_and_cancellation() {
     );
 }
 
-#[cfg(feature = "auto-pick")]
 #[test]
-fn auto_pick_zensim_builtin_scorer_all_objectives() {
+fn auto_pick_zensim_zenpsy_scorer_all_objectives() {
     use zenjpeg::encoder::XybSubsampling;
-    use zenjpeg::encoder::auto_pick::ZensimScorer;
+    use zenjpeg::encoder::auto_pick::{PreparedScorer, QualityScorer, ZenpsyScorer};
 
     let (w, h) = (192u32, 128u32);
     let photo = make_photo_like(w as usize, h as usize);
+    let metric = zensim::zenpsy::ZenpsyMetric::new(zensim::ZensimProfile::codec_target());
 
-    // 1. 1-pass RateDistortion across all 6 modes with ZensimScorer
+    // 1. 1-pass RateDistortion across all 6 modes with ZenpsyMetric (zensim)
     let rd = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
         .auto_pick()
-        .encode_rgb8_zensim(&photo, w, h, Unstoppable)
+        .encode_rgb8_zenpsy(&photo, w, h, &metric, Unstoppable)
         .expect("zensim RD");
     assert_eq!(rd.candidates().len(), 6);
     assert_eq!(rd.total_encodes(), 6);
@@ -346,12 +346,12 @@ fn auto_pick_zensim_builtin_scorer_all_objectives() {
         assert!(c.score().is_finite());
     }
 
-    // 2. TargetScore with explicit ZensimScorer
+    // 2. TargetScore with explicit ZenpsyScorer
     let target_score = 80.0;
     let ts = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
         .auto_pick()
         .objective(PickObjective::target_score(target_score))
-        .encode_rgb8(&photo, w, h, &ZensimScorer::new(), Unstoppable)
+        .encode_rgb8(&photo, w, h, &ZenpsyScorer::new(&metric), Unstoppable)
         .expect("zensim TargetScore");
     assert!(ts.target_met());
     assert!(ts.chosen_score() >= target_score);
@@ -359,21 +359,21 @@ fn auto_pick_zensim_builtin_scorer_all_objectives() {
         assert!(ts.jpeg().len() <= c.bytes());
     }
 
-    // 3. MaxBytes with ZensimScorer
+    // 3. MaxBytes with ZenpsyMetric
     let budget = (rd.jpeg().len() * 85) / 100;
     let mb = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
         .auto_pick()
         .objective(PickObjective::max_bytes(budget))
-        .encode_rgb8_zensim(&photo, w, h, Unstoppable)
+        .encode_rgb8_zenpsy(&photo, w, h, &metric, Unstoppable)
         .expect("zensim MaxBytes");
     assert!(mb.target_met());
     assert!(mb.jpeg().len() <= budget);
 
-    // 4. Sharp chroma graphic with ZensimScorer picks full-resolution over YCbCr 4:2:0
+    // 4. Sharp chroma graphic picks full-resolution over YCbCr 4:2:0
     let graphic = make_sharp_chroma_graphic(w as usize, h as usize);
     let gr = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
         .auto_pick()
-        .encode_rgb8_zensim(&graphic, w, h, Unstoppable)
+        .encode_rgb8_zenpsy(&graphic, w, h, &metric, Unstoppable)
         .expect("zensim sharp graphic");
     let y420_score = gr.candidates()[0].score();
     assert!(
@@ -383,13 +383,12 @@ fn auto_pick_zensim_builtin_scorer_all_objectives() {
         gr.chosen_score()
     );
 
-    // 5. ZensimScorer::default, with_profile, encode_bytes_zensim, and error paths
-    use zenjpeg::encoder::auto_pick::{PreparedScorer, QualityScorer};
-    let z_def = ZensimScorer::default();
-    let z_prof = ZensimScorer::with_profile(zensim::ZensimProfile::codec_target());
-    assert!(z_def.prepare(&[0u8; 5], w, h).is_err());
-    assert!(z_prof.prepare(&[], 0, 0).is_err());
-    let prep = z_def.prepare(&photo, w, h).unwrap();
+    // 5. ZenpsyScorer error paths + encode_bytes_zenpsy
+    let scorer = ZenpsyScorer::new(&metric);
+    assert!(scorer.prepare(&[0u8; 5], w, h).is_err());
+    assert!(scorer.prepare(&[], 0, h).is_err());
+    assert!(scorer.prepare(&[], w, 0).is_err());
+    let prep = scorer.prepare(&photo, w, h).unwrap();
     assert!(prep.score(&[0u8; 5]).is_err());
 
     let mut bgra = Vec::with_capacity((w * h * 4) as usize);
@@ -399,8 +398,8 @@ fn auto_pick_zensim_builtin_scorer_all_objectives() {
     let bz = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
         .auto_pick()
         .candidates(CandidateSet::ycbcr_only())
-        .encode_bytes_zensim(&bgra, w, h, PixelLayout::Bgra8Srgb, Unstoppable)
-        .expect("encode_bytes_zensim");
+        .encode_bytes_zenpsy(&bgra, w, h, PixelLayout::Bgra8Srgb, &metric, Unstoppable)
+        .expect("encode_bytes_zenpsy");
     assert!(!bz.into_jpeg().is_empty());
 }
 

@@ -101,6 +101,7 @@ pub mod encoder_config;
 pub mod encoder_types;
 pub mod exif;
 pub mod extras;
+pub mod patch_rdo;
 pub mod request;
 
 /// Cross-codec uniformity bundle (`__expert`-gated). Mirrors

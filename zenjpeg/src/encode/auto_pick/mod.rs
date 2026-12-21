@@ -10,8 +10,9 @@
 //! [`AutoPick`] evaluates a configurable [`CandidateSet`] (defaulting to all 6
 //! `(YCbCr / XYB / QYbr) × (subsampled / full)` modes), decodes each candidate with `zenjpeg`
 //! (or a caller-supplied [`DecodeConfig`]), scores it using any [`QualityScorer`] (closure via
-//! [`FnScorer`], custom trait impl, or [`ZensimScorer`] under the default-off `auto-pick`
-//! Cargo feature), and returns the winning JPEG bitstream plus per-candidate diagnostics.
+//! [`FnScorer`], any [`zenpsy_api::PrepareReference`] metric via [`ZenpsyScorer`] /
+//! [`AutoPick::encode_rgb8_zenpsy`] / [`AutoPick::encode_rgb8_zenpsy_patch_rdo`], or a custom
+//! trait impl), and returns the winning JPEG bitstream plus per-candidate diagnostics.
 //!
 //! # Objectives
 //!
@@ -26,9 +27,9 @@
 mod scorer;
 mod search;
 
-pub use scorer::{FnScorer, PreparedFnScorer, PreparedScorer, QualityScorer};
-#[cfg(feature = "auto-pick")]
-pub use scorer::{PreparedZensimScorer, ZensimScorer};
+pub use scorer::{
+    FnScorer, PreparedFnScorer, PreparedScorer, PreparedZenpsyScorer, QualityScorer, ZenpsyScorer,
+};
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -543,31 +544,133 @@ impl AutoPick {
         self.encode_rgb8(&rgb, width, height, scorer, stop)
     }
 
-    /// Convenience wrapper using [`ZensimScorer`] (`auto-pick` feature) on packed `RGB8` sRGB input.
-    #[cfg(feature = "auto-pick")]
-    pub fn encode_rgb8_zensim(
+    /// Convenience wrapper using any [`zenpsy_api::PrepareReference`] metric
+    /// (`zensim`, `fast-ssim2`, `butteraugli`, or custom) on packed `RGB8` sRGB input.
+    pub fn encode_rgb8_zenpsy<M>(
         &self,
         rgb: &[u8],
         width: u32,
         height: u32,
+        metric: &M,
         stop: impl Stop,
-    ) -> Result<AutoPickResult> {
-        let scorer = ZensimScorer::new().with_parallel(!self.should_run_parallel());
+    ) -> Result<AutoPickResult>
+    where
+        M: zenpsy_api::PrepareReference,
+        M::Prepared: Send,
+    {
+        let scorer = ZenpsyScorer::new(metric);
         self.encode_rgb8(rgb, width, height, &scorer, stop)
     }
 
-    /// Convenience wrapper using [`ZensimScorer`] (`auto-pick` feature) on 8-bit sRGB input.
-    #[cfg(feature = "auto-pick")]
-    pub fn encode_bytes_zensim(
+    /// Convenience wrapper using any [`zenpsy_api::PrepareReference`] metric on 8-bit sRGB input.
+    pub fn encode_bytes_zenpsy<M>(
         &self,
         data: &[u8],
         width: u32,
         height: u32,
         layout: PixelLayout,
+        metric: &M,
         stop: impl Stop,
-    ) -> Result<AutoPickResult> {
-        let scorer = ZensimScorer::new().with_parallel(!self.should_run_parallel());
+    ) -> Result<AutoPickResult>
+    where
+        M: zenpsy_api::PrepareReference,
+        M::Prepared: Send,
+    {
+        let scorer = ZenpsyScorer::new(metric);
         self.encode_bytes(data, width, height, layout, &scorer, stop)
+    }
+
+    /// Run 3×2 [`AutoPick`] using a [`zenpsy_api::PrepareReference`] metric whose prepared
+    /// reference also implements [`zenpsy_api::PreparePatchSession`], then refine the
+    /// winning `(color mode, quality)` with perceptual block-level [`crate::encode::patch_rdo::PatchRdo`]
+    /// while reusing the **same** prepared reference pyramid (zero duplicate reference prep).
+    ///
+    /// The refined bitstream is kept only when it satisfies the active [`PickObjective`]
+    /// constraint and improves (or ties) the objective relative to the unrefined winner.
+    pub fn encode_rgb8_zenpsy_patch_rdo<M>(
+        &self,
+        rgb: &[u8],
+        width: u32,
+        height: u32,
+        metric: &M,
+        patch_rdo: crate::encode::patch_rdo::PatchRdoConfig,
+        stop: impl Stop,
+    ) -> Result<AutoPickResult>
+    where
+        M: zenpsy_api::PrepareReference,
+        M::Prepared: zenpsy_api::PreparePatchSession + Send,
+    {
+        self.validate(rgb.len(), width, height)?;
+        patch_rdo.validate()?;
+        stop.check()?;
+
+        let scorer = ZenpsyScorer::new(metric);
+        let prepared = scorer.prepare(rgb, width, height)?;
+        stop.check()?;
+
+        let run_parallel = self.should_run_parallel();
+        let eval_results = self.evaluate_all(rgb, width, height, &prepared, &stop, run_parallel)?;
+        let mut picked = self.select_winner(eval_results)?;
+
+        let prepared_ref = prepared.into_inner();
+        let win_cfg = self.base_config.clone().color_mode(picked.chosen).quality(
+            crate::encode::encoder_types::Quality::ApproxJpegli(picked.chosen_quality),
+        );
+        let refined = crate::encode::patch_rdo::PatchRdo::new(win_cfg)
+            .config(patch_rdo)
+            .encode_rgb8_with_prepared(rgb, width, height, &prepared_ref, &stop)?;
+
+        // Re-score the finalized refined JPEG through the exact same decoder + metric path
+        // so `chosen_score` and acceptance decisions reflect the true decoded bitstream.
+        let prepared_check = PreparedZenpsyScorer::from_parts(prepared_ref, width, height)?;
+        let refined_score =
+            self.decode_and_score(refined.jpeg(), width, height, &prepared_check, &stop, false)?;
+        let refined_bytes = refined.jpeg().len();
+        let base_bytes = picked.jpeg.len();
+
+        let accept = accept_patch_rdo_candidate(
+            self.objective,
+            picked.target_met,
+            base_bytes,
+            picked.chosen_score,
+            picked.chosen_quality,
+            refined_bytes,
+            refined_score,
+        );
+
+        if accept {
+            picked.jpeg = refined.into_jpeg();
+            picked.chosen_score = refined_score;
+            picked.target_met = match self.objective {
+                PickObjective::RateDistortion { .. } => true,
+                PickObjective::TargetScore { min_score, .. } => refined_score >= min_score,
+                PickObjective::MaxBytes { max_bytes, .. } => refined_bytes <= max_bytes,
+            };
+        }
+
+        Ok(picked)
+    }
+
+    /// 8-bit sRGB [`PixelLayout`] convenience wrapper for [`Self::encode_rgb8_zenpsy_patch_rdo`].
+    pub fn encode_bytes_zenpsy_patch_rdo<M>(
+        &self,
+        data: &[u8],
+        width: u32,
+        height: u32,
+        layout: PixelLayout,
+        metric: &M,
+        patch_rdo: crate::encode::patch_rdo::PatchRdoConfig,
+        stop: impl Stop,
+    ) -> Result<AutoPickResult>
+    where
+        M: zenpsy_api::PrepareReference,
+        M::Prepared: zenpsy_api::PreparePatchSession + Send,
+    {
+        if layout == PixelLayout::Rgb8Srgb {
+            return self.encode_rgb8_zenpsy_patch_rdo(data, width, height, metric, patch_rdo, stop);
+        }
+        let rgb = layout_to_rgb8(data, width, height, layout)?;
+        self.encode_rgb8_zenpsy_patch_rdo(&rgb, width, height, metric, patch_rdo, stop)
     }
 
     fn should_run_parallel(&self) -> bool {
@@ -789,4 +892,109 @@ fn layout_to_rgb8(data: &[u8], width: u32, height: u32, layout: PixelLayout) -> 
         }
     }
     Ok(rgb)
+}
+
+fn accept_patch_rdo_candidate(
+    objective: PickObjective,
+    picked_met: bool,
+    base_bytes: usize,
+    base_score: f64,
+    chosen_quality: f32,
+    refined_bytes: usize,
+    refined_score: f64,
+) -> bool {
+    match objective {
+        PickObjective::RateDistortion { lambda } => {
+            let lam = lambda.unwrap_or_else(|| default_rd_lambda(chosen_quality));
+            let u_base = base_score - lam * (base_bytes.max(1) as f64).ln();
+            let u_ref = refined_score - lam * (refined_bytes.max(1) as f64).ln();
+            u_ref >= u_base
+        }
+        PickObjective::TargetScore { min_score, .. } => {
+            if refined_score >= min_score {
+                !picked_met
+                    || refined_bytes < base_bytes
+                    || (refined_bytes == base_bytes && refined_score > base_score)
+            } else {
+                !picked_met && refined_score > base_score
+            }
+        }
+        PickObjective::MaxBytes { max_bytes, .. } => {
+            if refined_bytes <= max_bytes {
+                !picked_met
+                    || refined_score > base_score
+                    || (refined_score == base_score && refined_bytes < base_bytes)
+            } else {
+                !picked_met && refined_bytes < base_bytes
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accept_patch_rdo_candidate_covers_all_objectives() {
+        let rd = PickObjective::rate_distortion();
+        assert!(accept_patch_rdo_candidate(
+            rd, true, 1000, 80.0, 80.0, 950, 80.5
+        ));
+        assert!(!accept_patch_rdo_candidate(
+            rd, true, 1000, 85.0, 80.0, 1200, 80.0
+        ));
+
+        let ts = PickObjective::target_score(80.0);
+        assert!(accept_patch_rdo_candidate(
+            ts, false, 1000, 78.0, 80.0, 1050, 80.1
+        ));
+        assert!(accept_patch_rdo_candidate(
+            ts, true, 1000, 81.0, 80.0, 950, 80.5
+        ));
+        assert!(accept_patch_rdo_candidate(
+            ts, true, 1000, 80.5, 80.0, 1000, 81.0
+        ));
+        assert!(!accept_patch_rdo_candidate(
+            ts, true, 1000, 80.5, 80.0, 1050, 82.0
+        ));
+        assert!(!accept_patch_rdo_candidate(
+            ts, true, 1000, 81.0, 80.0, 1000, 80.5
+        ));
+        assert!(!accept_patch_rdo_candidate(
+            ts, true, 1000, 81.0, 80.0, 900, 79.0
+        ));
+        assert!(accept_patch_rdo_candidate(
+            ts, false, 1000, 78.0, 80.0, 1000, 79.0
+        ));
+        assert!(!accept_patch_rdo_candidate(
+            ts, false, 1000, 78.0, 80.0, 1000, 77.0
+        ));
+
+        let mb = PickObjective::max_bytes(1000);
+        assert!(accept_patch_rdo_candidate(
+            mb, false, 1100, 80.0, 80.0, 990, 79.0
+        ));
+        assert!(accept_patch_rdo_candidate(
+            mb, true, 990, 80.0, 80.0, 995, 81.0
+        ));
+        assert!(accept_patch_rdo_candidate(
+            mb, true, 990, 80.0, 80.0, 980, 80.0
+        ));
+        assert!(!accept_patch_rdo_candidate(
+            mb, true, 990, 80.0, 80.0, 950, 79.0
+        ));
+        assert!(!accept_patch_rdo_candidate(
+            mb, true, 990, 80.0, 80.0, 995, 80.0
+        ));
+        assert!(!accept_patch_rdo_candidate(
+            mb, true, 990, 80.0, 80.0, 1050, 85.0
+        ));
+        assert!(accept_patch_rdo_candidate(
+            mb, false, 1100, 80.0, 80.0, 1050, 79.0
+        ));
+        assert!(!accept_patch_rdo_candidate(
+            mb, false, 1100, 80.0, 80.0, 1150, 85.0
+        ));
+    }
 }

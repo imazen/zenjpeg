@@ -8,6 +8,7 @@ use enough::Stop;
 use crate::decode::DecodeConfig;
 use crate::encode::encoder_types::{ColorMode, PixelLayout, Quality};
 use crate::error::{Error, Result};
+use crate::target_quality::SecantBracket;
 use crate::types::PixelFormat;
 
 use super::{AutoPick, CandidateOutcome, PickObjective, PreparedScorer, default_rd_lambda};
@@ -15,117 +16,6 @@ use super::{AutoPick, CandidateOutcome, PickObjective, PreparedScorer, default_r
 pub(super) struct CandidateEval {
     pub(super) jpeg: Vec<u8>,
     pub(super) outcome: CandidateOutcome,
-}
-
-/// Safeguarded secant interpolation between two bracket endpoints `(lq, lv)` and `(hq, hv)`.
-fn bracketed_secant(lq: f32, lv: f64, hq: f32, hv: f64, target: f64) -> f32 {
-    let denom = (hv - lv).max(1e-6);
-    let t = ((target - lv) / denom).clamp(0.15, 0.85) as f32;
-    lq + t * (hq - lq)
-}
-
-/// Choose the next quality probe for `TargetScore`, or `None` when converged.
-#[allow(clippy::too_many_arguments)]
-fn next_target_score_q(
-    lo: Option<(f32, f64)>,
-    hi: Option<(f32, f64)>,
-    prev_infeasible: Option<(f32, f64)>,
-    prev_feasible: Option<(f32, f64)>,
-    min_score: f64,
-    tolerance: f64,
-    q_min: f32,
-    q_max: f32,
-    is_penultimate_iter: bool,
-) -> Option<f32> {
-    if let (Some((lq, ls)), Some((hq, hs))) = (lo, hi) {
-        if hs - min_score <= tolerance || (hq - lq) <= 0.5 {
-            return None;
-        }
-        return Some(bracketed_secant(lq, ls, hq, hs, min_score));
-    }
-    if let Some((lq, ls)) = lo {
-        if (q_max - lq) < 0.25 {
-            return None;
-        }
-        let next = if is_penultimate_iter {
-            // Last remaining probe: check q_max directly to establish feasibility.
-            q_max
-        } else if let Some((pq, ps)) = prev_infeasible
-            && (ls - ps) > 1e-4
-        {
-            let slope = (ls - ps) / f64::from(lq - pq);
-            let est = f64::from(lq) + (min_score - ls) / slope;
-            (est as f32).clamp((lq + 4.0).min(q_max), q_max)
-        } else {
-            (lq + ((q_max - lq) * 0.55).max(8.0)).min(q_max)
-        };
-        return Some(next);
-    }
-    let (hq, hs) = hi.expect("at least one bound set");
-    if hs - min_score <= tolerance || (hq - q_min) < 0.25 {
-        return None;
-    }
-    let next = if let Some((pq, ps)) = prev_feasible
-        && (ps - hs) > 1e-4
-    {
-        let slope = (ps - hs) / f64::from(pq - hq);
-        let est = f64::from(hq) - (hs - min_score) / slope;
-        (est as f32).clamp(q_min, (hq - 2.0).max(q_min))
-    } else {
-        let step = (((hs - min_score) * 1.8) as f32).clamp(5.0, ((hq - q_min) * 0.6).max(5.0));
-        (hq - step).max(q_min)
-    };
-    Some(next)
-}
-
-/// Choose the next quality probe for `MaxBytes`, or `None` when converged.
-#[allow(clippy::too_many_arguments)]
-fn next_max_bytes_q(
-    lo: Option<(f32, usize)>,
-    hi: Option<(f32, usize)>,
-    max_bytes: usize,
-    target_ln: f64,
-    q_min: f32,
-    q_max: f32,
-    is_penultimate_iter: bool,
-) -> Option<f32> {
-    if let (Some((lq, lb)), Some((hq, hb))) = (lo, hi) {
-        if (max_bytes - lb) * 100 <= max_bytes || (hq - lq) <= 0.5 {
-            return None;
-        }
-        return Some(bracketed_secant(
-            lq,
-            (lb.max(1) as f64).ln(),
-            hq,
-            (hb.max(1) as f64).ln(),
-            target_ln,
-        ));
-    }
-    if let Some((lq, lb)) = lo {
-        if (q_max - lq) < 0.25 || (max_bytes - lb) * 100 <= max_bytes {
-            return None;
-        }
-        let next = if is_penultimate_iter {
-            q_max
-        } else {
-            let ratio = (max_bytes as f64 / lb.max(1) as f64).ln();
-            let step = (ratio * 18.0).max(6.0).min(f64::from(q_max - lq)) as f32;
-            (lq + step).min(q_max)
-        };
-        return Some(next);
-    }
-    let (hq, hb) = hi.expect("at least one bound set");
-    if (hq - q_min) < 0.25 {
-        return None;
-    }
-    let next = if is_penultimate_iter {
-        q_min
-    } else {
-        let ratio = (hb as f64 / max_bytes.max(1) as f64).ln();
-        let step = (ratio * 22.0).max(8.0).min(f64::from(hq - q_min)) as f32;
-        (hq - step).max(q_min)
-    };
-    Some(next)
 }
 
 impl AutoPick {
@@ -139,6 +29,58 @@ impl AutoPick {
         run_parallel: bool,
     ) -> Result<Vec<CandidateEval>> {
         let best_feasible_bytes = AtomicUsize::new(usize::MAX);
+
+        // Two-stage cross-mode warm-start for search objectives (`TargetScore` / `MaxBytes`):
+        // evaluate candidate 0 first (using full internal threading) to establish an empirical
+        // image-calibrated quality seed AND (for `TargetScore`) an immediate global byte ceiling
+        // before probing the remaining candidates.
+        let use_two_stage = !matches!(self.objective, PickObjective::RateDistortion { .. })
+            && self.candidates.modes.len() > 1;
+
+        if use_two_stage {
+            let first = self.evaluate_candidate(
+                self.candidates.modes[0],
+                rgb,
+                width,
+                height,
+                prepared,
+                stop,
+                false,
+                &best_feasible_bytes,
+                None,
+            )?;
+            let anchor_q = Some(first.outcome.quality);
+            let rest = &self.candidates.modes[1..];
+            let eval_rest = |&mode: &ColorMode| -> Result<CandidateEval> {
+                self.evaluate_candidate(
+                    mode,
+                    rgb,
+                    width,
+                    height,
+                    prepared,
+                    stop,
+                    run_parallel && rest.len() > 1,
+                    &best_feasible_bytes,
+                    anchor_q,
+                )
+            };
+
+            #[cfg(feature = "parallel")]
+            let mut rest_evals = if run_parallel && rest.len() > 1 {
+                use rayon::prelude::*;
+                rest.par_iter().map(eval_rest).collect::<Result<Vec<_>>>()?
+            } else {
+                rest.iter().map(eval_rest).collect::<Result<Vec<_>>>()?
+            };
+            #[cfg(not(feature = "parallel"))]
+            let mut rest_evals = rest.iter().map(eval_rest).collect::<Result<Vec<_>>>()?;
+
+            let mut out = Vec::with_capacity(self.candidates.modes.len());
+            out.push(first);
+            out.append(&mut rest_evals);
+            return Ok(out);
+        }
+
         let eval_one = |&mode: &ColorMode| -> Result<CandidateEval> {
             self.evaluate_candidate(
                 mode,
@@ -149,6 +91,7 @@ impl AutoPick {
                 stop,
                 run_parallel,
                 &best_feasible_bytes,
+                None,
             )
         };
 
@@ -181,6 +124,7 @@ impl AutoPick {
         stop: &T,
         inner_single_thread: bool,
         best_feasible_bytes: &AtomicUsize,
+        warm_start_q: Option<f32>,
     ) -> Result<CandidateEval> {
         stop.check()?;
         match self.objective {
@@ -230,6 +174,7 @@ impl AutoPick {
                 stop,
                 inner_single_thread,
                 best_feasible_bytes,
+                warm_start_q,
             ),
             PickObjective::MaxBytes {
                 max_bytes,
@@ -244,6 +189,7 @@ impl AutoPick {
                 prepared,
                 stop,
                 inner_single_thread,
+                warm_start_q,
             ),
         }
     }
@@ -262,24 +208,23 @@ impl AutoPick {
         stop: &T,
         inner_single_thread: bool,
         best_feasible_bytes: &AtomicUsize,
+        warm_start_q: Option<f32>,
     ) -> Result<CandidateEval> {
         let q_min = self.min_quality;
         let q_max = self.max_quality;
-        // Heuristic starting quality: for 0-100 perceptual scales, use the calibrated
-        // ApproxSsim2 mapping; for custom scales (e.g. -butteraugli, PSNR), start at
-        // the base config's quality.
-        let mut q = if (40.0..=99.0).contains(&min_score) {
-            Quality::ApproxSsim2(min_score as f32).to_internal()
-        } else {
-            self.base_config.quality.to_internal()
-        }
-        .clamp(q_min, q_max);
+        // Start from cross-mode warm-start anchor when available; otherwise use calibrated
+        // ApproxSsim2 for 0-100 perceptual scales or the base config quality for custom scales.
+        let mut q = warm_start_q
+            .unwrap_or_else(|| {
+                if (40.0..=99.0).contains(&min_score) {
+                    Quality::ApproxSsim2(min_score as f32).to_internal()
+                } else {
+                    self.base_config.quality.to_internal()
+                }
+            })
+            .clamp(q_min, q_max);
 
-        let mut lo: Option<(f32, f64)> = None;
-        let mut hi: Option<(f32, f64)> = None;
-        let mut prev_infeasible: Option<(f32, f64)> = None;
-        let mut prev_feasible: Option<(f32, f64)> = None;
-
+        let mut bracket = SecantBracket::new(q_min, q_max, 0.5, 0.15);
         let mut best_feasible: Option<(f32, Vec<u8>, f64)> = None;
         let mut best_any: Option<(f32, Vec<u8>, f64)> = None;
         let mut encodes = 0u32;
@@ -312,8 +257,10 @@ impl AutoPick {
                 if replace {
                     best_feasible = Some((q, jpeg, score));
                 }
-                prev_feasible = hi;
-                hi = Some((q, score));
+                bracket.record_hi(q, score);
+                if score - min_score <= tolerance {
+                    break;
+                }
             } else {
                 let replace = best_any.as_ref().is_none_or(|(_, best_j, best_s)| {
                     score
@@ -324,8 +271,7 @@ impl AutoPick {
                 if replace {
                     best_any = Some((q, jpeg, score));
                 }
-                prev_infeasible = lo;
-                lo = Some((q, score));
+                bracket.record_lo(q, score);
 
                 // Exact-safe branch-and-bound: if this infeasible probe already costs > 1.02x
                 // the best feasible bytes found by another candidate, raising quality can only
@@ -340,20 +286,24 @@ impl AutoPick {
             if iter + 1 >= max_iters {
                 break;
             }
-            let Some(next_q) = next_target_score_q(
-                lo,
-                hi,
-                prev_infeasible,
-                prev_feasible,
+            let is_penultimate = iter + 2 == max_iters;
+            let Some(next_q) = bracket.next_q(
                 min_score,
-                tolerance,
-                q_min,
-                q_max,
-                iter + 2 == max_iters,
+                q,
+                is_penultimate && bracket.hi().is_none(),
+                4.0,
+                2.0,
+                false,
+                |lq, _| lq + ((q_max - lq) * 0.55).max(8.0),
+                |hq, hs| {
+                    let step =
+                        (((hs - min_score) * 1.8) as f32).clamp(5.0, ((hq - q_min) * 0.6).max(5.0));
+                    hq - step
+                },
             ) else {
                 break;
             };
-            q = next_q.clamp(q_min, q_max);
+            q = next_q;
         }
 
         let (target_met, (chosen_q, jpeg, score)) = match best_feasible {
@@ -388,13 +338,15 @@ impl AutoPick {
         prepared: &P,
         stop: &T,
         inner_single_thread: bool,
+        warm_start_q: Option<f32>,
     ) -> Result<CandidateEval> {
         let q_min = self.min_quality;
         let q_max = self.max_quality;
-        let mut q = self.base_config.quality.to_internal().clamp(q_min, q_max);
+        let mut q = warm_start_q
+            .unwrap_or_else(|| self.base_config.quality.to_internal())
+            .clamp(q_min, q_max);
 
-        let mut lo: Option<(f32, usize)> = None; // feasible: bytes <= max_bytes
-        let mut hi: Option<(f32, usize)> = None; // infeasible: bytes > max_bytes
+        let mut bracket = SecantBracket::new(q_min, q_max, 0.5, 0.15);
         let mut best_feasible: Option<(f32, Vec<u8>)> = None;
         let mut smallest: Option<(f32, Vec<u8>)> = None;
         let mut encodes = 0u32;
@@ -415,12 +367,16 @@ impl AutoPick {
             )?;
             encodes += 1;
             let bytes = jpeg.len();
+            let bytes_ln = (bytes.max(1) as f64).ln();
 
             if bytes <= max_bytes {
-                // Feasible probes advance strictly upward in `q`, so the latest feasible probe
-                // is always the highest-quality feasible bitstream found so far.
+                // `SecantBracket` always probes strictly above the previous `lo` bound, so
+                // every feasible probe strictly improves (or matches) the highest feasible `q`.
                 best_feasible = Some((q, jpeg));
-                lo = Some((q, bytes));
+                bracket.record_lo(q, bytes_ln);
+                if (max_bytes - bytes) * 100 <= max_bytes {
+                    break;
+                }
             } else {
                 let replace = smallest
                     .as_ref()
@@ -428,24 +384,34 @@ impl AutoPick {
                 if replace {
                     smallest = Some((q, jpeg));
                 }
-                hi = Some((q, bytes));
+                bracket.record_hi(q, bytes_ln);
             }
 
             if iter + 1 >= max_iters {
                 break;
             }
-            let Some(next_q) = next_max_bytes_q(
-                lo,
-                hi,
-                max_bytes,
+            let is_penultimate = iter + 2 == max_iters;
+            let Some(next_q) = bracket.next_q(
                 target_ln,
-                q_min,
-                q_max,
-                iter + 2 == max_iters,
+                q,
+                is_penultimate,
+                4.0,
+                4.0,
+                false,
+                |lq, lb_ln| {
+                    let ratio = (target_ln - lb_ln).max(0.0);
+                    let step = (ratio * 18.0).max(6.0).min(f64::from(q_max - lq)) as f32;
+                    lq + step
+                },
+                |hq, hb_ln| {
+                    let ratio = (hb_ln - target_ln).max(0.0);
+                    let step = (ratio * 22.0).max(8.0).min(f64::from(hq - q_min)) as f32;
+                    hq - step
+                },
             ) else {
                 break;
             };
-            q = next_q.clamp(q_min, q_max);
+            q = next_q;
         }
 
         let (target_met, (chosen_q, jpeg)) = match best_feasible {
@@ -497,7 +463,7 @@ impl AutoPick {
         enc.finish()
     }
 
-    fn decode_and_score<P: PreparedScorer, T: Stop>(
+    pub(super) fn decode_and_score<P: PreparedScorer, T: Stop>(
         &self,
         jpeg: &[u8],
         width: u32,
