@@ -87,6 +87,10 @@ pub const INV_RG_SCALE_Q3: f32 = INV_RG_SCALE * Q3_SCALE;
 /// Inverse scale mapping `Q.3` centered `By` in `[-1024, 1016]` to `by` in `[-236.589, 236.589]`.
 pub const INV_BY_SCALE_Q3: f32 = INV_BY_SCALE * Q3_SCALE;
 
+// ============================================================================
+// Normative scalar math (source of truth for bit-identical SIMD tiers)
+// ============================================================================
+
 /// Exact forward scalar `sRGB [0..255] -> QYbr [0..255]`.
 #[inline(always)]
 #[must_use]
@@ -141,7 +145,7 @@ pub fn qybr_i16_to_rgb_u8(c0: i16, c1: i16, c2: i16) -> [u8; 3] {
 }
 
 // ============================================================================
-// SIMD Forward (Encoder): interleaved RGB8 / RGBA8 / BGR8 / BGRA8 -> QYbr f32
+// SIMD Forward (Encoder): RGB8/RGBA8/BGR8/BGRA8 and f32 planes -> QYbr f32
 // ============================================================================
 
 /// Convert a single row of interleaved 8-bit sRGB pixels (`bpp = 3` or `4`,
@@ -155,87 +159,32 @@ pub fn rgb_u8_row_to_qybr_planes(
     bpp: usize,
     is_bgr: bool,
 ) {
-    #[cfg(target_arch = "x86_64")]
-    let mut done = if bpp == 3 {
-        if let Some(t) = X64V4xToken::summon() {
-            if is_bgr {
-                rgb3_u8_row_to_qybr_v4x::<true>(t, src, y_out, rg_out, by_out, width)
-            } else {
-                rgb3_u8_row_to_qybr_v4x::<false>(t, src, y_out, rg_out, by_out, width)
-            }
-        } else {
-            0
-        }
-    } else if let Some(t) = X64V4Token::summon() {
-        if is_bgr {
-            rgb4_u8_row_to_qybr_v4::<true>(t, src, y_out, rg_out, by_out, width)
-        } else {
-            rgb4_u8_row_to_qybr_v4::<false>(t, src, y_out, rg_out, by_out, width)
-        }
-    } else {
-        0
-    };
-    #[cfg(target_arch = "x86_64")]
-    if let Some(t) = X64V3Token::summon() {
-        let rem = width - done;
-        if bpp == 3 {
-            if rem >= 16 {
-                done += if is_bgr {
-                    rgb3_u8_row_to_qybr_v3::<true>(
-                        t,
-                        &src[done * 3..],
-                        &mut y_out[done..width],
-                        &mut rg_out[done..width],
-                        &mut by_out[done..width],
-                        rem,
-                    )
-                } else {
-                    rgb3_u8_row_to_qybr_v3::<false>(
-                        t,
-                        &src[done * 3..],
-                        &mut y_out[done..width],
-                        &mut rg_out[done..width],
-                        &mut by_out[done..width],
-                        rem,
-                    )
-                };
-            }
-        } else if rem >= 8 {
-            done += if is_bgr {
-                rgb4_u8_row_to_qybr_v3::<true>(
-                    t,
-                    &src[done * 4..],
-                    &mut y_out[done..width],
-                    &mut rg_out[done..width],
-                    &mut by_out[done..width],
-                    rem,
-                )
-            } else {
-                rgb4_u8_row_to_qybr_v3::<false>(
-                    t,
-                    &src[done * 4..],
-                    &mut y_out[done..width],
-                    &mut rg_out[done..width],
-                    &mut by_out[done..width],
-                    rem,
-                )
-            };
-        }
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    let done = 0;
+    let src = &src[..width * bpp];
+    let y_out = &mut y_out[..width];
+    let rg_out = &mut rg_out[..width];
+    let by_out = &mut by_out[..width];
 
-    if done < width {
-        incant!(
-            rgb_u8_row_to_qybr_impl(
-                &src[done * bpp..],
-                &mut y_out[done..width],
-                &mut rg_out[done..width],
-                &mut by_out[done..width],
-                bpp,
-                is_bgr,
-            ),
-            [v3, neon, wasm128, scalar]
+    if bpp == 3 {
+        if is_bgr {
+            attuned!(
+                rgb3_u8_to_qybr::<true>(src, y_out, rg_out, by_out),
+                [_v4x, _v3, _neon, _wasm128, _scalar]
+            );
+        } else {
+            attuned!(
+                rgb3_u8_to_qybr::<false>(src, y_out, rg_out, by_out),
+                [_v4x, _v3, _neon, _wasm128, _scalar]
+            );
+        }
+    } else if is_bgr {
+        attuned!(
+            rgb4_u8_to_qybr::<true>(src, y_out, rg_out, by_out),
+            [_v4, _v3, _neon, _wasm128, _scalar]
+        );
+    } else {
+        attuned!(
+            rgb4_u8_to_qybr::<false>(src, y_out, rg_out, by_out),
+            [_v4, _v3, _neon, _wasm128, _scalar]
         );
     }
 }
@@ -245,20 +194,168 @@ pub fn rgb_u8_row_to_qybr_planes(
 /// linear-to-sRGB conversion.
 pub fn srgb_f32_planes_to_qybr_inplace(r_y: &mut [f32], g_rg: &mut [f32], b_by: &mut [f32]) {
     let n = r_y.len().min(g_rg.len()).min(b_by.len());
-    #[cfg(target_arch = "x86_64")]
-    let done = if let Some(t) = X64V4Token::summon() {
-        srgb_f32_to_qybr_v4(t, &mut r_y[..n], &mut g_rg[..n], &mut b_by[..n])
-    } else {
-        0
-    };
-    #[cfg(not(target_arch = "x86_64"))]
-    let done = 0;
-    if done < n {
-        incant!(
-            srgb_f32_to_qybr_impl(&mut r_y[done..n], &mut g_rg[done..n], &mut b_by[done..n],),
-            [v3, neon, wasm128, scalar]
-        );
+    attuned!(
+        srgb_f32_to_qybr(&mut r_y[..n], &mut g_rg[..n], &mut b_by[..n]),
+        [_v4, _v3, _neon, _wasm128, _scalar]
+    );
+}
+
+#[attune(_*_t, +v4, define(f32x16))]
+fn srgb_f32_to_qybr(token: Token, p0: &mut [f32], p1: &mut [f32], p2: &mut [f32]) {
+    let vwr = f32x16::splat_t(token, WR);
+    let vwg = f32x16::splat_t(token, WG);
+    let vwb = f32x16::splat_t(token, WB);
+    let vk0 = f32x16::splat_t(token, K0_255);
+    let vk2 = f32x16::splat_t(token, K2_255);
+    let valpha = f32x16::splat_t(token, ALPHA_255);
+    let one = f32x16::splat_t(token, 1.0);
+    let c128 = f32x16::splat_t(token, 128.0);
+    let s_rg = f32x16::splat_t(token, FWD_RG_SCALE);
+    let s_by = f32x16::splat_t(token, FWD_BY_SCALE);
+    let v_zero = f32x16::zero_t(token);
+    let v_255 = f32x16::splat_t(token, 255.0);
+
+    let (c0, r0) = p0.as_chunks_mut::<16>();
+    let (c1, r1) = p1.as_chunks_mut::<16>();
+    let (c2, r2) = p2.as_chunks_mut::<16>();
+    for ((a, b), c) in c0.iter_mut().zip(c1).zip(c2) {
+        let r = f32x16::load_t(token, a);
+        let g = f32x16::load_t(token, b);
+        let bl = f32x16::load_t(token, c);
+        let s_gam = (vwr * r + vwg * g) + vwb * bl;
+        let rg = r - g;
+        let by = bl - s_gam;
+        let q = vk0 * (rg * rg) + vk2 * (by * by);
+        let s_cl = ((s_gam + q) / (one + valpha * q)).clamp(v_zero, v_255);
+        s_cl.store(a);
+        (c128 + s_rg * rg).store(b);
+        (c128 + s_by * by).store(c);
     }
+    for ((a, b), c) in r0.iter_mut().zip(r1).zip(r2) {
+        let (y, rg, by) = srgb_255_to_qybr(*a, *b, *c);
+        *a = y;
+        *b = rg;
+        *c = by;
+    }
+}
+
+#[inline(always)]
+fn rgb_u8_tail_scalar<const BPP: usize, const IS_BGR: bool>(
+    src: &[u8],
+    y_out: &mut [f32],
+    rg_out: &mut [f32],
+    by_out: &mut [f32],
+) {
+    let (r_off, b_off) = if IS_BGR { (2, 0) } else { (0, 2) };
+    for (px, ((yo, rgo), byo)) in src
+        .as_chunks::<BPP>()
+        .0
+        .iter()
+        .zip(y_out.iter_mut().zip(rg_out).zip(by_out))
+    {
+        let (y, rg, by) = srgb_255_to_qybr(px[r_off] as f32, px[1] as f32, px[b_off] as f32);
+        *yo = y;
+        *rgo = rg;
+        *byo = by;
+    }
+}
+
+/// Shared AVX-512 16-pixel forward core (zero FMA, exact binary32 parity).
+#[cfg(target_arch = "x86_64")]
+#[attune(v4, import_intrinsics)]
+fn qybr_fwd_16_v4(
+    r: __m512,
+    g: __m512,
+    b: __m512,
+    yo: &mut [f32; 16],
+    rgo: &mut [f32; 16],
+    byo: &mut [f32; 16],
+) {
+    let s_gam = _mm512_add_ps(
+        _mm512_add_ps(
+            _mm512_mul_ps(_mm512_set1_ps(WR), r),
+            _mm512_mul_ps(_mm512_set1_ps(WG), g),
+        ),
+        _mm512_mul_ps(_mm512_set1_ps(WB), b),
+    );
+    let rg = _mm512_sub_ps(r, g);
+    let by = _mm512_sub_ps(b, s_gam);
+    let q = _mm512_add_ps(
+        _mm512_mul_ps(_mm512_set1_ps(K0_255), _mm512_mul_ps(rg, rg)),
+        _mm512_mul_ps(_mm512_set1_ps(K2_255), _mm512_mul_ps(by, by)),
+    );
+    let s_cl = _mm512_min_ps(
+        _mm512_max_ps(
+            _mm512_div_ps(
+                _mm512_add_ps(s_gam, q),
+                _mm512_add_ps(
+                    _mm512_set1_ps(1.0),
+                    _mm512_mul_ps(_mm512_set1_ps(ALPHA_255), q),
+                ),
+            ),
+            _mm512_setzero_ps(),
+        ),
+        _mm512_set1_ps(255.0),
+    );
+    let c128 = _mm512_set1_ps(128.0);
+    _mm512_storeu_ps(yo, s_cl);
+    _mm512_storeu_ps(
+        rgo,
+        _mm512_add_ps(c128, _mm512_mul_ps(_mm512_set1_ps(FWD_RG_SCALE), rg)),
+    );
+    _mm512_storeu_ps(
+        byo,
+        _mm512_add_ps(c128, _mm512_mul_ps(_mm512_set1_ps(FWD_BY_SCALE), by)),
+    );
+}
+
+/// Shared AVX2 8-pixel forward core (zero FMA, exact binary32 parity).
+#[cfg(target_arch = "x86_64")]
+#[attune(v3, import_intrinsics)]
+fn qybr_fwd_8_v3(
+    r: __m256,
+    g: __m256,
+    b: __m256,
+    yo: &mut [f32; 8],
+    rgo: &mut [f32; 8],
+    byo: &mut [f32; 8],
+) {
+    let s_gam = _mm256_add_ps(
+        _mm256_add_ps(
+            _mm256_mul_ps(_mm256_set1_ps(WR), r),
+            _mm256_mul_ps(_mm256_set1_ps(WG), g),
+        ),
+        _mm256_mul_ps(_mm256_set1_ps(WB), b),
+    );
+    let rg = _mm256_sub_ps(r, g);
+    let by = _mm256_sub_ps(b, s_gam);
+    let q = _mm256_add_ps(
+        _mm256_mul_ps(_mm256_set1_ps(K0_255), _mm256_mul_ps(rg, rg)),
+        _mm256_mul_ps(_mm256_set1_ps(K2_255), _mm256_mul_ps(by, by)),
+    );
+    let s_cl = _mm256_min_ps(
+        _mm256_max_ps(
+            _mm256_div_ps(
+                _mm256_add_ps(s_gam, q),
+                _mm256_add_ps(
+                    _mm256_set1_ps(1.0),
+                    _mm256_mul_ps(_mm256_set1_ps(ALPHA_255), q),
+                ),
+            ),
+            _mm256_setzero_ps(),
+        ),
+        _mm256_set1_ps(255.0),
+    );
+    let c128 = _mm256_set1_ps(128.0);
+    _mm256_storeu_ps(yo, s_cl);
+    _mm256_storeu_ps(
+        rgo,
+        _mm256_add_ps(c128, _mm256_mul_ps(_mm256_set1_ps(FWD_RG_SCALE), rg)),
+    );
+    _mm256_storeu_ps(
+        byo,
+        _mm256_add_ps(c128, _mm256_mul_ps(_mm256_set1_ps(FWD_BY_SCALE), by)),
+    );
 }
 
 /// VBMI (`vpermt2b`) deinterleave tables for 32 packed RGB3 pixels (96 bytes).
@@ -287,54 +384,36 @@ static DEILV_RGB32_C2: [u8; 64] = {
     t
 };
 
-/// AVX-512 V4x (VBMI): 32 RGB3/BGR3 pixels per iteration via two `vpermt2b` deinterleaves.
+/// AVX-512 V4x (VBMI): 32 RGB3/BGR3 pixels/iter via two `vpermt2b` deinterleaves,
+/// delegating any `<32`-pixel tail directly to AVX2 V3.
 #[cfg(target_arch = "x86_64")]
-#[arcane(import_intrinsics)]
-fn rgb3_u8_row_to_qybr_v4x<const IS_BGR: bool>(
+#[attune(import_intrinsics)]
+fn rgb3_u8_to_qybr_v4x_t<const IS_BGR: bool>(
     _t: X64V4xToken,
     src: &[u8],
     y_out: &mut [f32],
     rg_out: &mut [f32],
     by_out: &mut [f32],
-    width: usize,
-) -> usize {
-    let groups = width / 32;
-    if groups == 0 {
-        return 0;
-    }
-
-    let vwr = _mm512_set1_ps(WR);
-    let vwg = _mm512_set1_ps(WG);
-    let vwb = _mm512_set1_ps(WB);
-    let vk0 = _mm512_set1_ps(K0_255);
-    let vk2 = _mm512_set1_ps(K2_255);
-    let valpha = _mm512_set1_ps(ALPHA_255);
-    let one = _mm512_set1_ps(1.0);
-    let c128 = _mm512_set1_ps(128.0);
-    let s_rg = _mm512_set1_ps(FWD_RG_SCALE);
-    let s_by = _mm512_set1_ps(FWD_BY_SCALE);
-    let v_zero = _mm512_setzero_ps();
-    let v_255 = _mm512_set1_ps(255.0);
-
+) {
     let idx_c01 = _mm512_loadu_si512(&DEILV_RGB32_C01);
     let idx_c2 = _mm512_loadu_si512(&DEILV_RGB32_C2);
 
-    let done = groups * 32;
-    let src_chunks = src[..groups * 96].as_chunks::<96>().0;
-    let yc = y_out[..done].as_chunks_mut::<32>().0;
-    let rgc = rg_out[..done].as_chunks_mut::<32>().0;
-    let byc = by_out[..done].as_chunks_mut::<32>().0;
+    let (src_chunks, src_rem) = src.as_chunks::<96>();
+    let (yc, y_rem) = y_out.as_chunks_mut::<32>();
+    let (rgc, rg_rem) = rg_out.as_chunks_mut::<32>();
+    let (byc, by_rem) = by_out.as_chunks_mut::<32>();
 
-    for (chunk_idx, ((yo, rgo), byo)) in yc.iter_mut().zip(rgc).zip(byc).enumerate() {
-        let (s0, s1) = src_chunks[chunk_idx].split_at(64);
+    for (s, ((yo, rgo), byo)) in src_chunks.iter().zip(yc.iter_mut().zip(rgc).zip(byc)) {
+        let (s0, s1) = s.split_at(64);
         let a = _mm512_loadu_si512(<&[u8; 64]>::try_from(s0).unwrap());
-        let b_lo = _mm256_loadu_si256(<&[u8; 32]>::try_from(s1).unwrap());
-        let b = _mm512_castsi256_si512(b_lo);
-
+        let b = _mm512_castsi256_si512(_mm256_loadu_si256(<&[u8; 32]>::try_from(s1).unwrap()));
         let c01 = _mm512_permutex2var_epi8(a, idx_c01, b);
         let c2v = _mm512_permutex2var_epi8(a, idx_c2, b);
 
-        // First 16 pixels
+        let (yo0, yo1) = yo.split_at_mut(16);
+        let (rgo0, rgo1) = rgo.split_at_mut(16);
+        let (byo0, byo1) = byo.split_at_mut(16);
+
         let ch0_0 = _mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm512_castsi512_si128(c01)));
         let g0 = _mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32::<2>(c01)));
         let ch2_0 = _mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm512_castsi512_si128(c2v)));
@@ -343,41 +422,15 @@ fn rgb3_u8_row_to_qybr_v4x<const IS_BGR: bool>(
         } else {
             (ch0_0, ch2_0)
         };
-
-        let s_gam0 = _mm512_add_ps(
-            _mm512_add_ps(_mm512_mul_ps(vwr, r0), _mm512_mul_ps(vwg, g0)),
-            _mm512_mul_ps(vwb, b0),
-        );
-        let rg0 = _mm512_sub_ps(r0, g0);
-        let by0 = _mm512_sub_ps(b0, s_gam0);
-        let q0 = _mm512_add_ps(
-            _mm512_mul_ps(vk0, _mm512_mul_ps(rg0, rg0)),
-            _mm512_mul_ps(vk2, _mm512_mul_ps(by0, by0)),
-        );
-        let s_cl0 = _mm512_min_ps(
-            _mm512_max_ps(
-                _mm512_div_ps(
-                    _mm512_add_ps(s_gam0, q0),
-                    _mm512_add_ps(one, _mm512_mul_ps(valpha, q0)),
-                ),
-                v_zero,
-            ),
-            v_255,
-        );
-        let (yo0, yo1) = yo.split_at_mut(16);
-        let (rgo0, rgo1) = rgo.split_at_mut(16);
-        let (byo0, byo1) = byo.split_at_mut(16);
-        _mm512_storeu_ps(<&mut [f32; 16]>::try_from(yo0).unwrap(), s_cl0);
-        _mm512_storeu_ps(
+        qybr_fwd_16_v4(
+            r0,
+            g0,
+            b0,
+            <&mut [f32; 16]>::try_from(yo0).unwrap(),
             <&mut [f32; 16]>::try_from(rgo0).unwrap(),
-            _mm512_add_ps(c128, _mm512_mul_ps(s_rg, rg0)),
-        );
-        _mm512_storeu_ps(
             <&mut [f32; 16]>::try_from(byo0).unwrap(),
-            _mm512_add_ps(c128, _mm512_mul_ps(s_by, by0)),
         );
 
-        // Second 16 pixels
         let ch0_1 = _mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32::<1>(c01)));
         let g1 = _mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32::<3>(c01)));
         let ch2_1 = _mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32::<1>(c2v)));
@@ -386,137 +439,30 @@ fn rgb3_u8_row_to_qybr_v4x<const IS_BGR: bool>(
         } else {
             (ch0_1, ch2_1)
         };
-
-        let s_gam1 = _mm512_add_ps(
-            _mm512_add_ps(_mm512_mul_ps(vwr, r1), _mm512_mul_ps(vwg, g1)),
-            _mm512_mul_ps(vwb, b1),
-        );
-        let rg1 = _mm512_sub_ps(r1, g1);
-        let by1 = _mm512_sub_ps(b1, s_gam1);
-        let q1 = _mm512_add_ps(
-            _mm512_mul_ps(vk0, _mm512_mul_ps(rg1, rg1)),
-            _mm512_mul_ps(vk2, _mm512_mul_ps(by1, by1)),
-        );
-        let s_cl1 = _mm512_min_ps(
-            _mm512_max_ps(
-                _mm512_div_ps(
-                    _mm512_add_ps(s_gam1, q1),
-                    _mm512_add_ps(one, _mm512_mul_ps(valpha, q1)),
-                ),
-                v_zero,
-            ),
-            v_255,
-        );
-        _mm512_storeu_ps(<&mut [f32; 16]>::try_from(yo1).unwrap(), s_cl1);
-        _mm512_storeu_ps(
+        qybr_fwd_16_v4(
+            r1,
+            g1,
+            b1,
+            <&mut [f32; 16]>::try_from(yo1).unwrap(),
             <&mut [f32; 16]>::try_from(rgo1).unwrap(),
-            _mm512_add_ps(c128, _mm512_mul_ps(s_rg, rg1)),
-        );
-        _mm512_storeu_ps(
             <&mut [f32; 16]>::try_from(byo1).unwrap(),
-            _mm512_add_ps(c128, _mm512_mul_ps(s_by, by1)),
         );
     }
-    done
+
+    if !y_rem.is_empty() {
+        rgb3_u8_to_qybr_v3::<IS_BGR>(src_rem, y_rem, rg_rem, by_rem);
+    }
 }
 
-/// AVX-512 V4: 16 RGBA4/BGRA4 pixels per iteration via single 64-byte load + shift/mask.
+/// AVX2 V3: 16 RGB3/BGR3 pixels/iter via `pshufb` 48-byte deinterleave + scalar tail.
 #[cfg(target_arch = "x86_64")]
-#[arcane(import_intrinsics)]
-fn rgb4_u8_row_to_qybr_v4<const IS_BGR: bool>(
-    _t: X64V4Token,
+#[attune(_v3, _v3_t, import_intrinsics)]
+fn rgb3_u8_to_qybr<const IS_BGR: bool>(
     src: &[u8],
     y_out: &mut [f32],
     rg_out: &mut [f32],
     by_out: &mut [f32],
-    width: usize,
-) -> usize {
-    let groups = width / 16;
-    if groups == 0 {
-        return 0;
-    }
-
-    let vwr = _mm512_set1_ps(WR);
-    let vwg = _mm512_set1_ps(WG);
-    let vwb = _mm512_set1_ps(WB);
-    let vk0 = _mm512_set1_ps(K0_255);
-    let vk2 = _mm512_set1_ps(K2_255);
-    let valpha = _mm512_set1_ps(ALPHA_255);
-    let one = _mm512_set1_ps(1.0);
-    let c128 = _mm512_set1_ps(128.0);
-    let s_rg = _mm512_set1_ps(FWD_RG_SCALE);
-    let s_by = _mm512_set1_ps(FWD_BY_SCALE);
-    let mask_ff = _mm512_set1_epi32(0xFF);
-    let v_zero = _mm512_setzero_ps();
-    let v_255 = _mm512_set1_ps(255.0);
-
-    let done = groups * 16;
-    let src_chunks = src[..groups * 64].as_chunks::<64>().0;
-    let yc = y_out[..done].as_chunks_mut::<16>().0;
-    let rgc = rg_out[..done].as_chunks_mut::<16>().0;
-    let byc = by_out[..done].as_chunks_mut::<16>().0;
-
-    for (chunk_idx, ((yo, rgo), byo)) in yc.iter_mut().zip(rgc).zip(byc).enumerate() {
-        let px = _mm512_loadu_si512(&src_chunks[chunk_idx]);
-        let ch0 = _mm512_cvtepi32_ps(_mm512_and_si512(px, mask_ff));
-        let g = _mm512_cvtepi32_ps(_mm512_and_si512(_mm512_srli_epi32::<8>(px), mask_ff));
-        let ch2 = _mm512_cvtepi32_ps(_mm512_and_si512(_mm512_srli_epi32::<16>(px), mask_ff));
-        let (r, b) = if IS_BGR { (ch2, ch0) } else { (ch0, ch2) };
-
-        let s_gam = _mm512_add_ps(
-            _mm512_add_ps(_mm512_mul_ps(vwr, r), _mm512_mul_ps(vwg, g)),
-            _mm512_mul_ps(vwb, b),
-        );
-        let rg = _mm512_sub_ps(r, g);
-        let by = _mm512_sub_ps(b, s_gam);
-        let q = _mm512_add_ps(
-            _mm512_mul_ps(vk0, _mm512_mul_ps(rg, rg)),
-            _mm512_mul_ps(vk2, _mm512_mul_ps(by, by)),
-        );
-        let s_cl = _mm512_min_ps(
-            _mm512_max_ps(
-                _mm512_div_ps(
-                    _mm512_add_ps(s_gam, q),
-                    _mm512_add_ps(one, _mm512_mul_ps(valpha, q)),
-                ),
-                v_zero,
-            ),
-            v_255,
-        );
-        _mm512_storeu_ps(yo, s_cl);
-        _mm512_storeu_ps(rgo, _mm512_add_ps(c128, _mm512_mul_ps(s_rg, rg)));
-        _mm512_storeu_ps(byo, _mm512_add_ps(c128, _mm512_mul_ps(s_by, by)));
-    }
-    done
-}
-
-/// AVX2 V3: 16 RGB3/BGR3 pixels per iteration via `pshufb` 48-byte deinterleave.
-#[cfg(target_arch = "x86_64")]
-#[arcane(import_intrinsics)]
-fn rgb3_u8_row_to_qybr_v3<const IS_BGR: bool>(
-    _t: X64V3Token,
-    src: &[u8],
-    y_out: &mut [f32],
-    rg_out: &mut [f32],
-    by_out: &mut [f32],
-    width: usize,
-) -> usize {
-    let groups = width / 16;
-
-    let vwr = _mm256_set1_ps(WR);
-    let vwg = _mm256_set1_ps(WG);
-    let vwb = _mm256_set1_ps(WB);
-    let vk0 = _mm256_set1_ps(K0_255);
-    let vk2 = _mm256_set1_ps(K2_255);
-    let valpha = _mm256_set1_ps(ALPHA_255);
-    let one = _mm256_set1_ps(1.0);
-    let c128 = _mm256_set1_ps(128.0);
-    let s_rg = _mm256_set1_ps(FWD_RG_SCALE);
-    let s_by = _mm256_set1_ps(FWD_BY_SCALE);
-    let v_zero = _mm256_setzero_ps();
-    let v_255 = _mm256_set1_ps(255.0);
-
-    // 48-byte -> 3x16-byte deinterleave masks (-1 zeros that lane for OR combine)
+) {
     let m0_c0 = _mm_setr_epi8(0, 3, 6, 9, 12, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
     let m1_c0 = _mm_setr_epi8(-1, -1, -1, -1, -1, -1, 2, 5, 8, 11, 14, -1, -1, -1, -1, -1);
     let m2_c0 = _mm_setr_epi8(-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 1, 4, 7, 10, 13);
@@ -529,14 +475,12 @@ fn rgb3_u8_row_to_qybr_v3<const IS_BGR: bool>(
     let m1_c2 = _mm_setr_epi8(-1, -1, -1, -1, -1, 1, 4, 7, 10, 13, -1, -1, -1, -1, -1, -1);
     let m2_c2 = _mm_setr_epi8(-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0, 3, 6, 9, 12, 15);
 
-    let done = groups * 16;
-    let src_chunks = src[..groups * 48].as_chunks::<48>().0;
-    let yc = y_out[..done].as_chunks_mut::<16>().0;
-    let rgc = rg_out[..done].as_chunks_mut::<16>().0;
-    let byc = by_out[..done].as_chunks_mut::<16>().0;
+    let (src_chunks, src_rem) = src.as_chunks::<48>();
+    let (yc, y_rem) = y_out.as_chunks_mut::<16>();
+    let (rgc, rg_rem) = rg_out.as_chunks_mut::<16>();
+    let (byc, by_rem) = by_out.as_chunks_mut::<16>();
 
-    for (chunk_idx, ((yo, rgo), byo)) in yc.iter_mut().zip(rgc).zip(byc).enumerate() {
-        let s = &src_chunks[chunk_idx];
+    for (s, ((yo, rgo), byo)) in src_chunks.iter().zip(yc.iter_mut().zip(rgc).zip(byc)) {
         let v0 = _mm_loadu_si128(<&[u8; 16]>::try_from(&s[0..16]).unwrap());
         let v1 = _mm_loadu_si128(<&[u8; 16]>::try_from(&s[16..32]).unwrap());
         let v2 = _mm_loadu_si128(<&[u8; 16]>::try_from(&s[32..48]).unwrap());
@@ -559,311 +503,367 @@ fn rgb3_u8_row_to_qybr_v3<const IS_BGR: bool>(
         let (rgo0, rgo1) = rgo.split_at_mut(8);
         let (byo0, byo1) = byo.split_at_mut(8);
 
-        // Low 8 pixels
-        let r0 = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(r_b));
-        let g0 = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(c1_b));
-        let b0 = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(b_b));
-        let s_gam0 = _mm256_add_ps(
-            _mm256_add_ps(_mm256_mul_ps(vwr, r0), _mm256_mul_ps(vwg, g0)),
-            _mm256_mul_ps(vwb, b0),
-        );
-        let rg0 = _mm256_sub_ps(r0, g0);
-        let by0 = _mm256_sub_ps(b0, s_gam0);
-        let q0 = _mm256_add_ps(
-            _mm256_mul_ps(vk0, _mm256_mul_ps(rg0, rg0)),
-            _mm256_mul_ps(vk2, _mm256_mul_ps(by0, by0)),
-        );
-        let s_cl0 = _mm256_min_ps(
-            _mm256_max_ps(
-                _mm256_div_ps(
-                    _mm256_add_ps(s_gam0, q0),
-                    _mm256_add_ps(one, _mm256_mul_ps(valpha, q0)),
-                ),
-                v_zero,
-            ),
-            v_255,
-        );
-        _mm256_storeu_ps(<&mut [f32; 8]>::try_from(yo0).unwrap(), s_cl0);
-        _mm256_storeu_ps(
+        qybr_fwd_8_v3(
+            _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(r_b)),
+            _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(c1_b)),
+            _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(b_b)),
+            <&mut [f32; 8]>::try_from(yo0).unwrap(),
             <&mut [f32; 8]>::try_from(rgo0).unwrap(),
-            _mm256_add_ps(c128, _mm256_mul_ps(s_rg, rg0)),
-        );
-        _mm256_storeu_ps(
             <&mut [f32; 8]>::try_from(byo0).unwrap(),
-            _mm256_add_ps(c128, _mm256_mul_ps(s_by, by0)),
         );
-
-        // High 8 pixels
-        let r1 = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_srli_si128::<8>(r_b)));
-        let g1 = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_srli_si128::<8>(c1_b)));
-        let b1 = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_srli_si128::<8>(b_b)));
-        let s_gam1 = _mm256_add_ps(
-            _mm256_add_ps(_mm256_mul_ps(vwr, r1), _mm256_mul_ps(vwg, g1)),
-            _mm256_mul_ps(vwb, b1),
-        );
-        let rg1 = _mm256_sub_ps(r1, g1);
-        let by1 = _mm256_sub_ps(b1, s_gam1);
-        let q1 = _mm256_add_ps(
-            _mm256_mul_ps(vk0, _mm256_mul_ps(rg1, rg1)),
-            _mm256_mul_ps(vk2, _mm256_mul_ps(by1, by1)),
-        );
-        let s_cl1 = _mm256_min_ps(
-            _mm256_max_ps(
-                _mm256_div_ps(
-                    _mm256_add_ps(s_gam1, q1),
-                    _mm256_add_ps(one, _mm256_mul_ps(valpha, q1)),
-                ),
-                v_zero,
-            ),
-            v_255,
-        );
-        _mm256_storeu_ps(<&mut [f32; 8]>::try_from(yo1).unwrap(), s_cl1);
-        _mm256_storeu_ps(
+        qybr_fwd_8_v3(
+            _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_srli_si128::<8>(r_b))),
+            _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_srli_si128::<8>(c1_b))),
+            _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_srli_si128::<8>(b_b))),
+            <&mut [f32; 8]>::try_from(yo1).unwrap(),
             <&mut [f32; 8]>::try_from(rgo1).unwrap(),
-            _mm256_add_ps(c128, _mm256_mul_ps(s_rg, rg1)),
-        );
-        _mm256_storeu_ps(
             <&mut [f32; 8]>::try_from(byo1).unwrap(),
-            _mm256_add_ps(c128, _mm256_mul_ps(s_by, by1)),
         );
     }
-    done
+
+    rgb_u8_tail_scalar::<3, IS_BGR>(src_rem, y_rem, rg_rem, by_rem);
 }
 
-/// AVX2 V3: 8 RGBA4/BGRA4 pixels per iteration via single 32-byte load + shift/mask.
+/// AVX-512 V4: 16 RGBA4/BGRA4 pixels/iter via 64-byte load + shift/mask,
+/// delegating any `<16`-pixel tail directly to AVX2 V3.
 #[cfg(target_arch = "x86_64")]
-#[arcane(import_intrinsics)]
-fn rgb4_u8_row_to_qybr_v3<const IS_BGR: bool>(
-    _t: X64V3Token,
+#[attune(import_intrinsics)]
+fn rgb4_u8_to_qybr_v4_t<const IS_BGR: bool>(
+    _t: X64V4Token,
     src: &[u8],
     y_out: &mut [f32],
     rg_out: &mut [f32],
     by_out: &mut [f32],
-    width: usize,
-) -> usize {
-    let groups = width / 8;
+) {
+    let mask_ff = _mm512_set1_epi32(0xFF);
+    let (src_chunks, src_rem) = src.as_chunks::<64>();
+    let (yc, y_rem) = y_out.as_chunks_mut::<16>();
+    let (rgc, rg_rem) = rg_out.as_chunks_mut::<16>();
+    let (byc, by_rem) = by_out.as_chunks_mut::<16>();
 
-    let vwr = _mm256_set1_ps(WR);
-    let vwg = _mm256_set1_ps(WG);
-    let vwb = _mm256_set1_ps(WB);
-    let vk0 = _mm256_set1_ps(K0_255);
-    let vk2 = _mm256_set1_ps(K2_255);
-    let valpha = _mm256_set1_ps(ALPHA_255);
-    let one = _mm256_set1_ps(1.0);
-    let c128 = _mm256_set1_ps(128.0);
-    let s_rg = _mm256_set1_ps(FWD_RG_SCALE);
-    let s_by = _mm256_set1_ps(FWD_BY_SCALE);
+    for (s, ((yo, rgo), byo)) in src_chunks.iter().zip(yc.iter_mut().zip(rgc).zip(byc)) {
+        let px = _mm512_loadu_si512(s);
+        let ch0 = _mm512_cvtepi32_ps(_mm512_and_si512(px, mask_ff));
+        let g = _mm512_cvtepi32_ps(_mm512_and_si512(_mm512_srli_epi32::<8>(px), mask_ff));
+        let ch2 = _mm512_cvtepi32_ps(_mm512_and_si512(_mm512_srli_epi32::<16>(px), mask_ff));
+        let (r, b) = if IS_BGR { (ch2, ch0) } else { (ch0, ch2) };
+        qybr_fwd_16_v4(r, g, b, yo, rgo, byo);
+    }
+
+    if !y_rem.is_empty() {
+        rgb4_u8_to_qybr_v3::<IS_BGR>(src_rem, y_rem, rg_rem, by_rem);
+    }
+}
+
+/// AVX2 V3: 8 RGBA4/BGRA4 pixels/iter via 32-byte load + shift/mask + scalar tail.
+#[cfg(target_arch = "x86_64")]
+#[attune(_v3, _v3_t, import_intrinsics)]
+fn rgb4_u8_to_qybr<const IS_BGR: bool>(
+    src: &[u8],
+    y_out: &mut [f32],
+    rg_out: &mut [f32],
+    by_out: &mut [f32],
+) {
     let mask_ff = _mm256_set1_epi32(0xFF);
-    let v_zero = _mm256_setzero_ps();
-    let v_255 = _mm256_set1_ps(255.0);
+    let (src_chunks, src_rem) = src.as_chunks::<32>();
+    let (yc, y_rem) = y_out.as_chunks_mut::<8>();
+    let (rgc, rg_rem) = rg_out.as_chunks_mut::<8>();
+    let (byc, by_rem) = by_out.as_chunks_mut::<8>();
 
-    let done = groups * 8;
-    let src_chunks = src[..groups * 32].as_chunks::<32>().0;
-    let yc = y_out[..done].as_chunks_mut::<8>().0;
-    let rgc = rg_out[..done].as_chunks_mut::<8>().0;
-    let byc = by_out[..done].as_chunks_mut::<8>().0;
-
-    for (chunk_idx, ((yo, rgo), byo)) in yc.iter_mut().zip(rgc).zip(byc).enumerate() {
-        let px = _mm256_loadu_si256(&src_chunks[chunk_idx]);
+    for (s, ((yo, rgo), byo)) in src_chunks.iter().zip(yc.iter_mut().zip(rgc).zip(byc)) {
+        let px = _mm256_loadu_si256(s);
         let ch0 = _mm256_cvtepi32_ps(_mm256_and_si256(px, mask_ff));
         let g = _mm256_cvtepi32_ps(_mm256_and_si256(_mm256_srli_epi32::<8>(px), mask_ff));
         let ch2 = _mm256_cvtepi32_ps(_mm256_and_si256(_mm256_srli_epi32::<16>(px), mask_ff));
         let (r, b) = if IS_BGR { (ch2, ch0) } else { (ch0, ch2) };
-
-        let s_gam = _mm256_add_ps(
-            _mm256_add_ps(_mm256_mul_ps(vwr, r), _mm256_mul_ps(vwg, g)),
-            _mm256_mul_ps(vwb, b),
-        );
-        let rg = _mm256_sub_ps(r, g);
-        let by = _mm256_sub_ps(b, s_gam);
-        let q = _mm256_add_ps(
-            _mm256_mul_ps(vk0, _mm256_mul_ps(rg, rg)),
-            _mm256_mul_ps(vk2, _mm256_mul_ps(by, by)),
-        );
-        let s_cl = _mm256_min_ps(
-            _mm256_max_ps(
-                _mm256_div_ps(
-                    _mm256_add_ps(s_gam, q),
-                    _mm256_add_ps(one, _mm256_mul_ps(valpha, q)),
-                ),
-                v_zero,
-            ),
-            v_255,
-        );
-        _mm256_storeu_ps(yo, s_cl);
-        _mm256_storeu_ps(rgo, _mm256_add_ps(c128, _mm256_mul_ps(s_rg, rg)));
-        _mm256_storeu_ps(byo, _mm256_add_ps(c128, _mm256_mul_ps(s_by, by)));
+        qybr_fwd_8_v3(r, g, b, yo, rgo, byo);
     }
-    done
+
+    rgb_u8_tail_scalar::<4, IS_BGR>(src_rem, y_rem, rg_rem, by_rem);
 }
 
-#[magetypes(v3, neon, wasm128, scalar)]
-fn rgb_u8_row_to_qybr_impl(
+#[inline(always)]
+fn qybr_fwd_x8_store<T: magetypes::simd::backends::F32x8Backend>(
+    token: T,
+    r: GenericF32x8<T>,
+    g: GenericF32x8<T>,
+    b: GenericF32x8<T>,
+    yo: &mut [f32; 8],
+    rgo: &mut [f32; 8],
+    byo: &mut [f32; 8],
+) {
+    let s_gam = (GenericF32x8::splat_t(token, WR) * r + GenericF32x8::splat_t(token, WG) * g)
+        + GenericF32x8::splat_t(token, WB) * b;
+    let rg = r - g;
+    let by = b - s_gam;
+    let q = GenericF32x8::splat_t(token, K0_255) * (rg * rg)
+        + GenericF32x8::splat_t(token, K2_255) * (by * by);
+    let s_cl = ((s_gam + q)
+        / (GenericF32x8::splat_t(token, 1.0) + GenericF32x8::splat_t(token, ALPHA_255) * q))
+        .clamp(
+            GenericF32x8::zero_t(token),
+            GenericF32x8::splat_t(token, 255.0),
+        );
+    let c128 = GenericF32x8::splat_t(token, 128.0);
+    s_cl.store(yo);
+    (c128 + GenericF32x8::splat_t(token, FWD_RG_SCALE) * rg).store(rgo);
+    (c128 + GenericF32x8::splat_t(token, FWD_BY_SCALE) * by).store(byo);
+}
+
+/// Portable NEON / WASM128 / scalar 3-byte RGB/BGR -> QYbr forward kernel.
+#[attune(_neon_t, _wasm128_t, _scalar_t, define(f32x8))]
+fn rgb3_u8_to_qybr<const IS_BGR: bool>(
     token: Token,
     src: &[u8],
     y_out: &mut [f32],
     rg_out: &mut [f32],
     by_out: &mut [f32],
-    bpp: usize,
-    is_bgr: bool,
 ) {
-    #[allow(non_camel_case_types)]
-    type f32x8 = GenericF32x8<Token>;
+    let (src_chunks, src_rem) = src.as_chunks::<24>();
+    let (yc, y_rem) = y_out.as_chunks_mut::<8>();
+    let (rgc, rg_rem) = rg_out.as_chunks_mut::<8>();
+    let (byc, by_rem) = by_out.as_chunks_mut::<8>();
 
-    let width = y_out.len();
-    let vwr = f32x8::splat_t(token, WR);
-    let vwg = f32x8::splat_t(token, WG);
-    let vwb = f32x8::splat_t(token, WB);
-    let vk0 = f32x8::splat_t(token, K0_255);
-    let vk2 = f32x8::splat_t(token, K2_255);
-    let valpha = f32x8::splat_t(token, ALPHA_255);
-    let one = f32x8::splat_t(token, 1.0);
-    let c128 = f32x8::splat_t(token, 128.0);
-    let s_rg = f32x8::splat_t(token, FWD_RG_SCALE);
-    let s_by = f32x8::splat_t(token, FWD_BY_SCALE);
-    let v_zero = f32x8::splat_t(token, 0.0);
-    let v_255 = f32x8::splat_t(token, 255.0);
+    for (chunk, ((yo, rgo), byo)) in src_chunks.iter().zip(yc.iter_mut().zip(rgc).zip(byc)) {
+        let (ch0, g, ch2) = f32x8::load_rgb_u8_t(token, chunk);
+        let (r, b) = if IS_BGR { (ch2, ch0) } else { (ch0, ch2) };
+        qybr_fwd_x8_store(token, r, g, b, yo, rgo, byo);
+    }
 
-    let (r_off, b_off) = if is_bgr {
-        (2usize, 0usize)
-    } else {
-        (0usize, 2usize)
-    };
+    rgb_u8_tail_scalar::<3, IS_BGR>(src_rem, y_rem, rg_rem, by_rem);
+}
 
-    let (yc, yr) = y_out.as_chunks_mut::<8>();
-    let (rgc, rgr) = rg_out.as_chunks_mut::<8>();
-    let (byc, byr) = by_out.as_chunks_mut::<8>();
+/// Portable NEON / WASM128 / scalar 4-byte RGBA/BGRA -> QYbr forward kernel.
+#[attune(_neon_t, _wasm128_t, _scalar_t, define(f32x8))]
+fn rgb4_u8_to_qybr<const IS_BGR: bool>(
+    token: Token,
+    src: &[u8],
+    y_out: &mut [f32],
+    rg_out: &mut [f32],
+    by_out: &mut [f32],
+) {
+    let (r_off, b_off) = if IS_BGR { (2, 0) } else { (0, 2) };
+    let (src_chunks, src_rem) = src.as_chunks::<32>();
+    let (yc, y_rem) = y_out.as_chunks_mut::<8>();
+    let (rgc, rg_rem) = rg_out.as_chunks_mut::<8>();
+    let (byc, by_rem) = by_out.as_chunks_mut::<8>();
 
-    for (chunk_idx, ((yo, rgo), byo)) in yc.iter_mut().zip(rgc).zip(byc).enumerate() {
-        let base = chunk_idx * 8 * bpp;
+    for (chunk, ((yo, rgo), byo)) in src_chunks.iter().zip(yc.iter_mut().zip(rgc).zip(byc)) {
         let mut r_arr = [0.0f32; 8];
         let mut g_arr = [0.0f32; 8];
         let mut b_arr = [0.0f32; 8];
-        if bpp == 3 {
-            let chunk = &src[base..base + 24];
-            for i in 0..8 {
-                let p = i * 3;
-                r_arr[i] = chunk[p + r_off] as f32;
-                g_arr[i] = chunk[p + 1] as f32;
-                b_arr[i] = chunk[p + b_off] as f32;
-            }
-        } else {
-            let chunk = &src[base..base + 32];
-            for i in 0..8 {
-                let p = i * 4;
-                r_arr[i] = chunk[p + r_off] as f32;
-                g_arr[i] = chunk[p + 1] as f32;
-                b_arr[i] = chunk[p + b_off] as f32;
-            }
+        for i in 0..8 {
+            let p = i * 4;
+            r_arr[i] = chunk[p + r_off] as f32;
+            g_arr[i] = chunk[p + 1] as f32;
+            b_arr[i] = chunk[p + b_off] as f32;
         }
-        let r = f32x8::from_array_t(token, r_arr);
-        let g = f32x8::from_array_t(token, g_arr);
-        let b = f32x8::from_array_t(token, b_arr);
-        let s_gam = (vwr * r + vwg * g) + vwb * b;
-        let rg = r - g;
-        let by = b - s_gam;
-        let q = vk0 * (rg * rg) + vk2 * (by * by);
-        let s_cl = ((s_gam + q) / (one + valpha * q)).clamp(v_zero, v_255);
-        s_cl.store(yo);
-        (c128 + s_rg * rg).store(rgo);
-        (c128 + s_by * by).store(byo);
-    }
-
-    let tail_start = width / 8 * 8;
-    for (i, ((yo, rgo), byo)) in yr.iter_mut().zip(rgr).zip(byr).enumerate() {
-        let p = (tail_start + i) * bpp;
-        let (y, rg, by) = srgb_255_to_qybr(
-            src[p + r_off] as f32,
-            src[p + 1] as f32,
-            src[p + b_off] as f32,
+        qybr_fwd_x8_store(
+            token,
+            f32x8::from_array_t(token, r_arr),
+            f32x8::from_array_t(token, g_arr),
+            f32x8::from_array_t(token, b_arr),
+            yo,
+            rgo,
+            byo,
         );
-        *yo = y;
-        *rgo = rg;
-        *byo = by;
+    }
+
+    rgb_u8_tail_scalar::<4, IS_BGR>(src_rem, y_rem, rg_rem, by_rem);
+}
+
+// ============================================================================
+// SIMD Inverse (Decoder): Q.3 i16 IDCT planes -> RGB8 / BGR8 / RGBA8 / BGRA8
+// ============================================================================
+
+/// Convert one row of `Q.3` centered `i16` QYbr planes (`[Y_cl, Rg, By]`)
+/// into packed 3-byte RGB or BGR (`swap_rb = true`).
+///
+/// Bit-identical across AVX-512 V4x, AVX2 V3, NEON, WASM128, and scalar.
+pub fn qybr_planes_i16_to_rgb_u8(
+    c0: &[i16],
+    c1: &[i16],
+    c2: &[i16],
+    out: &mut [u8],
+    swap_rb: bool,
+) {
+    let n = c0.len();
+    let (c0, c1, c2, out) = (&c0[..n], &c1[..n], &c2[..n], &mut out[..n * 3]);
+    if swap_rb {
+        attuned!(
+            qybr_i16_to_rgb3::<true>(c0, c1, c2, out),
+            [_v4x, _v3, _neon, _wasm128, _scalar]
+        );
+    } else {
+        attuned!(
+            qybr_i16_to_rgb3::<false>(c0, c1, c2, out),
+            [_v4x, _v3, _neon, _wasm128, _scalar]
+        );
     }
 }
 
+/// Convert one row of `Q.3` centered `i16` QYbr planes (`[Y_cl, Rg, By]`)
+/// into packed 4-byte RGBX (`swap_rb = false`) or BGRX (`swap_rb = true`), alpha = 255.
+///
+/// Bit-identical across AVX-512 V4, AVX2 V3, NEON, WASM128, and scalar.
+pub fn qybr_planes_i16_to_xrgba_u8(
+    c0: &[i16],
+    c1: &[i16],
+    c2: &[i16],
+    out: &mut [u8],
+    swap_rb: bool,
+) {
+    let n = c0.len();
+    let (c0, c1, c2, out) = (&c0[..n], &c1[..n], &c2[..n], &mut out[..n * 4]);
+    if swap_rb {
+        attuned!(
+            qybr_i16_to_rgb4::<true>(c0, c1, c2, out),
+            [_v4, _v3, _neon, _wasm128, _scalar]
+        );
+    } else {
+        attuned!(
+            qybr_i16_to_rgb4::<false>(c0, c1, c2, out),
+            [_v4, _v3, _neon, _wasm128, _scalar]
+        );
+    }
+}
+
+#[inline(always)]
+fn qybr_i16_tail_rgb3_scalar<const SWAP_RB: bool>(
+    c0: &[i16],
+    c1: &[i16],
+    c2: &[i16],
+    out: &mut [u8],
+) {
+    for (((&a, &b), &d), o) in c0.iter().zip(c1).zip(c2).zip(out.as_chunks_mut::<3>().0) {
+        let [r, g, bl] = qybr_i16_to_rgb_u8(a, b, d);
+        *o = if SWAP_RB { [bl, g, r] } else { [r, g, bl] };
+    }
+}
+
+#[inline(always)]
+fn qybr_i16_tail_rgb4_scalar<const SWAP_RB: bool>(
+    c0: &[i16],
+    c1: &[i16],
+    c2: &[i16],
+    out: &mut [u8],
+) {
+    for (((&a, &b), &d), o) in c0.iter().zip(c1).zip(c2).zip(out.as_chunks_mut::<4>().0) {
+        let [r, g, bl] = qybr_i16_to_rgb_u8(a, b, d);
+        *o = if SWAP_RB {
+            [bl, g, r, 255]
+        } else {
+            [r, g, bl, 255]
+        };
+    }
+}
+
+/// Shared AVX-512 16-pixel inverse core: Q.3 `i16` -> clamped `f32` `(r, g, b)` in `[0, 255]`.
+/// Zero FMA, exact binary32 parity with scalar.
 #[cfg(target_arch = "x86_64")]
-#[arcane]
-fn srgb_f32_to_qybr_v4(token: X64V4Token, p0: &mut [f32], p1: &mut [f32], p2: &mut [f32]) -> usize {
-    use magetypes::simd::generic::f32x16;
+#[attune(v4, import_intrinsics)]
+fn qybr_inv_16_v4(a: &[i16; 16], b: &[i16; 16], d: &[i16; 16]) -> (__m512, __m512, __m512) {
+    let min_q3 = _mm256_set1_epi16(Q3_MIN);
+    let max_q3 = _mm256_set1_epi16(Q3_MAX);
+    let y_i = _mm256_add_epi16(
+        _mm256_min_epi16(_mm256_max_epi16(_mm256_loadu_si256(a), min_q3), max_q3),
+        _mm256_set1_epi16(1024),
+    );
+    let rg_i = _mm256_min_epi16(_mm256_max_epi16(_mm256_loadu_si256(b), min_q3), max_q3);
+    let by_i = _mm256_min_epi16(_mm256_max_epi16(_mm256_loadu_si256(d), min_q3), max_q3);
 
-    let n = p0.len().min(p1.len()).min(p2.len());
-    let done = n / 16 * 16;
-    let vwr = f32x16::splat_t(token, WR);
-    let vwg = f32x16::splat_t(token, WG);
-    let vwb = f32x16::splat_t(token, WB);
-    let vk0 = f32x16::splat_t(token, K0_255);
-    let vk2 = f32x16::splat_t(token, K2_255);
-    let valpha = f32x16::splat_t(token, ALPHA_255);
-    let one = f32x16::splat_t(token, 1.0);
-    let c128 = f32x16::splat_t(token, 128.0);
-    let s_rg = f32x16::splat_t(token, FWD_RG_SCALE);
-    let s_by = f32x16::splat_t(token, FWD_BY_SCALE);
-
-    let (c0, _) = p0[..done].as_chunks_mut::<16>();
-    let (c1, _) = p1[..done].as_chunks_mut::<16>();
-    let (c2, _) = p2[..done].as_chunks_mut::<16>();
-    for ((a, b), c) in c0.iter_mut().zip(c1).zip(c2) {
-        let r = f32x16::load_t(token, a);
-        let g = f32x16::load_t(token, b);
-        let bl = f32x16::load_t(token, c);
-        let s_gam = (vwr * r + vwg * g) + vwb * bl;
-        let rg = r - g;
-        let by = bl - s_gam;
-        let q = vk0 * (rg * rg) + vk2 * (by * by);
-        let s_cl = (s_gam + q) / (one + valpha * q);
-        s_cl.store(a);
-        (c128 + s_rg * rg).store(b);
-        (c128 + s_by * by).store(c);
-    }
-    done
+    let s_cl = _mm512_mul_ps(
+        _mm512_cvtepi32_ps(_mm512_cvtepi16_epi32(y_i)),
+        _mm512_set1_ps(Q3_SCALE),
+    );
+    let rg = _mm512_mul_ps(
+        _mm512_cvtepi32_ps(_mm512_cvtepi16_epi32(rg_i)),
+        _mm512_set1_ps(INV_RG_SCALE_Q3),
+    );
+    let by = _mm512_mul_ps(
+        _mm512_cvtepi32_ps(_mm512_cvtepi16_epi32(by_i)),
+        _mm512_set1_ps(INV_BY_SCALE_Q3),
+    );
+    let q = _mm512_add_ps(
+        _mm512_mul_ps(_mm512_set1_ps(K0_255), _mm512_mul_ps(rg, rg)),
+        _mm512_mul_ps(_mm512_set1_ps(K2_255), _mm512_mul_ps(by, by)),
+    );
+    let s_gam = _mm512_sub_ps(
+        s_cl,
+        _mm512_mul_ps(
+            q,
+            _mm512_sub_ps(
+                _mm512_set1_ps(1.0),
+                _mm512_mul_ps(_mm512_set1_ps(ALPHA_255), s_cl),
+            ),
+        ),
+    );
+    let zero_f = _mm512_setzero_ps();
+    let max255_f = _mm512_set1_ps(255.0);
+    let bv = _mm512_min_ps(_mm512_max_ps(_mm512_add_ps(s_gam, by), zero_f), max255_f);
+    let gv_raw = _mm512_sub_ps(
+        _mm512_sub_ps(s_gam, _mm512_mul_ps(_mm512_set1_ps(G1), rg)),
+        _mm512_mul_ps(_mm512_set1_ps(G2), by),
+    );
+    let rv = _mm512_min_ps(_mm512_max_ps(_mm512_add_ps(gv_raw, rg), zero_f), max255_f);
+    let gv = _mm512_min_ps(_mm512_max_ps(gv_raw, zero_f), max255_f);
+    (rv, gv, bv)
 }
 
-#[magetypes(v3, neon, wasm128, scalar)]
-fn srgb_f32_to_qybr_impl(token: Token, p0: &mut [f32], p1: &mut [f32], p2: &mut [f32]) {
-    #[allow(non_camel_case_types)]
-    type f32x8 = GenericF32x8<Token>;
-
-    let n = p0.len().min(p1.len()).min(p2.len());
-    let vwr = f32x8::splat_t(token, WR);
-    let vwg = f32x8::splat_t(token, WG);
-    let vwb = f32x8::splat_t(token, WB);
-    let vk0 = f32x8::splat_t(token, K0_255);
-    let vk2 = f32x8::splat_t(token, K2_255);
-    let valpha = f32x8::splat_t(token, ALPHA_255);
-    let one = f32x8::splat_t(token, 1.0);
-    let c128 = f32x8::splat_t(token, 128.0);
-    let s_rg = f32x8::splat_t(token, FWD_RG_SCALE);
-    let s_by = f32x8::splat_t(token, FWD_BY_SCALE);
-
-    let (c0, r0) = p0[..n].as_chunks_mut::<8>();
-    let (c1, r1) = p1[..n].as_chunks_mut::<8>();
-    let (c2, r2) = p2[..n].as_chunks_mut::<8>();
-    for ((a, b), c) in c0.iter_mut().zip(c1).zip(c2) {
-        let r = f32x8::load_t(token, a);
-        let g = f32x8::load_t(token, b);
-        let bl = f32x8::load_t(token, c);
-        let s_gam = (vwr * r + vwg * g) + vwb * bl;
-        let rg = r - g;
-        let by = bl - s_gam;
-        let q = vk0 * (rg * rg) + vk2 * (by * by);
-        let s_cl = (s_gam + q) / (one + valpha * q);
-        s_cl.store(a);
-        (c128 + s_rg * rg).store(b);
-        (c128 + s_by * by).store(c);
-    }
-    for ((a, b), c) in r0.iter_mut().zip(r1).zip(r2) {
-        let (y, rg, by) = srgb_255_to_qybr(*a, *b, *c);
-        *a = y;
-        *b = rg;
-        *c = by;
-    }
+/// Shared AVX2 16-lane Q.3 clamp + Y level-shift (`+1024`).
+#[cfg(target_arch = "x86_64")]
+#[attune(v3, import_intrinsics)]
+fn qybr_clamp_q3_16_v3(a: &[i16; 16], b: &[i16; 16], d: &[i16; 16]) -> (__m256i, __m256i, __m256i) {
+    let min_q3 = _mm256_set1_epi16(Q3_MIN);
+    let max_q3 = _mm256_set1_epi16(Q3_MAX);
+    let y_i = _mm256_add_epi16(
+        _mm256_min_epi16(_mm256_max_epi16(_mm256_loadu_si256(a), min_q3), max_q3),
+        _mm256_set1_epi16(1024),
+    );
+    let rg_i = _mm256_min_epi16(_mm256_max_epi16(_mm256_loadu_si256(b), min_q3), max_q3);
+    let by_i = _mm256_min_epi16(_mm256_max_epi16(_mm256_loadu_si256(d), min_q3), max_q3);
+    (y_i, rg_i, by_i)
 }
 
-// ============================================================================
-// SIMD Inverse (Decoder): i16 IDCT planes -> RGB8 / BGR8 / RGBA8 / BGRA8
-// ============================================================================
+/// Shared AVX2 8-pixel inverse core: widened `i32` Q.3 lanes -> rounded `[0, 255]` `i32` `(r, g, b)`.
+/// Zero FMA, exact nearest-even rounding.
+#[cfg(target_arch = "x86_64")]
+#[attune(v3, import_intrinsics)]
+fn qybr_inv_8_v3(y_i32: __m256i, rg_i32: __m256i, by_i32: __m256i) -> (__m256i, __m256i, __m256i) {
+    let s_cl = _mm256_mul_ps(_mm256_cvtepi32_ps(y_i32), _mm256_set1_ps(Q3_SCALE));
+    let rg = _mm256_mul_ps(_mm256_cvtepi32_ps(rg_i32), _mm256_set1_ps(INV_RG_SCALE_Q3));
+    let by = _mm256_mul_ps(_mm256_cvtepi32_ps(by_i32), _mm256_set1_ps(INV_BY_SCALE_Q3));
+    let q = _mm256_add_ps(
+        _mm256_mul_ps(_mm256_set1_ps(K0_255), _mm256_mul_ps(rg, rg)),
+        _mm256_mul_ps(_mm256_set1_ps(K2_255), _mm256_mul_ps(by, by)),
+    );
+    let s_gam = _mm256_sub_ps(
+        s_cl,
+        _mm256_mul_ps(
+            q,
+            _mm256_sub_ps(
+                _mm256_set1_ps(1.0),
+                _mm256_mul_ps(_mm256_set1_ps(ALPHA_255), s_cl),
+            ),
+        ),
+    );
+    let zero_f = _mm256_setzero_ps();
+    let max255_f = _mm256_set1_ps(255.0);
+    let bv = _mm256_cvtps_epi32(_mm256_min_ps(
+        _mm256_max_ps(_mm256_add_ps(s_gam, by), zero_f),
+        max255_f,
+    ));
+    let gv_raw = _mm256_sub_ps(
+        _mm256_sub_ps(s_gam, _mm256_mul_ps(_mm256_set1_ps(G1), rg)),
+        _mm256_mul_ps(_mm256_set1_ps(G2), by),
+    );
+    let rv = _mm256_cvtps_epi32(_mm256_min_ps(
+        _mm256_max_ps(_mm256_add_ps(gv_raw, rg), zero_f),
+        max255_f,
+    ));
+    let gv = _mm256_cvtps_epi32(_mm256_min_ps(_mm256_max_ps(gv_raw, zero_f), max255_f));
+    (rv, gv, bv)
+}
 
 /// Byte permute table for AVX-512 VBMI (`vpermt2b`) interleaving 32 RGB pixels:
 /// byte `n` picks R (`0..32`), G (`32..64`) or B (`64..96`) of pixel `n / 3`.
@@ -878,291 +878,45 @@ static ILV_RGB32: [u8; 128] = {
     t
 };
 
-/// Convert one row of level-shifted `i16` QYbr planes (`[Y_cl, Rg, By]` in `[0, 255]`)
-/// into packed 3-byte RGB or BGR (`swap_rb = true`).
-///
-/// Bit-identical across AVX-512 V4x, AVX2 V3, NEON, WASM128, and scalar.
-pub fn qybr_planes_i16_to_rgb_u8(
-    c0: &[i16],
-    c1: &[i16],
-    c2: &[i16],
-    out: &mut [u8],
-    swap_rb: bool,
-) {
-    let n = c0.len();
-
-    #[cfg(target_arch = "x86_64")]
-    let mut done = if let Some(t) = X64V4xToken::summon() {
-        if swap_rb {
-            qybr_i16_to_rgb3_v4x::<true>(t, c0, c1, c2, out, n)
-        } else {
-            qybr_i16_to_rgb3_v4x::<false>(t, c0, c1, c2, out, n)
-        }
-    } else {
-        0
-    };
-    #[cfg(target_arch = "x86_64")]
-    if n - done >= 16
-        && let Some(t) = X64V3Token::summon()
-    {
-        done += if swap_rb {
-            qybr_i16_to_rgb3_v3::<true>(
-                t,
-                &c0[done..n],
-                &c1[done..n],
-                &c2[done..n],
-                &mut out[done * 3..n * 3],
-                n - done,
-            )
-        } else {
-            qybr_i16_to_rgb3_v3::<false>(
-                t,
-                &c0[done..n],
-                &c1[done..n],
-                &c2[done..n],
-                &mut out[done * 3..n * 3],
-                n - done,
-            )
-        };
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    let done = 0;
-
-    if done < n {
-        if swap_rb {
-            incant!(
-                qybr_i16_to_bgr3_impl(
-                    &c0[done..n],
-                    &c1[done..n],
-                    &c2[done..n],
-                    &mut out[done * 3..n * 3]
-                ),
-                [v3, neon, wasm128, scalar]
-            );
-        } else {
-            incant!(
-                qybr_i16_to_rgb3_impl(
-                    &c0[done..n],
-                    &c1[done..n],
-                    &c2[done..n],
-                    &mut out[done * 3..n * 3]
-                ),
-                [v3, neon, wasm128, scalar]
-            );
-        }
-    }
-}
-
-/// Convert one row of level-shifted `i16` QYbr planes (`[Y_cl, Rg, By]`)
-/// into packed 4-byte RGBX (`swap_rb = false`) or BGRX (`swap_rb = true`), alpha = 255.
-///
-/// Bit-identical across AVX-512 V4, AVX2 V3, NEON, WASM128, and scalar.
-pub fn qybr_planes_i16_to_xrgba_u8(
-    c0: &[i16],
-    c1: &[i16],
-    c2: &[i16],
-    out: &mut [u8],
-    swap_rb: bool,
-) {
-    let n = c0.len();
-
-    #[cfg(target_arch = "x86_64")]
-    let mut done = if let Some(t) = X64V4Token::summon() {
-        if swap_rb {
-            qybr_i16_to_rgb4_v4::<true>(t, c0, c1, c2, out, n)
-        } else {
-            qybr_i16_to_rgb4_v4::<false>(t, c0, c1, c2, out, n)
-        }
-    } else {
-        0
-    };
-    #[cfg(target_arch = "x86_64")]
-    if n - done >= 16
-        && let Some(t) = X64V3Token::summon()
-    {
-        done += if swap_rb {
-            qybr_i16_to_rgb4_v3::<true>(
-                t,
-                &c0[done..n],
-                &c1[done..n],
-                &c2[done..n],
-                &mut out[done * 4..n * 4],
-                n - done,
-            )
-        } else {
-            qybr_i16_to_rgb4_v3::<false>(
-                t,
-                &c0[done..n],
-                &c1[done..n],
-                &c2[done..n],
-                &mut out[done * 4..n * 4],
-                n - done,
-            )
-        };
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    let done = 0;
-
-    if done < n {
-        if swap_rb {
-            incant!(
-                qybr_i16_to_bgr4_impl(
-                    &c0[done..n],
-                    &c1[done..n],
-                    &c2[done..n],
-                    &mut out[done * 4..n * 4]
-                ),
-                [v3, neon, wasm128, scalar]
-            );
-        } else {
-            incant!(
-                qybr_i16_to_rgb4_impl(
-                    &c0[done..n],
-                    &c1[done..n],
-                    &c2[done..n],
-                    &mut out[done * 4..n * 4]
-                ),
-                [v3, neon, wasm128, scalar]
-            );
-        }
-    }
-}
-
-/// AVX-512 V4x (BW + VBMI): 32 pixels per iteration, direct i16 -> f32 -> u8
-/// with two `vpermt2b` RGB interleaves. Zero FMA, exact banker's rounding.
+/// AVX-512 V4x (BW + VBMI): 32 pixels/iter with two `vpermt2b` RGB3 interleaves,
+/// delegating any `<32`-pixel tail directly to AVX2 V3.
 #[cfg(target_arch = "x86_64")]
-#[arcane(import_intrinsics)]
-fn qybr_i16_to_rgb3_v4x<const SWAP_RB: bool>(
+#[attune(import_intrinsics)]
+fn qybr_i16_to_rgb3_v4x_t<const SWAP_RB: bool>(
     _t: X64V4xToken,
     c0: &[i16],
     c1: &[i16],
     c2: &[i16],
     out: &mut [u8],
-    n: usize,
-) -> usize {
-    let groups = n / 32;
-    if groups == 0 {
-        return 0;
-    }
-
-    let min_q3 = _mm256_set1_epi16(Q3_MIN);
-    let max_q3 = _mm256_set1_epi16(Q3_MAX);
-    let add_1024 = _mm256_set1_epi16(1024);
-
-    let q3_scale = _mm512_set1_ps(Q3_SCALE);
-    let inv_rg = _mm512_set1_ps(INV_RG_SCALE_Q3);
-    let inv_by = _mm512_set1_ps(INV_BY_SCALE_Q3);
-    let k0 = _mm512_set1_ps(K0_255);
-    let k2 = _mm512_set1_ps(K2_255);
-    let alpha = _mm512_set1_ps(ALPHA_255);
-    let one = _mm512_set1_ps(1.0);
-    let g1 = _mm512_set1_ps(G1);
-    let g2 = _mm512_set1_ps(G2);
-    let zero_f = _mm512_setzero_ps();
-    let max255_f = _mm512_set1_ps(255.0);
-
+) {
     let ilv0 = _mm512_loadu_si512(<&[u8; 64]>::try_from(&ILV_RGB32[..64]).unwrap());
     let ilv1 = _mm512_loadu_si512(<&[u8; 64]>::try_from(&ILV_RGB32[64..]).unwrap());
 
-    let c0_chunks = c0[..groups * 32].as_chunks::<32>().0;
-    let c1_chunks = c1[..groups * 32].as_chunks::<32>().0;
-    let c2_chunks = c2[..groups * 32].as_chunks::<32>().0;
-    let out_chunks = out[..groups * 96].as_chunks_mut::<96>().0;
+    let (c0_chunks, c0_rem) = c0.as_chunks::<32>();
+    let (c1_chunks, c1_rem) = c1.as_chunks::<32>();
+    let (c2_chunks, c2_rem) = c2.as_chunks::<32>();
+    let (out_chunks, out_rem) = out.as_chunks_mut::<96>();
 
-    for (g_idx, dst) in out_chunks.iter_mut().enumerate() {
-        let (a0, a1) = c0_chunks[g_idx].split_at(16);
-        let (b0, b1) = c1_chunks[g_idx].split_at(16);
-        let (d0, d1) = c2_chunks[g_idx].split_at(16);
+    for (((a, b), d), dst) in c0_chunks
+        .iter()
+        .zip(c1_chunks)
+        .zip(c2_chunks)
+        .zip(out_chunks)
+    {
+        let (a0, a1) = a.split_at(16);
+        let (b0, b1) = b.split_at(16);
+        let (d0, d1) = d.split_at(16);
 
-        // First 16 pixels
-        let y_i0 = _mm256_add_epi16(
-            _mm256_min_epi16(
-                _mm256_max_epi16(
-                    _mm256_loadu_si256(<&[i16; 16]>::try_from(a0).unwrap()),
-                    min_q3,
-                ),
-                max_q3,
-            ),
-            add_1024,
+        let (rv0, gv0, bv0) = qybr_inv_16_v4(
+            <&[i16; 16]>::try_from(a0).unwrap(),
+            <&[i16; 16]>::try_from(b0).unwrap(),
+            <&[i16; 16]>::try_from(d0).unwrap(),
         );
-        let rg_i0 = _mm256_min_epi16(
-            _mm256_max_epi16(
-                _mm256_loadu_si256(<&[i16; 16]>::try_from(b0).unwrap()),
-                min_q3,
-            ),
-            max_q3,
+        let (rv1, gv1, bv1) = qybr_inv_16_v4(
+            <&[i16; 16]>::try_from(a1).unwrap(),
+            <&[i16; 16]>::try_from(b1).unwrap(),
+            <&[i16; 16]>::try_from(d1).unwrap(),
         );
-        let by_i0 = _mm256_min_epi16(
-            _mm256_max_epi16(
-                _mm256_loadu_si256(<&[i16; 16]>::try_from(d0).unwrap()),
-                min_q3,
-            ),
-            max_q3,
-        );
-
-        let s_cl0 = _mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi16_epi32(y_i0)), q3_scale);
-        let rg0 = _mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi16_epi32(rg_i0)), inv_rg);
-        let by0 = _mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi16_epi32(by_i0)), inv_by);
-        let q0 = _mm512_add_ps(
-            _mm512_mul_ps(k0, _mm512_mul_ps(rg0, rg0)),
-            _mm512_mul_ps(k2, _mm512_mul_ps(by0, by0)),
-        );
-        let s_gam0 = _mm512_sub_ps(
-            s_cl0,
-            _mm512_mul_ps(q0, _mm512_sub_ps(one, _mm512_mul_ps(alpha, s_cl0))),
-        );
-        let bv0 = _mm512_min_ps(_mm512_max_ps(_mm512_add_ps(s_gam0, by0), zero_f), max255_f);
-        let gv0_raw = _mm512_sub_ps(
-            _mm512_sub_ps(s_gam0, _mm512_mul_ps(g1, rg0)),
-            _mm512_mul_ps(g2, by0),
-        );
-        let rv0 = _mm512_min_ps(_mm512_max_ps(_mm512_add_ps(gv0_raw, rg0), zero_f), max255_f);
-        let gv0 = _mm512_min_ps(_mm512_max_ps(gv0_raw, zero_f), max255_f);
-
-        // Second 16 pixels
-        let y_i1 = _mm256_add_epi16(
-            _mm256_min_epi16(
-                _mm256_max_epi16(
-                    _mm256_loadu_si256(<&[i16; 16]>::try_from(a1).unwrap()),
-                    min_q3,
-                ),
-                max_q3,
-            ),
-            add_1024,
-        );
-        let rg_i1 = _mm256_min_epi16(
-            _mm256_max_epi16(
-                _mm256_loadu_si256(<&[i16; 16]>::try_from(b1).unwrap()),
-                min_q3,
-            ),
-            max_q3,
-        );
-        let by_i1 = _mm256_min_epi16(
-            _mm256_max_epi16(
-                _mm256_loadu_si256(<&[i16; 16]>::try_from(d1).unwrap()),
-                min_q3,
-            ),
-            max_q3,
-        );
-
-        let s_cl1 = _mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi16_epi32(y_i1)), q3_scale);
-        let rg1 = _mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi16_epi32(rg_i1)), inv_rg);
-        let by1 = _mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi16_epi32(by_i1)), inv_by);
-        let q1 = _mm512_add_ps(
-            _mm512_mul_ps(k0, _mm512_mul_ps(rg1, rg1)),
-            _mm512_mul_ps(k2, _mm512_mul_ps(by1, by1)),
-        );
-        let s_gam1 = _mm512_sub_ps(
-            s_cl1,
-            _mm512_mul_ps(q1, _mm512_sub_ps(one, _mm512_mul_ps(alpha, s_cl1))),
-        );
-        let bv1 = _mm512_min_ps(_mm512_max_ps(_mm512_add_ps(s_gam1, by1), zero_f), max255_f);
-        let gv1_raw = _mm512_sub_ps(
-            _mm512_sub_ps(s_gam1, _mm512_mul_ps(g1, rg1)),
-            _mm512_mul_ps(g2, by1),
-        );
-        let rv1 = _mm512_min_ps(_mm512_max_ps(_mm512_add_ps(gv1_raw, rg1), zero_f), max255_f);
-        let gv1 = _mm512_min_ps(_mm512_max_ps(gv1_raw, zero_f), max255_f);
 
         let (ch0_lo, ch0_hi, ch2_lo, ch2_hi) = if SWAP_RB {
             (bv0, bv1, rv0, rv1)
@@ -1204,348 +958,148 @@ fn qybr_i16_to_rgb3_v4x<const SWAP_RB: bool>(
             _mm512_castsi512_si256(o1),
         );
     }
-    groups * 32
+
+    if !c0_rem.is_empty() {
+        qybr_i16_to_rgb3_v3::<SWAP_RB>(c0_rem, c1_rem, c2_rem, out_rem);
+    }
 }
 
-/// AVX-512 V4: 16 pixels per iteration directly into packed RGBA8 / BGRA8 (alpha = 255).
+/// AVX2 V3: 16 pixels/iter with 128-bit `pshufb` RGB3 interleave + scalar tail.
 #[cfg(target_arch = "x86_64")]
-#[arcane(import_intrinsics)]
-fn qybr_i16_to_rgb4_v4<const SWAP_RB: bool>(
-    _t: X64V4Token,
-    c0: &[i16],
-    c1: &[i16],
-    c2: &[i16],
-    out: &mut [u8],
-    n: usize,
-) -> usize {
-    let groups = n / 16;
-    if groups == 0 {
-        return 0;
-    }
-
-    let min_q3 = _mm256_set1_epi16(Q3_MIN);
-    let max_q3 = _mm256_set1_epi16(Q3_MAX);
-    let add_1024 = _mm256_set1_epi16(1024);
-
-    let q3_scale = _mm512_set1_ps(Q3_SCALE);
-    let inv_rg = _mm512_set1_ps(INV_RG_SCALE_Q3);
-    let inv_by = _mm512_set1_ps(INV_BY_SCALE_Q3);
-    let k0 = _mm512_set1_ps(K0_255);
-    let k2 = _mm512_set1_ps(K2_255);
-    let alpha = _mm512_set1_ps(ALPHA_255);
-    let one = _mm512_set1_ps(1.0);
-    let g1 = _mm512_set1_ps(G1);
-    let g2 = _mm512_set1_ps(G2);
-    let zero_f = _mm512_setzero_ps();
-    let max255_f = _mm512_set1_ps(255.0);
-    let alpha_ff = _mm512_set1_epi32(0xff00_0000u32 as i32);
-
-    let c0_chunks = c0[..groups * 16].as_chunks::<16>().0;
-    let c1_chunks = c1[..groups * 16].as_chunks::<16>().0;
-    let c2_chunks = c2[..groups * 16].as_chunks::<16>().0;
-    let out_chunks = out[..groups * 64].as_chunks_mut::<64>().0;
-
-    for (g_idx, dst) in out_chunks.iter_mut().enumerate() {
-        let y_i = _mm256_add_epi16(
-            _mm256_min_epi16(
-                _mm256_max_epi16(_mm256_loadu_si256(&c0_chunks[g_idx]), min_q3),
-                max_q3,
-            ),
-            add_1024,
-        );
-        let rg_i = _mm256_min_epi16(
-            _mm256_max_epi16(_mm256_loadu_si256(&c1_chunks[g_idx]), min_q3),
-            max_q3,
-        );
-        let by_i = _mm256_min_epi16(
-            _mm256_max_epi16(_mm256_loadu_si256(&c2_chunks[g_idx]), min_q3),
-            max_q3,
-        );
-
-        let s_cl = _mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi16_epi32(y_i)), q3_scale);
-        let rg = _mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi16_epi32(rg_i)), inv_rg);
-        let by = _mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi16_epi32(by_i)), inv_by);
-        let q = _mm512_add_ps(
-            _mm512_mul_ps(k0, _mm512_mul_ps(rg, rg)),
-            _mm512_mul_ps(k2, _mm512_mul_ps(by, by)),
-        );
-        let s_gam = _mm512_sub_ps(
-            s_cl,
-            _mm512_mul_ps(q, _mm512_sub_ps(one, _mm512_mul_ps(alpha, s_cl))),
-        );
-        let bv = _mm512_min_ps(_mm512_max_ps(_mm512_add_ps(s_gam, by), zero_f), max255_f);
-        let gv_raw = _mm512_sub_ps(
-            _mm512_sub_ps(s_gam, _mm512_mul_ps(g1, rg)),
-            _mm512_mul_ps(g2, by),
-        );
-        let rv = _mm512_min_ps(_mm512_max_ps(_mm512_add_ps(gv_raw, rg), zero_f), max255_f);
-        let gv = _mm512_min_ps(_mm512_max_ps(gv_raw, zero_f), max255_f);
-
-        let (ch0, ch2) = if SWAP_RB { (bv, rv) } else { (rv, bv) };
-        let i0 = _mm512_cvt_roundps_epi32::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(ch0);
-        let i1 = _mm512_cvt_roundps_epi32::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(gv);
-        let i2 = _mm512_cvt_roundps_epi32::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(ch2);
-        // Pack 4 bytes per lane: ch0 | (ch1 << 8) | (ch2 << 16) | (255 << 24)
-        let packed = _mm512_or_si512(
-            _mm512_or_si512(i0, _mm512_slli_epi32::<8>(i1)),
-            _mm512_or_si512(_mm512_slli_epi32::<16>(i2), alpha_ff),
-        );
-        _mm512_storeu_si512(dst, packed);
-    }
-    groups * 16
-}
-
-/// AVX2 V3: 16 pixels per iteration, direct i16 -> f32 -> u8 with 128-bit `pshufb` RGB3 interleave.
-/// Zero FMA, exact banker's rounding (bit-identical to scalar and AVX-512 V4x).
-#[cfg(target_arch = "x86_64")]
-#[arcane(import_intrinsics)]
-fn qybr_i16_to_rgb3_v3<const SWAP_RB: bool>(
-    _t: X64V3Token,
-    c0: &[i16],
-    c1: &[i16],
-    c2: &[i16],
-    out: &mut [u8],
-    n: usize,
-) -> usize {
-    let groups = n / 16;
-
+#[attune(_v3, _v3_t, import_intrinsics)]
+fn qybr_i16_to_rgb3<const SWAP_RB: bool>(c0: &[i16], c1: &[i16], c2: &[i16], out: &mut [u8]) {
     let z16 = _mm256_setzero_si256();
-    let min_q3 = _mm256_set1_epi16(Q3_MIN);
-    let max_q3 = _mm256_set1_epi16(Q3_MAX);
-    let add_1024 = _mm256_set1_epi16(1024);
-
-    let q3_scale = _mm256_set1_ps(Q3_SCALE);
-    let inv_rg = _mm256_set1_ps(INV_RG_SCALE_Q3);
-    let inv_by = _mm256_set1_ps(INV_BY_SCALE_Q3);
-    let k0 = _mm256_set1_ps(K0_255);
-    let k2 = _mm256_set1_ps(K2_255);
-    let alpha = _mm256_set1_ps(ALPHA_255);
-    let one = _mm256_set1_ps(1.0);
-    let g1 = _mm256_set1_ps(G1);
-    let g2 = _mm256_set1_ps(G2);
-    let zero_f = _mm256_setzero_ps();
-    let max255_f = _mm256_set1_ps(255.0);
-
-    // 16-pixel planar u8 -> interleaved RGB3 (48 bytes) shuffle & blend masks
     let sh_0 = _mm_setr_epi8(0, 11, 6, 1, 12, 7, 2, 13, 8, 3, 14, 9, 4, 15, 10, 5);
     let sh_1 = _mm_setr_epi8(5, 0, 11, 6, 1, 12, 7, 2, 13, 8, 3, 14, 9, 4, 15, 10);
     let sh_2 = _mm_setr_epi8(10, 5, 0, 11, 6, 1, 12, 7, 2, 13, 8, 3, 14, 9, 4, 15);
     let m0 = _mm_setr_epi8(0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0);
     let m1 = _mm_setr_epi8(0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0);
 
-    let c0_chunks = c0[..groups * 16].as_chunks::<16>().0;
-    let c1_chunks = c1[..groups * 16].as_chunks::<16>().0;
-    let c2_chunks = c2[..groups * 16].as_chunks::<16>().0;
-    let out_chunks = out[..groups * 48].as_chunks_mut::<48>().0;
+    let (c0_chunks, c0_rem) = c0.as_chunks::<16>();
+    let (c1_chunks, c1_rem) = c1.as_chunks::<16>();
+    let (c2_chunks, c2_rem) = c2.as_chunks::<16>();
+    let (out_chunks, out_rem) = out.as_chunks_mut::<48>();
 
-    for (g_idx, dst) in out_chunks.iter_mut().enumerate() {
-        let y_i = _mm256_add_epi16(
-            _mm256_min_epi16(
-                _mm256_max_epi16(_mm256_loadu_si256(&c0_chunks[g_idx]), min_q3),
-                max_q3,
-            ),
-            add_1024,
-        );
-        let rg_i = _mm256_min_epi16(
-            _mm256_max_epi16(_mm256_loadu_si256(&c1_chunks[g_idx]), min_q3),
-            max_q3,
-        );
-        let by_i = _mm256_min_epi16(
-            _mm256_max_epi16(_mm256_loadu_si256(&c2_chunks[g_idx]), min_q3),
-            max_q3,
-        );
-
-        // Unpack lo=[0..3, 8..11], hi=[4..7, 12..15] so packs_epi32 restores [0..7 | 8..15]
+    for (((a, b), d), dst) in c0_chunks
+        .iter()
+        .zip(c1_chunks)
+        .zip(c2_chunks)
+        .zip(out_chunks)
+    {
+        let (y_i, rg_i, by_i) = qybr_clamp_q3_16_v3(a, b, d);
         let rg_sign = _mm256_srai_epi16(rg_i, 15);
         let by_sign = _mm256_srai_epi16(by_i, 15);
 
-        let s_cl_lo = _mm256_mul_ps(
-            _mm256_cvtepi32_ps(_mm256_unpacklo_epi16(y_i, z16)),
-            q3_scale,
+        // Unpack lo=[0..3, 8..11], hi=[4..7, 12..15] so packs_epi32 restores [0..7 | 8..15].
+        let (r_lo, g_lo, b_lo) = qybr_inv_8_v3(
+            _mm256_unpacklo_epi16(y_i, z16),
+            _mm256_unpacklo_epi16(rg_i, rg_sign),
+            _mm256_unpacklo_epi16(by_i, by_sign),
         );
-        let rg_lo = _mm256_mul_ps(
-            _mm256_cvtepi32_ps(_mm256_unpacklo_epi16(rg_i, rg_sign)),
-            inv_rg,
+        let (r_hi, g_hi, b_hi) = qybr_inv_8_v3(
+            _mm256_unpackhi_epi16(y_i, z16),
+            _mm256_unpackhi_epi16(rg_i, rg_sign),
+            _mm256_unpackhi_epi16(by_i, by_sign),
         );
-        let by_lo = _mm256_mul_ps(
-            _mm256_cvtepi32_ps(_mm256_unpacklo_epi16(by_i, by_sign)),
-            inv_by,
-        );
-        let q_lo = _mm256_add_ps(
-            _mm256_mul_ps(k0, _mm256_mul_ps(rg_lo, rg_lo)),
-            _mm256_mul_ps(k2, _mm256_mul_ps(by_lo, by_lo)),
-        );
-        let sg_lo = _mm256_sub_ps(
-            s_cl_lo,
-            _mm256_mul_ps(q_lo, _mm256_sub_ps(one, _mm256_mul_ps(alpha, s_cl_lo))),
-        );
-        let b_lo = _mm256_cvtps_epi32(_mm256_min_ps(
-            _mm256_max_ps(_mm256_add_ps(sg_lo, by_lo), zero_f),
-            max255_f,
-        ));
-        let g_lo_raw = _mm256_sub_ps(
-            _mm256_sub_ps(sg_lo, _mm256_mul_ps(g1, rg_lo)),
-            _mm256_mul_ps(g2, by_lo),
-        );
-        let r_lo = _mm256_cvtps_epi32(_mm256_min_ps(
-            _mm256_max_ps(_mm256_add_ps(g_lo_raw, rg_lo), zero_f),
-            max255_f,
-        ));
-        let g_lo = _mm256_cvtps_epi32(_mm256_min_ps(_mm256_max_ps(g_lo_raw, zero_f), max255_f));
 
-        let s_cl_hi = _mm256_mul_ps(
-            _mm256_cvtepi32_ps(_mm256_unpackhi_epi16(y_i, z16)),
-            q3_scale,
+        let r16 = _mm256_packs_epi32(r_lo, r_hi);
+        let g16 = _mm256_packs_epi32(g_lo, g_hi);
+        let b16 = _mm256_packs_epi32(b_lo, b_hi);
+        let r8 = _mm_packus_epi16(
+            _mm256_castsi256_si128(r16),
+            _mm256_extracti128_si256::<1>(r16),
         );
-        let rg_hi = _mm256_mul_ps(
-            _mm256_cvtepi32_ps(_mm256_unpackhi_epi16(rg_i, rg_sign)),
-            inv_rg,
+        let g8 = _mm_packus_epi16(
+            _mm256_castsi256_si128(g16),
+            _mm256_extracti128_si256::<1>(g16),
         );
-        let by_hi = _mm256_mul_ps(
-            _mm256_cvtepi32_ps(_mm256_unpackhi_epi16(by_i, by_sign)),
-            inv_by,
+        let b8 = _mm_packus_epi16(
+            _mm256_castsi256_si128(b16),
+            _mm256_extracti128_si256::<1>(b16),
         );
-        let q_hi = _mm256_add_ps(
-            _mm256_mul_ps(k0, _mm256_mul_ps(rg_hi, rg_hi)),
-            _mm256_mul_ps(k2, _mm256_mul_ps(by_hi, by_hi)),
-        );
-        let sg_hi = _mm256_sub_ps(
-            s_cl_hi,
-            _mm256_mul_ps(q_hi, _mm256_sub_ps(one, _mm256_mul_ps(alpha, s_cl_hi))),
-        );
-        let b_hi = _mm256_cvtps_epi32(_mm256_min_ps(
-            _mm256_max_ps(_mm256_add_ps(sg_hi, by_hi), zero_f),
-            max255_f,
-        ));
-        let g_hi_raw = _mm256_sub_ps(
-            _mm256_sub_ps(sg_hi, _mm256_mul_ps(g1, rg_hi)),
-            _mm256_mul_ps(g2, by_hi),
-        );
-        let r_hi = _mm256_cvtps_epi32(_mm256_min_ps(
-            _mm256_max_ps(_mm256_add_ps(g_hi_raw, rg_hi), zero_f),
-            max255_f,
-        ));
-        let g_hi = _mm256_cvtps_epi32(_mm256_min_ps(_mm256_max_ps(g_hi_raw, zero_f), max255_f));
 
-        let (c0_lo, c0_hi, c2_lo, c2_hi) = if SWAP_RB {
-            (b_lo, b_hi, r_lo, r_hi)
-        } else {
-            (r_lo, r_hi, b_lo, b_hi)
-        };
-
-        let c0_8 = _mm256_castsi256_si128(_mm256_permute4x64_epi64::<0b11_01_10_00>(
-            _mm256_packus_epi16(_mm256_packs_epi32(c0_lo, c0_hi), z16),
-        ));
-        let c1_8 = _mm256_castsi256_si128(_mm256_permute4x64_epi64::<0b11_01_10_00>(
-            _mm256_packus_epi16(_mm256_packs_epi32(g_lo, g_hi), z16),
-        ));
-        let c2_8 = _mm256_castsi256_si128(_mm256_permute4x64_epi64::<0b11_01_10_00>(
-            _mm256_packus_epi16(_mm256_packs_epi32(c2_lo, c2_hi), z16),
-        ));
-
-        let s0 = _mm_shuffle_epi8(c0_8, sh_0);
-        let s1 = _mm_shuffle_epi8(c1_8, sh_1);
-        let s2 = _mm_shuffle_epi8(c2_8, sh_2);
-
-        let p0 = _mm_blendv_epi8(_mm_blendv_epi8(s0, s1, m0), s2, m1);
-        let p1 = _mm_blendv_epi8(_mm_blendv_epi8(s1, s2, m0), s0, m1);
-        let p2 = _mm_blendv_epi8(_mm_blendv_epi8(s2, s0, m0), s1, m1);
-
+        let (ch0, ch2) = if SWAP_RB { (b8, r8) } else { (r8, b8) };
+        let a0 = _mm_shuffle_epi8(ch0, sh_0);
+        let a1 = _mm_shuffle_epi8(g8, sh_1);
+        let a2 = _mm_shuffle_epi8(ch2, sh_2);
+        let p0 = _mm_blendv_epi8(_mm_blendv_epi8(a0, a1, m0), a2, m1);
+        let p1 = _mm_blendv_epi8(_mm_blendv_epi8(a1, a2, m0), a0, m1);
+        let p2 = _mm_blendv_epi8(_mm_blendv_epi8(a2, a0, m0), a1, m1);
         _mm_storeu_si128(<&mut [u8; 16]>::try_from(&mut dst[0..16]).unwrap(), p0);
         _mm_storeu_si128(<&mut [u8; 16]>::try_from(&mut dst[16..32]).unwrap(), p1);
         _mm_storeu_si128(<&mut [u8; 16]>::try_from(&mut dst[32..48]).unwrap(), p2);
     }
-    groups * 16
+
+    qybr_i16_tail_rgb3_scalar::<SWAP_RB>(c0_rem, c1_rem, c2_rem, out_rem);
 }
 
-/// AVX2 V3: 16 pixels per iteration directly into packed RGBA8 / BGRA8 (alpha = 255).
+/// AVX-512 V4: 16 pixels/iter directly into packed RGBA8 / BGRA8 (alpha = 255) + scalar tail.
 #[cfg(target_arch = "x86_64")]
-#[arcane(import_intrinsics)]
-fn qybr_i16_to_rgb4_v3<const SWAP_RB: bool>(
+#[attune(import_intrinsics)]
+fn qybr_i16_to_rgb4_v4_t<const SWAP_RB: bool>(
+    _t: X64V4Token,
+    c0: &[i16],
+    c1: &[i16],
+    c2: &[i16],
+    out: &mut [u8],
+) {
+    let alpha_ff = _mm512_set1_epi32(0xff00_0000u32 as i32);
+    let (c0_chunks, c0_rem) = c0.as_chunks::<16>();
+    let (c1_chunks, c1_rem) = c1.as_chunks::<16>();
+    let (c2_chunks, c2_rem) = c2.as_chunks::<16>();
+    let (out_chunks, out_rem) = out.as_chunks_mut::<64>();
+
+    for (((a, b), d), dst) in c0_chunks
+        .iter()
+        .zip(c1_chunks)
+        .zip(c2_chunks)
+        .zip(out_chunks)
+    {
+        let (rv, gv, bv) = qybr_inv_16_v4(a, b, d);
+        let (ch0, ch2) = if SWAP_RB { (bv, rv) } else { (rv, bv) };
+        let i0 = _mm512_cvt_roundps_epi32::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(ch0);
+        let i1 = _mm512_cvt_roundps_epi32::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(gv);
+        let i2 = _mm512_cvt_roundps_epi32::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(ch2);
+        let packed = _mm512_or_si512(
+            _mm512_or_si512(i0, _mm512_slli_epi32::<8>(i1)),
+            _mm512_or_si512(_mm512_slli_epi32::<16>(i2), alpha_ff),
+        );
+        _mm512_storeu_si512(dst, packed);
+    }
+
+    qybr_i16_tail_rgb4_scalar::<SWAP_RB>(c0_rem, c1_rem, c2_rem, out_rem);
+}
+
+/// AVX2 V3: 16 pixels/iter directly into packed RGBA8 / BGRA8 (alpha = 255) + scalar tail.
+#[cfg(target_arch = "x86_64")]
+#[attune(import_intrinsics)]
+fn qybr_i16_to_rgb4_v3_t<const SWAP_RB: bool>(
     _t: X64V3Token,
     c0: &[i16],
     c1: &[i16],
     c2: &[i16],
     out: &mut [u8],
-    n: usize,
-) -> usize {
-    let groups = n / 16;
-
-    let min_q3 = _mm256_set1_epi16(Q3_MIN);
-    let max_q3 = _mm256_set1_epi16(Q3_MAX);
-    let add_1024 = _mm256_set1_epi16(1024);
-
-    let q3_scale = _mm256_set1_ps(Q3_SCALE);
-    let inv_rg = _mm256_set1_ps(INV_RG_SCALE_Q3);
-    let inv_by = _mm256_set1_ps(INV_BY_SCALE_Q3);
-    let k0 = _mm256_set1_ps(K0_255);
-    let k2 = _mm256_set1_ps(K2_255);
-    let alpha = _mm256_set1_ps(ALPHA_255);
-    let one = _mm256_set1_ps(1.0);
-    let g1 = _mm256_set1_ps(G1);
-    let g2 = _mm256_set1_ps(G2);
-    let zero_f = _mm256_setzero_ps();
-    let max255_f = _mm256_set1_ps(255.0);
+) {
     let alpha_ff = _mm256_set1_epi32(0xff00_0000u32 as i32);
+    let (c0_chunks, c0_rem) = c0.as_chunks::<16>();
+    let (c1_chunks, c1_rem) = c1.as_chunks::<16>();
+    let (c2_chunks, c2_rem) = c2.as_chunks::<16>();
+    let (out_chunks, out_rem) = out.as_chunks_mut::<64>();
 
-    let c0_chunks = c0[..groups * 16].as_chunks::<16>().0;
-    let c1_chunks = c1[..groups * 16].as_chunks::<16>().0;
-    let c2_chunks = c2[..groups * 16].as_chunks::<16>().0;
-    let out_chunks = out[..groups * 64].as_chunks_mut::<64>().0;
-
-    for (g_idx, dst) in out_chunks.iter_mut().enumerate() {
-        let y_i = _mm256_add_epi16(
-            _mm256_min_epi16(
-                _mm256_max_epi16(_mm256_loadu_si256(&c0_chunks[g_idx]), min_q3),
-                max_q3,
-            ),
-            add_1024,
-        );
-        let rg_i = _mm256_min_epi16(
-            _mm256_max_epi16(_mm256_loadu_si256(&c1_chunks[g_idx]), min_q3),
-            max_q3,
-        );
-        let by_i = _mm256_min_epi16(
-            _mm256_max_epi16(_mm256_loadu_si256(&c2_chunks[g_idx]), min_q3),
-            max_q3,
-        );
-
+    for (((a, b), d), dst) in c0_chunks
+        .iter()
+        .zip(c1_chunks)
+        .zip(c2_chunks)
+        .zip(out_chunks)
+    {
+        let (y_i, rg_i, by_i) = qybr_clamp_q3_16_v3(a, b, d);
         let (d0, d1) = dst.split_at_mut(32);
 
-        // Low 8 pixels
-        let s_cl0 = _mm256_mul_ps(
-            _mm256_cvtepi32_ps(_mm256_cvtepi16_epi32(_mm256_castsi256_si128(y_i))),
-            q3_scale,
+        let (rv0, gv0, bv0) = qybr_inv_8_v3(
+            _mm256_cvtepi16_epi32(_mm256_castsi256_si128(y_i)),
+            _mm256_cvtepi16_epi32(_mm256_castsi256_si128(rg_i)),
+            _mm256_cvtepi16_epi32(_mm256_castsi256_si128(by_i)),
         );
-        let rg0 = _mm256_mul_ps(
-            _mm256_cvtepi32_ps(_mm256_cvtepi16_epi32(_mm256_castsi256_si128(rg_i))),
-            inv_rg,
-        );
-        let by0 = _mm256_mul_ps(
-            _mm256_cvtepi32_ps(_mm256_cvtepi16_epi32(_mm256_castsi256_si128(by_i))),
-            inv_by,
-        );
-        let q0 = _mm256_add_ps(
-            _mm256_mul_ps(k0, _mm256_mul_ps(rg0, rg0)),
-            _mm256_mul_ps(k2, _mm256_mul_ps(by0, by0)),
-        );
-        let sg0 = _mm256_sub_ps(
-            s_cl0,
-            _mm256_mul_ps(q0, _mm256_sub_ps(one, _mm256_mul_ps(alpha, s_cl0))),
-        );
-        let bv0 = _mm256_cvtps_epi32(_mm256_min_ps(
-            _mm256_max_ps(_mm256_add_ps(sg0, by0), zero_f),
-            max255_f,
-        ));
-        let gv0_raw = _mm256_sub_ps(
-            _mm256_sub_ps(sg0, _mm256_mul_ps(g1, rg0)),
-            _mm256_mul_ps(g2, by0),
-        );
-        let rv0 = _mm256_cvtps_epi32(_mm256_min_ps(
-            _mm256_max_ps(_mm256_add_ps(gv0_raw, rg0), zero_f),
-            max255_f,
-        ));
-        let gv0 = _mm256_cvtps_epi32(_mm256_min_ps(_mm256_max_ps(gv0_raw, zero_f), max255_f));
         let (ch0_0, ch2_0) = if SWAP_RB { (bv0, rv0) } else { (rv0, bv0) };
         let pk0 = _mm256_or_si256(
             _mm256_or_si256(ch0_0, _mm256_slli_epi32::<8>(gv0)),
@@ -1553,40 +1107,11 @@ fn qybr_i16_to_rgb4_v3<const SWAP_RB: bool>(
         );
         _mm256_storeu_si256(<&mut [u8; 32]>::try_from(d0).unwrap(), pk0);
 
-        // High 8 pixels
-        let s_cl1 = _mm256_mul_ps(
-            _mm256_cvtepi32_ps(_mm256_cvtepi16_epi32(_mm256_extracti128_si256::<1>(y_i))),
-            q3_scale,
+        let (rv1, gv1, bv1) = qybr_inv_8_v3(
+            _mm256_cvtepi16_epi32(_mm256_extracti128_si256::<1>(y_i)),
+            _mm256_cvtepi16_epi32(_mm256_extracti128_si256::<1>(rg_i)),
+            _mm256_cvtepi16_epi32(_mm256_extracti128_si256::<1>(by_i)),
         );
-        let rg1 = _mm256_mul_ps(
-            _mm256_cvtepi32_ps(_mm256_cvtepi16_epi32(_mm256_extracti128_si256::<1>(rg_i))),
-            inv_rg,
-        );
-        let by1 = _mm256_mul_ps(
-            _mm256_cvtepi32_ps(_mm256_cvtepi16_epi32(_mm256_extracti128_si256::<1>(by_i))),
-            inv_by,
-        );
-        let q1 = _mm256_add_ps(
-            _mm256_mul_ps(k0, _mm256_mul_ps(rg1, rg1)),
-            _mm256_mul_ps(k2, _mm256_mul_ps(by1, by1)),
-        );
-        let sg1 = _mm256_sub_ps(
-            s_cl1,
-            _mm256_mul_ps(q1, _mm256_sub_ps(one, _mm256_mul_ps(alpha, s_cl1))),
-        );
-        let bv1 = _mm256_cvtps_epi32(_mm256_min_ps(
-            _mm256_max_ps(_mm256_add_ps(sg1, by1), zero_f),
-            max255_f,
-        ));
-        let gv1_raw = _mm256_sub_ps(
-            _mm256_sub_ps(sg1, _mm256_mul_ps(g1, rg1)),
-            _mm256_mul_ps(g2, by1),
-        );
-        let rv1 = _mm256_cvtps_epi32(_mm256_min_ps(
-            _mm256_max_ps(_mm256_add_ps(gv1_raw, rg1), zero_f),
-            max255_f,
-        ));
-        let gv1 = _mm256_cvtps_epi32(_mm256_min_ps(_mm256_max_ps(gv1_raw, zero_f), max255_f));
         let (ch0_1, ch2_1) = if SWAP_RB { (bv1, rv1) } else { (rv1, bv1) };
         let pk1 = _mm256_or_si256(
             _mm256_or_si256(ch0_1, _mm256_slli_epi32::<8>(gv1)),
@@ -1594,155 +1119,90 @@ fn qybr_i16_to_rgb4_v3<const SWAP_RB: bool>(
         );
         _mm256_storeu_si256(<&mut [u8; 32]>::try_from(d1).unwrap(), pk1);
     }
-    groups * 16
+
+    qybr_i16_tail_rgb4_scalar::<SWAP_RB>(c0_rem, c1_rem, c2_rem, out_rem);
 }
 
-/// Portable 8-lane SIMD core for `i16` QYbr -> clamped rounded `[i32; 8]` RGB.
+/// Portable 8-pixel Q.3 `i16` -> clamped `f32` `(r, g, b)` in `[0, 255]`.
 #[inline(always)]
 fn qybr_i16_x8_core<T: magetypes::simd::backends::F32x8Convert>(
     token: T,
     a: &[i16; 8],
     b: &[i16; 8],
-    c: &[i16; 8],
-) -> ([i32; 8], [i32; 8], [i32; 8]) {
-    #[allow(non_camel_case_types)]
-    type f32x8<T> = GenericF32x8<T>;
-
+    d: &[i16; 8],
+) -> (GenericF32x8<T>, GenericF32x8<T>, GenericF32x8<T>) {
     let mut y_arr = [0.0f32; 8];
     let mut rg_arr = [0.0f32; 8];
     let mut by_arr = [0.0f32; 8];
     for i in 0..8 {
         y_arr[i] = (a[i].clamp(Q3_MIN, Q3_MAX) + 1024) as f32;
         rg_arr[i] = b[i].clamp(Q3_MIN, Q3_MAX) as f32;
-        by_arr[i] = c[i].clamp(Q3_MIN, Q3_MAX) as f32;
+        by_arr[i] = d[i].clamp(Q3_MIN, Q3_MAX) as f32;
     }
-
-    let s_cl = f32x8::<T>::from_array_t(token, y_arr) * f32x8::<T>::splat_t(token, Q3_SCALE);
-    let rg = f32x8::<T>::from_array_t(token, rg_arr) * f32x8::<T>::splat_t(token, INV_RG_SCALE_Q3);
-    let by = f32x8::<T>::from_array_t(token, by_arr) * f32x8::<T>::splat_t(token, INV_BY_SCALE_Q3);
-
-    let k0 = f32x8::<T>::splat_t(token, K0_255);
-    let k2 = f32x8::<T>::splat_t(token, K2_255);
-    let alpha = f32x8::<T>::splat_t(token, ALPHA_255);
-    let one = f32x8::<T>::splat_t(token, 1.0);
-    let g1 = f32x8::<T>::splat_t(token, G1);
-    let g2 = f32x8::<T>::splat_t(token, G2);
-    let zero = f32x8::<T>::splat_t(token, 0.0);
-    let max255 = f32x8::<T>::splat_t(token, 255.0);
-
-    let q = k0 * (rg * rg) + k2 * (by * by);
-    let s_gam = s_cl - q * (one - alpha * s_cl);
+    let s_cl = GenericF32x8::from_array_t(token, y_arr) * GenericF32x8::splat_t(token, Q3_SCALE);
+    let rg =
+        GenericF32x8::from_array_t(token, rg_arr) * GenericF32x8::splat_t(token, INV_RG_SCALE_Q3);
+    let by =
+        GenericF32x8::from_array_t(token, by_arr) * GenericF32x8::splat_t(token, INV_BY_SCALE_Q3);
+    let q = GenericF32x8::splat_t(token, K0_255) * (rg * rg)
+        + GenericF32x8::splat_t(token, K2_255) * (by * by);
+    let s_gam = s_cl
+        - q * (GenericF32x8::splat_t(token, 1.0) - GenericF32x8::splat_t(token, ALPHA_255) * s_cl);
+    let zero = GenericF32x8::zero_t(token);
+    let max255 = GenericF32x8::splat_t(token, 255.0);
     let bv = (s_gam + by).clamp(zero, max255);
-    let gv_raw = (s_gam - g1 * rg) - g2 * by;
+    let gv_raw =
+        (s_gam - GenericF32x8::splat_t(token, G1) * rg) - GenericF32x8::splat_t(token, G2) * by;
     let rv = (gv_raw + rg).clamp(zero, max255);
     let gv = gv_raw.clamp(zero, max255);
-
-    (
-        rv.to_i32_round().to_array(),
-        gv.to_i32_round().to_array(),
-        bv.to_i32_round().to_array(),
-    )
+    (rv, gv, bv)
 }
 
-#[magetypes(v3, neon, wasm128, scalar)]
-fn qybr_i16_to_rgb3_impl(token: Token, c0: &[i16], c1: &[i16], c2: &[i16], out: &mut [u8]) {
+/// Portable NEON / WASM128 / scalar 3-byte RGB/BGR inverse kernel.
+#[attune(_neon_t, _wasm128_t, _scalar_t, define(f32x8))]
+fn qybr_i16_to_rgb3<const SWAP_RB: bool>(
+    token: Token,
+    c0: &[i16],
+    c1: &[i16],
+    c2: &[i16],
+    out: &mut [u8],
+) {
     let (a_chunks, a_rem) = c0.as_chunks::<8>();
     let (b_chunks, b_rem) = c1.as_chunks::<8>();
     let (d_chunks, d_rem) = c2.as_chunks::<8>();
     let (o_chunks, o_rem) = out.as_chunks_mut::<24>();
+
     for (((a, b), d), o) in a_chunks.iter().zip(b_chunks).zip(d_chunks).zip(o_chunks) {
-        let (r, g, bl) = qybr_i16_x8_core(token, a, b, d);
-        for i in 0..8 {
-            o[i * 3] = r[i] as u8;
-            o[i * 3 + 1] = g[i] as u8;
-            o[i * 3 + 2] = bl[i] as u8;
-        }
+        let (rv, gv, bv) = qybr_i16_x8_core(token, a, b, d);
+        let (ch0, ch2) = if SWAP_RB { (bv, rv) } else { (rv, bv) };
+        f32x8::store_rgb_u8(ch0, gv, ch2, o);
     }
-    for (((&a, &b), &d), o) in a_rem
-        .iter()
-        .zip(b_rem)
-        .zip(d_rem)
-        .zip(o_rem.as_chunks_mut::<3>().0)
-    {
-        *o = qybr_i16_to_rgb_u8(a, b, d);
-    }
+
+    qybr_i16_tail_rgb3_scalar::<SWAP_RB>(a_rem, b_rem, d_rem, o_rem);
 }
 
-#[magetypes(v3, neon, wasm128, scalar)]
-fn qybr_i16_to_bgr3_impl(token: Token, c0: &[i16], c1: &[i16], c2: &[i16], out: &mut [u8]) {
-    let (a_chunks, a_rem) = c0.as_chunks::<8>();
-    let (b_chunks, b_rem) = c1.as_chunks::<8>();
-    let (d_chunks, d_rem) = c2.as_chunks::<8>();
-    let (o_chunks, o_rem) = out.as_chunks_mut::<24>();
-    for (((a, b), d), o) in a_chunks.iter().zip(b_chunks).zip(d_chunks).zip(o_chunks) {
-        let (r, g, bl) = qybr_i16_x8_core(token, a, b, d);
-        for i in 0..8 {
-            o[i * 3] = bl[i] as u8;
-            o[i * 3 + 1] = g[i] as u8;
-            o[i * 3 + 2] = r[i] as u8;
-        }
-    }
-    for (((&a, &b), &d), o) in a_rem
-        .iter()
-        .zip(b_rem)
-        .zip(d_rem)
-        .zip(o_rem.as_chunks_mut::<3>().0)
-    {
-        let [r, g, bl] = qybr_i16_to_rgb_u8(a, b, d);
-        *o = [bl, g, r];
-    }
-}
-
-#[magetypes(v3, neon, wasm128, scalar)]
-fn qybr_i16_to_rgb4_impl(token: Token, c0: &[i16], c1: &[i16], c2: &[i16], out: &mut [u8]) {
+/// Portable NEON / WASM128 / scalar 4-byte RGBA/BGRA inverse kernel (alpha = 255).
+#[attune(_neon_t, _wasm128_t, _scalar_t, define(f32x8))]
+fn qybr_i16_to_rgb4<const SWAP_RB: bool>(
+    token: Token,
+    c0: &[i16],
+    c1: &[i16],
+    c2: &[i16],
+    out: &mut [u8],
+) {
+    let alpha = f32x8::splat_t(token, 255.0);
     let (a_chunks, a_rem) = c0.as_chunks::<8>();
     let (b_chunks, b_rem) = c1.as_chunks::<8>();
     let (d_chunks, d_rem) = c2.as_chunks::<8>();
     let (o_chunks, o_rem) = out.as_chunks_mut::<32>();
-    for (((a, b), d), o) in a_chunks.iter().zip(b_chunks).zip(d_chunks).zip(o_chunks) {
-        let (r, g, bl) = qybr_i16_x8_core(token, a, b, d);
-        for i in 0..8 {
-            o[i * 4] = r[i] as u8;
-            o[i * 4 + 1] = g[i] as u8;
-            o[i * 4 + 2] = bl[i] as u8;
-            o[i * 4 + 3] = 255;
-        }
-    }
-    for (((&a, &b), &d), o) in a_rem
-        .iter()
-        .zip(b_rem)
-        .zip(d_rem)
-        .zip(o_rem.as_chunks_mut::<4>().0)
-    {
-        let [r, g, bl] = qybr_i16_to_rgb_u8(a, b, d);
-        *o = [r, g, bl, 255];
-    }
-}
 
-#[magetypes(v3, neon, wasm128, scalar)]
-fn qybr_i16_to_bgr4_impl(token: Token, c0: &[i16], c1: &[i16], c2: &[i16], out: &mut [u8]) {
-    let (a_chunks, a_rem) = c0.as_chunks::<8>();
-    let (b_chunks, b_rem) = c1.as_chunks::<8>();
-    let (d_chunks, d_rem) = c2.as_chunks::<8>();
-    let (o_chunks, o_rem) = out.as_chunks_mut::<32>();
     for (((a, b), d), o) in a_chunks.iter().zip(b_chunks).zip(d_chunks).zip(o_chunks) {
-        let (r, g, bl) = qybr_i16_x8_core(token, a, b, d);
-        for i in 0..8 {
-            o[i * 4] = bl[i] as u8;
-            o[i * 4 + 1] = g[i] as u8;
-            o[i * 4 + 2] = r[i] as u8;
-            o[i * 4 + 3] = 255;
-        }
+        let (rv, gv, bv) = qybr_i16_x8_core(token, a, b, d);
+        let (ch0, ch2) = if SWAP_RB { (bv, rv) } else { (rv, bv) };
+        f32x8::store_rgba_u8(ch0, gv, ch2, alpha, o);
     }
-    for (((&a, &b), &d), o) in a_rem
-        .iter()
-        .zip(b_rem)
-        .zip(d_rem)
-        .zip(o_rem.as_chunks_mut::<4>().0)
-    {
-        let [r, g, bl] = qybr_i16_to_rgb_u8(a, b, d);
-        *o = [bl, g, r, 255];
-    }
+
+    qybr_i16_tail_rgb4_scalar::<SWAP_RB>(a_rem, b_rem, d_rem, o_rem);
 }
 
 // ============================================================================
@@ -1752,19 +1212,18 @@ fn qybr_i16_to_bgr4_impl(token: Token, c0: &[i16], c1: &[i16], c2: &[i16], out: 
 /// Convert centered `f32` IDCT planes (`[-128, 127]` raw IDCT output) to packed sRGB u8.
 pub fn qybr_planes_f32_to_srgb_u8(c0: &[f32], c1: &[f32], c2: &[f32], out: &mut [u8]) {
     let n = c0.len().min(c1.len()).min(c2.len());
-    incant!(
-        qybr_f32_to_srgb_u8_impl(&c0[..n], &c1[..n], &c2[..n], &mut out[..n * 3]),
-        [v3, neon, wasm128, scalar]
-    );
+    attuned!(qybr_f32_to_srgb_u8(
+        &c0[..n],
+        &c1[..n],
+        &c2[..n],
+        &mut out[..n * 3]
+    ));
 }
 
-#[magetypes(v3, neon, wasm128, scalar)]
-fn qybr_f32_to_srgb_u8_impl(token: Token, c0: &[f32], c1: &[f32], c2: &[f32], out: &mut [u8]) {
-    #[allow(non_camel_case_types)]
-    type f32x8 = GenericF32x8<Token>;
-
+#[attune(_*_t, define(f32x8))]
+fn qybr_f32_to_srgb_u8(token: Token, c0: &[f32], c1: &[f32], c2: &[f32], out: &mut [u8]) {
     let c128 = f32x8::splat_t(token, 128.0);
-    let zero = f32x8::splat_t(token, 0.0);
+    let zero = f32x8::zero_t(token);
     let max255 = f32x8::splat_t(token, 255.0);
     let inv_rg = f32x8::splat_t(token, INV_RG_SCALE);
     let inv_by = f32x8::splat_t(token, INV_BY_SCALE);
@@ -1786,15 +1245,11 @@ fn qybr_f32_to_srgb_u8_impl(token: Token, c0: &[f32], c1: &[f32], c2: &[f32], ou
         let by = ((f32x8::load_t(token, d) + c128).clamp(zero, max255) - c128) * inv_by;
         let q = k0 * (rg * rg) + k2 * (by * by);
         let s_gam = s_cl - q * (one - alpha * s_cl);
-        let bv = (s_gam + by).clamp(zero, max255).to_i32_round().to_array();
+        let bv = (s_gam + by).clamp(zero, max255);
         let gv_raw = (s_gam - g1 * rg) - g2 * by;
-        let rv = (gv_raw + rg).clamp(zero, max255).to_i32_round().to_array();
-        let gv = gv_raw.clamp(zero, max255).to_i32_round().to_array();
-        for i in 0..8 {
-            o[i * 3] = rv[i] as u8;
-            o[i * 3 + 1] = gv[i] as u8;
-            o[i * 3 + 2] = bv[i] as u8;
-        }
+        let rv = (gv_raw + rg).clamp(zero, max255);
+        let gv = gv_raw.clamp(zero, max255);
+        f32x8::store_rgb_u8(rv, gv, bv, o);
     }
 
     for (((&a, &b), &d), o) in a_rem
@@ -1878,8 +1333,8 @@ mod tests {
 
     #[test]
     fn simd_tiers_bit_identical_inverse_and_forward() {
-        // Test across small (<8, hits groups==0), V3/V4 boundaries (16, 24, 32, 48), and
-        // non-multiple (97) widths, including out-of-range Q.3 ringing and float-plane helpers.
+        // Test across small (<8), V3/V4 boundaries (16, 24, 32, 48), and non-multiple (97)
+        // widths, including out-of-range Q.3 ringing and float-plane helpers.
         let report = archmage::testing::for_each_token_permutation(
             archmage::testing::CompileTimePolicy::Warn,
             |perm| {
@@ -1974,7 +1429,21 @@ mod tests {
                     let mut pb: Vec<f32> = (0..n).map(|i| src_rgb[i * 3 + 2] as f32).collect();
                     srgb_f32_planes_to_qybr_inplace(&mut pr, &mut pg, &mut pb);
                     for i in 0..n {
-                        assert!((pr[i] - ref_y[i]).abs() <= 1e-4, "f32 y[{i}] n={n} {perm}");
+                        assert_eq!(
+                            pr[i].to_bits(),
+                            ref_y[i].to_bits(),
+                            "f32 y[{i}] n={n} {perm}"
+                        );
+                        assert_eq!(
+                            pg[i].to_bits(),
+                            ref_rg[i].to_bits(),
+                            "f32 rg[{i}] n={n} {perm}"
+                        );
+                        assert_eq!(
+                            pb[i].to_bits(),
+                            ref_by[i].to_bits(),
+                            "f32 by[{i}] n={n} {perm}"
+                        );
                     }
                     let centered_y: Vec<f32> = pr.iter().map(|&v| v - 128.0).collect();
                     let centered_rg: Vec<f32> = pg.iter().map(|&v| v - 128.0).collect();

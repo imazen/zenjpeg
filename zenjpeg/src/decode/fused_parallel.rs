@@ -2395,16 +2395,6 @@ impl<'a> JpegParser<'a> {
         let width = self.width as usize;
         let height = self.height as usize;
         let total_mcus = mcu_cols * mcu_rows;
-        let num_raw_segments = seg_starts.len();
-
-        let mcu_pixel_height = 16usize;
-        let full_w = mcu_cols * 16;
-        let full_h = 16usize;
-        let c2_w = mcu_cols * 8;
-        let c2_h = 8usize;
-        let ext_h = if fancy { c2_h + 2 } else { c2_h };
-        let c2_data_offset = if fancy { c2_w } else { 0 };
-
         let (dc_tables, ac_tables) = self.build_huffman_tables(scan_components);
         let quant_tables: [&[u16; DCT_BLOCK_SIZE]; 3] = core::array::from_fn(|ci| {
             self.quant_tables[self.components[ci].quant_table_idx as usize]
@@ -2412,341 +2402,64 @@ impl<'a> JpegParser<'a> {
                 .expect("quant table validated before fused decode")
         });
 
-        let scan_comps: Vec<(usize, u8, u8)> = scan_components.to_vec();
-        let lenient = self.strictness.lenient_entropy_recovery();
-        let permissive_rst = self.strictness.recovers_data_errors();
-        let strict = self.strictness.is_strict();
-
-        let comp_h_samps: [usize; 3] = [
-            self.components[0].h_samp_factor as usize,
-            self.components[1].h_samp_factor as usize,
-            self.components[2].h_samp_factor as usize,
-        ];
-        let comp_v_samps: [usize; 3] = [
-            self.components[0].v_samp_factor as usize,
-            self.components[1].v_samp_factor as usize,
-            self.components[2].v_samp_factor as usize,
-        ];
-        let actual_blocks_h: [usize; 3] =
-            [width.div_ceil(8), width.div_ceil(8), width.div_ceil(16)];
-        let actual_blocks_v: [usize; 3] =
-            [height.div_ceil(8), height.div_ceil(8), height.div_ceil(16)];
-
         let rgb_size = checked_size_2d(width, height).and_then(|s| checked_size_2d(s, 3))?;
         let mut rgb: Vec<u8> =
             try_alloc_zeroed_bytes_pref(self.alloc_pref, true, rgb_size, "fused C2H2V2 RGB")?;
 
-        let rgb_row_bytes = width * 3;
-        let mcu_rows_per_ri = ri / mcu_cols;
-        let mcu_rows_per_seg = mcu_rows_per_ri * group_stride;
-        let pixel_rows_per_seg = mcu_rows_per_seg * mcu_pixel_height;
-        let seg_rgb_bytes = pixel_rows_per_seg * rgb_row_bytes;
+        let ctx = C2FusedContext {
+            height,
+            mcu_cols,
+            mcu_rows,
+            total_mcus,
+            ri,
+            group_stride,
+            fancy,
+            kernel,
+            full_w: mcu_cols * 16,
+            c2_w: mcu_cols * 8,
+            ext_h: if fancy { 10 } else { 8 },
+            c2_data_offset: if fancy { mcu_cols * 8 } else { 0 },
+            y_cols: width.min(mcu_cols * 16),
+            downsampled_w: width.div_ceil(2),
+            downsampled_h: height.div_ceil(2),
+            rgb_row_bytes: width * 3,
+            mcu_rows_per_ri: ri / mcu_cols,
+            scan_data,
+            seg_starts,
+            seg_ends,
+            scan_comps: scan_components,
+            dc_tables: &dc_tables,
+            ac_tables: &ac_tables,
+            quant_tables,
+            comp_h_samps: [
+                self.components[0].h_samp_factor as usize,
+                self.components[1].h_samp_factor as usize,
+                self.components[2].h_samp_factor as usize,
+            ],
+            comp_v_samps: [
+                self.components[0].v_samp_factor as usize,
+                self.components[1].v_samp_factor as usize,
+                self.components[2].v_samp_factor as usize,
+            ],
+            actual_blocks_h: [width.div_ceil(8), width.div_ceil(8), width.div_ceil(16)],
+            actual_blocks_v: [height.div_ceil(8), height.div_ceil(8), height.div_ceil(16)],
+            lenient: self.strictness.lenient_entropy_recovery(),
+            permissive_rst: self.strictness.recovers_data_errors(),
+            strict: self.strictness.is_strict(),
+        };
+
+        let seg_rgb_bytes = (ctx.mcu_rows_per_ri * group_stride * 16) * ctx.rgb_row_bytes;
         let rgb_chunks: Vec<&mut [u8]> = rgb.chunks_mut(seg_rgb_bytes).collect();
-
-        let upsample_out_height = ext_h * 2;
-        let y_cols = width.min(full_w);
-        let downsampled_w = width.div_ceil(2);
-        let has_h_padding = downsampled_w < c2_w;
-        let downsampled_h = height.div_ceil(2);
-
-        struct C2Boundary {
-            first_c0: Vec<i16>,
-            first_c1: Vec<i16>,
-            first_c2: Vec<i16>,
-            last_c0: Vec<i16>,
-            last_c1: Vec<i16>,
-            last_c2: Vec<i16>,
-        }
 
         let results: Vec<Result<(SegmentWarnings, Vec<C2Boundary>)>> = rgb_chunks
             .into_par_iter()
             .enumerate()
             .map(|(group_idx, rgb_chunk)| {
-                let first_raw = group_idx * group_stride;
-                let last_raw_excl = ((group_idx + 1) * group_stride).min(num_raw_segments);
-                let group_first_pixel_row = (first_raw * mcu_rows_per_ri) * mcu_pixel_height;
-
-                let mut coeffs_buf = [0i16; DCT_BLOCK_SIZE];
-                let mut dequant_buf = [0i32; DCT_BLOCK_SIZE];
-                let mut truncation_mcu: Option<u32> = None;
-                let mut had_padding_error = false;
-                let mut had_ac_overflow = false;
-                let mut had_invalid_huffman = false;
-
-                let full_size = full_w * full_h;
-                let mut c0_a = vec![0i16; full_size];
-                let mut c1_a = vec![0i16; full_size];
-                let mut c2_a = vec![0i16; c2_w * ext_h];
-                let (mut c0_b, mut c1_b, mut c2_b, mut c2_up, mut boundaries) = if fancy {
-                    (
-                        vec![0i16; full_size],
-                        vec![0i16; full_size],
-                        vec![0i16; c2_w * ext_h],
-                        vec![0i16; upsample_out_height * full_w],
-                        Vec::with_capacity(last_raw_excl - first_raw),
-                    )
-                } else {
-                    (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
-                };
-
-                let fixup_h_padding = |buf: &mut [i16]| {
-                    if has_h_padding {
-                        super::parser::output_helpers::edge_replicate_h_padding(
-                            buf,
-                            downsampled_w,
-                            c2_w,
-                            ext_h,
-                        );
-                    }
-                };
-
-                let emit_fancy_row = |mcu_row: usize,
-                                      c0: &[i16],
-                                      c1: &[i16],
-                                      ext_c2: &[i16],
-                                      c2_up: &mut [i16],
-                                      rgb_chunk: &mut [u8]| {
-                    let pixel_row_start =
-                        (mcu_row * mcu_pixel_height).saturating_sub(group_first_pixel_row);
-                    let pixel_rows_this =
-                        mcu_pixel_height.min(height.saturating_sub(mcu_row * mcu_pixel_height));
-                    super::upsample::upsample_h2v2_i16_libjpeg_turbo(
-                        ext_c2,
-                        c2_w,
-                        ext_h,
-                        c2_up,
-                        full_w,
-                        upsample_out_height,
-                    );
-                    for r in 0..pixel_rows_this {
-                        let s = r * full_w;
-                        let c = (2 + r) * full_w;
-                        let o = (pixel_row_start + r) * rgb_row_bytes;
-                        kernel.row(
-                            &c0[s..s + y_cols],
-                            &c1[s..s + y_cols],
-                            &c2_up[c..c + y_cols],
-                            &mut rgb_chunk[o..o + y_cols * 3],
-                        );
-                    }
-                };
-
-                for raw_idx in first_raw..last_raw_excl {
-                    stop.check()?;
-                    let start_mcu = raw_idx * ri;
-                    let end_mcu = (start_mcu + ri).min(total_mcus);
-                    let first_mcu_row = start_mcu / mcu_cols;
-                    let last_mcu_row = (end_mcu - 1) / mcu_cols;
-                    let seg_mcu_rows = last_mcu_row - first_mcu_row + 1;
-
-                    let seg_slice = &scan_data[seg_starts[raw_idx]..seg_ends[raw_idx]];
-                    let mut decoder = EntropyDecoder::new(seg_slice);
-                    decoder.set_lenient(lenient);
-                    decoder.set_permissive_rst(permissive_rst);
-                    for &(_ci, dc_t, ac_t) in &scan_comps {
-                        let dc_idx = (dc_t as usize).min(MAX_HUFFMAN_TABLES - 1);
-                        let ac_idx = (ac_t as usize).min(MAX_HUFFMAN_TABLES - 1);
-                        decoder.set_dc_table(
-                            dc_idx,
-                            dc_tables[dc_idx]
-                                .as_ref()
-                                .expect("build_huffman_tables populates needed DC table"),
-                        );
-                        decoder.set_ac_table(
-                            ac_idx,
-                            ac_tables[ac_idx]
-                                .as_ref()
-                                .expect("build_huffman_tables populates needed AC table"),
-                        );
-                    }
-
-                    let mut boundary = C2Boundary {
-                        first_c0: Vec::new(),
-                        first_c1: Vec::new(),
-                        first_c2: Vec::new(),
-                        last_c0: Vec::new(),
-                        last_c1: Vec::new(),
-                        last_c2: Vec::new(),
-                    };
-
-                    let mut prev_coeff_count: u8 = 64;
-                    for local_row in 0..seg_mcu_rows {
-                        let mcu_row = first_mcu_row + local_row;
-                        let (dst_c0, dst_c1, dst_c2) = if fancy {
-                            (&mut c0_b, &mut c1_b, &mut c2_b)
-                        } else {
-                            (&mut c0_a, &mut c1_a, &mut c2_a)
-                        };
-
-                        for mcu_col in 0..mcu_cols {
-                            let mcu_idx = mcu_row * mcu_cols + mcu_col;
-                            for &(comp_idx, dc_t, ac_t) in &scan_comps {
-                                let h_samp = comp_h_samps[comp_idx];
-                                let v_samp = comp_v_samps[comp_idx];
-                                for v in 0..v_samp {
-                                    for h in 0..h_samp {
-                                        let is_padding = mcu_col * h_samp + h
-                                            >= actual_blocks_h[comp_idx]
-                                            || mcu_row * v_samp + v >= actual_blocks_v[comp_idx];
-                                        let padding_state =
-                                            (is_padding && !strict).then(|| decoder.save_state());
-                                        let count = match decoder.decode_block_into(
-                                            &mut coeffs_buf,
-                                            prev_coeff_count,
-                                            comp_idx,
-                                            dc_t as usize,
-                                            ac_t as usize,
-                                        ) {
-                                            Ok(ScanRead::Value(c)) => c,
-                                            Ok(ScanRead::EndOfScan | ScanRead::Truncated) => {
-                                                truncation_mcu.get_or_insert(mcu_idx as u32);
-                                                coeffs_buf = [0i16; DCT_BLOCK_SIZE];
-                                                1
-                                            }
-                                            Err(e) => {
-                                                if let Some(state) = padding_state {
-                                                    decoder.restore_state(state);
-                                                    coeffs_buf = [0i16; DCT_BLOCK_SIZE];
-                                                    had_padding_error = true;
-                                                    prev_coeff_count = 64;
-                                                    continue;
-                                                }
-                                                return Err(e);
-                                            }
-                                        };
-                                        prev_coeff_count = count;
-                                        let (strip, stride, off) = if comp_idx == 0 {
-                                            (
-                                                &mut *dst_c0,
-                                                full_w,
-                                                (v * 8) * full_w + mcu_col * 16 + h * 8,
-                                            )
-                                        } else if comp_idx == 1 {
-                                            (
-                                                &mut *dst_c1,
-                                                full_w,
-                                                (v * 8) * full_w + mcu_col * 16 + h * 8,
-                                            )
-                                        } else {
-                                            (
-                                                &mut *dst_c2,
-                                                c2_w,
-                                                c2_data_offset
-                                                    + (v * 8) * c2_w
-                                                    + mcu_col * 8
-                                                    + h * 8,
-                                            )
-                                        };
-                                        if count <= 1 {
-                                            dequant_buf[0] = coeffs_buf[0] as i32
-                                                * quant_tables[comp_idx][0] as i32;
-                                        } else {
-                                            dequantize_unzigzag_i32_into_partial(
-                                                &coeffs_buf,
-                                                quant_tables[comp_idx],
-                                                &mut dequant_buf,
-                                                count,
-                                            );
-                                        }
-                                        idct_int_tiered_q3(
-                                            &mut dequant_buf,
-                                            &mut strip[off..],
-                                            stride,
-                                            count,
-                                        );
-                                    }
-                                }
-                            }
-                        }
-
-                        if fancy {
-                            if local_row == 0 {
-                                c2_b.copy_within(c2_w..2 * c2_w, 0);
-                                boundary.first_c0 = c0_b[..full_w].to_vec();
-                                boundary.first_c1 = c1_b[..full_w].to_vec();
-                                boundary.first_c2 = c2_b[c2_w..2 * c2_w].to_vec();
-                            } else {
-                                let below_start = (c2_h + 1) * c2_w;
-                                c2_a[below_start..below_start + c2_w]
-                                    .copy_from_slice(&c2_b[c2_w..2 * c2_w]);
-                                fixup_h_padding(&mut c2_a);
-                                emit_fancy_row(
-                                    mcu_row - 1,
-                                    &c0_a,
-                                    &c1_a,
-                                    &c2_a,
-                                    &mut c2_up,
-                                    rgb_chunk,
-                                );
-                                let last_data = c2_h * c2_w;
-                                c2_b[..c2_w].copy_from_slice(&c2_a[last_data..last_data + c2_w]);
-                            }
-                            if local_row == seg_mcu_rows - 1 {
-                                let last_full = (full_h - 1) * full_w;
-                                let last_data = c2_h * c2_w;
-                                boundary.last_c0 = c0_b[last_full..last_full + full_w].to_vec();
-                                boundary.last_c1 = c1_b[last_full..last_full + full_w].to_vec();
-                                boundary.last_c2 = c2_b[last_data..last_data + c2_w].to_vec();
-                            }
-                            core::mem::swap(&mut c0_a, &mut c0_b);
-                            core::mem::swap(&mut c1_a, &mut c1_b);
-                            core::mem::swap(&mut c2_a, &mut c2_b);
-                        } else {
-                            let pixel_row_start =
-                                (mcu_row * mcu_pixel_height).saturating_sub(group_first_pixel_row);
-                            let pixel_rows_this = mcu_pixel_height
-                                .min(height.saturating_sub(mcu_row * mcu_pixel_height));
-                            for r in 0..pixel_rows_this {
-                                let s = r * full_w;
-                                let c = (r / 2).min(c2_h - 1) * c2_w;
-                                let o = (pixel_row_start + r) * rgb_row_bytes;
-                                kernel.row_c2_h2(
-                                    &c0_a[s..s + y_cols],
-                                    &c1_a[s..s + y_cols],
-                                    &c2_a[c..c + c2_w],
-                                    &mut rgb_chunk[o..o + y_cols * 3],
-                                );
-                            }
-                        }
-                    }
-
-                    if fancy {
-                        if last_mcu_row == mcu_rows - 1 {
-                            let real_rows =
-                                c2_h.min(downsampled_h.saturating_sub(last_mcu_row * c2_h));
-                            if real_rows < c2_h {
-                                let last_real = c2_data_offset + (real_rows - 1) * c2_w;
-                                for pad_row in real_rows..c2_h {
-                                    let dst = c2_data_offset + pad_row * c2_w;
-                                    c2_a.copy_within(last_real..last_real + c2_w, dst);
-                                }
-                            }
-                        }
-                        let below_start = (c2_h + 1) * c2_w;
-                        let last_data = c2_h * c2_w;
-                        c2_a.copy_within(last_data..last_data + c2_w, below_start);
-                        fixup_h_padding(&mut c2_a);
-                        emit_fancy_row(last_mcu_row, &c0_a, &c1_a, &c2_a, &mut c2_up, rgb_chunk);
-                        boundaries.push(boundary);
-                    }
-
-                    had_ac_overflow |= decoder.had_ac_overflow;
-                    had_invalid_huffman |= decoder.had_invalid_huffman;
-                }
-
-                Ok((
-                    SegmentWarnings {
-                        had_ac_overflow,
-                        had_invalid_huffman,
-                        truncation_mcu,
-                        had_padding_error,
-                    },
-                    boundaries,
-                ))
+                decode_c2h2v2_segment_group(&ctx, group_idx, rgb_chunk, stop)
             })
             .collect();
 
-        let mut seg_boundaries = Vec::with_capacity(if fancy { num_raw_segments } else { 0 });
+        let mut seg_boundaries = Vec::with_capacity(if fancy { seg_starts.len() } else { 0 });
         let mut seg_warnings = Vec::with_capacity(num_segments);
         for res in results {
             match res {
@@ -2761,50 +2474,7 @@ impl<'a> JpegParser<'a> {
             Self::aggregate_fused_warnings(seg_warnings)?;
 
         if fancy {
-            use super::upsample::upsample_h2v2_libjpeg_row;
-            let in_w = c2_w.min(downsampled_w);
-            let mut c2_row = vec![0i16; full_w];
-            for i in 0..seg_boundaries.len().saturating_sub(1) {
-                let prev_seg = &seg_boundaries[i];
-                let next_seg = &seg_boundaries[i + 1];
-                let boundary_pixel_row = (i + 1) * mcu_rows_per_ri * mcu_pixel_height;
-                let bot_pixel_row = boundary_pixel_row - 1;
-                let top_pixel_row = boundary_pixel_row;
-
-                // Bottom row of segment i
-                upsample_h2v2_libjpeg_row(
-                    &prev_seg.last_c2[..in_w],
-                    &next_seg.first_c2[..in_w],
-                    &mut c2_row,
-                    in_w,
-                    y_cols,
-                    super::upsample::H2v2Bias::for_idct_method(IdctMethod::Fractional, false),
-                );
-                let bot_off = bot_pixel_row * rgb_row_bytes;
-                kernel.row(
-                    &prev_seg.last_c0[..y_cols],
-                    &prev_seg.last_c1[..y_cols],
-                    &c2_row,
-                    &mut rgb[bot_off..bot_off + y_cols * 3],
-                );
-
-                // Top row of segment i+1
-                upsample_h2v2_libjpeg_row(
-                    &next_seg.first_c2[..in_w],
-                    &prev_seg.last_c2[..in_w],
-                    &mut c2_row,
-                    in_w,
-                    y_cols,
-                    super::upsample::H2v2Bias::for_idct_method(IdctMethod::Fractional, true),
-                );
-                let top_off = top_pixel_row * rgb_row_bytes;
-                kernel.row(
-                    &next_seg.first_c0[..y_cols],
-                    &next_seg.first_c1[..y_cols],
-                    &c2_row,
-                    &mut rgb[top_off..top_off + y_cols * 3],
-                );
-            }
+            stitch_c2h2v2_boundaries(&ctx, &seg_boundaries, &mut rgb);
         }
 
         Ok((
@@ -3743,4 +3413,421 @@ fn copy_wave_table(table: &HuffmanDecodeTable) -> Result<HuffmanDecodeTable> {
         values: try_clone_slice(&table.values, "wave symbols")?,
         ..*table
     })
+}
+
+/// Saved edge pixel rows of one `C2H2V2` restart segment for cross-segment
+/// fancy upsampling seam fixup.
+struct C2Boundary {
+    first_c0: Vec<i16>,
+    first_c1: Vec<i16>,
+    first_c2: Vec<i16>,
+    last_c0: Vec<i16>,
+    last_c1: Vec<i16>,
+    last_c2: Vec<i16>,
+}
+
+/// Immutable per-frame geometry and tables shared across parallel `C2H2V2` workers.
+struct C2FusedContext<'a> {
+    height: usize,
+    mcu_cols: usize,
+    mcu_rows: usize,
+    total_mcus: usize,
+    ri: usize,
+    group_stride: usize,
+    fancy: bool,
+    kernel: RowKernel,
+    full_w: usize,
+    c2_w: usize,
+    ext_h: usize,
+    c2_data_offset: usize,
+    y_cols: usize,
+    downsampled_w: usize,
+    downsampled_h: usize,
+    rgb_row_bytes: usize,
+    mcu_rows_per_ri: usize,
+    scan_data: &'a [u8],
+    seg_starts: &'a [usize],
+    seg_ends: &'a [usize],
+    scan_comps: &'a [(usize, u8, u8)],
+    dc_tables: &'a [Option<HuffmanDecodeTable>],
+    ac_tables: &'a [Option<HuffmanDecodeTable>],
+    quant_tables: [&'a [u16; DCT_BLOCK_SIZE]; 3],
+    comp_h_samps: [usize; 3],
+    comp_v_samps: [usize; 3],
+    actual_blocks_h: [usize; 3],
+    actual_blocks_v: [usize; 3],
+    lenient: bool,
+    permissive_rst: bool,
+    strict: bool,
+}
+
+/// Decode one MCU row of a `C2H2V2` restart segment into `dst_c0`/`dst_c1`/`dst_c2`.
+#[allow(clippy::too_many_arguments)]
+fn decode_c2h2v2_segment_mcu_row(
+    ctx: &C2FusedContext<'_>,
+    decoder: &mut EntropyDecoder<'_, '_>,
+    mcu_row: usize,
+    coeffs_buf: &mut [i16; DCT_BLOCK_SIZE],
+    dequant_buf: &mut [i32; DCT_BLOCK_SIZE],
+    prev_coeff_count: &mut u8,
+    truncation_mcu: &mut Option<u32>,
+    had_padding_error: &mut bool,
+    dst_c0: &mut [i16],
+    dst_c1: &mut [i16],
+    dst_c2: &mut [i16],
+) -> Result<()> {
+    for mcu_col in 0..ctx.mcu_cols {
+        let mcu_idx = mcu_row * ctx.mcu_cols + mcu_col;
+        for &(comp_idx, dc_t, ac_t) in ctx.scan_comps {
+            let h_samp = ctx.comp_h_samps[comp_idx];
+            let v_samp = ctx.comp_v_samps[comp_idx];
+            for v in 0..v_samp {
+                for h in 0..h_samp {
+                    let is_padding = mcu_col * h_samp + h >= ctx.actual_blocks_h[comp_idx]
+                        || mcu_row * v_samp + v >= ctx.actual_blocks_v[comp_idx];
+                    let padding_state = (is_padding && !ctx.strict).then(|| decoder.save_state());
+                    let count = match decoder.decode_block_into(
+                        coeffs_buf,
+                        *prev_coeff_count,
+                        comp_idx,
+                        dc_t as usize,
+                        ac_t as usize,
+                    ) {
+                        Ok(ScanRead::Value(c)) => c,
+                        Ok(ScanRead::EndOfScan | ScanRead::Truncated) => {
+                            truncation_mcu.get_or_insert(mcu_idx as u32);
+                            *coeffs_buf = [0i16; DCT_BLOCK_SIZE];
+                            1
+                        }
+                        Err(e) => {
+                            if let Some(state) = padding_state {
+                                decoder.restore_state(state);
+                                *coeffs_buf = [0i16; DCT_BLOCK_SIZE];
+                                *had_padding_error = true;
+                                *prev_coeff_count = 64;
+                                continue;
+                            }
+                            return Err(e);
+                        }
+                    };
+                    *prev_coeff_count = count;
+                    let (strip, stride, off) = if comp_idx == 0 {
+                        (
+                            &mut *dst_c0,
+                            ctx.full_w,
+                            (v * 8) * ctx.full_w + mcu_col * 16 + h * 8,
+                        )
+                    } else if comp_idx == 1 {
+                        (
+                            &mut *dst_c1,
+                            ctx.full_w,
+                            (v * 8) * ctx.full_w + mcu_col * 16 + h * 8,
+                        )
+                    } else {
+                        (
+                            &mut *dst_c2,
+                            ctx.c2_w,
+                            ctx.c2_data_offset + (v * 8) * ctx.c2_w + mcu_col * 8 + h * 8,
+                        )
+                    };
+                    if count <= 1 {
+                        dequant_buf[0] =
+                            coeffs_buf[0] as i32 * ctx.quant_tables[comp_idx][0] as i32;
+                    } else {
+                        dequantize_unzigzag_i32_into_partial(
+                            coeffs_buf,
+                            ctx.quant_tables[comp_idx],
+                            dequant_buf,
+                            count,
+                        );
+                    }
+                    idct_int_tiered_q3(dequant_buf, &mut strip[off..], stride, count);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Upsample one completed `C2H2V2` chroma strip and emit its RGB rows into `rgb_chunk`.
+#[allow(clippy::too_many_arguments)]
+fn emit_c2h2v2_fused_fancy_row(
+    ctx: &C2FusedContext<'_>,
+    group_first_pixel_row: usize,
+    mcu_row: usize,
+    c0: &[i16],
+    c1: &[i16],
+    ext_c2: &mut [i16],
+    c2_up: &mut [i16],
+    rgb_chunk: &mut [u8],
+) {
+    if ctx.downsampled_w < ctx.c2_w {
+        super::parser::output_helpers::edge_replicate_h_padding(
+            ext_c2,
+            ctx.downsampled_w,
+            ctx.c2_w,
+            ctx.ext_h,
+        );
+    }
+    let pixel_row_start = (mcu_row * 16).saturating_sub(group_first_pixel_row);
+    let pixel_rows_this = 16usize.min(ctx.height.saturating_sub(mcu_row * 16));
+    super::upsample::upsample_h2v2_i16_libjpeg_turbo(
+        ext_c2,
+        ctx.c2_w,
+        ctx.ext_h,
+        c2_up,
+        ctx.full_w,
+        ctx.ext_h * 2,
+    );
+    for r in 0..pixel_rows_this {
+        let s = r * ctx.full_w;
+        let c = (2 + r) * ctx.full_w;
+        let o = (pixel_row_start + r) * ctx.rgb_row_bytes;
+        ctx.kernel.row(
+            &c0[s..s + ctx.y_cols],
+            &c1[s..s + ctx.y_cols],
+            &c2_up[c..c + ctx.y_cols],
+            &mut rgb_chunk[o..o + ctx.y_cols * 3],
+        );
+    }
+}
+
+/// Decode one rayon worker's group of `C2H2V2` restart segments into its RGB chunk.
+fn decode_c2h2v2_segment_group(
+    ctx: &C2FusedContext<'_>,
+    group_idx: usize,
+    rgb_chunk: &mut [u8],
+    stop: &dyn enough::Stop,
+) -> Result<(SegmentWarnings, Vec<C2Boundary>)> {
+    const FULL_H: usize = 16;
+    const C2_H: usize = 8;
+
+    let first_raw = group_idx * ctx.group_stride;
+    let last_raw_excl = ((group_idx + 1) * ctx.group_stride).min(ctx.seg_starts.len());
+    let group_first_pixel_row = (first_raw * ctx.mcu_rows_per_ri) * FULL_H;
+
+    let mut coeffs_buf = [0i16; DCT_BLOCK_SIZE];
+    let mut dequant_buf = [0i32; DCT_BLOCK_SIZE];
+    let mut truncation_mcu: Option<u32> = None;
+    let mut had_padding_error = false;
+    let mut had_ac_overflow = false;
+    let mut had_invalid_huffman = false;
+
+    let full_size = ctx.full_w * FULL_H;
+    let mut c0_a = vec![0i16; full_size];
+    let mut c1_a = vec![0i16; full_size];
+    let mut c2_a = vec![0i16; ctx.c2_w * ctx.ext_h];
+    let (mut c0_b, mut c1_b, mut c2_b, mut c2_up, mut boundaries) = if ctx.fancy {
+        (
+            vec![0i16; full_size],
+            vec![0i16; full_size],
+            vec![0i16; ctx.c2_w * ctx.ext_h],
+            vec![0i16; ctx.ext_h * 2 * ctx.full_w],
+            Vec::with_capacity(last_raw_excl - first_raw),
+        )
+    } else {
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
+    };
+
+    for raw_idx in first_raw..last_raw_excl {
+        stop.check()?;
+        let start_mcu = raw_idx * ctx.ri;
+        let end_mcu = (start_mcu + ctx.ri).min(ctx.total_mcus);
+        let first_mcu_row = start_mcu / ctx.mcu_cols;
+        let last_mcu_row = (end_mcu - 1) / ctx.mcu_cols;
+        let seg_mcu_rows = last_mcu_row - first_mcu_row + 1;
+
+        let seg_slice = &ctx.scan_data[ctx.seg_starts[raw_idx]..ctx.seg_ends[raw_idx]];
+        let mut decoder = EntropyDecoder::new(seg_slice);
+        decoder.set_lenient(ctx.lenient);
+        decoder.set_permissive_rst(ctx.permissive_rst);
+        for &(_ci, dc_t, ac_t) in ctx.scan_comps {
+            let dc_idx = (dc_t as usize).min(MAX_HUFFMAN_TABLES - 1);
+            let ac_idx = (ac_t as usize).min(MAX_HUFFMAN_TABLES - 1);
+            decoder.set_dc_table(
+                dc_idx,
+                ctx.dc_tables[dc_idx]
+                    .as_ref()
+                    .expect("build_huffman_tables populates needed DC table"),
+            );
+            decoder.set_ac_table(
+                ac_idx,
+                ctx.ac_tables[ac_idx]
+                    .as_ref()
+                    .expect("build_huffman_tables populates needed AC table"),
+            );
+        }
+
+        let mut boundary = C2Boundary {
+            first_c0: Vec::new(),
+            first_c1: Vec::new(),
+            first_c2: Vec::new(),
+            last_c0: Vec::new(),
+            last_c1: Vec::new(),
+            last_c2: Vec::new(),
+        };
+
+        let mut prev_coeff_count: u8 = 64;
+        for local_row in 0..seg_mcu_rows {
+            let mcu_row = first_mcu_row + local_row;
+            let (dst_c0, dst_c1, dst_c2) = if ctx.fancy {
+                (&mut c0_b, &mut c1_b, &mut c2_b)
+            } else {
+                (&mut c0_a, &mut c1_a, &mut c2_a)
+            };
+            decode_c2h2v2_segment_mcu_row(
+                ctx,
+                &mut decoder,
+                mcu_row,
+                &mut coeffs_buf,
+                &mut dequant_buf,
+                &mut prev_coeff_count,
+                &mut truncation_mcu,
+                &mut had_padding_error,
+                dst_c0,
+                dst_c1,
+                dst_c2,
+            )?;
+
+            if ctx.fancy {
+                if local_row == 0 {
+                    c2_b.copy_within(ctx.c2_w..2 * ctx.c2_w, 0);
+                    boundary.first_c0 = c0_b[..ctx.full_w].to_vec();
+                    boundary.first_c1 = c1_b[..ctx.full_w].to_vec();
+                    boundary.first_c2 = c2_b[ctx.c2_w..2 * ctx.c2_w].to_vec();
+                } else {
+                    let below_start = (C2_H + 1) * ctx.c2_w;
+                    c2_a[below_start..below_start + ctx.c2_w]
+                        .copy_from_slice(&c2_b[ctx.c2_w..2 * ctx.c2_w]);
+                    emit_c2h2v2_fused_fancy_row(
+                        ctx,
+                        group_first_pixel_row,
+                        mcu_row - 1,
+                        &c0_a,
+                        &c1_a,
+                        &mut c2_a,
+                        &mut c2_up,
+                        rgb_chunk,
+                    );
+                    let last_data = C2_H * ctx.c2_w;
+                    c2_b[..ctx.c2_w].copy_from_slice(&c2_a[last_data..last_data + ctx.c2_w]);
+                }
+                if local_row == seg_mcu_rows - 1 {
+                    let last_full = (FULL_H - 1) * ctx.full_w;
+                    let last_data = C2_H * ctx.c2_w;
+                    boundary.last_c0 = c0_b[last_full..last_full + ctx.full_w].to_vec();
+                    boundary.last_c1 = c1_b[last_full..last_full + ctx.full_w].to_vec();
+                    boundary.last_c2 = c2_b[last_data..last_data + ctx.c2_w].to_vec();
+                }
+                core::mem::swap(&mut c0_a, &mut c0_b);
+                core::mem::swap(&mut c1_a, &mut c1_b);
+                core::mem::swap(&mut c2_a, &mut c2_b);
+            } else {
+                let pixel_row_start = (mcu_row * FULL_H).saturating_sub(group_first_pixel_row);
+                let pixel_rows_this = FULL_H.min(ctx.height.saturating_sub(mcu_row * FULL_H));
+                for r in 0..pixel_rows_this {
+                    let s = r * ctx.full_w;
+                    let c = (r / 2).min(C2_H - 1) * ctx.c2_w;
+                    let o = (pixel_row_start + r) * ctx.rgb_row_bytes;
+                    ctx.kernel.row_c2_h2(
+                        &c0_a[s..s + ctx.y_cols],
+                        &c1_a[s..s + ctx.y_cols],
+                        &c2_a[c..c + ctx.c2_w],
+                        &mut rgb_chunk[o..o + ctx.y_cols * 3],
+                    );
+                }
+            }
+        }
+
+        if ctx.fancy {
+            if last_mcu_row == ctx.mcu_rows - 1 {
+                let real_rows = C2_H.min(ctx.downsampled_h.saturating_sub(last_mcu_row * C2_H));
+                if real_rows < C2_H {
+                    let last_real = ctx.c2_data_offset + (real_rows - 1) * ctx.c2_w;
+                    for pad_row in real_rows..C2_H {
+                        let dst = ctx.c2_data_offset + pad_row * ctx.c2_w;
+                        c2_a.copy_within(last_real..last_real + ctx.c2_w, dst);
+                    }
+                }
+            }
+            let below_start = (C2_H + 1) * ctx.c2_w;
+            let last_data = C2_H * ctx.c2_w;
+            c2_a.copy_within(last_data..last_data + ctx.c2_w, below_start);
+            emit_c2h2v2_fused_fancy_row(
+                ctx,
+                group_first_pixel_row,
+                last_mcu_row,
+                &c0_a,
+                &c1_a,
+                &mut c2_a,
+                &mut c2_up,
+                rgb_chunk,
+            );
+            boundaries.push(boundary);
+        }
+
+        had_ac_overflow |= decoder.had_ac_overflow;
+        had_invalid_huffman |= decoder.had_invalid_huffman;
+    }
+
+    Ok((
+        SegmentWarnings {
+            had_ac_overflow,
+            had_invalid_huffman,
+            truncation_mcu,
+            had_padding_error,
+        },
+        boundaries,
+    ))
+}
+
+/// Re-upsample the two pixel rows straddling each `C2H2V2` restart segment seam
+/// so fancy upsampling matches sequential streaming bit-for-bit.
+fn stitch_c2h2v2_boundaries(
+    ctx: &C2FusedContext<'_>,
+    seg_boundaries: &[C2Boundary],
+    rgb: &mut [u8],
+) {
+    use super::upsample::upsample_h2v2_libjpeg_row;
+    let in_w = ctx.c2_w.min(ctx.downsampled_w);
+    let mut c2_row = vec![0i16; ctx.full_w];
+    for i in 0..seg_boundaries.len().saturating_sub(1) {
+        let prev_seg = &seg_boundaries[i];
+        let next_seg = &seg_boundaries[i + 1];
+        let boundary_pixel_row = (i + 1) * ctx.mcu_rows_per_ri * 16;
+
+        // Bottom row of segment i
+        upsample_h2v2_libjpeg_row(
+            &prev_seg.last_c2[..in_w],
+            &next_seg.first_c2[..in_w],
+            &mut c2_row,
+            in_w,
+            ctx.y_cols,
+            super::upsample::H2v2Bias::for_idct_method(IdctMethod::Fractional, false),
+        );
+        let bot_off = (boundary_pixel_row - 1) * ctx.rgb_row_bytes;
+        ctx.kernel.row(
+            &prev_seg.last_c0[..ctx.y_cols],
+            &prev_seg.last_c1[..ctx.y_cols],
+            &c2_row,
+            &mut rgb[bot_off..bot_off + ctx.y_cols * 3],
+        );
+
+        // Top row of segment i+1
+        upsample_h2v2_libjpeg_row(
+            &next_seg.first_c2[..in_w],
+            &prev_seg.last_c2[..in_w],
+            &mut c2_row,
+            in_w,
+            ctx.y_cols,
+            super::upsample::H2v2Bias::for_idct_method(IdctMethod::Fractional, true),
+        );
+        let top_off = boundary_pixel_row * ctx.rgb_row_bytes;
+        ctx.kernel.row(
+            &next_seg.first_c0[..ctx.y_cols],
+            &next_seg.first_c1[..ctx.y_cols],
+            &c2_row,
+            &mut rgb[top_off..top_off + ctx.y_cols * 3],
+        );
+    }
 }

@@ -1525,6 +1525,149 @@ pub(super) fn finalize_streaming(
     Ok(())
 }
 
+/// Decode one MCU row of a `C2H2V2` (`2x2, 2x2, 1x1`) baseline QYbr scan into
+/// full-resolution `c0`/`c1` strips and the half-resolution `c2` strip.
+#[allow(clippy::too_many_arguments)]
+fn decode_c2h2v2_mcu_row(
+    decoder: &mut EntropyDecoder<'_, '_>,
+    state: &mut McuRowState,
+    inputs: &LoopInputs<'_, '_>,
+    mcu_cols: usize,
+    full_w: usize,
+    c2_w: usize,
+    c2_data_offset: usize,
+    c0: &mut [i16],
+    c1: &mut [i16],
+    c2: &mut [i16],
+) -> Result<()> {
+    let restart_interval = inputs.restart_interval;
+    for mcu_x in 0..mcu_cols {
+        if restart_interval > 0 && state.mcu_count > 0 && state.mcu_count % restart_interval == 0 {
+            decoder.align_to_byte();
+            if !decoder.read_restart_marker_tolerant(state.next_restart_num)?
+                && state.streaming_truncation_mcu.is_none()
+            {
+                state.streaming_truncation_mcu = Some(state.mcu_count);
+            }
+            state.next_restart_num = (state.next_restart_num + 1) & 7;
+            decoder.reset_dc();
+            state.prev_coeff_counts = [64; 4];
+        }
+
+        for (comp_idx, dc_table, ac_table) in inputs.scan_components {
+            let h_samp = inputs.components[*comp_idx].h_samp_factor as usize;
+            let v_samp = inputs.components[*comp_idx].v_samp_factor as usize;
+            for by in 0..v_samp {
+                for bx in 0..h_samp {
+                    let coeff_count = match decoder.decode_block_into_natural(
+                        &mut state.coeffs,
+                        state.prev_coeff_counts[*comp_idx],
+                        *comp_idx,
+                        *dc_table as usize,
+                        *ac_table as usize,
+                    )? {
+                        ScanRead::Value(c) => c,
+                        ScanRead::EndOfScan | ScanRead::Truncated => {
+                            if state.streaming_truncation_mcu.is_none() {
+                                state.streaming_truncation_mcu = Some(state.mcu_count);
+                            }
+                            state.prev_coeff_counts[*comp_idx] = 64;
+                            state.coeffs = [0i16; DCT_BLOCK_SIZE];
+                            1
+                        }
+                    };
+                    state.prev_coeff_counts[*comp_idx] =
+                        state.prev_coeff_counts[*comp_idx].max(coeff_count);
+
+                    let quant = inputs.quant_tables[*comp_idx];
+                    let (strip, stride, dst_offset) = if *comp_idx == 0 {
+                        (&mut *c0, full_w, (by * 8) * full_w + mcu_x * 16 + bx * 8)
+                    } else if *comp_idx == 1 {
+                        (&mut *c1, full_w, (by * 8) * full_w + mcu_x * 16 + bx * 8)
+                    } else {
+                        (
+                            &mut *c2,
+                            c2_w,
+                            c2_data_offset + (by * 8) * c2_w + mcu_x * 8 + bx * 8,
+                        )
+                    };
+                    if coeff_count <= 1 {
+                        inputs.dc_only_block(
+                            &state.coeffs,
+                            quant,
+                            &mut strip[dst_offset..],
+                            stride,
+                        );
+                    } else {
+                        run_block_idct(
+                            inputs,
+                            &state.coeffs,
+                            quant,
+                            &mut state.dequant_buf,
+                            &mut strip[dst_offset..],
+                            stride,
+                            coeff_count,
+                        );
+                    }
+                }
+            }
+        }
+        state.mcu_count += 1;
+    }
+    Ok(())
+}
+
+/// Upsample one completed `C2H2V2` chroma strip and emit its output pixel rows.
+#[allow(clippy::too_many_arguments)]
+fn emit_c2h2v2_fancy_strip(
+    c0: &[i16],
+    c1: &[i16],
+    c2_ext: &mut [i16],
+    c2_up: &mut [i16],
+    cs_a: &mut [i16],
+    cs_b: &mut [i16],
+    out: &mut [u8],
+    mcu_y: usize,
+    height: usize,
+    full_w: usize,
+    c2_w: usize,
+    downsampled_w: usize,
+    cols: usize,
+    row_bytes: usize,
+    kernel: RowKernel,
+    turbo_color: bool,
+) {
+    const FULL_H: usize = 16;
+    const C2_H: usize = 8;
+    const EXT_H: usize = C2_H + 2;
+
+    fixup_h_padding(c2_ext, downsampled_w, c2_w, EXT_H);
+    upsample_h2v2_strip_ext(
+        c2_ext,
+        c2_w,
+        c2_w,
+        C2_H,
+        c2_up,
+        full_w,
+        full_w,
+        turbo_color,
+        cs_a,
+        cs_b,
+    );
+    let y_start = mcu_y * FULL_H;
+    let rows = FULL_H.min(height.saturating_sub(y_start));
+    for row in 0..rows {
+        let s = row * full_w;
+        let o = (y_start + row) * row_bytes;
+        kernel.row(
+            &c0[s..s + cols],
+            &c1[s..s + cols],
+            &c2_up[s..s + cols],
+            &mut out[o..o + row_bytes],
+        );
+    }
+}
+
 /// Single-pass streaming baseline decoder for `C2H2V2` (`2x2, 2x2, 1x1`) QYbr frames,
 /// where components 0 and 1 are full-resolution (`16 * mcu_cols × 16`) and ONLY
 /// component 2 is 2x2 subsampled (`8 * mcu_cols × 8`).
@@ -1568,39 +1711,27 @@ pub(super) fn decode_baseline_streaming_c2h2v2(
     let mut c0_a = alloc(full_size, "C0 strip A")?;
     let mut c1_a = alloc(full_size, "C1 strip A")?;
     let mut c2_a = alloc(c2_w * ext_h, "C2 strip A")?;
-    let mut c0_b = if fancy {
-        alloc(full_size, "C0 strip B")?
+    let (mut c0_b, mut c1_b, mut c2_b, mut c2_up, mut cs_a, mut cs_b) = if fancy {
+        (
+            alloc(full_size, "C0 strip B")?,
+            alloc(full_size, "C1 strip B")?,
+            alloc(c2_w * ext_h, "C2 strip B")?,
+            alloc(full_w * full_h, "C2 upsampled")?,
+            alloc(c2_w + 2, "C2 colsum A")?,
+            alloc(c2_w + 2, "C2 colsum B")?,
+        )
     } else {
-        Vec::new()
-    };
-    let mut c1_b = if fancy {
-        alloc(full_size, "C1 strip B")?
-    } else {
-        Vec::new()
-    };
-    let mut c2_b = if fancy {
-        alloc(c2_w * ext_h, "C2 strip B")?
-    } else {
-        Vec::new()
-    };
-    let mut c2_up = if fancy {
-        alloc(full_w * full_h, "C2 upsampled")?
-    } else {
-        Vec::new()
-    };
-    let mut cs_a = if fancy {
-        alloc(c2_w + 2, "C2 colsum A")?
-    } else {
-        Vec::new()
-    };
-    let mut cs_b = if fancy {
-        alloc(c2_w + 2, "C2 colsum B")?
-    } else {
-        Vec::new()
+        (
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
     };
     let mut out: Vec<u8> = try_alloc_maybeuninit_pref(pref, true, out_size, "output buffer")?;
 
-    let idct_fn = super::super::idct_int::idct_int_tiered_q3;
     let mut decoder = setup_entropy_decoder(parser, scan_components);
     let mut state = McuRowState::new();
     let inputs = LoopInputs {
@@ -1608,7 +1739,7 @@ pub(super) fn decode_baseline_streaming_c2h2v2(
         components: &parser.components,
         quant_tables: &quant_tables,
         restart_interval: parser.restart_interval as u32,
-        idct_fn,
+        idct_fn: super::super::idct_int::idct_int_tiered_q3,
         #[cfg(target_arch = "x86_64")]
         idct_v3: <archmage::X64V3Token as archmage::SimdToken>::summon(),
         kernel,
@@ -1616,92 +1747,6 @@ pub(super) fn decode_baseline_streaming_c2h2v2(
         q3_idct: true,
         turbo_color: true,
         fast_integer: false,
-    };
-
-    let decode_c2h2v2_row = |decoder: &mut EntropyDecoder<'_, '_>,
-                             state: &mut McuRowState,
-                             c0: &mut [i16],
-                             c1: &mut [i16],
-                             c2: &mut [i16]|
-     -> Result<()> {
-        let restart_interval = inputs.restart_interval;
-        for mcu_x in 0..mcu_cols {
-            if restart_interval > 0
-                && state.mcu_count > 0
-                && state.mcu_count % restart_interval == 0
-            {
-                decoder.align_to_byte();
-                if !decoder.read_restart_marker_tolerant(state.next_restart_num)?
-                    && state.streaming_truncation_mcu.is_none()
-                {
-                    state.streaming_truncation_mcu = Some(state.mcu_count);
-                }
-                state.next_restart_num = (state.next_restart_num + 1) & 7;
-                decoder.reset_dc();
-                state.prev_coeff_counts = [64; 4];
-            }
-
-            for (comp_idx, dc_table, ac_table) in inputs.scan_components {
-                let h_samp = inputs.components[*comp_idx].h_samp_factor as usize;
-                let v_samp = inputs.components[*comp_idx].v_samp_factor as usize;
-                for by in 0..v_samp {
-                    for bx in 0..h_samp {
-                        let coeff_count = match decoder.decode_block_into_natural(
-                            &mut state.coeffs,
-                            state.prev_coeff_counts[*comp_idx],
-                            *comp_idx,
-                            *dc_table as usize,
-                            *ac_table as usize,
-                        )? {
-                            ScanRead::Value(c) => c,
-                            ScanRead::EndOfScan | ScanRead::Truncated => {
-                                if state.streaming_truncation_mcu.is_none() {
-                                    state.streaming_truncation_mcu = Some(state.mcu_count);
-                                }
-                                state.prev_coeff_counts[*comp_idx] = 64;
-                                state.coeffs = [0i16; DCT_BLOCK_SIZE];
-                                1
-                            }
-                        };
-                        state.prev_coeff_counts[*comp_idx] =
-                            state.prev_coeff_counts[*comp_idx].max(coeff_count);
-
-                        let quant = inputs.quant_tables[*comp_idx];
-                        let (strip, stride, dst_offset) = if *comp_idx == 0 {
-                            (&mut *c0, full_w, (by * 8) * full_w + mcu_x * 16 + bx * 8)
-                        } else if *comp_idx == 1 {
-                            (&mut *c1, full_w, (by * 8) * full_w + mcu_x * 16 + bx * 8)
-                        } else {
-                            (
-                                &mut *c2,
-                                c2_w,
-                                c2_data_offset + (by * 8) * c2_w + mcu_x * 8 + bx * 8,
-                            )
-                        };
-                        if coeff_count <= 1 {
-                            inputs.dc_only_block(
-                                &state.coeffs,
-                                quant,
-                                &mut strip[dst_offset..],
-                                stride,
-                            );
-                        } else {
-                            run_block_idct(
-                                &inputs,
-                                &state.coeffs,
-                                quant,
-                                &mut state.dequant_buf,
-                                &mut strip[dst_offset..],
-                                stride,
-                                coeff_count,
-                            );
-                        }
-                    }
-                }
-            }
-            state.mcu_count += 1;
-        }
-        Ok(())
     };
 
     let row_bytes = width * out_bpp;
@@ -1712,37 +1757,41 @@ pub(super) fn decode_baseline_streaming_c2h2v2(
     if fancy {
         for mcu_y in 0..mcu_rows {
             stop.check()?;
-            decode_c2h2v2_row(&mut decoder, &mut state, &mut c0_b, &mut c1_b, &mut c2_b)?;
+            decode_c2h2v2_mcu_row(
+                &mut decoder,
+                &mut state,
+                &inputs,
+                mcu_cols,
+                full_w,
+                c2_w,
+                c2_data_offset,
+                &mut c0_b,
+                &mut c1_b,
+                &mut c2_b,
+            )?;
             if mcu_y == 0 {
                 c2_b.copy_within(c2_w..2 * c2_w, 0);
             } else {
                 let below_start = (c2_h + 1) * c2_w;
                 c2_a[below_start..below_start + c2_w].copy_from_slice(&c2_b[c2_w..2 * c2_w]);
-                fixup_h_padding(&mut c2_a, downsampled_w, c2_w, ext_h);
-                upsample_h2v2_strip_ext(
-                    &c2_a,
-                    c2_w,
-                    c2_w,
-                    c2_h,
+                emit_c2h2v2_fancy_strip(
+                    &c0_a,
+                    &c1_a,
+                    &mut c2_a,
                     &mut c2_up,
-                    full_w,
-                    full_w,
-                    inputs.turbo_color,
                     &mut cs_a,
                     &mut cs_b,
+                    &mut out,
+                    mcu_y - 1,
+                    height,
+                    full_w,
+                    c2_w,
+                    downsampled_w,
+                    cols,
+                    row_bytes,
+                    kernel,
+                    inputs.turbo_color,
                 );
-                let y_start = (mcu_y - 1) * full_h;
-                let rows = full_h.min(height.saturating_sub(y_start));
-                for row in 0..rows {
-                    let s = row * full_w;
-                    let o = (y_start + row) * row_bytes;
-                    kernel.row(
-                        &c0_a[s..s + cols],
-                        &c1_a[s..s + cols],
-                        &c2_up[s..s + cols],
-                        &mut out[o..o + row_bytes],
-                    );
-                }
                 let last_data = c2_h * c2_w;
                 c2_b[..c2_w].copy_from_slice(&c2_a[last_data..last_data + c2_w]);
             }
@@ -1766,35 +1815,39 @@ pub(super) fn decode_baseline_streaming_c2h2v2(
         let last_data = c2_h * c2_w;
         let below_start = (c2_h + 1) * c2_w;
         c2_a.copy_within(last_data..last_data + c2_w, below_start);
-        fixup_h_padding(&mut c2_a, downsampled_w, c2_w, ext_h);
-        upsample_h2v2_strip_ext(
-            &c2_a,
-            c2_w,
-            c2_w,
-            c2_h,
+        emit_c2h2v2_fancy_strip(
+            &c0_a,
+            &c1_a,
+            &mut c2_a,
             &mut c2_up,
-            full_w,
-            full_w,
-            inputs.turbo_color,
             &mut cs_a,
             &mut cs_b,
+            &mut out,
+            mcu_rows - 1,
+            height,
+            full_w,
+            c2_w,
+            downsampled_w,
+            cols,
+            row_bytes,
+            kernel,
+            inputs.turbo_color,
         );
-        let y_start = (mcu_rows - 1) * full_h;
-        let rows = full_h.min(height.saturating_sub(y_start));
-        for row in 0..rows {
-            let s = row * full_w;
-            let o = (y_start + row) * row_bytes;
-            kernel.row(
-                &c0_a[s..s + cols],
-                &c1_a[s..s + cols],
-                &c2_up[s..s + cols],
-                &mut out[o..o + row_bytes],
-            );
-        }
     } else {
         for mcu_y in 0..mcu_rows {
             stop.check()?;
-            decode_c2h2v2_row(&mut decoder, &mut state, &mut c0_a, &mut c1_a, &mut c2_a)?;
+            decode_c2h2v2_mcu_row(
+                &mut decoder,
+                &mut state,
+                &inputs,
+                mcu_cols,
+                full_w,
+                c2_w,
+                c2_data_offset,
+                &mut c0_a,
+                &mut c1_a,
+                &mut c2_a,
+            )?;
             let y_start = mcu_y * full_h;
             let rows = full_h.min(height.saturating_sub(y_start));
             for row in 0..rows {
