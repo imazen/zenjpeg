@@ -30,6 +30,30 @@ pub(super) fn to_image_info(info: &crate::decode::JpegInfo) -> ImageInfo {
     }
     if let Some(ref xmp) = info.xmp {
         img_info = img_info.with_xmp(xmp.as_bytes().to_vec());
+        // Detect UltraHDR gain-map metadata from primary XMP without decoding
+        // pixels. Gain map dimensions are 0 at probe time because the gain map
+        // image lives in an MPF secondary image.
+        #[cfg(feature = "metadata")]
+        match crate::container::xmp::parse_xmp(xmp) {
+            Ok((metadata, _item_len)) => {
+                img_info.supplements.gain_map = true;
+                img_info.gain_map = zencodec::gainmap::GainMapPresence::Available(
+                    alloc::boxed::Box::new(zencodec::gainmap::GainMapInfo::new(metadata, 0, 0, 0)),
+                );
+            }
+            Err(crate::container::xmp::XmpError::ParametersAbsent) => {
+                img_info.supplements.gain_map = true;
+            }
+            Err(_) => {
+                let (_, items) = crate::container::xmp::parse_xmp_full(xmp);
+                if items
+                    .iter()
+                    .any(|item| item.semantic == crate::container::ItemSemantic::GainMap)
+                {
+                    img_info.supplements.gain_map = true;
+                }
+            }
+        }
     }
 
     if let Some(ref jfif) = info.jfif
@@ -74,7 +98,12 @@ fn populate_probe_scope(probe: &crate::container::ContainerProbe, info: &mut Ima
             random_access: true,
         };
     }
-    if !probe.truncated() && !gain_map && !auxiliary && probe.image_ranges().len() == 1 {
+    if !probe.truncated()
+        && !gain_map
+        && !auxiliary
+        && probe.image_ranges().len() == 1
+        && matches!(info.gain_map, zencodec::gainmap::GainMapPresence::Unknown)
+    {
         info.gain_map = zencodec::gainmap::GainMapPresence::Absent;
     }
 }
