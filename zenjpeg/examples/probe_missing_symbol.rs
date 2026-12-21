@@ -62,12 +62,12 @@ fn main() {
                         let config = if ss == "xyb" {
                             EncoderConfig::xyb(q as f32, XybSubsampling::BQuarter)
                                 .progressive(progressive)
-                                .optimize_huffman(optimize)
+                                .huffman(optimize)
                                 .restart_mcu_rows(0)
                         } else {
                             EncoderConfig::ycbcr(q as f32, subsamp)
                                 .progressive(progressive)
-                                .optimize_huffman(optimize)
+                                .huffman(optimize)
                                 .restart_mcu_rows(0)
                         };
                         let mut enc = config

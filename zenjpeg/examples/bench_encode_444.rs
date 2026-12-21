@@ -39,7 +39,7 @@ fn main() {
 
     let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::None) // 4:4:4
         .progressive(false) // Baseline
-        .optimize_huffman(false); // Fixed tables for consistency
+        .huffman(false); // Fixed tables for consistency
 
     // Warmup
     for _ in 0..3 {

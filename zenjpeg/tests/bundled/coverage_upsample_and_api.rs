@@ -276,10 +276,10 @@ mod encoder_config_tests {
         let pixels = make_test_pixels(64, 64);
         let optimized = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
             .progressive(false)
-            .optimize_huffman(true);
+            .huffman(true);
         let standard = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
             .progressive(false)
-            .optimize_huffman(false);
+            .huffman(false);
 
         let jpeg1 = encode(&pixels, 64, 64, &optimized);
         let jpeg2 = encode(&pixels, 64, 64, &standard);

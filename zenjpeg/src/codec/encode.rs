@@ -73,7 +73,7 @@ struct Overrides {
     /// From `from_preset`: replaces the effort-derived preset.
     preset: Option<crate::encode::encoder_types::OptimizationPreset>,
     /// From `with_progressive`.
-    progressive: Option<bool>,
+    progressive: Option<crate::encode::encoder_types::ProgressiveScanMode>,
     /// From `with_huffman`.
     huffman: Option<crate::encode::encoder_types::HuffmanStrategy>,
     /// From `EncoderConfig::with_prefer_streaming`: fixed tables and a
@@ -162,11 +162,17 @@ impl JpegEncoderConfig {
         })
     }
 
-    /// Enable progressive JPEG encoding. Overrides the scan mode the
-    /// effort level would choose.
-    pub fn with_progressive(mut self, enable: bool) -> Self {
-        self.inner = self.inner.progressive(enable);
-        self.overrides.progressive = Some(enable);
+    /// Choose a scan mode, overriding the effort level's choice.
+    ///
+    /// Accepts a bool for baseline or progressive encoding, or a specific
+    /// [scan mode](crate::encoder::ProgressiveScanMode).
+    pub fn with_progressive(
+        mut self,
+        mode: impl Into<crate::encode::encoder_types::ProgressiveScanMode>,
+    ) -> Self {
+        let mode = mode.into();
+        self.inner = self.inner.progressive(mode);
+        self.overrides.progressive = Some(mode);
         self
     }
 
@@ -193,9 +199,9 @@ impl JpegEncoderConfig {
         self
     }
 
-    /// Enable SharpYUV chroma downsampling (better edges, slower).
-    pub fn with_sharp_yuv(mut self, enable: bool) -> Self {
-        self.inner = self.inner.sharp_yuv(enable);
+    /// Choose how to downsample chroma before encoding.
+    pub fn with_downsampling_method(mut self, method: crate::encoder::DownsamplingMethod) -> Self {
+        self.inner = self.inner.downsampling_method(method);
         self
     }
 
@@ -308,7 +314,7 @@ impl JpegEncoderConfig {
         let scan = if self.overrides.native_config {
             None
         } else {
-            self.overrides.progressive.map(Into::into)
+            self.overrides.progressive
         };
         if let Some(mode) = custom.scan_mode().or(scan) {
             cfg = cfg.progressive(mode);
@@ -2565,6 +2571,25 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/support/compact_icc.rs"
         ));
+    }
+
+    #[test]
+    fn explicit_scan_mode_survives_effort_selection() {
+        use crate::encoder::ProgressiveScanMode;
+        let cfg = JpegEncoderConfig::new().with_progressive(ProgressiveScanMode::Smallest);
+        assert_eq!(
+            cfg.effective_config(None).get_scan_mode(),
+            ProgressiveScanMode::Smallest
+        );
+        for enable in [true, false] {
+            assert_eq!(
+                cfg.clone()
+                    .with_progressive(enable)
+                    .effective_config(None)
+                    .get_scan_mode(),
+                ProgressiveScanMode::from(enable)
+            );
+        }
     }
 
     #[test]

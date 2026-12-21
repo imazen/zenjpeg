@@ -80,7 +80,7 @@ fn test_optimized_huffman_determinism() {
     let height = 128;
     let rgb = generate_gradient(width, height);
 
-    let config = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter).optimize_huffman(true);
+    let config = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter).huffman(true);
 
     let jpeg1 = encode_rgb(width as u32, height as u32, &rgb, &config);
     let jpeg2 = encode_rgb(width as u32, height as u32, &rgb, &config);

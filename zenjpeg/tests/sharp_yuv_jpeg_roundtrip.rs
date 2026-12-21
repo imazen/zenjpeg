@@ -114,7 +114,8 @@ mod tests {
             let box_err = mean_abs_err(&rgb, &rt_box);
 
             // Sharp YUV 4:2:0
-            let cfg_sharp = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter).sharp_yuv(true);
+            let cfg_sharp = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+                .downsampling_method(zenjpeg::encoder::DownsamplingMethod::GammaAwareIterative);
             let jpeg_sharp = cfg_sharp
                 .encode_bytes(&rgb, w, h, PixelLayout::Rgb8Srgb)
                 .unwrap();

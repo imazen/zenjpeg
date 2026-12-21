@@ -72,7 +72,7 @@
 //! // YCbCr mode (standard JPEG - most compatible)
 //! let config = EncoderConfig::ycbcr(85, ChromaSubsampling::Quarter)
 //!     .progressive(true)                        // Progressive JPEG (~3% smaller)
-//!     .sharp_yuv(true)                          // Better color edges (~3x slower)
+//!     .downsampling_method(zenjpeg::encoder::DownsamplingMethod::GammaAwareIterative)
 //!     .icc_profile(bytes);                      // Attach ICC profile
 //!
 //! // XYB mode (perceptual color space - better quality)

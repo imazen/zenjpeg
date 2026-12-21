@@ -22,7 +22,7 @@ fn test_progressive_requires_huffman_optimization() {
     let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
         .quality(90.0)
         .progressive(true)
-        .optimize_huffman(false); // Fixed Huffman
+        .huffman(false); // Fixed Huffman
 
     let result = encode_rgb(64, 64, &data, &config);
 
@@ -46,7 +46,7 @@ fn test_progressive_xyb_requires_huffman_optimization() {
     // XYB Progressive + Fixed Huffman should also error
     let config = EncoderConfig::xyb(90.0, XybSubsampling::BQuarter)
         .progressive(true)
-        .optimize_huffman(false); // Fixed Huffman
+        .huffman(false); // Fixed Huffman
 
     let result = encode_rgb(64, 64, &data, &config);
 
@@ -71,7 +71,7 @@ fn test_baseline_with_fixed_huffman_works() {
     let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
         .quality(90.0)
         .progressive(false)
-        .optimize_huffman(false); // Fixed Huffman is OK for baseline
+        .huffman(false); // Fixed Huffman is OK for baseline
 
     let result = encode_rgb(64, 64, &data, &config);
 
@@ -86,7 +86,7 @@ fn test_progressive_with_optimized_huffman_works() {
     let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
         .quality(90.0)
         .progressive(true)
-        .optimize_huffman(true); // Optimized Huffman
+        .huffman(true); // Optimized Huffman
 
     let result = encode_rgb(64, 64, &data, &config);
 

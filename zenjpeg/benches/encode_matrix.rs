@@ -112,7 +112,7 @@ fn bench_encode_matrix(c: &mut Criterion) {
                 b.iter(|| {
                     let encoder_config = EncoderConfig::ycbcr(90.0, config.subsampling)
                         .progressive(config.progressive)
-                        .optimize_huffman(config.optimize_huffman);
+                        .huffman(config.optimize_huffman);
                     let mut enc = encoder_config
                         .encode_from_bytes(width as u32, height as u32, PixelLayout::Rgb8Srgb)
                         .unwrap();
@@ -150,7 +150,7 @@ fn bench_encode_quick(c: &mut Criterion) {
             b.iter(|| {
                 let config = EncoderConfig::ycbcr(90.0, subsampling)
                     .progressive(progressive)
-                    .optimize_huffman(optimize_huffman);
+                    .huffman(optimize_huffman);
                 let mut enc = config
                     .encode_from_bytes(width, height, PixelLayout::Rgb8Srgb)
                     .unwrap();

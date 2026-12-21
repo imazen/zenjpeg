@@ -129,7 +129,7 @@ fn capture_matches_final_jpeg_and_is_byte_neutral() {
                     ProgressiveScanMode::Baseline
                 };
                 check(
-                    EncoderConfig::ycbcr(83.0, sub).scan_mode(mode),
+                    EncoderConfig::ycbcr(83.0, sub).progressive(mode),
                     w,
                     h,
                     &pixels,
@@ -138,8 +138,8 @@ fn capture_matches_final_jpeg_and_is_byte_neutral() {
         }
         check(
             EncoderConfig::ycbcr(83.0, ChromaSubsampling::Quarter)
-                .scan_mode(ProgressiveScanMode::Baseline)
-                .optimize_huffman(false),
+                .progressive(ProgressiveScanMode::Baseline)
+                .huffman(false),
             w,
             h,
             &pixels,

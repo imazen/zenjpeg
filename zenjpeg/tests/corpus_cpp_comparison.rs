@@ -77,7 +77,7 @@ fn register_rust_jpegli(session: &mut EvalSession) {
 
             let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
                 .quality(quality)
-                .optimize_huffman(false); // Match C++ --fixed_code
+                .huffman(false); // Match C++ --fixed_code
             let mut enc = config
                 .encode_from_bytes(width as u32, height as u32, PixelLayout::Rgb8Srgb)
                 .map_err(|e| codec_eval::Error::Codec {

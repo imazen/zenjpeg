@@ -40,7 +40,7 @@ fn main() {
     println!();
 
     // Encode with Rust
-    let config = EncoderConfig::xyb(quality, XybSubsampling::BQuarter).optimize_huffman(true);
+    let config = EncoderConfig::xyb(quality, XybSubsampling::BQuarter).huffman(true);
     let mut enc = config
         .encode_from_bytes(width as u32, height as u32, PixelLayout::Rgb8Srgb)
         .expect("encoder setup");

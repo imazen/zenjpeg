@@ -69,7 +69,7 @@ fn encode_rust(
     quality: f32,
 ) -> Vec<u8> {
     let config = EncoderConfig::ycbcr(quality, subsampling)
-        .optimize_huffman(true)
+        .huffman(true)
         .progressive(true);
     let mut enc = config
         .encode_from_bytes(width, height, PixelLayout::Rgb8Srgb)

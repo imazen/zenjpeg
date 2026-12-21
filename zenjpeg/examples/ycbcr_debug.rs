@@ -25,7 +25,7 @@ fn main() {
     println!();
 
     // Encode with Rust (4:2:0)
-    let config = EncoderConfig::ycbcr(quality, ChromaSubsampling::Quarter).optimize_huffman(true);
+    let config = EncoderConfig::ycbcr(quality, ChromaSubsampling::Quarter).huffman(true);
     let mut enc = config
         .encode_from_bytes(width as u32, height as u32, PixelLayout::Rgb8Srgb)
         .expect("encoder setup");

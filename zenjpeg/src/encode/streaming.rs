@@ -2652,7 +2652,7 @@ mod tests {
     #[test]
     fn test_fixed_tables_enables_streaming() {
         let encoder = StreamingEncoder::new(64, 64)
-            .optimize_huffman(false)
+            .huffman(HuffmanStrategy::Fixed)
             .start()
             .unwrap();
         assert!(encoder.is_streaming());
@@ -2702,7 +2702,7 @@ mod tests {
         let data = make_test_image(width, height);
 
         let jpeg = StreamingEncoder::new(width as u32, height as u32)
-            .optimize_huffman(false)
+            .huffman(HuffmanStrategy::Fixed)
             .encode(&data)
             .unwrap();
 
@@ -2721,13 +2721,13 @@ mod tests {
 
         // Streaming path (fixed tables)
         let streaming_jpeg = StreamingEncoder::new(width as u32, height as u32)
-            .optimize_huffman(false)
+            .huffman(HuffmanStrategy::Fixed)
             .encode(&data)
             .unwrap();
 
         // Buffered path (optimized tables)
         let buffered_jpeg = StreamingEncoder::new(width as u32, height as u32)
-            .optimize_huffman(true)
+            .huffman(HuffmanStrategy::Optimize)
             .encode(&data)
             .unwrap();
 
@@ -2931,7 +2931,7 @@ mod tests {
         let data = make_test_image(width, height);
 
         let mut encoder = StreamingEncoder::new(width as u32, height as u32)
-            .optimize_huffman(false)
+            .huffman(HuffmanStrategy::Fixed)
             .start()
             .unwrap();
 

@@ -720,7 +720,7 @@ let hq = EncoderConfig::new()
     .quality(95)
     .progressive(true)
     .ycbcr(ChromaSubsampling::Full)
-    .sharp_yuv(true);
+    .downsampling_method(DownsamplingMethod::GammaAwareIterative);
 
 // ============================================
 // XYB mode

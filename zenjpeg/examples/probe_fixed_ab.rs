@@ -35,7 +35,7 @@ fn main() {
                 let t0 = Instant::now();
                 let mut enc = EncoderConfig::ycbcr(q, ss)
                     .progressive(false)
-                    .optimize_huffman(false)
+                    .huffman(false)
                     .restart_mcu_rows(0)
                     .encode_from_bytes(w, h, PixelLayout::Rgb8Srgb)
                     .unwrap();

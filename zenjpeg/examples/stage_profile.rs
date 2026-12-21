@@ -47,7 +47,7 @@ fn main() {
 
             let config = EncoderConfig::ycbcr(85.0, subsampling)
                 .progressive(progressive)
-                .optimize_huffman(optimize);
+                .huffman(optimize);
             let mut enc = config
                 .encode_from_bytes(width, height, PixelLayout::Rgb8Srgb)
                 .expect("encoder setup");

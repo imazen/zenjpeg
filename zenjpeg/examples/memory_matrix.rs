@@ -139,10 +139,9 @@ fn run_test(test: EncoderTest) -> TestResult {
 
     // Build config
     let config = if test.xyb_mode {
-        EncoderConfig::xyb(test.quality, XybSubsampling::Full)
-            .optimize_huffman(test.optimize_huffman)
+        EncoderConfig::xyb(test.quality, XybSubsampling::Full).huffman(test.optimize_huffman)
     } else {
-        EncoderConfig::ycbcr(test.quality, test.subsampling).optimize_huffman(test.optimize_huffman)
+        EncoderConfig::ycbcr(test.quality, test.subsampling).huffman(test.optimize_huffman)
     };
 
     // Get estimate and ceiling

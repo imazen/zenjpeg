@@ -93,7 +93,7 @@ fn run_sweep(image_path: &str) {
 
     // First get baseline (no trellis, jpegli only)
     let baseline_config =
-        EncoderConfig::ycbcr(quality as f32, ChromaSubsampling::Quarter).optimize_huffman(true);
+        EncoderConfig::ycbcr(quality as f32, ChromaSubsampling::Quarter).huffman(true);
     let baseline_bytes = encode_and_measure_bytes(&baseline_config, &img);
     let baseline_decoded: RgbImage = decode_to_rgb_raw(&encode_image(&baseline_config, &img));
     let orig_rgb = zenjpeg_bench_utils::bytes_to_rgb(&img.pixels, img.width, img.height);

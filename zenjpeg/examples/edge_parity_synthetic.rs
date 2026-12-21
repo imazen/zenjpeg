@@ -89,7 +89,7 @@ fn main() {
     for quality in [50, 75, 90, 95] {
         let config = EncoderConfig::ycbcr(quality as f32, ChromaSubsampling::None)
             .progressive(false)
-            .optimize_huffman(true);
+            .huffman(true);
         let mut enc = config
             .encode_from_bytes(width as u32, height as u32, PixelLayout::Rgb8Srgb)
             .expect("encoder setup");
@@ -142,7 +142,7 @@ fn main() {
     for quality in [50, 75, 90, 95] {
         let config = EncoderConfig::ycbcr(quality as f32, ChromaSubsampling::Quarter)
             .progressive(false)
-            .optimize_huffman(true);
+            .huffman(true);
         let mut enc = config
             .encode_from_bytes(width as u32, height as u32, PixelLayout::Rgb8Srgb)
             .expect("encoder setup");
@@ -164,7 +164,7 @@ fn main() {
     for quality in [50, 75, 90, 95] {
         let config = EncoderConfig::ycbcr(quality as f32, ChromaSubsampling::None)
             .progressive(true)
-            .optimize_huffman(true);
+            .huffman(true);
         let mut enc = config
             .encode_from_bytes(width as u32, height as u32, PixelLayout::Rgb8Srgb)
             .expect("encoder setup");

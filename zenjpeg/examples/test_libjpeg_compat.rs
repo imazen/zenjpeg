@@ -4,7 +4,7 @@ use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout};
 
 fn test_pattern(name: &str, data: &[u8], width: u32, height: u32, quality: f32) {
     let config = EncoderConfig::ycbcr(quality, ChromaSubsampling::Quarter)
-        .optimize_huffman(true)
+        .huffman(true)
         .progressive(true);
     let mut enc = config
         .encode_from_bytes(width, height, PixelLayout::Rgb8Srgb)
@@ -109,7 +109,7 @@ fn main() {
         .collect();
 
     let gray_config = EncoderConfig::grayscale(50.0)
-        .optimize_huffman(true)
+        .huffman(true)
         .progressive(true);
     let mut gray_enc = gray_config
         .encode_from_bytes(64, 64, PixelLayout::Gray8Srgb)

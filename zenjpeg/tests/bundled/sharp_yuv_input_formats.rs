@@ -76,7 +76,7 @@ fn encode(
 ) -> Vec<u8> {
     let config = EncoderConfig::ycbcr(99, chroma)
         .auto_optimize(true)
-        .scan_mode(ProgressiveScanMode::ProgressiveSearch)
+        .progressive(ProgressiveScanMode::ProgressiveSearch)
         .downsampling_method(method);
     let mut enc = config
         .encode_from_bytes(w as u32, h as u32, layout)

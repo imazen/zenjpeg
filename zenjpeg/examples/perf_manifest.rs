@@ -1236,7 +1236,7 @@ fn run_encode(case: &EncCase, src_rgb: &[u8]) -> Result<Vec<u8>, String> {
     .progressive(case.prog)
     .restart_mcu_rows(case.restart);
     if let Some(v) = case.opt_huff {
-        cfg = cfg.optimize_huffman(v);
+        cfg = cfg.huffman(v);
     }
     if let Some(v) = case.allow16 {
         cfg = cfg.allow_16bit_quant_tables(v);

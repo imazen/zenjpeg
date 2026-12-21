@@ -55,7 +55,7 @@ fn formats_strides_partitions_and_entropy_consumers() {
                 for (progressive, optimize) in [(false, false), (false, true), (true, true)] {
                     let cfg = EncoderConfig::ycbcr(40, sub)
                         .progressive(progressive)
-                        .optimize_huffman(optimize);
+                        .huffman(optimize);
                     let src = pixels(w, h, layout, 3);
                     let expected = cfg.encode_bytes(&src, w as u32, h as u32, layout).unwrap();
                     for (extra, parts) in [
@@ -402,7 +402,7 @@ fn automatic_parallel_entropy_preserves_edge_coefficients() {
     for cfg in configs {
         for (w, h) in [(1, 1), (9, 2), (17, 33), (33, 49), (257, 513), (513, 519)] {
             for optimized in [false, true] {
-                let cfg = cfg.clone().progressive(false).optimize_huffman(optimized);
+                let cfg = cfg.clone().progressive(false).huffman(optimized);
                 let src = pixels(w, h, Layout::Rgb8Srgb, 3);
                 let expected = cfg
                     .encode_bytes(&src, w as u32, h as u32, Layout::Rgb8Srgb)

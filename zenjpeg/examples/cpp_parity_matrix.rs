@@ -240,7 +240,7 @@ fn encode_rust(rgb: &[u8], width: u32, height: u32, quality: u8, config: &Config
         };
         EncoderConfig::xyb(quality as f32, b_sub)
             .progressive(config.scan.to_jpegli() == JpegMode::Progressive)
-            .optimize_huffman(config.huffman == HuffmanMode::Optimized)
+            .huffman(config.huffman == HuffmanMode::Optimized)
     } else {
         let sub = match config.chroma.to_jpegli() {
             Subsampling::S444 => ChromaSubsampling::None,
@@ -251,7 +251,7 @@ fn encode_rust(rgb: &[u8], width: u32, height: u32, quality: u8, config: &Config
         };
         EncoderConfig::ycbcr(quality as f32, sub)
             .progressive(config.scan.to_jpegli() == JpegMode::Progressive)
-            .optimize_huffman(config.huffman == HuffmanMode::Optimized)
+            .huffman(config.huffman == HuffmanMode::Optimized)
     };
     let mut enc = enc_config
         .encode_from_bytes(width, height, PixelLayout::Rgb8Srgb)

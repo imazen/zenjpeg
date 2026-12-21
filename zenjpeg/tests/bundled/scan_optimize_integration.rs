@@ -75,7 +75,8 @@ fn test_optimize_scans_produces_valid_jpeg() {
     let height = 256u32;
     let pixels = generate_test_image(width, height);
 
-    let config = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter).optimize_scans(true);
+    let config = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+        .progressive(zenjpeg::encoder::ProgressiveScanMode::ProgressiveSearch);
 
     let jpeg = encode_image(&config, width, height, &pixels);
 
@@ -106,7 +107,8 @@ fn test_optimize_scans_444() {
     let pixels = generate_test_image(width, height);
 
     let config_normal = EncoderConfig::ycbcr(85.0, ChromaSubsampling::None).progressive(true);
-    let config_opt = EncoderConfig::ycbcr(85.0, ChromaSubsampling::None).optimize_scans(true);
+    let config_opt = EncoderConfig::ycbcr(85.0, ChromaSubsampling::None)
+        .progressive(zenjpeg::encoder::ProgressiveScanMode::ProgressiveSearch);
 
     let jpeg_normal = encode_image(&config_normal, width, height, &pixels);
     let jpeg_opt = encode_image(&config_opt, width, height, &pixels);
@@ -135,7 +137,8 @@ fn test_optimize_scans_420() {
     let pixels = generate_test_image(width, height);
 
     let config_normal = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter).progressive(true);
-    let config_opt = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter).optimize_scans(true);
+    let config_opt = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+        .progressive(zenjpeg::encoder::ProgressiveScanMode::ProgressiveSearch);
 
     let jpeg_normal = encode_image(&config_normal, width, height, &pixels);
     let jpeg_opt = encode_image(&config_opt, width, height, &pixels);
@@ -163,8 +166,8 @@ fn test_optimize_scans_422() {
 
     let config_normal =
         EncoderConfig::ycbcr(85.0, ChromaSubsampling::HalfHorizontal).progressive(true);
-    let config_opt =
-        EncoderConfig::ycbcr(85.0, ChromaSubsampling::HalfHorizontal).optimize_scans(true);
+    let config_opt = EncoderConfig::ycbcr(85.0, ChromaSubsampling::HalfHorizontal)
+        .progressive(zenjpeg::encoder::ProgressiveScanMode::ProgressiveSearch);
 
     let jpeg_normal = encode_image(&config_normal, width, height, &pixels);
     let jpeg_opt = encode_image(&config_opt, width, height, &pixels);
@@ -183,7 +186,8 @@ fn test_optimize_scans_multiple_qualities() {
     let pixels = generate_test_image(width, height);
 
     for quality in [50.0, 75.0, 85.0, 95.0] {
-        let config = EncoderConfig::ycbcr(quality, ChromaSubsampling::Quarter).optimize_scans(true);
+        let config = EncoderConfig::ycbcr(quality, ChromaSubsampling::Quarter)
+            .progressive(zenjpeg::encoder::ProgressiveScanMode::ProgressiveSearch);
 
         let jpeg = encode_image(&config, width, height, &pixels);
 
@@ -205,7 +209,8 @@ fn test_optimize_scans_decodable_by_zune_jpeg() {
     let height = 128u32;
     let pixels = generate_test_image(width, height);
 
-    let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter).optimize_scans(true);
+    let config = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
+        .progressive(zenjpeg::encoder::ProgressiveScanMode::ProgressiveSearch);
 
     let jpeg = encode_image(&config, width, height, &pixels);
 
@@ -230,7 +235,7 @@ fn test_optimize_scans_lossless_roundtrip() {
         .optimization(zenjpeg::encoder::OptimizationPreset::ZenProgressive);
     let config_opt = EncoderConfig::ycbcr(90.0, ChromaSubsampling::Quarter)
         .optimization(zenjpeg::encoder::OptimizationPreset::ZenProgressive)
-        .optimize_scans(true);
+        .progressive(zenjpeg::encoder::ProgressiveScanMode::ProgressiveSearch);
 
     let jpeg_normal = encode_image(&config_normal, width, height, &pixels);
     let jpeg_opt = encode_image(&config_opt, width, height, &pixels);
@@ -262,7 +267,7 @@ fn test_optimize_scans_auto_enables_progressive() {
     // optimize_scans(true) should force progressive mode
     let config = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
         .progressive(false) // Start with baseline
-        .optimize_scans(true); // Should re-enable progressive
+        .progressive(zenjpeg::encoder::ProgressiveScanMode::ProgressiveSearch); // Should re-enable progressive
 
     let width = 64u32;
     let height = 64u32;
@@ -286,7 +291,8 @@ fn test_optimize_scans_size_comparison() {
     let pixels = generate_test_image(width, height);
 
     let config_normal = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter).progressive(true);
-    let config_opt = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter).optimize_scans(true);
+    let config_opt = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+        .progressive(zenjpeg::encoder::ProgressiveScanMode::ProgressiveSearch);
 
     let jpeg_normal = encode_image(&config_normal, width, height, &pixels);
     let jpeg_opt = encode_image(&config_opt, width, height, &pixels);

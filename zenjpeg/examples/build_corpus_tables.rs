@@ -332,7 +332,7 @@ fn encode_with_tables(
 }
 
 fn encode_standard(w: u32, h: u32, pixels: &[u8], quality: u8) -> Result<usize> {
-    let config = base_config(quality).optimize_huffman(false);
+    let config = base_config(quality).huffman(false);
     let mut enc = config.encode_from_bytes(w, h, PixelLayout::Rgb8Srgb)?;
     enc.push_packed(pixels, Unstoppable)?;
     Ok(enc.finish()?.len())

@@ -28,7 +28,7 @@ fn main() {
     ] {
         let mut enc = EncoderConfig::ycbcr(q as f32, ChromaSubsampling::None)
             .progressive(false)
-            .optimize_huffman(false)
+            .huffman(false)
             .restart_mcu_rows(0)
             .encode_from_bytes(w, h, PixelLayout::Rgb8Srgb)
             .unwrap();
@@ -40,7 +40,7 @@ fn main() {
         // parity_reference_locked variant: default restart markers
         let mut enc2 = EncoderConfig::ycbcr(q as f32, ChromaSubsampling::None)
             .progressive(false)
-            .optimize_huffman(false)
+            .huffman(false)
             .encode_from_bytes(w, h, PixelLayout::Rgb8Srgb)
             .unwrap();
         enc2.push_packed(&rgb, Unstoppable).unwrap();

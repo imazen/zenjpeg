@@ -107,8 +107,8 @@ fn main() {
 
             let config_normal =
                 EncoderConfig::ycbcr(*quality, ChromaSubsampling::Quarter).progressive(true);
-            let config_opt =
-                EncoderConfig::ycbcr(*quality, ChromaSubsampling::Quarter).optimize_scans(true);
+            let config_opt = EncoderConfig::ycbcr(*quality, ChromaSubsampling::Quarter)
+                .progressive(zenjpeg::encoder::ProgressiveScanMode::ProgressiveSearch);
 
             let jpeg_normal = encode_image(&config_normal, width, height, &pixels);
 

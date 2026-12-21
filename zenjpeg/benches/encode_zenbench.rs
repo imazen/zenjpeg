@@ -61,7 +61,8 @@ fn bench_encode(suite: &mut Suite) {
 
         g.bench("4:2:0 sharp progressive", move |b| {
             b.iter(|| {
-                let config = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter).sharp_yuv(true);
+                let config = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+                    .downsampling_method(zenjpeg::encoder::DownsamplingMethod::GammaAwareIterative);
                 config
                     .encode_bytes(rgb_4k, 3840, 2160, PixelLayout::Rgb8Srgb)
                     .unwrap()

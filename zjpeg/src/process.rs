@@ -1244,7 +1244,8 @@ fn build_encoder_config(
         config = config.progressive(ProgressiveScanMode::ProgressiveSearch);
     }
     if args.sharp_yuv {
-        config = config.sharp_yuv(true);
+        config =
+            config.downsampling_method(zenjpeg::encoder::DownsamplingMethod::GammaAwareIterative);
     }
     if args.blur > 0.0 {
         config = config.pre_blur(args.blur);

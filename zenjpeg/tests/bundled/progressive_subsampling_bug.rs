@@ -40,7 +40,7 @@ fn test_progressive_subsampling_external_decoder_compat() {
     for (subsampling, name) in configs {
         let config = EncoderConfig::ycbcr(85.0, subsampling)
             .progressive(true)
-            .optimize_huffman(true);
+            .huffman(true);
         let mut enc = config
             .encode_from_bytes(width, height, PixelLayout::Rgb8Srgb)
             .unwrap_or_else(|e| panic!("Progressive {} encoder setup failed: {:?}", name, e));
@@ -98,7 +98,7 @@ fn test_progressive_subsampling_file_sizes() {
     let encode = |sub: ChromaSubsampling| -> usize {
         let config = EncoderConfig::ycbcr(85.0, sub)
             .progressive(true)
-            .optimize_huffman(true)
+            .huffman(true)
             .restart_mcu_rows(0);
         let mut enc = config
             .encode_from_bytes(width, height, PixelLayout::Rgb8Srgb)
@@ -175,7 +175,7 @@ fn test_baseline_subsampling_works() {
     }
 
     let encode = |sub: ChromaSubsampling| -> usize {
-        let config = EncoderConfig::ycbcr(85.0, sub).optimize_huffman(true);
+        let config = EncoderConfig::ycbcr(85.0, sub).huffman(true);
         let mut enc = config
             .encode_from_bytes(width, height, PixelLayout::Rgb8Srgb)
             .expect("encoder setup");

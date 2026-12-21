@@ -707,7 +707,7 @@ fn run_encode_and_roundtrip(data: &[u8]) {
             EncoderConfig::ycbcr(quality, subsampling)
         }
         .progressive(progressive)
-        .optimize_huffman(optimize_huffman);
+        .huffman(optimize_huffman);
 
         if let Ok(mut enc) = config.encode_from_bytes(w, h, layout) {
             let _ = enc.push_packed(&pixels, Unstoppable);
