@@ -285,15 +285,11 @@ pub fn default_rd_lambda(quality: f32) -> f64 {
     if q >= last.0 {
         return last.1;
     }
-    for pair in KNOTS.windows(2) {
-        let (q0, l0) = pair[0];
-        let (q1, l1) = pair[1];
-        if q <= q1 {
-            let t = (q - q0) / (q1 - q0);
-            return l0 + t * (l1 - l0);
-        }
-    }
-    last.1
+    let idx = KNOTS.partition_point(|&(k, _)| k < q);
+    let (q0, l0) = KNOTS[idx - 1];
+    let (q1, l1) = KNOTS[idx];
+    let t = (q - q0) / (q1 - q0);
+    l0 + t * (l1 - l0)
 }
 
 /// Prepared per-image reference state for scoring decoded candidates.
@@ -441,15 +437,28 @@ pub struct PreparedZensimScorer {
 }
 
 #[cfg(feature = "auto-pick")]
+fn zensim_err(e: zensim::ZensimError) -> Error {
+    Error::invalid_config(alloc::format!("zensim failed: {e}"))
+}
+
+#[cfg(feature = "auto-pick")]
+fn cast_rgb8_pixels(rgb: &[u8], width: usize, height: usize) -> Result<&[[u8; 3]]> {
+    let expected = checked_size_2d(checked_size_2d(width, height)?, 3)?;
+    if rgb.len() != expected {
+        return Err(Error::invalid_buffer_size(expected, rgb.len()));
+    }
+    Ok(rgb.as_chunks::<3>().0)
+}
+
+#[cfg(feature = "auto-pick")]
 impl PreparedScorer for PreparedZensimScorer {
     fn score(&self, decoded_rgb: &[u8]) -> Result<f64> {
-        let pixels: &[[u8; 3]] = bytemuck::try_cast_slice(decoded_rgb)
-            .map_err(|_| Error::internal("decoded RGB8 slice length not divisible by 3"))?;
+        let pixels = cast_rgb8_pixels(decoded_rgb, self.width, self.height)?;
         let dst = zensim::RgbSlice::new(pixels, self.width, self.height);
         let res = self
             .zensim
             .compute_with_ref(&self.reference, &dst)
-            .map_err(|e| Error::invalid_config(alloc::format!("zensim scoring failed: {e}")))?;
+            .map_err(zensim_err)?;
         Ok(res.score())
     }
 }
@@ -467,13 +476,10 @@ impl QualityScorer for ZensimScorer {
         width: u32,
         height: u32,
     ) -> Result<Self::Prepared<'a>> {
-        let pixels: &[[u8; 3]] = bytemuck::try_cast_slice(original_rgb)
-            .map_err(|_| Error::internal("original RGB8 slice length not divisible by 3"))?;
+        let pixels = cast_rgb8_pixels(original_rgb, width as usize, height as usize)?;
         let z = zensim::Zensim::new(self.profile).with_parallel(self.parallel);
         let src = zensim::RgbSlice::new(pixels, width as usize, height as usize);
-        let reference = z
-            .precompute_reference(&src)
-            .map_err(|e| Error::invalid_config(alloc::format!("zensim precompute failed: {e}")))?;
+        let reference = z.precompute_reference(&src).map_err(zensim_err)?;
         Ok(PreparedZensimScorer {
             zensim: z,
             reference,
@@ -1009,24 +1015,24 @@ impl AutoPick {
 
             if score >= min_score {
                 best_feasible_bytes.fetch_min(bytes, Ordering::Relaxed);
-                let replace = match &best_feasible {
-                    None => true,
-                    Some((_, best_j, best_s)) => {
-                        bytes < best_j.len() || (bytes == best_j.len() && score > *best_s)
-                    }
-                };
+                let replace = best_feasible.as_ref().is_none_or(|(_, best_j, best_s)| {
+                    bytes
+                        .cmp(&best_j.len())
+                        .then(best_s.total_cmp(&score))
+                        .is_lt()
+                });
                 if replace {
                     best_feasible = Some((q, jpeg, score));
                 }
                 prev_feasible = hi;
                 hi = Some((q, score));
             } else {
-                let replace = match &best_any {
-                    None => true,
-                    Some((_, best_j, best_s)) => {
-                        score > *best_s || ((score - *best_s).abs() < 1e-9 && bytes < best_j.len())
-                    }
-                };
+                let replace = best_any.as_ref().is_none_or(|(_, best_j, best_s)| {
+                    score
+                        .total_cmp(best_s)
+                        .then(best_j.len().cmp(&bytes))
+                        .is_gt()
+                });
                 if replace {
                     best_any = Some((q, jpeg, score));
                 }
@@ -1048,56 +1054,47 @@ impl AutoPick {
             }
 
             // Pick next probe quality.
-            let next_q = match (lo, hi) {
-                (Some((lq, ls)), Some((hq, hs))) => {
-                    if hs - min_score <= tolerance || (hq - lq) <= 0.5 {
-                        break;
-                    }
-                    let denom = (hs - ls).max(1e-6);
-                    let t = ((min_score - ls) / denom).clamp(0.15, 0.85) as f32;
-                    lq + t * (hq - lq)
+            let next_q = if let (Some((lq, ls)), Some((hq, hs))) = (lo, hi) {
+                if hs - min_score <= tolerance || (hq - lq) <= 0.5 {
+                    break;
                 }
-                (Some((lq, ls)), None) => {
-                    if (q_max - lq) < 0.25 {
-                        break;
-                    }
-                    if iter + 2 == max_iters {
-                        // Last remaining probe: check q_max directly to establish feasibility.
-                        q_max
-                    } else if let Some((pq, ps)) = prev_infeasible
-                        && (lq - pq).abs() > 0.5
-                        && (ls - ps) > 1e-4
-                    {
-                        let slope = (ls - ps) / f64::from(lq - pq);
-                        let est = f64::from(lq) + (min_score - ls) / slope;
-                        (est as f32).clamp((lq + 4.0).min(q_max), q_max)
-                    } else {
-                        (lq + ((q_max - lq) * 0.55).max(8.0)).min(q_max)
-                    }
+                let denom = (hs - ls).max(1e-6);
+                let t = ((min_score - ls) / denom).clamp(0.15, 0.85) as f32;
+                lq + t * (hq - lq)
+            } else if let Some((lq, ls)) = lo {
+                if (q_max - lq) < 0.25 {
+                    break;
                 }
-                (None, Some((hq, hs))) => {
-                    if hs - min_score <= tolerance || (hq - q_min) < 0.25 {
-                        break;
-                    }
-                    if let Some((pq, ps)) = prev_feasible
-                        && (pq - hq).abs() > 0.5
-                        && (ps - hs) > 1e-4
-                    {
-                        let slope = (ps - hs) / f64::from(pq - hq);
-                        let est = f64::from(hq) - (hs - min_score) / slope;
-                        (est as f32).clamp(q_min, (hq - 2.0).max(q_min))
-                    } else {
-                        let step = (((hs - min_score) * 1.8) as f32)
-                            .clamp(5.0, ((hq - q_min) * 0.6).max(5.0));
-                        (hq - step).max(q_min)
-                    }
+                if iter + 2 == max_iters {
+                    // Last remaining probe: check q_max directly to establish feasibility.
+                    q_max
+                } else if let Some((pq, ps)) = prev_infeasible
+                    && (ls - ps) > 1e-4
+                {
+                    let slope = (ls - ps) / f64::from(lq - pq);
+                    let est = f64::from(lq) + (min_score - ls) / slope;
+                    (est as f32).clamp((lq + 4.0).min(q_max), q_max)
+                } else {
+                    (lq + ((q_max - lq) * 0.55).max(8.0)).min(q_max)
                 }
-                (None, None) => unreachable!(),
+            } else {
+                let (hq, hs) = hi.expect("at least one bound set");
+                if hs - min_score <= tolerance || (hq - q_min) < 0.25 {
+                    break;
+                }
+                if let Some((pq, ps)) = prev_feasible
+                    && (ps - hs) > 1e-4
+                {
+                    let slope = (ps - hs) / f64::from(pq - hq);
+                    let est = f64::from(hq) - (hs - min_score) / slope;
+                    (est as f32).clamp(q_min, (hq - 2.0).max(q_min))
+                } else {
+                    let step =
+                        (((hs - min_score) * 1.8) as f32).clamp(5.0, ((hq - q_min) * 0.6).max(5.0));
+                    (hq - step).max(q_min)
+                }
             };
 
-            if (next_q - q).abs() < 0.2 {
-                break;
-            }
             q = next_q.clamp(q_min, q_max);
         }
 
@@ -1162,21 +1159,14 @@ impl AutoPick {
             let bytes = jpeg.len();
 
             if bytes <= max_bytes {
-                let replace = match &best_feasible {
-                    None => true,
-                    Some((best_q, best_j)) => {
-                        q > *best_q || ((q - *best_q).abs() < 1e-6 && bytes > best_j.len())
-                    }
-                };
-                if replace {
-                    best_feasible = Some((q, jpeg));
-                }
+                // Feasible probes advance strictly upward in `q`, so the latest feasible probe
+                // is always the highest-quality feasible bitstream found so far.
+                best_feasible = Some((q, jpeg));
                 lo = Some((q, bytes));
             } else {
-                let replace = match &smallest {
-                    None => true,
-                    Some((_, small_j)) => bytes < small_j.len(),
-                };
+                let replace = smallest
+                    .as_ref()
+                    .is_none_or(|(_, small_j)| bytes < small_j.len());
                 if replace {
                     smallest = Some((q, jpeg));
                 }
@@ -1187,47 +1177,40 @@ impl AutoPick {
                 break;
             }
 
-            let next_q = match (lo, hi) {
-                (Some((lq, lb)), Some((hq, hb))) => {
-                    if (max_bytes - lb) * 100 <= max_bytes || (hq - lq) <= 0.5 {
-                        break;
-                    }
-                    let l_ln = (lb.max(1) as f64).ln();
-                    let h_ln = (hb.max(1) as f64).ln();
-                    let denom = (h_ln - l_ln).max(1e-6);
-                    let t = ((target_ln - l_ln) / denom).clamp(0.15, 0.85) as f32;
-                    lq + t * (hq - lq)
+            let next_q = if let (Some((lq, lb)), Some((hq, hb))) = (lo, hi) {
+                if (max_bytes - lb) * 100 <= max_bytes || (hq - lq) <= 0.5 {
+                    break;
                 }
-                (Some((lq, lb)), None) => {
-                    if (q_max - lq) < 0.25 || (max_bytes - lb) * 100 <= max_bytes {
-                        break;
-                    }
-                    if iter + 2 == max_iters {
-                        q_max
-                    } else {
-                        let ratio = (max_bytes as f64 / lb.max(1) as f64).ln();
-                        let step = (ratio * 18.0).clamp(6.0, f64::from(q_max - lq)) as f32;
-                        (lq + step).min(q_max)
-                    }
+                let l_ln = (lb.max(1) as f64).ln();
+                let h_ln = (hb.max(1) as f64).ln();
+                let denom = (h_ln - l_ln).max(1e-6);
+                let t = ((target_ln - l_ln) / denom).clamp(0.15, 0.85) as f32;
+                lq + t * (hq - lq)
+            } else if let Some((lq, lb)) = lo {
+                if (q_max - lq) < 0.25 || (max_bytes - lb) * 100 <= max_bytes {
+                    break;
                 }
-                (None, Some((hq, hb))) => {
-                    if (hq - q_min) < 0.25 {
-                        break;
-                    }
-                    if iter + 2 == max_iters {
-                        q_min
-                    } else {
-                        let ratio = (hb as f64 / max_bytes.max(1) as f64).ln();
-                        let step = (ratio * 22.0).clamp(8.0, f64::from(hq - q_min)) as f32;
-                        (hq - step).max(q_min)
-                    }
+                if iter + 2 == max_iters {
+                    q_max
+                } else {
+                    let ratio = (max_bytes as f64 / lb.max(1) as f64).ln();
+                    let step = (ratio * 18.0).max(6.0).min(f64::from(q_max - lq)) as f32;
+                    (lq + step).min(q_max)
                 }
-                (None, None) => unreachable!(),
+            } else {
+                let (hq, hb) = hi.expect("at least one bound set");
+                if (hq - q_min) < 0.25 {
+                    break;
+                }
+                if iter + 2 == max_iters {
+                    q_min
+                } else {
+                    let ratio = (hb as f64 / max_bytes.max(1) as f64).ln();
+                    let step = (ratio * 22.0).max(8.0).min(f64::from(hq - q_min)) as f32;
+                    (hq - step).max(q_min)
+                }
             };
 
-            if (next_q - q).abs() < 0.2 {
-                break;
-            }
             q = next_q.clamp(q_min, q_max);
         }
 
@@ -1298,21 +1281,20 @@ impl AutoPick {
             dec = dec.num_threads(1);
         }
         let decoded = dec.decode(jpeg, stop)?;
-        if decoded.width() != width || decoded.height() != height {
+        if (decoded.width(), decoded.height()) != (width, height) {
             return Err(Error::internal(
                 "auto_pick decoded dimensions do not match input dimensions",
             ));
         }
-        let rgb = match decoded.format() {
-            PixelFormat::Rgb => decoded.into_pixels_u8().ok_or_else(|| {
-                Error::invalid_config("auto_pick decoder must produce u8 RGB".into())
-            })?,
+        let fmt = decoded.format();
+        let pixels = decoded.into_pixels_u8().ok_or_else(|| {
+            Error::invalid_config("auto_pick decoder must produce 8-bit integer pixels".into())
+        })?;
+        let rgb = match fmt {
+            PixelFormat::Rgb => pixels,
             PixelFormat::Gray => {
-                let gray = decoded.into_pixels_u8().ok_or_else(|| {
-                    Error::invalid_config("auto_pick decoder must produce u8 Gray".into())
-                })?;
-                let mut out = Vec::with_capacity(gray.len() * 3);
-                for g in gray {
+                let mut out = Vec::with_capacity(pixels.len() * 3);
+                for g in pixels {
                     out.extend_from_slice(&[g, g, g]);
                 }
                 out
@@ -1342,8 +1324,8 @@ impl AutoPick {
                     let ua = a.outcome.rd_utility.unwrap_or(f64::NEG_INFINITY);
                     let ub = b.outcome.rd_utility.unwrap_or(f64::NEG_INFINITY);
                     ua.total_cmp(&ub)
-                        .then_with(|| b.outcome.bytes.cmp(&a.outcome.bytes))
-                        .then_with(|| ib.cmp(ia))
+                        .then(b.outcome.bytes.cmp(&a.outcome.bytes))
+                        .then(ib.cmp(ia))
                 })
                 .map(|(i, _)| i),
             PickObjective::TargetScore { .. } => {
@@ -1357,8 +1339,8 @@ impl AutoPick {
                             a.outcome
                                 .bytes
                                 .cmp(&b.outcome.bytes)
-                                .then_with(|| b.outcome.score.total_cmp(&a.outcome.score))
-                                .then_with(|| ia.cmp(ib))
+                                .then(b.outcome.score.total_cmp(&a.outcome.score))
+                                .then(ia.cmp(ib))
                         })
                         .map(|(i, _)| i)
                 } else {
@@ -1369,8 +1351,8 @@ impl AutoPick {
                             a.outcome
                                 .score
                                 .total_cmp(&b.outcome.score)
-                                .then_with(|| b.outcome.bytes.cmp(&a.outcome.bytes))
-                                .then_with(|| ib.cmp(ia))
+                                .then(b.outcome.bytes.cmp(&a.outcome.bytes))
+                                .then(ib.cmp(ia))
                         })
                         .map(|(i, _)| i)
                 }
@@ -1386,8 +1368,8 @@ impl AutoPick {
                             a.outcome
                                 .score
                                 .total_cmp(&b.outcome.score)
-                                .then_with(|| b.outcome.bytes.cmp(&a.outcome.bytes))
-                                .then_with(|| ib.cmp(ia))
+                                .then(b.outcome.bytes.cmp(&a.outcome.bytes))
+                                .then(ib.cmp(ia))
                         })
                         .map(|(i, _)| i)
                 } else {
@@ -1398,14 +1380,14 @@ impl AutoPick {
                             a.outcome
                                 .bytes
                                 .cmp(&b.outcome.bytes)
-                                .then_with(|| b.outcome.score.total_cmp(&a.outcome.score))
-                                .then_with(|| ia.cmp(ib))
+                                .then(b.outcome.score.total_cmp(&a.outcome.score))
+                                .then(ia.cmp(ib))
                         })
                         .map(|(i, _)| i)
                 }
             }
         }
-        .ok_or_else(|| Error::invalid_config("AutoPick had no candidate outcomes".into()))?;
+        .expect("validate() ensures at least one candidate");
 
         let winning_jpeg = core::mem::take(&mut evals[winner_idx].jpeg);
         let chosen = evals[winner_idx].outcome.color_mode;
@@ -1445,12 +1427,10 @@ fn layout_to_rgb8(data: &[u8], width: u32, height: u32, layout: PixelLayout) -> 
         return Err(Error::invalid_buffer_size(expected, data.len()));
     }
     let out_len = checked_size_2d(pixels, 3)?;
-    let mut rgb = Vec::new();
-    rgb.try_reserve_exact(out_len)
-        .map_err(|_| Error::allocation_failed(out_len, "auto_pick RGB8 reference buffer"))?;
+    let mut rgb =
+        crate::foundation::alloc::try_with_capacity(out_len, "auto_pick RGB8 reference buffer")?;
 
     match layout {
-        PixelLayout::Rgb8Srgb => rgb.extend_from_slice(data),
         PixelLayout::Bgr8Srgb => {
             for px in data.as_chunks::<3>().0 {
                 rgb.extend_from_slice(&[px[2], px[1], px[0]]);
