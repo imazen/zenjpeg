@@ -1085,16 +1085,21 @@ where
     let one = GenericF32x8::splat_t(token, 1.0);
     let a = GenericF32x8::blend(linear.simd_le(zero), zero, linear.min(one));
     let x = a.sqrt();
-    let splat = |v: f32| GenericF32x8::splat_t(token, v);
-    let mut yp = splat(p[4]);
-    let mut yq = splat(q[4]);
+    // Avoid closures inside #[attune]/#[target_feature] helpers: closures do not
+    // inherit target features on x86_64 and prevent LLVM from inlining SIMD ops.
+    let mut yp = GenericF32x8::splat_t(token, p[4]);
+    let mut yq = GenericF32x8::splat_t(token, q[4]);
     for i in (0..4).rev() {
-        yp = yp.mul_add_fused(x, splat(p[i]));
-        yq = yq.mul_add_fused(x, splat(q[i]));
+        yp = yp.mul_add_fused(x, GenericF32x8::splat_t(token, p[i]));
+        yq = yq.mul_add_fused(x, GenericF32x8::splat_t(token, q[i]));
     }
     let power = yp / yq;
-    let toe = a * splat(12.92);
-    let result = GenericF32x8::blend(a.simd_le(splat(0.003_041_282_6)), toe, power);
+    let toe = a * GenericF32x8::splat_t(token, 12.92);
+    let result = GenericF32x8::blend(
+        a.simd_le(GenericF32x8::splat_t(token, 0.003_041_282_6)),
+        toe,
+        power,
+    );
     let result = GenericF32x8::blend(a.simd_ge(one), one, result);
     // Scalar clamp retains NaN, unlike a backend's min/max instructions.
     GenericF32x8::blend(linear.simd_eq(linear), result, linear)
@@ -1110,11 +1115,16 @@ where
 {
     let zero = GenericF32x8::splat_t(token, 0.0);
     let scale = GenericF32x8::splat_t(token, 255.0);
-    let conv = |c: GenericF32x8<T>| {
-        let s = linear_to_srgb_v8(token, c);
-        GenericF32x8::blend(s.simd_eq(s), s, zero) * scale
-    };
-    [conv(rgb[0]), conv(rgb[1]), conv(rgb[2])]
+    // Keep channels unrolled instead of wrapping in a closure (which cannot
+    // inline into #[attune]/#[target_feature] callers on x86_64).
+    let s0 = linear_to_srgb_v8(token, rgb[0]);
+    let s1 = linear_to_srgb_v8(token, rgb[1]);
+    let s2 = linear_to_srgb_v8(token, rgb[2]);
+    [
+        GenericF32x8::blend(s0.simd_eq(s0), s0, zero) * scale,
+        GenericF32x8::blend(s1.simd_eq(s1), s1, zero) * scale,
+        GenericF32x8::blend(s2.simd_eq(s2), s2, zero) * scale,
+    ]
 }
 
 /// Core SIMD kernel: 8 lanes of scaled-XYB planes → linear RGB f32x8.
@@ -1220,15 +1230,25 @@ fn xyb_planes_to_srgb_u8_impl(
     let (b, tail_b) = plane2.as_chunks::<8>();
     let (dst, tail_dst) = rgb.as_chunks_mut::<24>();
     for (((x, y), b), out) in x.iter().zip(y).zip(b).zip(dst) {
+        // Plain array literal: `array::map` uses a closure that cannot inline
+        // SIMD loads into this #[attune]/#[target_feature] function on x86_64.
         xyb_rgb8_block(
             token,
-            [x, y, b].map(|p| GenericF32x8::load_t(token, p)),
+            [
+                GenericF32x8::load_t(token, x),
+                GenericF32x8::load_t(token, y),
+                GenericF32x8::load_t(token, b),
+            ],
             out,
         );
     }
     if !tail_dst.is_empty() {
         // Use the same inverse and transfer even when a row ends mid-vector.
-        let planes = [tail_x, tail_y, tail_b].map(|p| GenericF32x8::load_padded_t(token, p, 0.0));
+        let planes = [
+            GenericF32x8::load_padded_t(token, tail_x, 0.0),
+            GenericF32x8::load_padded_t(token, tail_y, 0.0),
+            GenericF32x8::load_padded_t(token, tail_b, 0.0),
+        ];
         let mut out = [0; 24];
         xyb_rgb8_block(token, planes, &mut out);
         tail_dst.copy_from_slice(&out[..tail_dst.len()]);
