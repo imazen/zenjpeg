@@ -3856,6 +3856,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn floating_buffer_rejects_a_byte_reconstruction() {
+        let data = encode_rgb(16, 16, &[80; 16 * 16 * 3], 90.);
+        let error = crate::decode::DecodeConfig::new()
+            .buffered_float_reader(Cow::Borrowed(&data), &enough::Unstoppable)
+            .err()
+            .unwrap();
+        assert!(matches!(
+            error.kind(),
+            crate::error::ErrorKind::InternalError {
+                reason: "expected float pixels"
+            }
+        ));
+    }
+
+    #[test]
     fn source_rows_cannot_be_bound_as_exact_or_switched_to_native() {
         use crate::decode::{DecodeConfig, IdctMethod, Output, Reconstruction};
         let data = encode_rgb(16, 16, &[80; 16 * 16 * 3], 90.);

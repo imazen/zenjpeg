@@ -186,6 +186,7 @@ fn native_output_formats_and_precision_options() {
                 PixelFormat::Bgra,
                 PixelFormat::Gray,
                 PixelFormat::GrayF32,
+                PixelFormat::RgbF32,
                 PixelFormat::RgbaF32,
                 PixelFormat::Cmyk,
             ] {
@@ -200,8 +201,10 @@ fn native_output_formats_and_precision_options() {
                     .gain_map(GainMapHandling::PreserveRaw);
                 let result = config.decode(&data, enough::Unstoppable);
                 // Float pixel layouts require a float target; CMYK has no implicit EOTF.
-                if (matches!(format, PixelFormat::GrayF32 | PixelFormat::RgbaF32)
-                    && !target.is_f32())
+                if (matches!(
+                    format,
+                    PixelFormat::GrayF32 | PixelFormat::RgbF32 | PixelFormat::RgbaF32
+                ) && !target.is_f32())
                     || (format == PixelFormat::Cmyk && target.is_linear())
                 {
                     assert!(result.is_err());

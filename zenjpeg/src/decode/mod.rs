@@ -1060,6 +1060,16 @@ impl DecodeConfig {
         Ok(reader)
     }
 
+    // A byte callback can override the destination on a float-configured
+    // decoder. Only allocate float storage for a float row method.
+    fn wants_float_rows(&self) -> bool {
+        self.output_target.is_f32()
+            && self
+                .rows
+                .layout()
+                .is_some_and(|l| l.sample() == zenpixels::SampleType::F32)
+    }
+
     fn scanline_reader_inner<'a>(
         &self,
         input: alloc::borrow::Cow<'a, [u8]>,
@@ -1075,16 +1085,12 @@ impl DecodeConfig {
 
         // The streaming boundary filter operates on bytes. A declared
         // floating reconstruction must instead filter the same planes as decode().
-        if self.output_target.is_f32() && self.deblock_mode != DeblockMode::Off {
+        if self.wants_float_rows() && self.deblock_mode != DeblockMode::Off {
             return self.buffered_float_reader(input, stop);
         }
         let effective_transform = self.compute_effective_transform_from_data(data);
         if effective_transform != crate::lossless::LosslessTransform::None {
-            if self.output_target.is_f32()
-                && self
-                    .rows
-                    .layout()
-                    .is_some_and(|l| l.sample() == zenpixels::SampleType::F32)
+            if self.wants_float_rows()
                 && let Some(mut reader) =
                     self.oriented_float_reader(data, effective_transform.as_orientation(), stop)?
             {
@@ -1172,7 +1178,7 @@ impl DecodeConfig {
                 return Ok(reader);
             }
             ScanlineMode::Pixels => {
-                if self.output_target.is_f32() && parser.num_components <= 3 {
+                if self.wants_float_rows() && parser.num_components <= 3 {
                     return self.buffered_float_reader(input, stop);
                 }
                 let num_components = parser.num_components;
@@ -1514,8 +1520,6 @@ impl DecodeConfig {
             )
     }
 
-    // Select Y or filtered gray before buffering. Converting clipped RGB
-    // back to luma would change the samples of a YCbCr image.
     // Preserve the requested transfer and precision on routes that cannot
     // reconstruct float strips. Never round through an intermediate RGB8 image.
     fn buffered_float_reader<'a>(
@@ -1545,6 +1549,8 @@ impl DecodeConfig {
         Ok(reader)
     }
 
+    // Select Y or filtered gray before buffering. Converting clipped RGB
+    // back to luma would change the samples of a YCbCr image.
     fn buffered_fallback_config(&self, model: color_model::ColorModel) -> Self {
         let mut config = self.clone();
         config.output_format = Some(
@@ -1800,7 +1806,7 @@ impl DecodeConfig {
             native,
             ..
         } = self.source_header(data, stop)?;
-        if !native && self.output_target.is_f32() && num_components <= 3 {
+        if !native && self.wants_float_rows() && num_components <= 3 {
             return self.buffered_float_reader(input, stop);
         }
         let mut config_no_crop = self.buffered_fallback_config(color_model);

@@ -326,6 +326,7 @@ fn native_packing_and_unsupported_requests() {
     for (layout, color) in [
         (SampleLayout::GRAY16, ColorSpace::GRAY_LINEAR),
         (SampleLayout::RGB16, ColorSpace::DISPLAY_P3),
+        (SampleLayout::RGBA16, ColorSpace::SRGB_ALPHA),
     ] {
         let layout = layout.try_with_packing(BitPacking::U12_LSB).unwrap();
         let cfg = DecodeConfig::new().with_output(native(PixelFormat::new(layout, color).unwrap()));
@@ -698,6 +699,29 @@ fn collected_float_layouts_match_rows() {
         4,
         true,
     );
+}
+
+#[test]
+fn rotated_byte_callback_uses_declared_storage() {
+    let data = fixture(83, 77, ChromaSubsampling::Quarter);
+    let cfg = DecodeConfig::new().transform(zenjpeg::lossless::LosslessTransform::Rotate90);
+    let expected = cfg.decode(&data, Unstoppable).unwrap();
+    let mut bytes = Vec::new();
+    cfg.with_output(Output::Pixels {
+        format: Some(Legacy::Rgb),
+        target: zenjpeg::decoder::OutputTarget::SrgbF32,
+    })
+    .decode_rows(
+        &data,
+        Legacy::Rgb,
+        |row| {
+            bytes.extend_from_slice(row.as_bytes());
+            Ok(())
+        },
+        Unstoppable,
+    )
+    .unwrap();
+    assert_eq!(bytes, expected.pixels_u8().unwrap());
 }
 
 #[test]
