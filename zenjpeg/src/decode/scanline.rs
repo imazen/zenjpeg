@@ -2762,6 +2762,13 @@ impl<'a> ScanlineReader<'a> {
             return self.read_float_rows(output, channels, encoded);
         }
         let encoded = self.rgb_encoded;
+        let byte = |v: u8| {
+            if encoded {
+                f32::from(v) / 255.0
+            } else {
+                srgb_to_linear(v)
+            }
+        };
         let native_transfer = |v: f32| if encoded { v } else { srgb_to_linear_f32(v) };
         // YCbCr frames convert their planes in f32, not rounded RGB rows.
         let planes = self.planes;
@@ -2814,17 +2821,12 @@ impl<'a> ScanlineReader<'a> {
                 },
                 RowSrc::Rgb8(rgb) => {
                     for (px, p) in rgb.as_chunks::<3>().0.iter().enumerate() {
-                        put(
-                            px,
-                            srgb_to_linear(p[0]),
-                            srgb_to_linear(p[1]),
-                            srgb_to_linear(p[2]),
-                        );
+                        put(px, byte(p[0]), byte(p[1]), byte(p[2]));
                     }
                 }
                 RowSrc::Gray8(gray) => {
                     for (px, &v) in gray.iter().enumerate() {
-                        let l = srgb_to_linear(v);
+                        let l = byte(v);
                         put(px, l, l, l);
                     }
                 }

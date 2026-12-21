@@ -47,7 +47,7 @@ impl DecodeConfig {
             .and_then(|n| {
                 n.checked_mul(if self.output_target.is_f32() {
                     4
-                } else if self.output_target == OutputTarget::Native16 {
+                } else if self.word_output() {
                     2
                 } else {
                     1
@@ -88,7 +88,7 @@ impl DecodeConfig {
         let (width, height) = (reader.width(), reader.height());
         let count = width as usize * height as usize * channels;
         let mut samples: Vec<u16> = try_alloc_vec(width as usize * channels, "native row")?;
-        let mut output = if self.output_target == OutputTarget::Native16 {
+        let mut output = if self.word_output() {
             OwnedDecodedPixels::U16(try_alloc_vec(count, "native output")?)
         } else if self.output_target.is_f32() {
             OwnedDecodedPixels::F32(try_alloc_vec(count, "native output")?)

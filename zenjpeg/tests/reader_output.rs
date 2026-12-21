@@ -727,6 +727,23 @@ fn encoded_float_fallback_preserves_transfer() {
         .encode_bytes(&[119; 64 * 48 * 3], 64, 48, PixelLayout::Rgb8Srgb)
         .unwrap();
     check_float_rows(cfg.clone(), &xyb, 3, false);
+    let words = DecodeConfig::new().with_output(zenjpeg::decoder::Rows::Rgb16);
+    let mut samples = vec![rgb::RGB::<u16>::default(); 64 * 48];
+    let mut reader = words.scanline_reader(&xyb).unwrap();
+    assert_eq!(
+        reader
+            .read_rows_rgb16(ImgRefMut::new(&mut samples, 64, 48))
+            .unwrap(),
+        48
+    );
+    let image = words.decode(&xyb, Unstoppable).unwrap();
+    assert_eq!(
+        image.pixels_u16().unwrap(),
+        samples
+            .iter()
+            .flat_map(|p| [p.r, p.g, p.b])
+            .collect::<Vec<_>>()
+    );
     check_float_rows(
         cfg.transform(zenjpeg::lossless::LosslessTransform::Rotate90),
         &xyb,
@@ -848,4 +865,66 @@ fn byte_destination_rejects_word_rows_before_writing() {
             assert_eq!(image.pixels_u16().unwrap(), expected);
         }
     }
+}
+
+#[test]
+fn cmyk_byte_fallback_respects_rgb_transfer() {
+    use zenjpeg::decoder::{OutputTarget, Rows};
+    let jpeg = include_bytes!("../fuzz/seeds/native/15-p8-c4-sof30-mode0-s1.jpg");
+    let mut bytes = DecodeConfig::new()
+        .with_output(Rows::Rgb8)
+        .scanline_reader(jpeg)
+        .unwrap();
+    let w = bytes.width() as usize;
+    let h = bytes.height() as usize;
+    let mut rgb = vec![0; w * h * 3];
+    assert_eq!(
+        bytes
+            .read_rows_rgb8(ImgRefMut::new(&mut rgb, w * 3, h))
+            .unwrap(),
+        h
+    );
+    let mut reader = DecodeConfig::new()
+        .with_output(Output::Pixels {
+            format: Some(Legacy::Rgb),
+            target: OutputTarget::SrgbF32,
+        })
+        .scanline_reader(jpeg)
+        .unwrap();
+    let mut samples = vec![0.; rgb.len()];
+    assert_eq!(
+        reader
+            .read_rows_rgb_f32(ImgRefMut::new(&mut samples, w * 3, h))
+            .unwrap(),
+        h
+    );
+    assert_eq!(
+        samples,
+        rgb.iter().map(|v| f32::from(*v) / 255.).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn opaque_alpha_reserves_one_additional_float_buffer() {
+    use zenjpeg::decoder::OutputTarget;
+    let data = fixture(83, 77, ChromaSubsampling::Quarter);
+    let minimum = |format| {
+        let cfg = DecodeConfig::new().with_output(Output::Pixels {
+            format: Some(format),
+            target: OutputTarget::SrgbF32,
+        });
+        let fits = |n| cfg.clone().max_memory(n).decode(&data, Unstoppable).is_ok();
+        let (mut lo, mut hi) = (1, 1 << 26);
+        assert!(fits(hi));
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if fits(mid) {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        lo
+    };
+    assert_eq!(minimum(Legacy::Rgba) - minimum(Legacy::Rgb), 83 * 77 * 16);
 }

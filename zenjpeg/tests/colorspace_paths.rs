@@ -5197,6 +5197,42 @@ fn buffered_gray_reads_share_the_budget_and_report_rows() {
     );
     assert_eq!(samples, expected.pixels_f32().unwrap());
     assert_eq!(float_rows.0.load(Ordering::Relaxed), h as u64);
+    for format in [
+        zenjpeg::decoder::Rows::Gray16,
+        zenjpeg::decoder::Rows::Rgb16,
+    ] {
+        let cfg = decoder(0)
+            .deblock(DeblockMode::Boundary4Tap)
+            .with_output(format);
+        let mut reader = cfg.scanline_reader(&jpeg).unwrap();
+        let image = cfg.decode(&jpeg, Unstoppable).unwrap();
+        let samples = image.pixels_u16().unwrap();
+        if format == zenjpeg::decoder::Rows::Gray16 {
+            let mut output = vec![0; w * h];
+            assert_eq!(
+                reader
+                    .read_rows_gray16(ImgRefMut::new(&mut output, w, h))
+                    .unwrap(),
+                h
+            );
+            assert_eq!(samples, output);
+        } else {
+            let mut output = vec![rgb::RGB::<u16>::default(); w * h];
+            assert_eq!(
+                reader
+                    .read_rows_rgb16(ImgRefMut::new(&mut output, w, h))
+                    .unwrap(),
+                h
+            );
+            assert_eq!(
+                samples,
+                output
+                    .iter()
+                    .flat_map(|p| [p.r, p.g, p.b])
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
     let want = decode_gray(0).expect("unlimited decode(Gray)");
     let fits = least(&|b| read_gray(b, None).is_ok());
     let gray_needs = least(&|b| decode_gray(b).is_ok());

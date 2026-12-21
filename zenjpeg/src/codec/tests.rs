@@ -1724,21 +1724,37 @@ mod push_decode_stride_tests {
     fn negotiated_layout_overrides_inner_exact_output() {
         use crate::decoder::{DecodeConfig, IdctMethod, Output, Reconstruction};
         use zencodec::decode::{DecodeJob as _, DecoderConfig as _, StreamingDecode as _};
+        let pixels: Vec<_> = (0..256u32)
+            .map(|i| rgb::RGB8::new((i * 77) as u8, (i * i) as u8, (i * 113) as u8))
+            .collect();
         let jpeg =
             crate::encoder::EncoderConfig::ycbcr(85, crate::encode::ChromaSubsampling::Quarter)
-                .encode(&[rgb::RGB8::new(44, 99, 153); 16 * 16], 16, 16)
+                .progressive(false)
+                .encode(&pixels, 16, 16)
                 .unwrap();
         let preferred = [ZenPixelFormat::RGB8_SRGB];
         let mut cfg = JpegDecoderConfig::new();
         *cfg.inner_mut() = DecodeConfig::new().with_output(Output::Bounded {
             format: ZenPixelFormat::GRAY8_SRGB,
-            via: Reconstruction::Integer(IdctMethod::Libjpeg),
+            via: Reconstruction::Integer(IdctMethod::Jpegli),
         });
         let expected = DecodeConfig::new()
+            .with_output(Output::Source {
+                format: crate::decoder::Rows::Rgb8,
+                via: Reconstruction::Integer(IdctMethod::Jpegli),
+            })
             .decode(&jpeg, enough::Unstoppable)
             .unwrap()
             .into_pixels_u8()
             .unwrap();
+        assert_ne!(
+            expected,
+            DecodeConfig::new()
+                .decode(&jpeg, enough::Unstoppable)
+                .unwrap()
+                .pixels_u8()
+                .unwrap()
+        );
         let output = cfg
             .dyn_job()
             .into_decoder(Cow::Borrowed(&jpeg), &preferred)
@@ -2214,6 +2230,42 @@ mod incremental_decode_tests {
         enc.push_packed(bytemuck::cast_slice(&pixels), enough::Unstoppable)
             .unwrap();
         enc.finish().unwrap()
+    }
+
+    #[test]
+    fn incremental_keeps_idct_when_overriding_layout() {
+        use crate::decoder::{DecodeConfig, IdctMethod, Output, Reconstruction};
+        let jpeg = encode_baseline(128, 128, ChromaSubsampling::Quarter);
+        let mut cfg = JpegDecoderConfig::new();
+        *cfg.inner_mut() = DecodeConfig::new()
+            .with_output(Output::Bounded {
+                format: ZenPixelFormat::GRAY8_SRGB,
+                via: Reconstruction::Integer(IdctMethod::Jpegli),
+            })
+            .chroma_upsampling(crate::decode::ChromaUpsampling::NearestNeighbor);
+        let job = || {
+            cfg.clone()
+                .job()
+                .with_orientation(zencodec::OrientationHint::Preserve)
+        };
+        let preferred = [ZenPixelFormat::RGB8_SRGB];
+        let full = job()
+            .decoder(Cow::Borrowed(&jpeg), &preferred)
+            .unwrap()
+            .decode()
+            .unwrap();
+        let mut inc = job().into_incremental_decoder(&preferred).unwrap();
+        let (sink, _, before_eof) = drive_incremental_with_sink(
+            &mut inc,
+            &jpeg,
+            128,
+            CollectSink {
+                deferred: true,
+                ..CollectSink::new(16)
+            },
+        );
+        assert!(before_eof);
+        assert_eq!(sink.pixels, full.pixels().as_contiguous_bytes().unwrap());
     }
 
     #[test]

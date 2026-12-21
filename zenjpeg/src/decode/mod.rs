@@ -897,7 +897,7 @@ impl DecodeConfig {
         let channels = format.stored_channels();
         let sample_bytes = if self.output_target.is_f32() {
             4
-        } else if self.output_target == OutputTarget::Native16 {
+        } else if self.word_output() {
             2
         } else {
             1
@@ -1988,7 +1988,7 @@ impl DecodeConfig {
             })
             .unwrap_or(false);
         if native_frame
-            || self.output_target == OutputTarget::Native16
+            || self.word_output()
             || self.has_artifact_removal()
             || self.compute_effective_transform_from_data(data)
                 != crate::lossless::LosslessTransform::None
@@ -2098,24 +2098,6 @@ impl DecodeConfig {
         inbound_offers: RequestOffers<'_>,
     ) -> Result<DecodeResult> {
         stop.check()?;
-        // A 16-bit row may widen a filtered 8-bit strip. For a collected
-        // frame, store the integer reconstruction in native words directly.
-        if self.output.is_none()
-            && matches!(self.rows, Rows::Rgb16 | Rows::Gray16)
-            && self.output_target == OutputTarget::Srgb8
-        {
-            let mut cfg = self.clone();
-            cfg.output_target = OutputTarget::Native16;
-            return cfg.decode_reporting_with_offers(
-                data,
-                stop,
-                progress,
-                scan_phase,
-                output_started,
-                observer,
-                inbound_offers,
-            );
-        }
         if let Some(output) = &self.output {
             let cfg = self.prepare_output(output, data, stop)?;
             let mut result = cfg.decode_reporting_with_offers(
@@ -2222,7 +2204,7 @@ impl DecodeConfig {
                 "artifact removal requires an 8-bit DCT JPEG",
             ));
         }
-        if native_frame || self.output_target == OutputTarget::Native16 {
+        if native_frame || self.word_output() {
             parser.read_header_with_stop(stop)?;
             if let Some(scan) = scan_phase.as_mut().and_then(|phase| phase.take()) {
                 if let Err(error) = scan.finish(how_far::Outcome::Skipped)
@@ -2384,7 +2366,6 @@ impl DecodeConfig {
 
             if rgba {
                 let len = crate::foundation::alloc::checked_size_2d(pixels.len() / 3, 4)?;
-                parser.charge_memory(len.saturating_mul(4), "opaque float RGBA")?;
                 parser.charge_memory(len.saturating_mul(size_of::<f32>()), "opaque float RGBA")?;
                 let mut out =
                     crate::foundation::alloc::try_alloc_zeroed_f32(len, "opaque float RGBA")?;
@@ -3345,13 +3326,7 @@ impl DecodeConfig {
         let (gainmap_range, metadata) = parser.extract_gainmap_early(data)?;
 
         // Create base scanline reader
-        let base_reader = self
-            .clone()
-            .with_output(Output::Source {
-                format: Rows::Rgb8,
-                via: Reconstruction::Integer(self.effective_idct_method()),
-            })
-            .scanline_reader(data)?;
+        let base_reader = self.for_rgb8().scanline_reader(data)?;
 
         // Extract extras if preserving metadata
         let extras = if config.preserve_metadata {

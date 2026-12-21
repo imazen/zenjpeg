@@ -309,6 +309,23 @@ impl DecodeConfig {
         self
     }
 
+    // Storage width is independent of native reconstruction. An RGB16 or
+    // gray16 row may widen an ordinary filtered eight-bit image.
+    pub(super) fn word_output(&self) -> bool {
+        matches!(
+            (self.output_target, self.rows),
+            (OutputTarget::Native16, _) | (OutputTarget::Srgb8, Rows::Rgb16 | Rows::Gray16)
+        )
+    }
+
+    #[cfg(any(feature = "ultrahdr", feature = "zencodec"))]
+    pub(crate) fn for_rgb8(&self) -> Self {
+        self.clone().with_output(Output::Source {
+            format: Rows::Rgb8,
+            via: Reconstruction::Integer(self.effective_idct_method()),
+        })
+    }
+
     #[cfg(feature = "zencodec")]
     pub(crate) fn for_adapter(&self, layout: SampleLayout, precision: u8) -> Self {
         let mut cfg = self.for_rows(layout);
