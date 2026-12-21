@@ -2037,6 +2037,36 @@ mod push_decode_stride_tests {
         let strict_probed = strict_job.probe(&with_raw_xmp).unwrap();
         assert!(strict_probed.embedded_metadata.xmp.is_none());
         assert!(strict_probed.supplements.gain_map);
+        let strict_full = strict_job.probe_full(&with_raw_xmp).unwrap();
+        assert!(strict_full.embedded_metadata.xmp.is_none());
+        assert!(strict_full.supplements.gain_map);
+
+        // Cover malformed/edge-case framing in the zero-alloc APP1 byte scanner.
+        assert!(!crate::codec::info::jpeg_headers_indicate_gain_map(b""));
+        assert!(!crate::codec::info::jpeg_headers_indicate_gain_map(
+            b"PNG\r"
+        ));
+        assert!(!crate::codec::info::jpeg_headers_indicate_gain_map(&[
+            0xFF, 0xD8, 0x00, 0xFF, 0xFF,
+        ]));
+        assert!(!crate::codec::info::jpeg_headers_indicate_gain_map(&[
+            0xFF, 0xD8, 0xFF, 0x01, 0xFF, 0xE1, 0x00,
+        ]));
+        assert!(!crate::codec::info::jpeg_headers_indicate_gain_map(&[
+            0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x01,
+        ]));
+        assert!(!crate::codec::info::jpeg_headers_indicate_gain_map(&[
+            0xFF, 0xD8, 0xFF, 0xD9,
+        ]));
+        let mut ext_xmp_jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        let ext_payload = b"http://ns.adobe.com/xmp/extension/\0<x Item:Semantic=\"GainMap\"/>";
+        let ext_len = (ext_payload.len() + 2) as u16;
+        ext_xmp_jpeg.extend_from_slice(&ext_len.to_be_bytes());
+        ext_xmp_jpeg.extend_from_slice(ext_payload);
+        ext_xmp_jpeg.extend_from_slice(&[0xFF, 0xDA]);
+        assert!(crate::codec::info::jpeg_headers_indicate_gain_map(
+            &ext_xmp_jpeg
+        ));
 
         // UltraHDR full XMP parameter parsing when `metadata` is compiled in.
         #[cfg(feature = "metadata")]
