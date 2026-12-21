@@ -250,6 +250,10 @@ fn decode_cost(config: &EncoderConfig, gray_input: bool) -> f32 {
                 XybSubsampling::BQuarter => 1.65,
                 XybSubsampling::Full => 1.9,
             },
+            ColorMode::QYbr { subsampling } => match subsampling {
+                crate::encode::encoder_types::QYbrSubsampling::ByQuarter => 1.25,
+                crate::encode::encoder_types::QYbrSubsampling::Full => 1.55,
+            },
         }
     };
     cost * if config.scan_mode.is_progressive() {
@@ -703,5 +707,8 @@ mod effort_tests {
             constrained.decode_complexity(),
             Some(DecodeComplexity::Fastest)
         );
+        let q_bq = EncoderConfig::qybr(85.0, crate::encoder::QYbrSubsampling::ByQuarter);
+        let q_full = EncoderConfig::qybr(85.0, crate::encoder::QYbrSubsampling::Full);
+        assert!(decode_cost(&q_bq, false) < decode_cost(&q_full, false));
     }
 }

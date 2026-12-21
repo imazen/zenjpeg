@@ -820,6 +820,7 @@ impl Stratum<'_> {
         let mut cfg = match self.color {
             ColorMode::YCbCr { subsampling } => EncoderConfig::ycbcr(q, subsampling),
             ColorMode::Xyb { subsampling } => EncoderConfig::xyb(q, subsampling),
+            ColorMode::QYbr { subsampling } => EncoderConfig::qybr(q, subsampling),
             ColorMode::Grayscale => EncoderConfig::grayscale(q),
             ColorMode::Rgb => EncoderConfig::rgb(q),
         };
@@ -958,6 +959,10 @@ impl Stratum<'_> {
                 super::encoder_types::XybSubsampling::BQuarter => "xybBq",
                 super::encoder_types::XybSubsampling::Full => "xybFull",
             },
+            ColorMode::QYbr { subsampling } => match subsampling {
+                super::encoder_types::QYbrSubsampling::ByQuarter => "qybrBq",
+                super::encoder_types::QYbrSubsampling::Full => "qybrFull",
+            },
             ColorMode::Grayscale => "gray",
             ColorMode::Rgb => "rgb",
         };
@@ -1075,6 +1080,8 @@ pub fn config_from_cell_id(base_id: &str, quality: f32) -> Result<EncoderConfig,
         "440" => EncoderConfig::ycbcr(quality, ChromaSubsampling::HalfVertical),
         "xybBq" => EncoderConfig::xyb(quality, super::encoder_types::XybSubsampling::BQuarter),
         "xybFull" => EncoderConfig::xyb(quality, super::encoder_types::XybSubsampling::Full),
+        "qybrBq" => EncoderConfig::qybr(quality, super::encoder_types::QYbrSubsampling::ByQuarter),
+        "qybrFull" => EncoderConfig::qybr(quality, super::encoder_types::QYbrSubsampling::Full),
         "gray" => EncoderConfig::grayscale(quality),
         other => return Err(format!("unknown color token {other:?} in {base_id:?}")),
     };
@@ -1960,5 +1967,34 @@ mod tests {
     fn encodes_math() {
         let plan = SweepBuilder::new(tiny_axes(), QualityGrid::Explicit(vec![50.0, 80.0])).plan();
         assert_eq!(plan.encodes(50, 4), plan.cells.len() * 200);
+    }
+
+    #[test]
+    fn qybr_stratum_and_cell_id_roundtrip() {
+        use super::super::encoder_types::QYbrSubsampling;
+        for (sub, tok) in [
+            (QYbrSubsampling::ByQuarter, "qybrBq"),
+            (QYbrSubsampling::Full, "qybrFull"),
+        ] {
+            let mut axes = tiny_axes();
+            axes.color_modes = vec![ColorMode::QYbr { subsampling: sub }];
+            let plan = SweepBuilder::new(axes, QualityGrid::Explicit(vec![80.0])).plan();
+            assert!(!plan.cells.is_empty());
+            assert!(plan.cells[0].id.contains(tok));
+            let cfg = &plan.cells[0].config;
+            assert!(matches!(
+                cfg.get_color_mode(),
+                ColorMode::QYbr { subsampling } if subsampling == sub
+            ));
+            let base_id = plan.cells[0]
+                .id
+                .rsplit_once("_q")
+                .map_or(plan.cells[0].id.as_str(), |(b, _)| b);
+            let parsed = config_from_cell_id(base_id, 80.0).expect("parse qybr cell");
+            assert!(matches!(
+                parsed.get_color_mode(),
+                ColorMode::QYbr { subsampling } if subsampling == sub
+            ));
+        }
     }
 }

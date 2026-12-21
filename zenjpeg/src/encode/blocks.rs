@@ -131,6 +131,262 @@ impl ComputedConfig {
         Ok(())
     }
 
+    /// Counts symbol frequencies for QYbr sequential mode (`'R'=Y_cl` → luma table 0,
+    /// `'G'=Rg` and `'B'=By` → chroma table 1), matching exact MCU order (`1+1+1` for
+    /// `Full`, `4+4+1` for `ByQuarter`) and restart-boundary DC resets.
+    pub(crate) fn count_block_frequencies_qybr(
+        &self,
+        y_blocks: &[[i16; DCT_BLOCK_SIZE]],
+        rg_blocks: &[[i16; DCT_BLOCK_SIZE]],
+        by_blocks: &[[i16; DCT_BLOCK_SIZE]],
+    ) -> HuffmanSymbolFrequencies {
+        let mut dc_luma = FrequencyCounter::new();
+        let mut ac_luma = FrequencyCounter::new();
+        let mut dc_chroma = FrequencyCounter::new();
+        let mut ac_chroma = FrequencyCounter::new();
+
+        const ZERO_BLOCK: [i16; DCT_BLOCK_SIZE] = [0i16; DCT_BLOCK_SIZE];
+        let width = self.width as usize;
+        let height = self.height as usize;
+        let blocks_w = (width + 7) / 8;
+        let blocks_h = (height + 7) / 8;
+        let qybr_full =
+            self.qybr_subsampling == crate::encode::encoder_types::QYbrSubsampling::Full;
+        let restart_interval = self.restart_interval as usize;
+        let mut prev_dc = [0i16; 3];
+        let mut mcu_idx = 0usize;
+
+        if qybr_full {
+            let total_mcus = blocks_w * blocks_h;
+            for by in 0..blocks_h {
+                for bx in 0..blocks_w {
+                    let idx = by * blocks_w + bx;
+                    let yb = y_blocks.get(idx).unwrap_or(&ZERO_BLOCK);
+                    Self::collect_block_frequencies(yb, prev_dc[0], &mut dc_luma, &mut ac_luma);
+                    prev_dc[0] = yb[0];
+
+                    let rgb = rg_blocks.get(idx).unwrap_or(&ZERO_BLOCK);
+                    Self::collect_block_frequencies(
+                        rgb,
+                        prev_dc[1],
+                        &mut dc_chroma,
+                        &mut ac_chroma,
+                    );
+                    prev_dc[1] = rgb[0];
+
+                    let byb = by_blocks.get(idx).unwrap_or(&ZERO_BLOCK);
+                    Self::collect_block_frequencies(
+                        byb,
+                        prev_dc[2],
+                        &mut dc_chroma,
+                        &mut ac_chroma,
+                    );
+                    prev_dc[2] = byb[0];
+
+                    mcu_idx += 1;
+                    if restart_interval > 0
+                        && mcu_idx < total_mcus
+                        && mcu_idx % restart_interval == 0
+                    {
+                        prev_dc = [0i16; 3];
+                    }
+                }
+            }
+        } else {
+            let by_blocks_w = (width + 15) / 16;
+            let mcu_h = (blocks_w + 1) / 2;
+            let mcu_v = (blocks_h + 1) / 2;
+            let total_mcus = mcu_h * mcu_v;
+
+            for mcu_y in 0..mcu_v {
+                for mcu_x in 0..mcu_h {
+                    for dy in 0..2 {
+                        for dx in 0..2 {
+                            let bx = mcu_x * 2 + dx;
+                            let by = mcu_y * 2 + dy;
+                            let block = if bx < blocks_w && by < blocks_h {
+                                &y_blocks[by * blocks_w + bx]
+                            } else {
+                                &ZERO_BLOCK
+                            };
+                            Self::collect_block_frequencies(
+                                block,
+                                prev_dc[0],
+                                &mut dc_luma,
+                                &mut ac_luma,
+                            );
+                            prev_dc[0] = block[0];
+                        }
+                    }
+                    for dy in 0..2 {
+                        for dx in 0..2 {
+                            let bx = mcu_x * 2 + dx;
+                            let by = mcu_y * 2 + dy;
+                            let block = if bx < blocks_w && by < blocks_h {
+                                &rg_blocks[by * blocks_w + bx]
+                            } else {
+                                &ZERO_BLOCK
+                            };
+                            Self::collect_block_frequencies(
+                                block,
+                                prev_dc[1],
+                                &mut dc_chroma,
+                                &mut ac_chroma,
+                            );
+                            prev_dc[1] = block[0];
+                        }
+                    }
+                    let by_block = &by_blocks[mcu_y * by_blocks_w + mcu_x];
+                    Self::collect_block_frequencies(
+                        by_block,
+                        prev_dc[2],
+                        &mut dc_chroma,
+                        &mut ac_chroma,
+                    );
+                    prev_dc[2] = by_block[0];
+
+                    mcu_idx += 1;
+                    if restart_interval > 0
+                        && mcu_idx < total_mcus
+                        && mcu_idx % restart_interval == 0
+                    {
+                        prev_dc = [0i16; 3];
+                    }
+                }
+            }
+        }
+
+        HuffmanSymbolFrequencies {
+            dc_luma,
+            ac_luma,
+            dc_chroma,
+            ac_chroma,
+        }
+    }
+
+    /// Verifies custom Huffman table coverage for QYbr sequential mode.
+    pub(crate) fn verify_custom_coverage_qybr(
+        &self,
+        y_blocks: &[[i16; DCT_BLOCK_SIZE]],
+        rg_blocks: &[[i16; DCT_BLOCK_SIZE]],
+        by_blocks: &[[i16; DCT_BLOCK_SIZE]],
+        tables: &HuffmanTableSet,
+    ) -> Result<()> {
+        let freqs = self.count_block_frequencies_qybr(y_blocks, rg_blocks, by_blocks);
+        Self::check_coverage(&freqs.dc_luma, &tables.dc_luma.table, "dc_luma")?;
+        Self::check_coverage(&freqs.ac_luma, &tables.ac_luma.table, "ac_luma")?;
+        Self::check_coverage(&freqs.dc_chroma, &tables.dc_chroma.table, "dc_chroma")?;
+        Self::check_coverage(&freqs.ac_chroma, &tables.ac_chroma.table, "ac_chroma")?;
+        Ok(())
+    }
+
+    /// Encodes QYbr sequential blocks (`1+1+1` for `Full`, `4+4+1` for `ByQuarter`)
+    /// using either 2 table pairs (luma slot 0, chroma slot 1) or 1 shared pair
+    /// (tiny-file mode, slot 0 everywhere).
+    pub(crate) fn encode_with_tables_qybr(
+        &self,
+        y_blocks: &[[i16; DCT_BLOCK_SIZE]],
+        rg_blocks: &[[i16; DCT_BLOCK_SIZE]],
+        by_blocks: &[[i16; DCT_BLOCK_SIZE]],
+        tables: &HuffmanTableSet,
+        shared_tables: bool,
+    ) -> Result<Vec<u8>> {
+        const ZERO_BLOCK: [i16; DCT_BLOCK_SIZE] = [0i16; DCT_BLOCK_SIZE];
+        let width = self.width as usize;
+        let height = self.height as usize;
+        let blocks_w = (width + 7) / 8;
+        let blocks_h = (height + 7) / 8;
+        let qybr_full =
+            self.qybr_subsampling == crate::encode::encoder_types::QYbrSubsampling::Full;
+
+        let total_blocks = y_blocks.len() + rg_blocks.len() + by_blocks.len();
+        let mut encoder = EntropyEncoder::with_capacity(total_blocks * 3);
+
+        encoder.set_dc_table(0, &tables.dc_luma.table);
+        encoder.set_ac_table(0, &tables.ac_luma.table);
+        let chroma_slot = if shared_tables {
+            0
+        } else {
+            encoder.set_dc_table(1, &tables.dc_chroma.table);
+            encoder.set_ac_table(1, &tables.ac_chroma.table);
+            1
+        };
+
+        if self.restart_interval > 0 {
+            encoder.set_restart_interval(self.restart_interval);
+        }
+
+        let mut mcu_idx = 0usize;
+        if qybr_full {
+            let total_mcus = blocks_w * blocks_h;
+            for by in 0..blocks_h {
+                for bx in 0..blocks_w {
+                    let idx = by * blocks_w + bx;
+                    encoder.encode_block(y_blocks.get(idx).unwrap_or(&ZERO_BLOCK), 0, 0, 0);
+                    encoder.encode_block(
+                        rg_blocks.get(idx).unwrap_or(&ZERO_BLOCK),
+                        1,
+                        chroma_slot,
+                        chroma_slot,
+                    );
+                    encoder.encode_block(
+                        by_blocks.get(idx).unwrap_or(&ZERO_BLOCK),
+                        2,
+                        chroma_slot,
+                        chroma_slot,
+                    );
+                    mcu_idx += 1;
+                    if mcu_idx < total_mcus {
+                        encoder.check_restart();
+                    }
+                }
+            }
+        } else {
+            let by_blocks_w = (width + 15) / 16;
+            let mcu_h = (blocks_w + 1) / 2;
+            let mcu_v = (blocks_h + 1) / 2;
+            let total_mcus = mcu_h * mcu_v;
+
+            for mcu_y in 0..mcu_v {
+                for mcu_x in 0..mcu_h {
+                    for dy in 0..2 {
+                        for dx in 0..2 {
+                            let bx = mcu_x * 2 + dx;
+                            let by = mcu_y * 2 + dy;
+                            let block = if bx < blocks_w && by < blocks_h {
+                                &y_blocks[by * blocks_w + bx]
+                            } else {
+                                &ZERO_BLOCK
+                            };
+                            encoder.encode_block(block, 0, 0, 0);
+                        }
+                    }
+                    for dy in 0..2 {
+                        for dx in 0..2 {
+                            let bx = mcu_x * 2 + dx;
+                            let by = mcu_y * 2 + dy;
+                            let block = if bx < blocks_w && by < blocks_h {
+                                &rg_blocks[by * blocks_w + bx]
+                            } else {
+                                &ZERO_BLOCK
+                            };
+                            encoder.encode_block(block, 1, chroma_slot, chroma_slot);
+                        }
+                    }
+                    let by_block = &by_blocks[mcu_y * by_blocks_w + mcu_x];
+                    encoder.encode_block(by_block, 2, chroma_slot, chroma_slot);
+
+                    mcu_idx += 1;
+                    if mcu_idx < total_mcus {
+                        encoder.check_restart();
+                    }
+                }
+            }
+        }
+
+        Ok(encoder.finish())
+    }
+
     /// XYB variant of [`Self::verify_custom_coverage_ycbcr`] — XYB shares one
     /// (dc, ac) table pair across all components.
     pub(crate) fn verify_custom_coverage_xyb(

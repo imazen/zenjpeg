@@ -1098,3 +1098,23 @@ fn completion_retains_embedded_mpf_image_bytes() {
         expected.secondary_images()[0].data
     );
 }
+
+#[test]
+fn controlled_decode_marks_qybr_unsupported_color() {
+    use zenjpeg::encoder::{EncoderConfig as NativeEncoder, PixelLayout, QYbrSubsampling};
+
+    let rgb = vec![128u8; 16 * 16 * 3];
+    let qybr = NativeEncoder::qybr(85.0, QYbrSubsampling::ByQuarter)
+        .encode_bytes(&rgb, 16, 16, PixelLayout::Rgb8Srgb)
+        .unwrap();
+    let config = JpegDecoderConfig::new();
+    let native = config.job().dyn_controlled_decoder(&[], budget()).unwrap();
+    let mut resolver =
+        |_q: Question<'_>| -> Result<Decision, At<Infallible>> { Ok(Decision::UsePreset) };
+    let mut session = PolicyDecoder::new(native, &mut resolver);
+    let mut sink = Sink::default();
+    let err = drive_from_slice(&mut session, &qybr, &mut sink, None, 64)
+        .expect_err("controlled decode must decline QYbr as UnsupportedColor");
+    assert!(format!("{err:?}").contains("UnsupportedColor"));
+    assert_eq!(sink.effects, 0);
+}

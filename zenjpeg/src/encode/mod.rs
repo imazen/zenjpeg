@@ -168,8 +168,8 @@ pub use encoder_types::ParallelEncoding;
 #[allow(unused_imports)] // Public API re-exports
 pub use encoder_types::{
     ChromaSubsampling, ColorMode, DownsamplingMethod, Effort, HuffmanStrategy, OptimizationPreset,
-    PixelLayout, ProgressiveScanMode, Quality, QuantTableConfig, QuantTableSource, ScanStrategy,
-    XybSubsampling, YCbCrPlanes,
+    PixelLayout, ProgressiveScanMode, QYbrIccProfile, QYbrSubsampling, Quality, QuantTableConfig,
+    QuantTableSource, ScanStrategy, XybSubsampling, YCbCrPlanes,
 };
 pub use enough::Stop;
 #[allow(unused_imports)] // Public API re-exports

@@ -1845,12 +1845,13 @@ impl JpegEncoder {
         if matches!(
             self.effective_config.color_mode,
             crate::encode::encoder_types::ColorMode::Xyb { .. }
+                | crate::encode::encoder_types::ColorMode::QYbr { .. }
         ) && (!is_default_meaning(stored.parts(), gray)
             || metadata.is_some_and(|m| !is_default_meaning(m, gray)))
         {
-            // XYB converts from sRGB primaries and writes its own profile.
+            // XYB and QYbr convert from sRGB primaries and write their own profile.
             return Err(Error::icc_error(
-                "XYB encoding assumes sRGB primaries; convert these pixels first".into(),
+                "XYB/QYbr encoding assumes sRGB primaries; convert these pixels first".into(),
             ));
         }
         let Some(metadata) = metadata else {
@@ -1938,9 +1939,10 @@ impl JpegEncoder {
             if matches!(
                 config.color_mode,
                 crate::encode::encoder_types::ColorMode::Xyb { .. }
+                    | crate::encode::encoder_types::ColorMode::QYbr { .. }
             ) {
                 return Err(Error::encode_policy_rejected(
-                    "XYB cannot retain the supplied ICC verbatim",
+                    "XYB/QYbr cannot retain the supplied ICC verbatim",
                 ));
             }
         }
@@ -2966,5 +2968,26 @@ mod encoder_invariant_tests {
         stream_enc.push_rows(banded.as_view()).unwrap();
         let banded_out = stream_enc.finish().unwrap();
         assert!(!banded_out.data().is_empty());
+
+        // QYbr rejects non-sRGB primaries and verbatim ICC retention in zencodec.
+        let mut qcfg = JpegEncoderConfig::new();
+        *qcfg.inner_mut() = EncoderConfig::qybr(85.0, crate::encoder::QYbrSubsampling::ByQuarter);
+        let p3_fmt = zenpixels::PixelFormat::new(
+            zenpixels::SampleLayout::RGB8,
+            zenpixels::ColorSpace::DISPLAY_P3,
+        )
+        .unwrap();
+        let p3_buf = zenpixels::PixelBuf::new(16, 16, p3_fmt).unwrap();
+        assert!(qcfg.clone().encode(p3_buf.as_view()).is_err());
+
+        let fake_icc: alloc::sync::Arc<[u8]> = alloc::sync::Arc::from(vec![0u8; 32]);
+        let meta = zencodec::Metadata::none().with_icc(fake_icc);
+        let mut job = qcfg.clone().job();
+        job.metadata = Some(meta.clone());
+        job.metadata_requirement = Some(meta);
+        let enc = job.encoder().unwrap();
+        let err =
+            enc.build_request_from(qcfg.inner(), PixelLayout::Rgb8Srgb, &ColorBinding::Metadata);
+        assert!(err.is_err());
     }
 }

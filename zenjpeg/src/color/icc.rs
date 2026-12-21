@@ -123,6 +123,17 @@ pub fn is_xyb_profile(icc_data: &[u8]) -> bool {
         || icc_data.windows(6).any(|w| w == XYB_UTF16BE)
 }
 
+/// Check if an ICC profile is one of zenjpeg's sRGB QYbr ICC profiles.
+///
+/// Matches exact bytes of [`crate::foundation::consts::QYBR_ICC_PROFILE`] (compact 1,292 B)
+/// or [`crate::foundation::consts::QYBR_ICC_PROFILE_ACCURATE`] (accurate 2,024 B) so
+/// future non-sRGB or differently parameterized QYbr profiles are never
+/// silently mis-decoded with the sRGB QYbr inverse.
+pub fn is_qybr_profile(icc_data: &[u8]) -> bool {
+    icc_data == crate::foundation::consts::QYBR_ICC_PROFILE
+        || icc_data == crate::foundation::consts::QYBR_ICC_PROFILE_ACCURATE
+}
+
 // ============================================================================
 // sRGB → Linear transfer function
 // ============================================================================
@@ -189,6 +200,25 @@ mod tests {
             !is_xyb_profile(&jxl_srgb),
             "jxl CMM type alone should not be detected as XYB"
         );
+    }
+
+    #[test]
+    fn test_is_qybr_profile() {
+        let compact = &crate::foundation::consts::QYBR_ICC_PROFILE;
+        let accurate = &crate::foundation::consts::QYBR_ICC_PROFILE_ACCURATE;
+        assert!(is_qybr_profile(compact));
+        assert!(is_qybr_profile(accurate));
+        assert!(!is_xyb_profile(compact));
+        assert!(!is_xyb_profile(accurate));
+        assert!(!is_qybr_profile(
+            &crate::foundation::consts::XYB_ICC_PROFILE
+        ));
+        let mut modified = *compact;
+        modified[100] ^= 1;
+        assert!(!is_qybr_profile(&modified));
+        let mut modified_acc = *accurate;
+        modified_acc[100] ^= 1;
+        assert!(!is_qybr_profile(&modified_acc));
     }
 
     #[test]

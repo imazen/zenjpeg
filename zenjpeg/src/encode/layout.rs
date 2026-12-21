@@ -4,10 +4,10 @@
 //! This eliminates the class of bugs where `v_samp`, `padded_width`, or block
 //! dimensions are computed independently in multiple locations and get out of sync.
 
-use super::encoder_types::XybSubsampling;
+use super::encoder_types::{QYbrSubsampling, XybSubsampling};
 use crate::types::Subsampling;
 
-/// Immutable image layout computed once from (subsampling, use_xyb, width, height).
+/// Immutable image layout computed once from (subsampling, use_xyb, use_qybr, width, height).
 /// Passed by reference everywhere — never recomputed, never diverges.
 #[derive(Debug, Clone)]
 pub(crate) struct LayoutParams {
@@ -24,6 +24,10 @@ pub(crate) struct LayoutParams {
     /// Ignored when `use_xyb` is false; defaults to `BQuarter` so the field
     /// has a stable value on the YCbCr path.
     pub xyb_subsampling: XybSubsampling,
+    /// QYbr color space mode (Y_cl, Rg, By).
+    pub use_qybr: bool,
+    /// QYbr-only: layout for the By component (`ByQuarter` or `Full`).
+    pub qybr_subsampling: QYbrSubsampling,
 
     // === Luma geometry ===
     pub mcu_size: usize,
@@ -120,19 +124,51 @@ impl LayoutParams {
         use_xyb: bool,
         xyb_subsampling: XybSubsampling,
     ) -> Self {
-        let xyb_full = use_xyb && xyb_subsampling == XybSubsampling::Full;
+        Self::new_full(
+            width,
+            height,
+            subsampling,
+            use_xyb,
+            xyb_subsampling,
+            false,
+            QYbrSubsampling::ByQuarter,
+        )
+    }
+
+    /// Creates layout parameters supporting YCbCr, XYB, and QYbr layouts.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_full(
+        width: usize,
+        height: usize,
+        subsampling: Subsampling,
+        use_xyb: bool,
+        xyb_subsampling: XybSubsampling,
+        use_qybr: bool,
+        qybr_subsampling: QYbrSubsampling,
+    ) -> Self {
+        let uses_c2_plane = use_xyb || use_qybr;
+        let c2_full = (use_xyb && xyb_subsampling == XybSubsampling::Full)
+            || (use_qybr && qybr_subsampling == QYbrSubsampling::Full);
+        let c2_quarter = uses_c2_plane && !c2_full;
+
         // Strip height is 16 for:
         // - 4:2:0 and 4:4:0 (2 MCU rows of chroma)
-        // - XYB BQuarter mode (B is 2x2 downsampled, needs 16 rows for one B-row)
-        // XYB Full uses 8 since all components share 8x8 blocks.
-        let strip_height = match (subsampling, use_xyb, xyb_full) {
-            (Subsampling::S420 | Subsampling::S440, _, _) => 16,
-            (_, true, false) => 16, // XYB BQuarter: 16-row strips for B
+        // - XYB BQuarter / QYbr ByQuarter (comp 2 is 2x2 downsampled, needs 16 rows)
+        // Full modes use 8 since all components share 8x8 blocks.
+        let strip_height = match (subsampling, c2_quarter) {
+            (Subsampling::S420 | Subsampling::S440, _) => 16,
+            (_, true) => 16,
             _ => 8,
         };
 
-        // MCU size for padding calculation
-        let mcu_size = subsampling.mcu_size();
+        // MCU size for padding calculation:
+        // Keep exact legacy behavior for XYB (subsampling.mcu_size()), while QYbr ByQuarter
+        // uses 16-pixel MCU alignment for exact 2x2, 2x2, 1x1 MCU rows.
+        let mcu_size = if use_qybr && c2_quarter {
+            16
+        } else {
+            subsampling.mcu_size()
+        };
 
         // Calculate padded width (MCU-aligned)
         let padded_width = (width + mcu_size - 1) / mcu_size * mcu_size;
@@ -148,21 +184,18 @@ impl LayoutParams {
         // Chroma planes are padded to multiples of 8 (block size)
         let padded_c_width = (c_width + 7) / 8 * 8;
 
-        // B channel width for XYB mode.
-        // - BQuarter (default): B is 2x2 downsampled => half-width
-        // - Full: B matches X/Y resolution => full width
-        let (b_width, padded_b_width) = if use_xyb && !xyb_full {
+        // Component-2 channel width for XYB (B) / QYbr (By) mode.
+        let (b_width, padded_b_width) = if c2_quarter {
             let bw = (width + 1) / 2;
             (bw, (bw + 7) / 8 * 8)
-        } else if use_xyb && xyb_full {
+        } else if c2_full {
             (width, padded_width)
         } else {
             ((width + 1) / 2, padded_c_width)
         };
 
-        // B-channel strip height.
-        // BQuarter: 2x2 downsampled (half strip). Full: same as luma strip.
-        let b_strip_height = if use_xyb && xyb_full {
+        // Component-2 strip height.
+        let b_strip_height = if c2_full {
             strip_height
         } else {
             (strip_height + 1) / 2
@@ -196,21 +229,17 @@ impl LayoutParams {
 
         let padded_c_blocks_w = padded_c_width / 8;
 
-        // B channel block dimensions for XYB mode.
-        // - BQuarter: B is 2x2 downsampled => quarter the block count of luma
-        // - Full: B matches luma block count
-        let (b_blocks_w, b_blocks_h) = if use_xyb && !xyb_full {
+        // Component-2 block dimensions for XYB / QYbr mode.
+        let (b_blocks_w, b_blocks_h) = if c2_quarter {
             ((width + 15) / 16, (height + 15) / 16)
-        } else if use_xyb && xyb_full {
+        } else if c2_full {
             (y_blocks_w, y_blocks_h)
         } else {
             (c_blocks_w, c_blocks_h)
         };
 
-        // In XYB BQuarter, JPEG header uses R:2×2, G:2×2, B:1×1, so max_v_samp_factor=2.
-        // In XYB Full, all components are R:1×1, G:1×1, B:1×1 so max_v_samp_factor=1.
-        let v_samp = if use_xyb {
-            if xyb_full { 1 } else { 2 }
+        let v_samp = if uses_c2_plane {
+            if c2_full { 1 } else { 2 }
         } else {
             match subsampling {
                 Subsampling::S420 | Subsampling::S440 => 2,
@@ -220,12 +249,16 @@ impl LayoutParams {
 
         // Pending buffer capacities: one iMCU row of blocks
         let pending_y_capacity = padded_blocks_w * v_samp;
-        let pending_c_capacity = padded_c_blocks_w;
+        let pending_c_capacity = padded_c_blocks_w * if use_qybr && c2_quarter { 2 } else { 1 };
 
         // Horizontal sampling factor
-        let h_samp = match subsampling {
-            Subsampling::S444 | Subsampling::S440 => 1,
-            Subsampling::S422 | Subsampling::S420 => 2,
+        let h_samp = if use_qybr && c2_quarter {
+            2
+        } else {
+            match subsampling {
+                Subsampling::S444 | Subsampling::S440 => 1,
+                Subsampling::S422 | Subsampling::S420 => 2,
+            }
         };
 
         // MCU grid dimensions (for restart markers / streaming-through encoding)
@@ -242,6 +275,8 @@ impl LayoutParams {
             subsampling,
             use_xyb,
             xyb_subsampling,
+            use_qybr,
+            qybr_subsampling,
             mcu_size,
             padded_width,
             strip_height,
@@ -274,6 +309,19 @@ impl LayoutParams {
         }
     }
 
+    /// True if this layout uses the separate component-2 `b_*` geometry (XYB or QYbr).
+    #[inline]
+    pub const fn has_c2_plane(&self) -> bool {
+        self.use_xyb || self.use_qybr
+    }
+
+    /// True if component 2 is full-resolution (`XYB Full` or `QYbr Full`).
+    #[inline]
+    pub const fn is_c2_full(&self) -> bool {
+        (self.use_xyb && matches!(self.xyb_subsampling, XybSubsampling::Full))
+            || (self.use_qybr && matches!(self.qybr_subsampling, QYbrSubsampling::Full))
+    }
+
     /// Chroma strip height for a given actual strip height.
     ///
     /// For full-height strips, this equals `self.c_strip_height`.
@@ -290,7 +338,7 @@ impl LayoutParams {
     /// In BQuarter (default), B is 2×2 downsampled so this returns half-height.
     /// In Full mode, B matches luma so this returns the actual height.
     pub fn b_strip_height_for(&self, actual_strip_height: usize) -> usize {
-        if self.use_xyb && self.xyb_subsampling == XybSubsampling::Full {
+        if self.is_c2_full() {
             actual_strip_height
         } else {
             (actual_strip_height + 1) / 2

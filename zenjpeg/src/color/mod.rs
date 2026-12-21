@@ -8,6 +8,7 @@
 
 pub mod icc;
 pub(crate) mod planes;
+pub mod qybr;
 pub mod rgb_to_yuv;
 pub mod xyb;
 pub mod ycbcr;

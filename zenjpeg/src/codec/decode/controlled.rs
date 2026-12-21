@@ -175,6 +175,7 @@ pub(super) fn start(
             } else if header.precision != 8
                 || !matches!(header.num_components, 1 | 3)
                 || header.is_xyb
+                || header.is_qybr()
             {
                 Some(InterpretationUnavailable::UnsupportedColor)
             } else if output.native_format.layout().sample() != zenpixels::SampleType::U8 {

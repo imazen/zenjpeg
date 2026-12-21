@@ -1819,7 +1819,11 @@ impl<'a> JpegDecoder<'a> {
                         zenpixels::Transfer::Srgb
                     })
                     .map_err(|error| Error::icc_error(alloc::format!("{error}")))?;
-                super::info::decoded_pixel_spec(base, &info.source_color, header.is_xyb)
+                super::info::decoded_pixel_spec(
+                    base,
+                    &info.source_color,
+                    header.is_xyb || header.is_qybr(),
+                )
             };
             let what = "JPEG output pixel buffer";
             let buffer_error = crate::color::icc::pixel_buffer_error(0, what);

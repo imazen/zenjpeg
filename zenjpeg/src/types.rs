@@ -29,6 +29,8 @@ pub enum ColorSpace {
     Ycck = 5,
     /// XYB color space (jpegli's perceptual color space)
     Xyb = 6,
+    /// QYbr constant-luminance opponent color space (zenjpeg ICC-tagged)
+    QYbr = 7,
 }
 
 impl ColorSpace {
@@ -38,7 +40,7 @@ impl ColorSpace {
         match self {
             Self::Unknown => 0,
             Self::Grayscale => 1,
-            Self::Rgb | Self::YCbCr | Self::Xyb => 3,
+            Self::Rgb | Self::YCbCr | Self::Xyb | Self::QYbr => 3,
             Self::Cmyk | Self::Ycck => 4,
         }
     }

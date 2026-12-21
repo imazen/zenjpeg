@@ -242,6 +242,13 @@ pub enum ColorMode {
     /// Computed internally from linear RGB input.
     Xyb { subsampling: XybSubsampling },
 
+    /// QYbr constant-luminance opponent color space.
+    ///
+    /// Codes sRGB into `[Y_cl, Rg, By]` in an untransformed standard 8-bit JPEG
+    /// (`APP14 transform=0`, component IDs `'R','G','B'`) with an embedded
+    /// sRGB QYbr ICC v4 profile for standard decoder compatibility.
+    QYbr { subsampling: QYbrSubsampling },
+
     /// Single-channel grayscale.
     Grayscale,
 
@@ -274,7 +281,7 @@ impl ColorMode {
     pub(crate) fn allows_jfif(self) -> bool {
         match self {
             ColorMode::YCbCr { .. } | ColorMode::Grayscale => true,
-            ColorMode::Rgb | ColorMode::Xyb { .. } => false,
+            ColorMode::Rgb | ColorMode::Xyb { .. } | ColorMode::QYbr { .. } => false,
         }
     }
 }
@@ -357,6 +364,60 @@ pub enum XybSubsampling {
     /// X, Y full, B at quarter resolution (1x1, 1x1, 2x2)
     #[default]
     BQuarter,
+}
+
+/// QYbr component subsampling.
+///
+/// Like XYB, `Y_cl` (luma) and `Rg` (red-green) stay full resolution even in
+/// subsampled mode — only `By` (blue-yellow) is reduced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum QYbrSubsampling {
+    /// `Y_cl`, `Rg`, `By` all at full resolution (1x1, 1x1, 1x1)
+    Full,
+    /// `Y_cl` and `Rg` full, `By` at quarter resolution (2x2, 2x2, 1x1)
+    #[default]
+    ByQuarter,
+}
+
+/// Controls which sRGB ICC v4 profile is embedded in QYbr JPEGs.
+///
+/// External standard decoders (`libjpeg-turbo` + `lcms2` / `moxcms` / browsers)
+/// convert QYbr pixels back to sRGB through this embedded profile. `zenjpeg`
+/// recognizes both profiles by exact byte equality and decodes natively using
+/// the exact quadratic inverse in `Q.3` SIMD.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum QYbrIccProfile {
+    /// Select automatically by image pixel count (default):
+    /// embeds the compact 1,292-byte (`4×9×7` CLUT) profile below 400,000 pixels
+    /// and the accurate 2,024-byte (`5×11×9` CLUT) profile at or above 400,000 pixels.
+    #[default]
+    Auto,
+    /// Always embed the compact 1,292-byte (`4×9×7` CLUT) profile.
+    Compact,
+    /// Always embed the accurate 2,024-byte (`5×11×9` CLUT) profile.
+    Accurate,
+}
+
+impl QYbrIccProfile {
+    /// Resolve the embedded ICC profile bytes for an image of `width × height`.
+    #[must_use]
+    pub const fn resolve(self, width: u32, height: u32) -> &'static [u8] {
+        match self {
+            Self::Auto => {
+                if (width as u64).saturating_mul(height as u64)
+                    >= crate::foundation::consts::QYBR_ICC_ACCURATE_MIN_PIXELS
+                {
+                    &crate::foundation::consts::QYBR_ICC_PROFILE_ACCURATE
+                } else {
+                    &crate::foundation::consts::QYBR_ICC_PROFILE
+                }
+            }
+            Self::Compact => &crate::foundation::consts::QYBR_ICC_PROFILE,
+            Self::Accurate => &crate::foundation::consts::QYBR_ICC_PROFILE_ACCURATE,
+        }
+    }
 }
 
 /// Chroma downsampling algorithm for RGB->YCbCr conversion.

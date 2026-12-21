@@ -587,6 +587,7 @@ impl ExpertConfig {
         let mut config = match color_mode {
             ColorMode::YCbCr { subsampling } => EncoderConfig::ycbcr(self.quality, subsampling),
             ColorMode::Xyb { subsampling } => EncoderConfig::xyb(self.quality, subsampling),
+            ColorMode::QYbr { subsampling } => EncoderConfig::qybr(self.quality, subsampling),
             ColorMode::Grayscale => EncoderConfig::grayscale(self.quality),
             // RGB passthrough ignores custom quant tables — the table
             // resolution path always uses the single shared std-luma

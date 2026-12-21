@@ -59,8 +59,8 @@ pub use super::encoder_config::{BoundaryRd, BoundaryRdConfig};
 pub use super::encoder_types::ParallelEncoding;
 #[allow(unused_imports)] // Public API re-exports
 pub use super::encoder_types::{
-    ChromaSubsampling, ColorMode, DownsamplingMethod, PixelLayout, Quality, XybSubsampling,
-    YCbCrPlanes,
+    ChromaSubsampling, ColorMode, DownsamplingMethod, PixelLayout, QYbrIccProfile, QYbrSubsampling,
+    Quality, XybSubsampling, YCbCrPlanes,
 };
 
 // Re-export Stop trait for convenience

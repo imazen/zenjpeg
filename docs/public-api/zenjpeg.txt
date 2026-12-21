@@ -6,38 +6,38 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjpeg.txt 2035 lines (supported surface) | zenjpeg.features.txt 617 added (features: controlled-decode,extended-jpeg,extended-metadata,fast-restoration,inventory,layout,metadata,metadata-rewrite,parallel,recompress,smart-restoration,ultrahdr,zencodec) | zenjpeg.internal.txt 3765 lines (1039 hidden + 7507 excluded-feature)
+# files: zenjpeg.txt 2054 lines (supported surface) | zenjpeg.features.txt 617 added (features: controlled-decode,extended-jpeg,extended-metadata,fast-restoration,inventory,layout,metadata,metadata-rewrite,parallel,recompress,smart-restoration,ultrahdr,zencodec) | zenjpeg.internal.txt 3862 lines (1060 hidden + 7703 excluded-feature)
 
 ## summary
 #
 #   pub modules                                21
-#   pub types (struct/enum/trait/alias)       178
-#   pub consts/statics                        113
+#   pub types (struct/enum/trait/alias)       180
+#   pub consts/statics                        114
 #   pub macros                                  2
 #   free functions                             68
-#   inherent methods                          619
-#   struct fields                             433
-#   enum variants                             491
+#   inherent methods                          624
+#   struct fields                             434
+#   enum variants                             499
 #   re-exports                                  2
-#   trait roster entries (type × trait)       631
-#   auto-trait-complete types                 136
+#   trait roster entries (type × trait)       644
+#   auto-trait-complete types                 138
 #   auto-trait exceptions                      13
 #
 # per-module pub lines:
-#   (root)                           77
+#   (root)                           78
 #   blur                              1
 #   container                       297
 #   deblock                          16
-#   decoder                         628
-#   detect                          145
-#   encoder                         664
+#   decoder                         631
+#   detect                          146
+#   encoder                         676
 #   heuristics                       24
 #   lossless                         43
 #   profile                           7
 #   streaming                         7
 #   target_quality                   18
 
-## items (1869 lines)
+## items (1886 lines)
 
 pub mod zenjpeg
 pub mod blur
@@ -327,6 +327,7 @@ pub decoder::ChromaUpsampling::Triangle
 #[non_exhaustive] #[repr(u8)] pub enum decoder::ColorSpace
 pub decoder::ColorSpace::Cmyk = 4
 pub decoder::ColorSpace::Grayscale = 1
+pub decoder::ColorSpace::QYbr = 7
 pub decoder::ColorSpace::Rgb = 2
 pub decoder::ColorSpace::Unknown = 0
 pub decoder::ColorSpace::Xyb = 6
@@ -891,6 +892,7 @@ pub fn decoder::JpegInfo::dimensions(&self) -> decoder::Dimensions
 pub fn decoder::JpegInfo::exif(&self) -> core::option::Option<&[u8]>
 pub fn decoder::JpegInfo::has_icc_profile(&self) -> bool
 pub fn decoder::JpegInfo::icc_profile(&self) -> core::option::Option<&[u8]>
+pub fn decoder::JpegInfo::is_qybr(&self) -> bool
 pub fn decoder::JpegInfo::is_xyb(&self) -> bool
 pub fn decoder::JpegInfo::jfif(&self) -> core::option::Option<&decoder::JfifInfo>
 pub fn decoder::JpegInfo::mode(&self) -> decoder::JpegMode
@@ -972,6 +974,7 @@ pub decoder::ScanlineInfo::color_space: decoder::ColorSpace
 pub decoder::ScanlineInfo::dimensions: decoder::Dimensions
 pub decoder::ScanlineInfo::is_xyb: bool
 pub decoder::ScanlineInfo::subsampling: decoder::Subsampling
+pub fn decoder::ScanlineInfo::is_qybr(&self) -> bool
 pub struct decoder::ScanlineReader<'a>
 pub fn decoder::ScanlineReader<'a>::chroma_height(&self) -> u32
 pub fn decoder::ScanlineReader<'a>::chroma_rows_per_mcu(&self) -> usize
@@ -1021,6 +1024,7 @@ pub mod detect
 pub mod detect::record
 #[non_exhaustive] pub enum detect::record::ColorFront
 pub detect::record::ColorFront::Grayscale
+pub detect::record::ColorFront::QYbr
 pub detect::record::ColorFront::Rgb
 pub detect::record::ColorFront::Unknown(u8)
 pub detect::record::ColorFront::Xyb
@@ -1179,6 +1183,8 @@ pub const fn encoder::ChromaSubsampling::v_factor(&self) -> u8
 pub const fn encoder::ChromaSubsampling::v_samp_factor_luma(self) -> u8
 #[non_exhaustive] pub enum encoder::ColorMode
 pub encoder::ColorMode::Grayscale
+pub encoder::ColorMode::QYbr
+pub encoder::ColorMode::QYbr::subsampling: encoder::QYbrSubsampling
 pub encoder::ColorMode::Rgb
 pub encoder::ColorMode::Xyb
 pub encoder::ColorMode::Xyb::subsampling: encoder::XybSubsampling
@@ -1330,6 +1336,14 @@ pub encoder::ProgressiveScanMode::Smallest
 pub encoder::ProgressiveScanMode::SmallestSearch
 pub const fn encoder::ProgressiveScanMode::is_progressive(self) -> bool
 pub const fn encoder::ProgressiveScanMode::scan_strategy(self) -> encoder::ScanStrategy
+#[non_exhaustive] pub enum encoder::QYbrIccProfile
+pub encoder::QYbrIccProfile::Accurate
+pub encoder::QYbrIccProfile::Auto
+pub encoder::QYbrIccProfile::Compact
+pub const fn encoder::QYbrIccProfile::resolve(self, u32, u32) -> &'static [u8]
+#[non_exhaustive] pub enum encoder::QYbrSubsampling
+pub encoder::QYbrSubsampling::ByQuarter
+pub encoder::QYbrSubsampling::Full
 #[non_exhaustive] pub enum encoder::Quality
 pub encoder::Quality::ApproxButteraugli(f32)
 pub encoder::Quality::ApproxJpegli(f32)
@@ -1512,6 +1526,7 @@ pub fn encoder::EncoderConfig::get_aq_mode(&self) -> encoder::AqMode
 pub fn encoder::EncoderConfig::get_color_mode(&self) -> encoder::ColorMode
 pub fn encoder::EncoderConfig::get_quality(&self) -> encoder::Quality
 pub fn encoder::EncoderConfig::get_quant_table_config(&self) -> &encoder::QuantTableConfig
+pub fn encoder::EncoderConfig::get_qybr_icc_profile(&self) -> encoder::QYbrIccProfile
 pub fn encoder::EncoderConfig::get_scan_mode(&self) -> encoder::ProgressiveScanMode
 pub fn encoder::EncoderConfig::get_segments(&self) -> core::option::Option<&encoder::EncoderSegments>
 pub fn encoder::EncoderConfig::get_tiny_file_mode(&self) -> encoder::TinyFileMode
@@ -1527,6 +1542,8 @@ pub fn encoder::EncoderConfig::pre_blur(self, f32) -> Self
 pub fn encoder::EncoderConfig::progressive(self, impl core::convert::Into<encoder::ProgressiveScanMode>) -> Self
 pub fn encoder::EncoderConfig::quality(self, impl core::convert::Into<encoder::Quality>) -> Self
 pub fn encoder::EncoderConfig::quant_table_config(self, encoder::QuantTableConfig) -> Self
+pub fn encoder::EncoderConfig::qybr(impl core::convert::Into<encoder::Quality>, encoder::QYbrSubsampling) -> Self
+pub fn encoder::EncoderConfig::qybr_icc_profile(self, encoder::QYbrIccProfile) -> Self
 pub fn encoder::EncoderConfig::record_history(self, alloc::vec::Vec<detect::record::EncodeEntry>) -> Self
 pub fn encoder::EncoderConfig::request(&self) -> encoder::EncodeRequest<'_>
 pub fn encoder::EncoderConfig::restart_mcu_rows(self, u16) -> Self
@@ -1909,7 +1926,7 @@ pub fn target_quality::search_target<E, Err>(f64, &target_quality::TargetOptions
 pub macro profile_block!
 pub macro profile_scope!
 
-## trait impls (152 types)
+## trait impls (154 types)
 
 container::marker::MarkerIter<'a>: Iterator
 container::marker::MarkerKind: Clone, Copy, Debug, Eq, PartialEq
@@ -2023,6 +2040,8 @@ encoder::Orientation: Clone, Copy, Debug, Default, Eq, PartialEq
 encoder::PerComponent<T>: Clone, Debug, PartialEq
 encoder::PixelLayout: Clone, Copy, Debug, Eq, From<decoder::PixelFormat>, PartialEq
 encoder::ProgressiveScanMode: Clone, Copy, Debug, Default, Eq, From<bool>, PartialEq
+encoder::QYbrIccProfile: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
+encoder::QYbrSubsampling: Clone, Copy, Debug, Default, Eq, PartialEq
 encoder::Quality: Clone, Copy, Debug, Default, From<f32>, From<i32>, From<u8>, PartialEq
 encoder::QuantTableConfig: Clone, Debug, Default, PartialEq
 encoder::QuantTablePreset: Clone, Copy, Debug, Default, Eq, PartialEq
@@ -2066,7 +2085,7 @@ whereat::at::At<zencodec::error::CodecError>: From<encoder::Error>, From<encoder
 
 ## auto traits
 
-136 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+138 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 decoder::DecodeConfig: !RefUnwindSafe !UnwindSafe
 decoder::DecodePool: !Freeze
 decoder::DecodeRequest<'a>: !RefUnwindSafe !UnwindSafe

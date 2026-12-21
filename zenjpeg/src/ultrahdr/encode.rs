@@ -859,18 +859,18 @@ fn encode_sdr_base(
     for image in gainmap_segments.mpf_images() {
         segments = segments.add_mpf_image(image.data.clone(), image.image_type);
     }
-    let xyb = matches!(
+    let self_tagged_color = matches!(
         config.color_mode,
         crate::encode::encoder_types::ColorMode::Xyb { .. }
+            | crate::encode::encoder_types::ColorMode::QYbr { .. }
     );
-    if xyb {
-        // XYB writes its own ICC profile (the XYB transform) and converts
-        // its input as sRGB: another profile would be a second, conflicting
-        // ICC set, and non-sRGB pixels would be converted wrongly.
+    if self_tagged_color {
+        // XYB / QYbr write their own ICC profile and convert their input as sRGB:
+        // another profile would be a second, conflicting ICC set.
         if segments.has(SegmentType::Icc) || base_icc_profile(sdr)?.is_some() {
             return Err(Error::unsupported_feature(
-                "an XYB UltraHDR SDR base takes sRGB pixels and no caller ICC profile \
-                 (XYB writes its own); convert the base to sRGB or encode it as YCbCr",
+                "an XYB/QYbr UltraHDR SDR base takes sRGB pixels and no caller ICC profile \
+                 (it writes its own); convert the base to sRGB or encode it as YCbCr",
             ));
         }
     } else if !segments.has(SegmentType::Icc)
@@ -1307,6 +1307,18 @@ mod banded_ultrahdr_tests {
         assert_eq!(transfer(&untagged_fmt), Transfer::Unknown);
         let untagged_sdr = PixelBuf::new(4, 4, untagged_fmt).unwrap();
         assert!(base_icc_profile(&untagged_sdr).unwrap().is_none());
+
+        // QYbr UltraHDR SDR base succeeds with sRGB pixels + no ICC, and rejects caller ICC.
+        let srgb_sdr = PixelBuf::new(16, 16, zenpixels::PixelFormat::RGB8_SRGB).unwrap();
+        let qcfg = EncoderConfig::qybr(85.0, crate::encoder::QYbrSubsampling::ByQuarter);
+        let ok = encode_sdr_base(&srgb_sdr, &qcfg, EncoderSegments::new(), Unstoppable);
+        assert!(
+            ok.is_ok(),
+            "QYbr SDR base without ICC should succeed: {ok:?}"
+        );
+        let with_icc = EncoderSegments::new().set_icc(vec![0u8; 64]);
+        let err = encode_sdr_base(&srgb_sdr, &qcfg, with_icc, Unstoppable);
+        assert!(err.is_err(), "QYbr SDR base with caller ICC must fail");
     }
 
     #[test]

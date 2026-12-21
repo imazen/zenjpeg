@@ -80,6 +80,9 @@ pub(crate) struct TableResolveInputs<'a> {
     pub quality: Quality,
     pub table_config: &'a QuantTableConfig,
     pub use_xyb: bool,
+    pub use_qybr: bool,
+    /// True when QYbr uses `ByQuarter` subsampling (comp 2 downsampled 2x2).
+    pub is_qybr_quarter: bool,
     /// RGB passthrough mode (issue #185): a single shared std-luma table
     /// scaled linearly, ignoring the table family entirely (mirrors C++
     /// jpegli, where non-XYB `JCS_RGB` always takes the std-table path).
@@ -114,6 +117,8 @@ pub(crate) fn resolve_quant_tables(inputs: TableResolveInputs<'_>) -> ResolvedTa
         quality,
         table_config,
         use_xyb,
+        use_qybr,
+        is_qybr_quarter,
         use_rgb,
         is_420,
         allow_16bit,
@@ -142,6 +147,8 @@ pub(crate) fn resolve_quant_tables(inputs: TableResolveInputs<'_>) -> ResolvedTa
     let distance = quality.to_distance();
     let color_space = if use_xyb {
         ColorSpace::Xyb
+    } else if use_qybr {
+        ColorSpace::QYbr
     } else {
         ColorSpace::YCbCr
     };
@@ -241,13 +248,21 @@ pub(crate) fn resolve_quant_tables(inputs: TableResolveInputs<'_>) -> ResolvedTa
             // chroma tables, matching jpeg_set_quality(). XYB always uses
             // per-component matrices (shared-chroma is rejected for XYB
             // by EncoderConfig::validate()).
-            let component1 = if table_config.separate_chroma_tables() || use_xyb {
+            let component1 = if use_xyb || use_qybr || table_config.separate_chroma_tables() {
                 1
             } else {
                 2
             };
             let make_table = |dist: f32, comp: usize| {
-                if use_zen {
+                if use_qybr {
+                    quant::generate_qybr_quant_table_with_distance(
+                        dist,
+                        comp,
+                        is_qybr_quarter,
+                        allow_16bit,
+                        use_zen,
+                    )
+                } else if use_zen {
                     quant::generate_zen_quant_table_with_distance(
                         dist,
                         comp,
@@ -275,7 +290,18 @@ pub(crate) fn resolve_quant_tables(inputs: TableResolveInputs<'_>) -> ResolvedTa
 
             // Zero-bias derives from the effective distance of the
             // ACTUALLY-WRITTEN tables (post clamping/rounding).
-            let eff = if rq.uniform {
+            let eff = if use_qybr {
+                if rq.uniform {
+                    let e = quant::quant_vals_to_distance_qybr(&quant.0, &quant.1, &quant.2);
+                    [e; 3]
+                } else {
+                    [
+                        quant::quant_table_to_distance_component_qybr(&quant.0, 0),
+                        quant::quant_table_to_distance_component_qybr(&quant.1, 1),
+                        quant::quant_table_to_distance_component_qybr(&quant.2, 2),
+                    ]
+                }
+            } else if rq.uniform {
                 let e = quant::quant_vals_to_distance(&quant.0, &quant.1, &quant.2, use_xyb);
                 [e; 3]
             } else {
@@ -292,6 +318,12 @@ pub(crate) fn resolve_quant_tables(inputs: TableResolveInputs<'_>) -> ResolvedTa
                     ZeroBiasParams::for_xyb(eff[0], 0),
                     ZeroBiasParams::for_xyb(eff[1], 1),
                     ZeroBiasParams::for_xyb(eff[2], 2),
+                )
+            } else if use_qybr {
+                (
+                    ZeroBiasParams::for_qybr(eff[0], 0),
+                    ZeroBiasParams::for_qybr(eff[1], 1),
+                    ZeroBiasParams::for_qybr(eff[2], 2),
                 )
             } else {
                 (
@@ -487,12 +519,28 @@ impl EncoderConfig {
     /// ```
     #[must_use]
     pub fn resolve_plan(&self, width: u32, height: u32) -> EncodePlan {
-        let (use_xyb, subsampling) = match self.color_mode {
-            ColorMode::YCbCr { subsampling } => (false, subsampling.into()),
-            ColorMode::Xyb { .. } => (true, Subsampling::S444),
-            ColorMode::Grayscale => (false, Subsampling::S444),
-            ColorMode::Rgb => (false, Subsampling::S444),
-        };
+        let (use_xyb, use_qybr, is_qybr_quarter, subsampling, restart_subsampling) =
+            match self.color_mode {
+                ColorMode::YCbCr { subsampling } => {
+                    let s: Subsampling = subsampling.into();
+                    (false, false, false, s, s)
+                }
+                ColorMode::Xyb { .. } => (true, false, false, Subsampling::S444, Subsampling::S444),
+                ColorMode::QYbr { subsampling } => {
+                    let q = matches!(
+                        subsampling,
+                        super::encoder_types::QYbrSubsampling::ByQuarter
+                    );
+                    let rs = if q {
+                        Subsampling::S420
+                    } else {
+                        Subsampling::S444
+                    };
+                    (false, true, q, Subsampling::S444, rs)
+                }
+                ColorMode::Grayscale => (false, false, false, Subsampling::S444, Subsampling::S444),
+                ColorMode::Rgb => (false, false, false, Subsampling::S444, Subsampling::S444),
+            };
         let use_rgb = matches!(self.color_mode, ColorMode::Rgb);
         let is_420 = subsampling == Subsampling::S420;
 
@@ -500,6 +548,8 @@ impl EncoderConfig {
             quality: self.quality,
             table_config: &self.quant_table_config,
             use_xyb,
+            use_qybr,
+            is_qybr_quarter,
             use_rgb,
             is_420,
             allow_16bit: self.allow_16bit_quant_tables,
@@ -518,13 +568,17 @@ impl EncoderConfig {
 
         // Mirror byte_encoders: progressive suppresses restart markers
         // unless explicitly forced.
-        let restart_interval_mcus = if self.scan_mode.is_progressive()
-            && !self.force_restart_markers
-        {
-            0
-        } else {
-            super::config::resolve_restart_rows(self.restart_mcu_rows, width, height, subsampling)
-        };
+        let restart_interval_mcus =
+            if self.scan_mode.is_progressive() && !self.force_restart_markers {
+                0
+            } else {
+                super::config::resolve_restart_rows(
+                    self.restart_mcu_rows,
+                    width,
+                    height,
+                    restart_subsampling,
+                )
+            };
 
         // Tiny-file participation under Auto is decided by an exact
         // byte-gated trial at emission time (content-dependent), so a
@@ -749,6 +803,8 @@ mod tests {
                 chroma_distance_scales: [1.0, 1.0],
             },
             use_xyb: false,
+            use_qybr: false,
+            is_qybr_quarter: false,
             use_rgb: false,
             is_420: true,
             allow_16bit: false,
@@ -770,6 +826,8 @@ mod tests {
             quality: crate::encode::encoder_types::Quality::ApproxJpegli(75.0),
             table_config: &QuantTableConfig::default(),
             use_xyb: false,
+            use_qybr: false,
+            is_qybr_quarter: false,
             use_rgb: false,
             is_420: true,
             allow_16bit: false,
@@ -780,6 +838,8 @@ mod tests {
                 chroma_distance_scales: [1.0, 3.0],
             },
             use_xyb: false,
+            use_qybr: false,
+            is_qybr_quarter: false,
             use_rgb: false,
             is_420: true,
             allow_16bit: false,

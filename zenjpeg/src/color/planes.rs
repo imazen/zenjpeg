@@ -12,6 +12,7 @@
 //! LLVM vectorize per tier; BGR orders are the same kernels with the plane
 //! order swapped.
 
+use super::qybr::{qybr_i16_to_rgb_u8, qybr_planes_i16_to_rgb_u8, qybr_planes_i16_to_xrgba_u8};
 use super::ycbcr::{
     YccMode, fused_h2v2_box_ycbcr_to_rgb_u8_mode, rgb_u8_swap_rb_inplace,
     ycbcr_planes_i16_to_rgb_u8_mode, ycbcr_planes_i16_to_xrgba_u8_mode,
@@ -27,12 +28,14 @@ pub(crate) enum PlaneMatrix {
     YCbCr { mode: YccMode },
     /// The planes are R, G, B already.
     Identity,
+    /// QYbr `[Y_cl, Rg, By]` -> sRGB via exact non-FMA quadratic inverse.
+    QYbr,
 }
 
 impl PlaneMatrix {
     #[inline]
     pub(crate) const fn is_q3(self) -> bool {
-        matches!(self, Self::YCbCr { mode: YccMode::Q3 })
+        matches!(self, Self::YCbCr { mode: YccMode::Q3 } | Self::QYbr)
     }
 }
 
@@ -146,9 +149,10 @@ impl RowKernel {
         // into another model's arm.
         match (self.matrix, self.layout) {
             (PlaneMatrix::Gray, layout) => gray_row(c0, out, layout),
-            (matrix @ (PlaneMatrix::YCbCr { .. } | PlaneMatrix::Identity), Layout8::Gray) => {
-                color_to_gray_row(matrix, c0, &c1[..n], &c2[..n], out)
-            }
+            (
+                matrix @ (PlaneMatrix::YCbCr { .. } | PlaneMatrix::Identity | PlaneMatrix::QYbr),
+                Layout8::Gray,
+            ) => color_to_gray_row(matrix, c0, &c1[..n], &c2[..n], out),
             (PlaneMatrix::YCbCr { mode }, Layout8::Rgb) => {
                 ycbcr_planes_i16_to_rgb_u8_mode(c0, &c1[..n], &c2[..n], out, mode)
             }
@@ -166,6 +170,18 @@ impl RowKernel {
             (PlaneMatrix::Identity, Layout8::Bgr) => interleave3(&c2[..n], &c1[..n], c0, out),
             (PlaneMatrix::Identity, Layout8::Rgbx) => interleave4(c0, &c1[..n], &c2[..n], out),
             (PlaneMatrix::Identity, Layout8::Bgrx) => interleave4(&c2[..n], &c1[..n], c0, out),
+            (PlaneMatrix::QYbr, Layout8::Rgb) => {
+                qybr_planes_i16_to_rgb_u8(c0, &c1[..n], &c2[..n], out, false)
+            }
+            (PlaneMatrix::QYbr, Layout8::Bgr) => {
+                qybr_planes_i16_to_rgb_u8(c0, &c1[..n], &c2[..n], out, true)
+            }
+            (PlaneMatrix::QYbr, Layout8::Rgbx) => {
+                qybr_planes_i16_to_xrgba_u8(c0, &c1[..n], &c2[..n], out, false)
+            }
+            (PlaneMatrix::QYbr, Layout8::Bgrx) => {
+                qybr_planes_i16_to_xrgba_u8(c0, &c1[..n], &c2[..n], out, true)
+            }
         }
     }
 
@@ -203,7 +219,8 @@ impl RowKernel {
             // YCbCr to 4bpp, and luma: replicate the chroma into stack scratch
             // one chunk at a time, then run the full-resolution kernel.
             (PlaneMatrix::YCbCr { .. }, Layout8::Rgbx | Layout8::Bgrx | Layout8::Gray)
-            | (PlaneMatrix::Identity, Layout8::Gray) => {
+            | (PlaneMatrix::Identity, Layout8::Gray)
+            | (PlaneMatrix::QYbr, _) => {
                 let (c1, c2) = (&c1[..cn], &c2[..cn]);
                 let bpp = self.layout.bytes_per_pixel();
                 let mut e1 = [0i16; H2_CHUNK];
@@ -218,6 +235,28 @@ impl RowKernel {
                     self.row(c0_chunk, &e1[..len], &e2[..len], &mut out[start * bpp..]);
                 }
             }
+        }
+    }
+
+    /// Convert one row where `c0` and `c1` are full-resolution and only `c2`
+    /// has half horizontal resolution (nearest-neighbor `C2H2V2`, e.g. QYbr ByQuarter).
+    #[inline]
+    pub(crate) fn row_c2_h2(self, c0: &[i16], c1: &[i16], c2_half: &[i16], out: &mut [u8]) {
+        let n = c0.len();
+        let cn = n.div_ceil(2);
+        let c2_half = &c2_half[..cn];
+        let bpp = self.layout.bytes_per_pixel();
+        let out = &mut out[..n * bpp];
+        let mut e2 = [0i16; H2_CHUNK];
+        for (start, (c0_chunk, c1_chunk)) in (0..n)
+            .step_by(H2_CHUNK)
+            .zip(c0.chunks(H2_CHUNK).zip(c1[..n].chunks(H2_CHUNK)))
+        {
+            let len = c0_chunk.len();
+            for (i, slot) in e2[..len].iter_mut().enumerate() {
+                *slot = c2_half[(start + i) / 2];
+            }
+            self.row(c0_chunk, c1_chunk, &e2[..len], &mut out[start * bpp..]);
         }
     }
 }
@@ -240,6 +279,12 @@ fn color_to_gray_row(matrix: PlaneMatrix, c0: &[i16], c1: &[i16], c2: &[i16], ou
             }
         }
         PlaneMatrix::YCbCr { mode: YccMode::Q3 } => clamp_q3_row(c0, out),
+        PlaneMatrix::QYbr => {
+            for (((o, &y), &rg), &by) in out.iter_mut().zip(c0).zip(c1).zip(c2) {
+                let [r, g, b] = qybr_i16_to_rgb_u8(y, rg, by);
+                *o = rgb_luma_u8(r, g, b);
+            }
+        }
         PlaneMatrix::YCbCr { .. } | PlaneMatrix::Gray => clamp_row(c0, out),
     }
 }
@@ -579,13 +624,18 @@ mod tests {
                     };
                     (rgb, luma)
                 }
+                PlaneMatrix::QYbr => {
+                    let p = qybr_i16_to_rgb_u8(c[0][x], c[1][cx], c[2][cx]);
+                    let l = (t[0][p[0] as usize] + t[1][p[1] as usize] + t[2][p[2] as usize]) >> 16;
+                    (p, l as u8)
+                }
             };
             put(&mut out, layout, rgb, luma);
         }
         out
     }
 
-    const MATRICES: [PlaneMatrix; 5] = [
+    const MATRICES: [PlaneMatrix; 6] = [
         PlaneMatrix::Gray,
         PlaneMatrix::Identity,
         PlaneMatrix::YCbCr {
@@ -595,6 +645,7 @@ mod tests {
             mode: YccMode::Turbo16,
         },
         PlaneMatrix::YCbCr { mode: YccMode::Q3 },
+        PlaneMatrix::QYbr,
     ];
     const LAYOUTS: [Layout8; 5] = [
         Layout8::Gray,

@@ -64,6 +64,14 @@ pub struct ScanlineInfo {
     pub subsampling: Subsampling,
 }
 
+impl ScanlineInfo {
+    /// Whether this is a QYbr image.
+    #[must_use]
+    pub fn is_qybr(&self) -> bool {
+        self.color_space == ColorSpace::QYbr
+    }
+}
+
 /// Pull-based scanline reader for JPEG decoding.
 ///
 /// Decodes JPEG images row by row, only decoding MCU rows as needed.
@@ -2840,6 +2848,12 @@ impl<'a> ScanlineReader<'a> {
                             put(px, lin_i16(r), lin_i16(g), lin_i16(b));
                         }
                     }
+                    PlaneMatrix::QYbr => {
+                        for (px, ((&y, &rg), &by)) in c0.iter().zip(c1).zip(c2).enumerate() {
+                            let [r, g, b] = crate::color::qybr::qybr_i16_to_rgb_u8(y, rg, by);
+                            put(px, srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b));
+                        }
+                    }
                     PlaneMatrix::Gray => {
                         for (px, &v) in c0.iter().enumerate() {
                             let l = lin_i16(v);
@@ -3013,6 +3027,12 @@ impl<'a> ScanlineReader<'a> {
                             put(px, rgb_to_ycbcr_normalized(u8c(r), u8c(g), u8c(b)));
                         }
                     }
+                    PlaneMatrix::QYbr => {
+                        for (px, ((&y, &rg), &by)) in c0.iter().zip(c1).zip(c2).enumerate() {
+                            let [r, g, b] = crate::color::qybr::qybr_i16_to_rgb_u8(y, rg, by);
+                            put(px, rgb_to_ycbcr_normalized(r, g, b));
+                        }
+                    }
                     PlaneMatrix::Gray => {
                         for (px, &v) in c0.iter().enumerate() {
                             put(px, (v as f32 / 255.0, 0.0, 0.0));
@@ -3082,6 +3102,12 @@ impl<'a> ScanlineReader<'a> {
                 RowSrc::Planes(c0, c1, c2) if planes == PlaneMatrix::Identity => {
                     for (o, ((&r, &g), &b)) in out.iter_mut().zip(c0.iter().zip(c1).zip(c2)) {
                         *o = rgb_luma_f32(u8c(r), u8c(g), u8c(b));
+                    }
+                }
+                RowSrc::Planes(c0, c1, c2) if planes == PlaneMatrix::QYbr => {
+                    for (o, ((&y, &rg), &by)) in out.iter_mut().zip(c0.iter().zip(c1).zip(c2)) {
+                        let [r, g, b] = crate::color::qybr::qybr_i16_to_rgb_u8(y, rg, by);
+                        *o = rgb_luma_f32(r, g, b);
                     }
                 }
                 RowSrc::Planes(c0, _, _) if planes.is_q3() => {
@@ -3162,6 +3188,12 @@ impl<'a> ScanlineReader<'a> {
                 RowSrc::Planes(c0, c1, c2) if planes == PlaneMatrix::Identity => {
                     for (o, ((&r, &g), &b)) in out.iter_mut().zip(c0.iter().zip(c1).zip(c2)) {
                         *o = rgb_luma_f32(u8c(r), u8c(g), u8c(b));
+                    }
+                }
+                RowSrc::Planes(c0, c1, c2) if planes == PlaneMatrix::QYbr => {
+                    for (o, ((&y, &rg), &by)) in out.iter_mut().zip(c0.iter().zip(c1).zip(c2)) {
+                        let [r, g, b] = crate::color::qybr::qybr_i16_to_rgb_u8(y, rg, by);
+                        *o = rgb_luma_f32(r, g, b);
                     }
                 }
                 RowSrc::Planes(c0, _, _) if planes.is_q3() => {
@@ -3358,10 +3390,10 @@ impl<'a> ScanlineReader<'a> {
                      native YCbCr planes (use read_rows_ycbcr_f32 or an RGB read)",
                 ));
             }
-            ColorModel::Xyb => {
+            ColorModel::Xyb | ColorModel::QYbr => {
                 return Err(Error::unsupported_feature(
-                    "read_rows_ycbcr_native_i16: this JPEG stores XYB components, so it has no \
-                     native YCbCr planes (use an RGB read)",
+                    "read_rows_ycbcr_native_i16: this JPEG stores XYB/QYbr components, so it has \
+                     no native YCbCr planes (use an RGB read)",
                 ));
             }
             ColorModel::Cmyk | ColorModel::Ycck | ColorModel::Unknown => {
@@ -3820,7 +3852,7 @@ impl RowSrc<'_> {
                 let clamp = |v: i64| v.clamp(0, max) as u16;
                 match matrix {
                     PlaneMatrix::Gray => [clamp(y[x] as i64); 3],
-                    PlaneMatrix::Identity => {
+                    PlaneMatrix::Identity | PlaneMatrix::QYbr => {
                         [clamp(y[x] as i64), clamp(cb[x] as i64), clamp(cr[x] as i64)]
                     }
                     PlaneMatrix::YCbCr { .. } => native_ycbcr(
@@ -3857,7 +3889,7 @@ impl RowSrc<'_> {
             return p[x * n];
         }
         if let Self::Planes(y, _, _) = self
-            && matrix != PlaneMatrix::Identity
+            && !matches!(matrix, PlaneMatrix::Identity | PlaneMatrix::QYbr)
         {
             if matrix.is_q3() {
                 return ((i32::from(y[x]) + 1024 + 4) >> 3).clamp(0, 255) as u16;
@@ -7081,5 +7113,26 @@ mod restart_strictness_parity_tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn scanline_info_is_qybr_distinguishes_color_spaces() {
+        use super::{ColorSpace, Dimensions, ScanlineInfo, Subsampling};
+        let qybr = ScanlineInfo {
+            dimensions: Dimensions {
+                width: 8,
+                height: 8,
+            },
+            color_space: ColorSpace::QYbr,
+            is_xyb: false,
+            subsampling: Subsampling::S444,
+        };
+        assert!(qybr.is_qybr());
+
+        let ycbcr = ScanlineInfo {
+            color_space: ColorSpace::YCbCr,
+            ..qybr
+        };
+        assert!(!ycbcr.is_qybr());
     }
 }

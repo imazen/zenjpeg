@@ -1290,7 +1290,10 @@ impl DecodeConfig {
                 "native precision decoding does not support deblocking or dequantization bias",
             ));
         }
-        if parser.color_model == color_model::ColorModel::Xyb {
+        if matches!(
+            parser.color_model,
+            color_model::ColorModel::Xyb | color_model::ColorModel::QYbr
+        ) {
             return Err(Error::unsupported_feature(
                 "native precision output requires gray, RGB or YCbCr components",
             ));
@@ -1411,13 +1414,14 @@ impl DecodeConfig {
         {
             parser.parallel_strategy = self.parallel_strategy;
         }
-        parser.decode(&stop)?;
-
         let output_format = if route.is_grayscale || self.buffer_gray(route.color_model) {
             PixelFormat::Gray
         } else {
             PixelFormat::Rgb
         };
+        parser.streaming_output_format = Some(output_format);
+        parser.decode(&stop)?;
+
         parser.to_pixels(
             output_format,
             self.chroma_upsampling,
@@ -1519,7 +1523,7 @@ impl DecodeConfig {
         use color_model::ColorModel;
         (model == ColorModel::YCbCr
             || self.deblock_mode != DeblockMode::Off
-                && matches!(model, ColorModel::Rgb | ColorModel::Xyb)
+                && matches!(model, ColorModel::Rgb | ColorModel::Xyb | ColorModel::QYbr)
             || self.has_artifact_removal())
             && matches!(
                 self.rows,
@@ -3186,10 +3190,10 @@ impl DecodeConfig {
 
         let info = parser.info();
 
-        // XYB images store data differently - not actual YCbCr
-        if info.is_xyb {
+        // XYB and QYbr images store opponent data - not YCbCr
+        if info.is_xyb || info.is_qybr() {
             return Err(Error::unsupported_feature(
-                "YCbCr output not available for XYB images",
+                "YCbCr output not available for XYB/QYbr images",
             ));
         }
 
@@ -3740,6 +3744,26 @@ mod tests {
             )
             .unwrap();
         assert_eq!(bytes, expected);
+    }
+
+    #[test]
+    fn qybr_f32_to_u8_pixels_path() {
+        let rgb = vec![140u8; 16 * 16 * 3];
+        let jpeg = EncoderConfig::qybr(85.0, crate::encoder::QYbrSubsampling::ByQuarter)
+            .encode_bytes(&rgb, 16, 16, PixelLayout::Rgb8Srgb)
+            .unwrap();
+        let mut parser = JpegParser::new(&jpeg, 1024, None).unwrap();
+        parser.decode_mode = parser::DecodeMode::Coefficient;
+        parser.decode(&Unstoppable).unwrap();
+        let bytes = parser
+            .to_pixels(
+                PixelFormat::Rgb,
+                ChromaUpsampling::Triangle,
+                OutputTarget::SrgbF32Precise,
+                &Unstoppable,
+            )
+            .unwrap();
+        assert_eq!(bytes.len(), 16 * 16 * 3);
     }
 
     #[test]

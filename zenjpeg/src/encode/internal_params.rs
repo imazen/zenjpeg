@@ -30,8 +30,8 @@ use super::encoder_config::EncoderConfig;
 use super::encoder_config::{BoundaryRd, BoundaryRdConfig};
 use super::encoder_types::{
     ChromaSubsampling, DownsamplingMethod, HuffmanStrategy, OptimizationPreset,
-    ProgressiveScanMode, Quality, QuantTableConfig, QuantTableSource, ScanStrategy, TinyFileMode,
-    XybSubsampling,
+    ProgressiveScanMode, QYbrSubsampling, Quality, QuantTableConfig, QuantTableSource,
+    ScanStrategy, TinyFileMode, XybSubsampling,
 };
 use super::trellis::TrellisConfig;
 
@@ -58,6 +58,12 @@ pub enum ColorPath {
     Xyb {
         /// B-channel subsampling.
         b_subsampling: XybSubsampling,
+    },
+    /// QYbr constant-luminance opponent color space with the supplied
+    /// By-channel subsampling.
+    QYbr {
+        /// By-channel subsampling.
+        by_subsampling: QYbrSubsampling,
     },
     /// Single-channel grayscale.
     Grayscale,
@@ -257,6 +263,11 @@ impl EncoderConfig {
                 ColorPath::Xyb { b_subsampling } => {
                     self.color_mode(super::encoder_types::ColorMode::Xyb {
                         subsampling: b_subsampling,
+                    })
+                }
+                ColorPath::QYbr { by_subsampling } => {
+                    self.color_mode(super::encoder_types::ColorMode::QYbr {
+                        subsampling: by_subsampling,
                     })
                 }
                 ColorPath::Grayscale => self.color_mode(super::encoder_types::ColorMode::Grayscale),
@@ -755,5 +766,19 @@ mod tests {
         assert!((cfg.pre_blur - 0.3).abs() < 1e-6);
         assert_eq!(cfg.restart_mcu_rows, 2);
         assert!(cfg.force_restart_markers);
+
+        let qybr_params = InternalParams {
+            color_path: Some(ColorPath::QYbr {
+                by_subsampling: QYbrSubsampling::ByQuarter,
+            }),
+            ..Default::default()
+        };
+        let qcfg = baseline().with_internal_params(qybr_params);
+        assert!(matches!(
+            qcfg.get_color_mode(),
+            ColorMode::QYbr {
+                subsampling: QYbrSubsampling::ByQuarter
+            }
+        ));
     }
 }
