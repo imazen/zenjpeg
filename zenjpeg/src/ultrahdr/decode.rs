@@ -1171,7 +1171,7 @@ mod tests {
         .unwrap();
         assert_eq!(live.format().alpha(), zenpixels::AlphaMode::Straight);
         for y in 0..live.height() {
-            assert!(live.row(y).chunks_exact(4).all(|p| p[3] == 128));
+            assert!(live.row(y).as_chunks::<4>().0.iter().all(|p| p[3] == 128));
         }
         let mc_cfg = crate::ultrahdr::GainMapConfig::new().with_multi_channel(true);
         let (mc_gm, mc_meta) =
