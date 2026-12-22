@@ -493,6 +493,13 @@ fn display_p3_content_light_reports_measured_native_maxrgb() {
     assert_eq!(mastering.white_point_xy, [0.3127, 0.3290]);
     let fp16 = render(&[PixelFormat::RGBAF16_LINEAR], None);
     assert_eq!(fp16.pixels().format().layout().sample(), SampleType::F16);
+    assert_eq!(pixels.format().alpha(), zenpixels::AlphaMode::Opaque);
+    assert_eq!(fp16.pixels().format().alpha(), zenpixels::AlphaMode::Opaque);
+    for y in 0..fp16.height() {
+        for pixel in fp16.pixels().row(y).chunks_exact(8) {
+            assert_eq!(pixel[6..], 0x3c00u16.to_ne_bytes()); // binary16 1.0
+        }
+    }
     assert_eq!(fp16.info().source_color.content_light_level, Some(native));
     let at_base = render(&[], Some(1.0));
     assert_eq!(

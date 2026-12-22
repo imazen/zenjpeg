@@ -3,7 +3,7 @@
 //! This module provides high-level functions for decoding UltraHDR JPEGs
 //! and reconstructing HDR content.
 
-use super::{GainMap, HdrOutputFormat, pixel_buf_from_vec};
+use super::{GainMap, HdrOutputFormat};
 use crate::container::xmp::parse_xmp;
 use crate::container::{iso21496_from_gainmap_jpeg, iso21496_record};
 use crate::decode::DecodedExtras;
@@ -252,6 +252,8 @@ pub fn create_hdr_reconstructor(
         .with_primaries(primaries)
         .map_err(ultrahdr_to_zenjpeg_error)?;
     let dst_format = zenpixels::PixelFormat::RGBAF32_LINEAR
+        .with_alpha(zenpixels::AlphaMode::Opaque)
+        .map_err(ultrahdr_to_zenjpeg_error)?
         .with_primaries(primaries)
         .map_err(ultrahdr_to_zenjpeg_error)?;
     let policy = zenpixels_convert::ConvertPolicy::working_linear()
@@ -427,11 +429,10 @@ pub fn apply_gainmap(
                 rgba.extend_from_slice(&[v, v, v, 0xFF]);
             }
         }
-        expanded = pixel_buf_from_vec(
+        expanded = opaque_rgba8(
             rgba,
             sdr.width(),
             sdr.height(),
-            SampleLayout::RGBA8,
             Primaries::Bt709,
             Transfer::Srgb,
         )?;
@@ -454,6 +455,15 @@ pub fn apply_gainmap(
             primaries,
             Transfer::Srgb,
         )?),
+    };
+    // Explicit destinations should retain the same opacity as the default
+    // float output. A caller-supplied base may still carry live alpha.
+    let destination_format = match destination_format {
+        Some(dst) if base.format().alpha() == zenpixels::AlphaMode::Opaque => Some(
+            dst.with_alpha(zenpixels::AlphaMode::Opaque)
+                .map_err(ultrahdr_to_zenjpeg_error)?,
+        ),
+        other => other,
     };
     apply_gain_map_to_buf(
         base,
@@ -495,6 +505,19 @@ pub fn decode_ultrahdr_hdr(
     )
 }
 
+fn opaque_rgba8(
+    bytes: Vec<u8>,
+    width: u32,
+    height: u32,
+    primaries: Primaries,
+    transfer: Transfer,
+) -> Result<PixelBuf> {
+    let format = super::pixel_format_for(SampleLayout::RGBA8, primaries, transfer)?
+        .with_alpha(zenpixels::AlphaMode::Opaque)
+        .map_err(ultrahdr_to_zenjpeg_error)?;
+    PixelBuf::from_bytes(bytes, width, height, format).map_err(ultrahdr_to_zenjpeg_error)
+}
+
 /// Convert a [`crate::decode::DecodeResult`] to a [`PixelBuf`], preserving
 /// the decoded primaries and transfer. Expands 3-channel RGB to 4-channel RGBA8
 /// when the codec returned packed RGB (the common case).
@@ -522,7 +545,11 @@ fn decode_result_to_pixel_buffer(decoded: crate::decode::DecodeResult) -> Result
             )));
         }
     };
-    let pixels = pixel_buf_from_vec(bytes, width, height, zp_format, primaries, transfer)?;
+    let pixels = if zp_format == SampleLayout::RGBA8 {
+        opaque_rgba8(bytes, width, height, primaries, transfer)?
+    } else {
+        super::pixel_buf_from_vec(bytes, width, height, zp_format, primaries, transfer)?
+    };
     prepare_base_pixels(pixels, icc.as_deref())
 }
 
@@ -1106,8 +1133,10 @@ mod tests {
 
         let f16_out = decode_ultrahdr_hdr(&jpeg, 4.0, HdrOutputFormat::LinearF16).unwrap();
         assert_eq!(f16_out.format().layout(), SampleLayout::RGBAF16);
+        assert_eq!(f16_out.format().alpha(), zenpixels::AlphaMode::Opaque);
         let srgb_out = decode_ultrahdr_hdr(&jpeg, 4.0, HdrOutputFormat::Srgb8).unwrap();
         assert_eq!(srgb_out.format().layout(), SampleLayout::RGBA8);
+        assert_eq!(srgb_out.format().alpha(), zenpixels::AlphaMode::Opaque);
 
         let gray_sdr =
             PixelBuf::from_bytes(vec![128u8; 16], 4, 4, zenpixels::PixelFormat::GRAY8_SRGB)
@@ -1124,11 +1153,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!((from_gray.width(), from_gray.height()), (4, 4));
+        assert_eq!(from_gray.format().alpha(), zenpixels::AlphaMode::Opaque);
 
         // 3-channel RGB gain map through create_hdr_reconstructor
         let sdr_rgba =
             PixelBuf::from_bytes(vec![128u8; 64], 4, 4, zenpixels::PixelFormat::RGBA8_SRGB)
                 .unwrap();
+        // The public gain-map helper also accepts caller pixels with real alpha.
+        let live = apply_gainmap(
+            &sdr_rgba,
+            &gm,
+            &meta,
+            4.0,
+            HdrOutputFormat::Srgb8,
+            Unstoppable,
+        )
+        .unwrap();
+        assert_eq!(live.format().alpha(), zenpixels::AlphaMode::Straight);
+        for y in 0..live.height() {
+            assert!(live.row(y).chunks_exact(4).all(|p| p[3] == 128));
+        }
         let mc_cfg = crate::ultrahdr::GainMapConfig::new().with_multi_channel(true);
         let (mc_gm, mc_meta) =
             crate::ultrahdr::compute_gainmap(&hdr, &sdr_rgba, &mc_cfg, Unstoppable).unwrap();
@@ -1198,6 +1242,7 @@ mod tests {
             .unwrap();
         let buf_rgba = decode_result_to_pixel_buffer(dec_rgba).unwrap();
         assert_eq!(buf_rgba.format().layout(), SampleLayout::RGBA8);
+        assert_eq!(buf_rgba.format().alpha(), zenpixels::AlphaMode::Opaque);
 
         let gray_jpeg = crate::encoder::EncoderConfig::grayscale(85.0)
             .encode_bytes(&[128u8; 16], 4, 4, crate::encoder::PixelLayout::Gray8Srgb)
@@ -1208,6 +1253,7 @@ mod tests {
             .unwrap();
         let buf_gray = decode_result_to_pixel_buffer(dec_gray).unwrap();
         assert_eq!(buf_gray.format().layout(), SampleLayout::GRAY8);
+        assert_eq!(buf_gray.format().alpha(), zenpixels::AlphaMode::None);
 
         // base_color and prepare_base_pixels map XYB and QYbr ICC profiles to BT.709 / sRGB.
         assert_eq!(

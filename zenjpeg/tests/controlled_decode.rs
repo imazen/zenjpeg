@@ -444,7 +444,12 @@ fn ordinary_float_rgb_strips_compact_rgba_and_keep_linear_labels() {
             let (ry, rgba) = rgba.next_batch().unwrap().unwrap();
             assert_eq!(y, ry);
             assert_eq!(rgb.format(), &PixelFormat::RGBF32_LINEAR);
-            assert_eq!(rgba.format(), &PixelFormat::RGBAF32_LINEAR);
+            assert_eq!(
+                rgba.format(),
+                &PixelFormat::RGBAF32_LINEAR
+                    .with_alpha(zenpixels::AlphaMode::Opaque)
+                    .unwrap()
+            );
             assert_eq!(rgb.height(), rgba.height());
             for row in 0..rgb.height() {
                 for (rgb, rgba) in rgb
@@ -905,13 +910,62 @@ fn linear_grayscale_streaming_rows_match_native_samples() {
 }
 
 #[test]
+fn added_alpha_is_opaque_in_every_advertised_rgba_layout() {
+    use zenpixels::AlphaMode;
+    let codecs = CodecSet::new().with_decoder(JpegDecoderConfig::new());
+    for progressive in [false, true] {
+        let bytes = base(progressive);
+        for straight in [
+            PixelFormat::RGBA8_SRGB,
+            PixelFormat::BGRA8_SRGB,
+            PixelFormat::RGBA16_SRGB,
+            PixelFormat::RGBAF32_LINEAR,
+        ] {
+            let expected = straight.clone().with_alpha(AlphaMode::Opaque).unwrap();
+            assert!(
+                <JpegDecoderConfig as DecoderConfig>::supported_pixel_formats().contains(&expected)
+            );
+            let actual = DecodeOptions::new()
+                .require_pixel_format(expected.clone())
+                .decode(&codecs, &bytes)
+                .unwrap();
+            assert_eq!(actual.pixel_format(), &expected);
+            let width = expected.layout().sample().byte_size();
+            let max: &[u8] = match width {
+                1 => &[255],
+                2 => &u16::MAX.to_ne_bytes(),
+                4 => &1f32.to_ne_bytes(),
+                _ => unreachable!(),
+            };
+            for y in 0..actual.height() {
+                for pixel in actual.pixels().row(y).chunks_exact(4 * width) {
+                    assert_eq!(&pixel[3 * width..], max);
+                }
+            }
+            let error = DecodeOptions::new()
+                .require_pixel_format(straight.clone())
+                .decode(&codecs, &bytes)
+                .unwrap_err();
+            assert!(matches!(
+                error.error(),
+                zencodec::operation::OperationError::OutputPixelFormat { requested, actual }
+                    if **requested == straight && **actual == expected
+            ));
+        }
+    }
+}
+
+#[test]
 fn advertised_rgba_float_decode_preserves_rgb_bits_and_supplies_opaque_alpha() {
     for progressive in [false, true] {
         let bytes = base(progressive);
         let config = JpegDecoderConfig::new();
         assert!(
-            <JpegDecoderConfig as DecoderConfig>::supported_pixel_formats()
-                .contains(&PixelFormat::RGBAF32_LINEAR)
+            <JpegDecoderConfig as DecoderConfig>::supported_pixel_formats().contains(
+                &PixelFormat::RGBAF32_LINEAR
+                    .with_alpha(zenpixels::AlphaMode::Opaque)
+                    .unwrap()
+            )
         );
         let rgb = config
             .clone()
@@ -931,7 +985,12 @@ fn advertised_rgba_float_decode_preserves_rgb_bits_and_supplies_opaque_alpha() {
                 .unwrap()
                 .decode()
                 .unwrap();
-            assert_eq!(rgba.pixels().format(), &PixelFormat::RGBAF32_LINEAR);
+            assert_eq!(
+                rgba.pixels().format(),
+                &PixelFormat::RGBAF32_LINEAR
+                    .with_alpha(zenpixels::AlphaMode::Opaque)
+                    .unwrap()
+            );
             assert_eq!((rgba.width(), rgba.height()), (rgb.width(), rgb.height()));
             assert_eq!(rgba.metadata(), rgb.metadata());
             for y in 0..rgba.height() {
@@ -950,10 +1009,19 @@ fn advertised_rgba_float_decode_preserves_rgb_bits_and_supplies_opaque_alpha() {
         }
         let codecs = CodecSet::new().with_decoder(config);
         let checked = DecodeOptions::new()
-            .require_pixel_format(PixelFormat::RGBAF32_LINEAR)
+            .require_pixel_format(
+                PixelFormat::RGBAF32_LINEAR
+                    .with_alpha(zenpixels::AlphaMode::Opaque)
+                    .unwrap(),
+            )
             .decode(&codecs, &bytes)
             .unwrap();
-        assert_eq!(checked.pixels().format(), &PixelFormat::RGBAF32_LINEAR);
+        assert_eq!(
+            checked.pixels().format(),
+            &PixelFormat::RGBAF32_LINEAR
+                .with_alpha(zenpixels::AlphaMode::Opaque)
+                .unwrap()
+        );
     }
 }
 

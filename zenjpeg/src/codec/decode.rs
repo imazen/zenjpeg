@@ -48,6 +48,10 @@ static JPEG_DECODE_CAPS: DecodeCapabilities = {
 /// JPEG decoder configuration implementing [`zencodec::decode::DecoderConfig`].
 ///
 /// Wraps [`crate::decoder::DecodeConfig`] with the zencodec trait interface.
+///
+/// RGBA and BGRA outputs add full-opacity samples and report
+/// [`zenpixels::AlphaMode::Opaque`]. For an exact format request, set the
+/// alpha mode to `Opaque` as well. RGBX and BGRX retain unused padding.
 #[derive(Clone, Debug)]
 #[must_use]
 pub struct JpegDecoderConfig {
@@ -203,19 +207,47 @@ impl Default for JpegDecoderConfig {
     }
 }
 
+// JPEG has no source alpha. A real fourth alpha channel is synthesized at
+// full opacity. RGBX/BGRX padding and the K component of CMYK are separate.
+const fn opaque_rgb(
+    layout: zenpixels::SampleLayout,
+    transfer: zenpixels::Transfer,
+) -> ZenPixelFormat {
+    ZenPixelFormat::new_const(
+        layout,
+        zenpixels::ColorSpace::rgb(
+            zenpixels::Primaries::Bt709,
+            transfer,
+            SignalRange::Full,
+            zenpixels::AlphaMode::Opaque,
+            None,
+        ),
+    )
+}
+const OPAQUE_RGBA8: ZenPixelFormat =
+    opaque_rgb(zenpixels::SampleLayout::RGBA8, zenpixels::Transfer::Srgb);
+const OPAQUE_BGRA8: ZenPixelFormat =
+    opaque_rgb(zenpixels::SampleLayout::BGRA8, zenpixels::Transfer::Srgb);
+const OPAQUE_RGBA16: ZenPixelFormat =
+    opaque_rgb(zenpixels::SampleLayout::RGBA16, zenpixels::Transfer::Srgb);
+const OPAQUE_RGBAF32: ZenPixelFormat = opaque_rgb(
+    zenpixels::SampleLayout::RGBAF32,
+    zenpixels::Transfer::Linear,
+);
+
 /// Supported decode pixel formats (native, zero-conversion output).
 static DECODE_DESCRIPTORS: &[ZenPixelFormat] = &[
     ZenPixelFormat::RGB8_SRGB,
-    ZenPixelFormat::RGBA8_SRGB,
+    OPAQUE_RGBA8,
     ZenPixelFormat::GRAY8_SRGB,
-    ZenPixelFormat::BGRA8_SRGB,
+    OPAQUE_BGRA8,
     ZenPixelFormat::RGBX8_SRGB,
     ZenPixelFormat::BGRX8_SRGB,
     ZenPixelFormat::RGB16_SRGB,
-    ZenPixelFormat::RGBA16_SRGB,
+    OPAQUE_RGBA16,
     ZenPixelFormat::GRAY16_SRGB,
     ZenPixelFormat::RGBF32_LINEAR,
-    ZenPixelFormat::RGBAF32_LINEAR,
+    OPAQUE_RGBAF32,
     ZenPixelFormat::GRAYF32_LINEAR,
 ];
 
@@ -1410,17 +1442,15 @@ fn supported_exit(
             (true, SampleType::F32, ChannelOrder::Gray) => ZenPixelFormat::GRAYF32_LINEAR,
             (false, SampleType::U8, ChannelOrder::Rgb) => ZenPixelFormat::RGB8_SRGB,
             (false, SampleType::U8, ChannelOrder::Rgbx) => ZenPixelFormat::RGBX8_SRGB,
-            (false, SampleType::U8, ChannelOrder::Rgba) => ZenPixelFormat::RGBA8_SRGB,
+            (false, SampleType::U8, ChannelOrder::Rgba) => OPAQUE_RGBA8,
             (false, SampleType::U8, ChannelOrder::Bgrx) => ZenPixelFormat::BGRX8_SRGB,
-            (false, SampleType::U8, ChannelOrder::Bgra) => ZenPixelFormat::BGRA8_SRGB,
+            (false, SampleType::U8, ChannelOrder::Bgra) => OPAQUE_BGRA8,
             (false, SampleType::U16, ChannelOrder::Rgb) => ZenPixelFormat::RGB16_SRGB,
-            (false, SampleType::U16, ChannelOrder::Rgba) => ZenPixelFormat::RGBA16_SRGB,
+            (false, SampleType::U16, ChannelOrder::Rgba) => OPAQUE_RGBA16,
             (false, SampleType::F32, ChannelOrder::Rgb) if allow_f32_rgb => {
                 ZenPixelFormat::RGBF32_LINEAR
             }
-            (false, SampleType::F32, ChannelOrder::Rgba) if allow_f32_rgb => {
-                ZenPixelFormat::RGBAF32_LINEAR
-            }
+            (false, SampleType::F32, ChannelOrder::Rgba) if allow_f32_rgb => OPAQUE_RGBAF32,
             _ => return None,
         },
     )
@@ -1818,7 +1848,7 @@ impl<'a> JpegDecoder<'a> {
                     } else {
                         zenpixels::Transfer::Srgb
                     })
-                    .map_err(|error| Error::icc_error(alloc::format!("{error}")))?;
+                    .map_err(super::info::pixel_color_error)?;
                 super::info::decoded_pixel_spec(
                     base,
                     &info.source_color,
@@ -2079,11 +2109,11 @@ impl JpegDecoder<'_> {
             ));
         }
         let (primaries, transfer) = crate::ultrahdr::base_color(extras.icc_profile())?;
-        let descriptor = zenpixels::PixelFormat::RGBA8_SRGB
+        let descriptor = OPAQUE_RGBA8
             .with_primaries(primaries)
-            .map_err(|error| Error::icc_error(alloc::format!("{error}")))?
+            .map_err(super::info::pixel_color_error)?
             .with_transfer(transfer)
-            .map_err(|error| Error::icc_error(alloc::format!("{error}")))?;
+            .map_err(super::info::pixel_color_error)?;
         let sdr = PixelBuf::from_bytes(pixels_u8, w, h, descriptor)
             .map_err(|_| Error::internal("pixel buffer creation failed"))?;
 
@@ -2096,10 +2126,13 @@ impl JpegDecoder<'_> {
             .any(|d| d.layout().sample() == zenpixels::SampleType::F16);
         let destination_format = if wants_f16 {
             Some(
-                zenpixels::PixelFormat::RGBAF16_LINEAR
-                    .with_primaries(primaries)
-                    .map_err(|error| Error::icc_error(alloc::format!("{error}")))?
-                    .with_diffuse_white(zenpixels::DiffuseWhite::BT2408),
+                opaque_rgb(
+                    zenpixels::SampleLayout::RGBAF16,
+                    zenpixels::Transfer::Linear,
+                )
+                .with_primaries(primaries)
+                .map_err(super::info::pixel_color_error)?
+                .with_diffuse_white(zenpixels::DiffuseWhite::BT2408),
             )
         } else {
             None

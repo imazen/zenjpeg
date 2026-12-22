@@ -210,7 +210,9 @@ fn output_info_and_advertised_exits_name_the_depth() {
     let advertised = JpegDecoderConfig::supported_pixel_formats();
     for descriptor in [
         PixelFormat::RGB16_SRGB,
-        PixelFormat::RGBA16_SRGB,
+        PixelFormat::RGBA16_SRGB
+            .with_alpha(zenpixels::AlphaMode::Opaque)
+            .unwrap(),
         PixelFormat::GRAY16_SRGB,
     ] {
         assert!(advertised.contains(&descriptor), "{descriptor:?}");
@@ -305,7 +307,12 @@ fn orientation_applies_to_u16_exits_on_every_path() {
 fn rgba16_widens_eight_bit_rows_and_fills_alpha() {
     let data = seed("10-p8-c3-sof30-mode0-s1");
     let (descriptor, rgba) = check_paths(&data, &[PixelFormat::RGBA16_SRGB]);
-    assert_eq!(descriptor, PixelFormat::RGBA16_SRGB);
+    assert_eq!(
+        descriptor,
+        PixelFormat::RGBA16_SRGB
+            .with_alpha(zenpixels::AlphaMode::Opaque)
+            .unwrap()
+    );
     let (_, rgb) = check_paths(&data, &[PixelFormat::RGB16_SRGB]);
     assert_eq!(rgba.len() * 3, rgb.len() * 4);
     for (px, expected) in rgba.as_chunks::<4>().0.iter().zip(rgb.as_chunks::<3>().0) {
@@ -318,7 +325,12 @@ fn rgba16_widens_eight_bit_rows_and_fills_alpha() {
 fn rgba_exit_adds_opaque_alpha_without_touching_color() {
     let data = corpus_12_bit();
     let (descriptor, rgba) = check_paths(&data, &[PixelFormat::RGBA16_SRGB]);
-    assert_eq!(descriptor, PixelFormat::RGBA16_SRGB);
+    assert_eq!(
+        descriptor,
+        PixelFormat::RGBA16_SRGB
+            .with_alpha(zenpixels::AlphaMode::Opaque)
+            .unwrap()
+    );
     let (_, rgb) = check_paths(&data, &[PixelFormat::RGB16_SRGB]);
     for (px, expected) in rgba.as_chunks::<4>().0.iter().zip(rgb.as_chunks::<3>().0) {
         assert_eq!(&px[..3], expected);
