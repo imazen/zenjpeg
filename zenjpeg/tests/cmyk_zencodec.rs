@@ -535,3 +535,48 @@ fn badrgb_f32_and_advertised_support_consistent_across_paths() {
         }
     }
 }
+
+#[test]
+fn cmyk_tag_on_rgb_or_gray_is_source_metadata_only() {
+    let icc = minimal_cmyk_icc();
+    let mut app2 = b"ICC_PROFILE\0\x01\x01".to_vec();
+    app2.extend_from_slice(&icc);
+    for (name, layout, pref) in [
+        ("00-p8-c1-sof30-mode0-s1", SampleLayout::GRAY8, vec![]),
+        ("10-p8-c3-sof30-mode0-s1", SampleLayout::RGB8, vec![]),
+        (
+            "10-p8-c3-sof30-mode0-s1",
+            SampleLayout::RGBA8,
+            vec![P::RGBA8_SRGB],
+        ),
+    ] {
+        let base = seed(name);
+        let mut tagged = base[..2].to_vec();
+        push_seg(&mut tagged, 0xE2, &app2);
+        tagged.extend_from_slice(&base[2..]);
+
+        let plain = check_paths(name, &base, &pref, (layout, None, false), job);
+        let decoded = check_paths(name, &tagged, &pref, (layout, Some(&icc), false), job);
+        assert_eq!(flatten(&decoded), flatten(&plain));
+        let pixels = decoded.pixels();
+        assert_eq!(pixels.origin().unwrap().icc().unwrap().as_ref(), icc);
+        assert_eq!(pixels.format().alpha(), plain.pixels().format().alpha());
+        assert_eq!(
+            pixels.format().transfer(),
+            Some(zenpixels::Transfer::Unknown)
+        );
+        if layout != SampleLayout::GRAY8 {
+            assert_eq!(
+                pixels.format().primaries(),
+                Some(zenpixels::Primaries::Unknown)
+            );
+        }
+    }
+}
+
+#[test]
+fn converted_four_component_jpeg_cannot_relabel_cmyk_icc_as_rgb() {
+    let tagged = inject_markers(&seed("15-p8-c4-sof30-mode0-s1"), &minimal_cmyk_icc());
+    let config = JpegDecoderConfig::new().with_cmyk_handling(CmykHandling::BadRgb);
+    assert!(config.job().output_info(&tagged).is_err());
+}
