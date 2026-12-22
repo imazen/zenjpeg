@@ -440,13 +440,13 @@ fn badrgb_f32_and_advertised_support_consistent_across_paths() {
     let adv = JpegDecoderConfig::supported_pixel_formats();
     for fmt in [
         P::RGB8_SRGB,
-        P::RGBA8_SRGB,
+        P::RGBA8_SRGB.with_alpha(AlphaMode::Opaque).unwrap(),
         P::GRAY8_SRGB,
         P::RGB16_SRGB,
-        P::RGBA16_SRGB,
+        P::RGBA16_SRGB.with_alpha(AlphaMode::Opaque).unwrap(),
         P::GRAY16_SRGB,
         P::RGBF32_LINEAR,
-        P::RGBAF32_LINEAR,
+        P::RGBAF32_LINEAR.with_alpha(AlphaMode::Opaque).unwrap(),
         P::GRAYF32_LINEAR,
     ] {
         assert!(adv.contains(&fmt), "missing {fmt:?}");
