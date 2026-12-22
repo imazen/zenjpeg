@@ -173,7 +173,7 @@ fn populate_probe_scope(probe: &crate::container::ContainerProbe, info: &mut Ima
 pub(super) fn source_color_from_header(
     info: &crate::decode::JpegInfo,
 ) -> zencodec::decode::SourceColor {
-    let mut sc = zencodec::decode::SourceColor::default();
+    let mut sc = zencodec::decode::SourceColor::default().with_channel_count(info.num_components);
     if let Some(ref icc) = info.icc_profile {
         sc = sc.with_icc_profile(icc.clone());
     }
@@ -227,6 +227,17 @@ pub(super) fn decoded_pixel_spec(
         base.with_primaries(primaries)
             .and_then(|format| format.with_transfer(Transfer::Linear))
             .map_err(pixel_color_error)?
+    } else if matches!(source.channel_count, Some(1 | 3))
+        && source
+            .icc_profile
+            .as_deref()
+            .and_then(zenpixels::IccColorSpace::from_icc)
+            == Some(zenpixels::IccColorSpace::Cmyk)
+    {
+        // A CMYK profile cannot describe a one- or three-component JPEG.
+        // Keep the bytes as provenance and leave the sample color unknown.
+        // A converted four-component source still needs normal ICC validation.
+        provisional_format(&base)?
     } else {
         zencodec::helpers::pixel_format_for_decoded_pixels(base.layout(), source, None)
             .map_err(pixel_color_error)?
