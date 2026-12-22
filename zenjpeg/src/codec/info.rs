@@ -180,6 +180,10 @@ pub(super) fn source_color_from_header(
     sc
 }
 
+pub(super) fn pixel_color_error(error: whereat::At<zenpixels::ColorError>) -> crate::error::Error {
+    crate::error::Error::icc_error(alloc::format!("{error}"))
+}
+
 /// Derive the correct [`PixelFormat`] for decoded JPEG pixels.
 ///
 /// Uses the shared zencodec utility to map source color metadata to a
@@ -208,10 +212,9 @@ pub(super) fn decoded_pixel_spec(
 ) -> Result<PixelFormat, crate::error::Error> {
     use zenpixels::{Primaries, SampleType, Transfer};
 
-    if xyb {
-        return Ok(base);
-    }
-    if base.layout().sample() == SampleType::F32 && !base.layout().order().is_cmyk_family() {
+    let format = if xyb {
+        base
+    } else if base.layout().sample() == SampleType::F32 && !base.layout().order().is_cmyk_family() {
         let origin = source.authoritative_origin();
         let primaries = if let Some(profile) = origin.icc() {
             zenpixels::icc::IccIdentification::from_icc(profile)
@@ -221,13 +224,21 @@ pub(super) fn decoded_pixel_spec(
         } else {
             Primaries::Bt709
         };
-        return base
-            .with_primaries(primaries)
+        base.with_primaries(primaries)
             .and_then(|format| format.with_transfer(Transfer::Linear))
-            .map_err(|error| crate::error::Error::icc_error(alloc::format!("{error}")));
+            .map_err(pixel_color_error)?
+    } else {
+        zencodec::helpers::pixel_format_for_decoded_pixels(base.layout(), source, None)
+            .map_err(pixel_color_error)?
+    };
+    // Generic layout and ICC helpers cannot know the decoder filled alpha.
+    if format.order().has_alpha_slot() {
+        format
+            .with_alpha(zenpixels::AlphaMode::Opaque)
+            .map_err(pixel_color_error)
+    } else {
+        Ok(format)
     }
-    zencodec::helpers::pixel_format_for_decoded_pixels(base.layout(), source, None)
-        .map_err(|error| crate::error::Error::icc_error(alloc::format!("{error}")))
 }
 
 /// Populate [`ImageInfo`] metadata (ICC / EXIF + orientation / XMP / JFIF

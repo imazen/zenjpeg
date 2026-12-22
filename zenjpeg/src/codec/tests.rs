@@ -213,6 +213,24 @@ mod api_tests {
     }
 
     #[test]
+    fn cmyk_dct_declines_float_rgba_and_rejects_rgb_profile_on_raw_inks() {
+        let mut header = crate::decode::Decoder::new()
+            .read_info(include_bytes!("../../tests/testdata/cymk.jpg"))
+            .unwrap();
+        assert_eq!(
+            decode_descriptor(
+                &[ZenPixelFormat::RGBAF32_LINEAR],
+                &header,
+                CmykHandling::BadRgb,
+            )
+            .unwrap(),
+            ZenPixelFormat::RGB8_SRGB
+        );
+        header.icc_profile = Some(zenpixels_convert::icc_profiles::DISPLAY_P3_V4.to_vec());
+        assert!(decode_descriptor(&[], &header, CmykHandling::Passthrough).is_err());
+    }
+
+    #[test]
     fn xyb_decoded_descriptor_is_srgb_while_source_icc_is_retained() {
         let pixels = vec![Rgb::new(180u8, 95, 42); 16 * 16];
         let encoded =
@@ -234,6 +252,8 @@ mod api_tests {
             )
             .unwrap(),
             ZenPixelFormat::RGBAF32_LINEAR
+                .with_alpha(zenpixels::AlphaMode::Opaque)
+                .unwrap()
         );
         let decoded = JpegDecoderConfig::new().decode(&encoded).unwrap();
         assert_eq!(decoded.pixels().format().clone(), ZenPixelFormat::RGB8_SRGB);
