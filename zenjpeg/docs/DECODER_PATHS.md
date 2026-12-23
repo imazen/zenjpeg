@@ -61,7 +61,7 @@ let mut reader = Decoder::new()
 | `AutoStreamable` | All Q levels | 13-30% (8-bit) | always streaming |
 
 8-bit `Boundary4Tap` filters RGB or gray rows after colour conversion, so
-`decode()` and `scanline_reader()` return identical rows (`tests/deblock_paths.rs`).
+`decode()` and `scanline_reader()` return identical rows (`tests/decode_suite/deblock_paths.rs`).
 Cost measured at 2048x1360 4:2:0, Q20-Q75, one thread: about 1.3 ms.
 
 ### Maximum reconstruction quality
