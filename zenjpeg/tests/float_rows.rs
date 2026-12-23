@@ -244,6 +244,14 @@ fn adapters_match_every_float_sample() {
     use zenpixels::PixelFormat as P;
     for progressive in [false, true] {
         for format in [P::GRAYF32_LINEAR, P::RGBF32_LINEAR, P::RGBAF32_LINEAR] {
+            let expected = if format == P::RGBAF32_LINEAR {
+                format
+                    .clone()
+                    .with_alpha(zenpixels::AlphaMode::Opaque)
+                    .unwrap()
+            } else {
+                format.clone()
+            };
             for flat in [false, true] {
                 let mut data = fixture(
                     97,
@@ -269,13 +277,20 @@ fn adapters_match_every_float_sample() {
                         .decode()
                         .unwrap();
                     let pixels = full.pixels();
-                    assert_eq!(pixels.format(), &format);
+                    assert_eq!(pixels.format(), &expected);
+                    if format == P::RGBAF32_LINEAR {
+                        for y in 0..pixels.height() {
+                            for pixel in pixels.row(y).as_chunks::<16>().0 {
+                                assert_eq!(pixel[12..], 1.0f32.to_ne_bytes());
+                            }
+                        }
+                    }
                     let mut pull = job()
                         .streaming_decoder(Cow::Owned(data.clone()), core::slice::from_ref(&format))
                         .unwrap();
                     let mut count = 0;
                     while let Some((y, rows)) = pull.next_batch().unwrap() {
-                        assert_eq!(rows.format(), &format);
+                        assert_eq!(rows.format(), &expected);
                         assert_eq!(y, count);
                         for i in 0..rows.height() {
                             assert_eq!(rows.row(i), pixels.row(y + i));
@@ -293,7 +308,7 @@ fn adapters_match_every_float_sample() {
                         .unwrap();
                     let pushed = sink.as_pixel_view().unwrap();
                     assert_eq!(pushed.height(), pixels.height());
-                    assert_eq!(pushed.format(), &format);
+                    assert_eq!(pushed.format(), &expected);
                     for y in 0..pixels.height() {
                         assert_eq!(pushed.row(y), pixels.row(y));
                     }
