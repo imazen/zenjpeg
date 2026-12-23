@@ -606,6 +606,14 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
         {
             self.check_restoration_compatibility()?;
             self.check_input_size(&data)?;
+            if self.limits.max_memory_bytes == Some(0) && !data.is_empty() {
+                return Err(Error::resource_limit_exceeded(
+                    zencodec::errors::LimitKind::Memory,
+                    data.len() as u64,
+                    0,
+                )
+                .into());
+            }
             let cfg = build_decode_config(
                 &self.config.inner,
                 &self.limits,
@@ -615,6 +623,9 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
             );
             // read_info borrows data temporarily and returns owned JpegInfo.
             let mut header = read_job_info(&cfg, &data, self.policy.as_ref())?;
+            self.limits
+                .check_dimensions(header.dimensions.width, header.dimensions.height)
+                .map_err(Error::from)?;
             // Streaming pixels use full-file orientation selection, including
             // post-scan EXIF. Report that same packet rather than header-only EXIF.
             if cfg.preserve.exif {
@@ -682,6 +693,20 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
             info.width = reader.width();
             info.height = reader.height();
             let mcu_height = reader.luma_rows_per_mcu();
+            if let Some(max_mem) = self.limits.max_memory_bytes {
+                let batch_rows = u64::from(mcu_height as u32).min(u64::from(info.height));
+                let row_buf_bytes = u64::from(info.width)
+                    .saturating_mul(descriptor.layout().bytes_per_pixel() as u64)
+                    .saturating_mul(batch_rows);
+                if row_buf_bytes > max_mem {
+                    return Err(Error::resource_limit_exceeded(
+                        zencodec::errors::LimitKind::Memory,
+                        row_buf_bytes,
+                        max_mem,
+                    )
+                    .into());
+                }
+            }
 
             Ok(JpegStreamingDecoder {
                 source: super::streaming::StreamingSource::Scanline(reader),
@@ -889,6 +914,14 @@ fn push_decoder_native<'a>(
     let data_ref: &[u8] = &data;
     job.check_restoration_compatibility()?;
     job.check_input_size(data_ref)?;
+    if job.limits.max_memory_bytes == Some(0) && !data_ref.is_empty() {
+        return Err(Error::resource_limit_exceeded(
+            zencodec::errors::LimitKind::Memory,
+            data_ref.len() as u64,
+            0,
+        )
+        .into());
+    }
 
     // Build decode config with limits, crop, orientation, policy
     let cfg = build_decode_config(
@@ -915,6 +948,9 @@ fn push_decoder_native<'a>(
         }
         Err(error) => return Err(error.into()),
     };
+    job.limits
+        .check_dimensions(header.dimensions.width, header.dimensions.height)
+        .map_err(Error::from)?;
     job.check_progressive_policy(header.mode)?;
     let transform = cfg.compute_effective_transform_from_data(data_ref);
 

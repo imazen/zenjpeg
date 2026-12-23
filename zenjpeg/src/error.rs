@@ -821,11 +821,8 @@ impl From<zencodec::LimitExceeded> for Error {
         // though the subsequent `match err` consumes `err` by value.
         let kind = err.kind();
         match err {
-            LimitExceeded::Width { actual, .. } => {
-                Self::invalid_dimensions(actual, 0, "width exceeds limit")
-            }
-            LimitExceeded::Height { actual, .. } => {
-                Self::invalid_dimensions(0, actual, "height exceeds limit")
+            LimitExceeded::Width { actual, max } | LimitExceeded::Height { actual, max } => {
+                Self::resource_limit_exceeded(kind, actual as u64, max as u64)
             }
             LimitExceeded::Pixels { actual, max } => Self::image_too_large(actual, max),
             // Memory/InputSize/OutputSize/Duration/TotalPixels are all

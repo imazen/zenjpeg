@@ -873,6 +873,128 @@ mod api_tests {
     }
 
     #[test]
+    fn push_and_streaming_decode_enforce_dimension_and_memory_limits() {
+        use zencodec::ErrorCategory;
+        use zencodec::decode::{DecodeJob as _, DecoderConfig as _, StreamingDecode as _};
+        use zencodec::errors::{LimitKind, ResourceError};
+
+        let pixels: Vec<Rgb<u8>> = (0..(32 * 24))
+            .map(|i| Rgb {
+                r: (i % 256) as u8,
+                g: ((i * 3) % 256) as u8,
+                b: ((i * 7) % 256) as u8,
+            })
+            .collect();
+        let img = Img::new(pixels.as_slice(), 32, 24);
+        let encoded = JpegEncoderConfig::new().encode(view(img.as_ref())).unwrap();
+        let dec = JpegDecoderConfig::new();
+
+        struct CountingSink {
+            width: u32,
+            stride: usize,
+            buf: Vec<u8>,
+        }
+        impl zencodec::decode::DecodeRowSink for CountingSink {
+            fn begin(
+                &mut self,
+                width: u32,
+                height: u32,
+                descriptor: zenpixels::PixelFormat,
+            ) -> Result<(), zencodec::decode::SinkError> {
+                self.width = width;
+                self.stride = width as usize * descriptor.layout().bytes_per_pixel();
+                self.buf.resize(self.stride * height as usize, 0);
+                Ok(())
+            }
+            fn provide_next_buffer(
+                &mut self,
+                strip: zencodec::advanced::RowStrip,
+                descriptor: &zenpixels::PixelFormat,
+            ) -> Result<zenpixels::PixelViewMut<'_>, zencodec::decode::SinkError> {
+                let start = strip.y as usize * self.stride;
+                let end = start + strip.height as usize * self.stride;
+                zenpixels::PixelViewMut::new(
+                    &mut self.buf[start..end],
+                    self.width,
+                    strip.height,
+                    self.stride,
+                    descriptor.clone(),
+                )
+                .map_err(|e| Box::new(e) as zencodec::decode::SinkError)
+            }
+        }
+
+        for (limits, expected_kind) in [
+            (ResourceLimits::none().with_max_width(31), LimitKind::Width),
+            (
+                ResourceLimits::none().with_max_height(23),
+                LimitKind::Height,
+            ),
+            (ResourceLimits::none().with_max_memory(1), LimitKind::Memory),
+            (ResourceLimits::none().with_max_memory(0), LimitKind::Memory),
+        ] {
+            let mut sink = CountingSink {
+                width: 0,
+                stride: 0,
+                buf: Vec::new(),
+            };
+            let push_err = dec
+                .clone()
+                .job()
+                .with_limits(limits)
+                .push_decoder(Cow::Borrowed(encoded.data()), &mut sink, &[])
+                .expect_err("push_decoder must reject exceeded limit");
+            assert_eq!(
+                push_err.error().category(),
+                ErrorCategory::Resource(ResourceError::Limits(expected_kind)),
+                "push_decoder mismatch for {expected_kind:?}"
+            );
+
+            let stream_res = dec
+                .clone()
+                .job()
+                .with_limits(limits)
+                .streaming_decoder(Cow::Borrowed(encoded.data()), &[]);
+            let stream_err = match stream_res {
+                Err(e) => e,
+                Ok(mut s) => s
+                    .next_batch()
+                    .expect_err("streaming_decoder must reject exceeded limit"),
+            };
+            assert_eq!(
+                stream_err.error().category(),
+                ErrorCategory::Resource(ResourceError::Limits(expected_kind)),
+                "streaming_decoder mismatch for {expected_kind:?}"
+            );
+        }
+
+        // Exact 32x24 dimensions succeed on both push and streaming paths.
+        let exact = ResourceLimits::none()
+            .with_max_width(32)
+            .with_max_height(24);
+        let mut sink = CountingSink {
+            width: 0,
+            stride: 0,
+            buf: Vec::new(),
+        };
+        dec.clone()
+            .job()
+            .with_limits(exact)
+            .push_decoder(Cow::Borrowed(encoded.data()), &mut sink, &[])
+            .expect("push_decoder exact 32x24 must succeed");
+        let mut stream = dec
+            .job()
+            .with_limits(exact)
+            .streaming_decoder(Cow::Borrowed(encoded.data()), &[])
+            .expect("streaming_decoder exact 32x24 must succeed");
+        let mut rows = 0u32;
+        while let Some((_y, batch)) = stream.next_batch().unwrap() {
+            rows += batch.height();
+        }
+        assert_eq!(rows, 24);
+    }
+
+    #[test]
     fn decode_trait_generous_dimensions_ok() {
         use zencodec::decode::{Decode as _, DecodeJob as _, DecoderConfig as _};
 
