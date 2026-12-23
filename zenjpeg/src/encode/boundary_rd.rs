@@ -411,6 +411,15 @@ mod tests {
         // f32 DCT+IDCT roundtrip typically stays within ~1e-3 for
         // bounded inputs.
         assert!(max_err < 1e-2, "roundtrip error too large: {max_err}");
+
+        // Exercise the fallback even when the host supplies a cached SIMD token.
+        let fallback = idct_reference_block_fast(BoundaryRdTokens::default(), &dct_block);
+        for (got, want) in fallback.into_iter().zip(coeff_arr) {
+            assert!(
+                (got - want).abs() < 1e-2,
+                "fallback got {got}, expected {want}"
+            );
+        }
     }
 
     #[test]
