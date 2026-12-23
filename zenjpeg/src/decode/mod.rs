@@ -1217,6 +1217,19 @@ impl DecodeConfig {
         let scan_data = parser.into_scan_data(is_grayscale)?;
         let width = scan_data.width;
         let height = scan_data.height;
+        if self.max_memory > 0 {
+            let strip_rows = (mcu_height as u64).min(u64::from(height));
+            let min_strip_bytes = u64::from(width)
+                .saturating_mul(strip_rows)
+                .saturating_mul(u64::from(scan_data.num_components.max(1)));
+            if min_strip_bytes > self.max_memory {
+                return Err(Error::resource_limit_exceeded(
+                    zencodec::errors::LimitKind::Memory,
+                    min_strip_bytes,
+                    self.max_memory,
+                ));
+            }
+        }
 
         #[cfg(feature = "parallel")]
         let wave = if scan_data.precision == 8
