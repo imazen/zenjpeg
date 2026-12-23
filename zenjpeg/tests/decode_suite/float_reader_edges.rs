@@ -376,7 +376,7 @@ fn rotated_precise_rows_charge_their_bias_history() {
 /// planes, the RGB image and the gray output coexist.
 #[test]
 fn float_gray_of_rgb_frames_charges_the_rgb_image() {
-    use jpeg_writer::{Comp, Segment, Spec, app14, dc_block};
+    use crate::jpeg_writer::{self, Comp, Segment, Spec, app14, dc_block};
     let (w, h) = (256usize, 256usize);
     let jpeg = jpeg_writer::write(&Spec {
         width: w as u32,
@@ -412,10 +412,6 @@ fn float_gray_of_rgb_frames_charges_the_rgb_image() {
     );
     assert!(estimate.peak_memory_bytes_max >= budget as u64);
 }
-
-#[allow(dead_code)]
-#[path = "support/jpeg_writer.rs"]
-mod jpeg_writer;
 
 /// Precise float rows do not depend on the thread count.
 #[cfg(feature = "parallel")]

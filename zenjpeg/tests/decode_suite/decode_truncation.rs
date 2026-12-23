@@ -542,19 +542,19 @@ fn fuzz_found_prefix_regressions() {
     let seeds: [(&str, &[u8]); 4] = [
         (
             "cut-inside-trailing-segment",
-            include_bytes!("../fuzz/regression/truncation-cut-inside-trailing-segment"),
+            include_bytes!("../../fuzz/regression/truncation-cut-inside-trailing-segment"),
         ),
         (
             "ac-overflow-slow-path",
-            include_bytes!("../fuzz/regression/truncation-ac-overflow-slow-path"),
+            include_bytes!("../../fuzz/regression/truncation-ac-overflow-slow-path"),
         ),
         (
             "rst-resync-to-eof",
-            include_bytes!("../fuzz/regression/truncation-rst-resync-to-eof"),
+            include_bytes!("../../fuzz/regression/truncation-rst-resync-to-eof"),
         ),
         (
             "cut-inside-dri-body",
-            include_bytes!("../fuzz/regression/truncation-cut-inside-dri-body"),
+            include_bytes!("../../fuzz/regression/truncation-cut-inside-dri-body"),
         ),
     ];
     for (name, data) in seeds {

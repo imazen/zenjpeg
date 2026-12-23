@@ -29,7 +29,7 @@ separately when one build cannot exercise both enabled and disabled behavior.
 
 ## Raster fixtures
 
-`native_hardening::native_fixture_raster_hashes` decodes every one of the 47
+`decode_suite` (`native_hardening::native_fixture_raster_hashes`) decodes every one of the 47
 native fixtures through borrowed and owned readers. It verifies the input SHA256,
 source precision, dimensions, component count, untouched row padding and SHA256
 of every decoded native sample serialized as big-endian u16. The expected

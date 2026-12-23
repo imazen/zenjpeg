@@ -346,13 +346,9 @@ fn ultrahdr_reconstruction_bakes_exif_after_applying_the_map() {
     assert_eq!(orientation.value.get_uint(0), Some(1));
 }
 
-#[path = "support/jpeg_writer.rs"]
-#[allow(dead_code)]
-mod jpeg_writer;
-
 #[test]
 fn adobe_cmyk_and_ycck_passthrough_declare_inverted_ink() {
-    use jpeg_writer::{Comp, Segment, Spec, app14, dc_block, write};
+    use crate::jpeg_writer::{Comp, Segment, Spec, app14, dc_block, write};
     use zenpixels::ChannelOrder;
 
     for (transform, expected) in [(0, [96, 128, 128, 200]), (2, [159, 159, 159, 200])] {

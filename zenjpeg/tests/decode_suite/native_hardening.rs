@@ -1,9 +1,9 @@
-#[path = "../fuzz/component_checks.rs"]
+#[path = "../../fuzz/component_checks.rs"]
 mod component_checks;
 use imgref::ImgRefMut;
 use zenjpeg::decoder::{Decoder, OutputTarget};
 
-#[path = "support/native_fixture_rasters.rs"]
+#[path = "../support/native_fixture_rasters.rs"]
 mod native_fixture_rasters;
 
 #[test]
@@ -1102,7 +1102,7 @@ fn crop_skipping_preserves_every_timeout_and_pixels() {
 
 #[test]
 fn linear_rows_report_delivery_and_stop_after_interrupted_entropy() {
-    let data = include_bytes!("../fuzz/seeds/native/10-p8-c3-sof30-mode0-s1.jpg");
+    let data = include_bytes!("../../fuzz/seeds/native/10-p8-c3-sof30-mode0-s1.jpg");
     let cfg = Decoder::new().with_output(zenjpeg::decoder::Output::Pixels {
         format: None,
         target: OutputTarget::LinearF32,

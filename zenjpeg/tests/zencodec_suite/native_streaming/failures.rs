@@ -558,7 +558,7 @@ fn incremental_sink_failures_remain_sink_errors_and_native_limits_refuse() -> Re
 fn native_incremental_refuses_unsupported_headers_before_sink_admission() -> Result<(), Error> {
     let baseline = fixture();
     let progressive = super::color::base(true);
-    let multiscan = include_bytes!("../testdata/non_interleaved/ni420_88x54.jpg");
+    let multiscan = include_bytes!("../../testdata/non_interleaved/ni420_88x54.jpg");
     for (bytes, preferred, message) in [
         (&[0, 0][..], &[][..], "not a JPEG file: missing SOI marker"),
         (

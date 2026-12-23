@@ -8,10 +8,7 @@ use zenjpeg::deblock::{BoundaryStrength, filter_interleaved_u8_boundary_4tap};
 use zenjpeg::decoder::{CropRegion, DeblockMode, Decoder, PixelFormat};
 use zenjpeg::encoder::{ChromaSubsampling as Sub, EncoderConfig, PixelLayout, XybSubsampling};
 
-#[path = "support/jpeg_writer.rs"]
-#[allow(dead_code)]
-mod jpeg_writer;
-use jpeg_writer::{Comp, Segment, Spec, app14, jfif};
+use crate::jpeg_writer::{self, Comp, Segment, Spec, app14, jfif};
 
 /// Flat 8 x 8 levels plus mild noise: low quality leaves block edges for the
 /// filter to act on, and the noise keeps every block's AC terms alive.

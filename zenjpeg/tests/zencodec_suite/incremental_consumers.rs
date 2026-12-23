@@ -53,7 +53,7 @@ fn test_zenjpeg_stdio_consumer_pixel_parity() {
 
 #[test]
 fn ordinary_multiscan_incremental_decode_remains_supported() {
-    let bytes = include_bytes!("testdata/non_interleaved/ni420_88x54.jpg");
+    let bytes = include_bytes!("../testdata/non_interleaved/ni420_88x54.jpg");
     let reference = expected(bytes);
     let mut independent = jpeg_decoder::Decoder::new(std::io::Cursor::new(bytes));
     assert_eq!(independent.decode().unwrap().len(), 88 * 54 * 3);
