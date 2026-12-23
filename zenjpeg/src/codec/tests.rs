@@ -948,6 +948,45 @@ mod api_tests {
             );
         }
 
+        // Baseline JPEG exercises `ScanlineMode::Streaming` (unlike default
+        // progressive JPEG, which buffers coefficients). Cover both the
+        // `ScanlineReader` strip-buffer guard (`min_strip_bytes > max_memory`)
+        // and the adapter `row_buf` guard (`row_buf_bytes > max_memory`, when
+        // 4-bpp RGBA output exceeds the 3-component strip check).
+        let baseline = JpegEncoderConfig::new()
+            .with_progressive(false)
+            .encode(view(img.as_ref()))
+            .unwrap();
+        let baseline_err = dec
+            .clone()
+            .job()
+            .with_limits(ResourceLimits::none().with_max_memory(1))
+            .streaming_decoder(Cow::Borrowed(baseline.data()), &[])
+            .expect_err("baseline streaming_decoder must reject 1-byte max_memory");
+        assert_eq!(
+            baseline_err.error().category(),
+            ErrorCategory::Resource(ResourceError::Limits(LimitKind::Memory)),
+        );
+
+        let mcu_rows = crate::decode::Decoder::new()
+            .scanline_reader(baseline.data())
+            .expect("baseline scanline_reader")
+            .luma_rows_per_mcu() as u64;
+        let strip_min_bytes = 32 * mcu_rows.min(24) * 3;
+        let rgba_row_buf_err = dec
+            .clone()
+            .job()
+            .with_limits(ResourceLimits::none().with_max_memory(strip_min_bytes))
+            .streaming_decoder(
+                Cow::Borrowed(baseline.data()),
+                &[zenpixels::PixelFormat::RGBA8_SRGB],
+            )
+            .expect_err("4-bpp RGBA streaming row_buf must reject strip_min_bytes cap");
+        assert_eq!(
+            rgba_row_buf_err.error().category(),
+            ErrorCategory::Resource(ResourceError::Limits(LimitKind::Memory)),
+        );
+
         // Exact 32x24 dimensions succeed on both push and streaming paths.
         let exact = ResourceLimits::none()
             .with_max_width(32)
