@@ -4794,6 +4794,8 @@ mod tests {
         assert_eq!(reader.height(), height);
         assert!(reader.is_grayscale());
         assert_eq!(reader.num_components(), 1);
+        assert_eq!(reader.chroma_width(), 0);
+        assert_eq!(reader.chroma_height(), 0);
 
         let mut scanline_pixels = vec![0u8; (width * height) as usize];
 
