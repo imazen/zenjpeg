@@ -186,13 +186,21 @@ mod zencodec_f32 {
         expected_crop: Option<[u32; 4]>,
     ) {
         let preferred = core::slice::from_ref(format);
+        let expected = if format.order().has_alpha_slot() {
+            format
+                .clone()
+                .with_alpha(zenpixels::AlphaMode::Opaque)
+                .unwrap()
+        } else {
+            format.clone()
+        };
         let full = make_job()
             .decoder(Cow::Borrowed(data), preferred)
             .unwrap()
             .decode()
             .unwrap();
         let pixels = full.pixels();
-        assert_eq!(pixels.format(), format, "{label}: decode format");
+        assert_eq!(pixels.format(), &expected, "{label}: decode format");
 
         let mut pull = make_job()
             .streaming_decoder(Cow::Owned(data.to_vec()), preferred)
@@ -211,7 +219,7 @@ mod zencodec_f32 {
         );
         let mut count = 0;
         while let Some((y, rows)) = pull.next_batch().unwrap() {
-            assert_eq!(rows.format(), format, "{label}: pull format");
+            assert_eq!(rows.format(), &expected, "{label}: pull format");
             assert_eq!(y, count, "{label}: pull y");
             for i in 0..rows.height() {
                 assert_eq!(
@@ -239,7 +247,7 @@ mod zencodec_f32 {
             assert_eq!(out_info.crop_applied, Some(crop), "{label}: push crop");
         }
         assert_eq!(pushed.height(), pixels.height(), "{label}: push height");
-        assert_eq!(pushed.format(), format, "{label}: push format");
+        assert_eq!(pushed.format(), &expected, "{label}: push format");
         for y in 0..pixels.height() {
             assert_eq!(pushed.row(y), pixels.row(y), "{label}: push row {y}");
         }
