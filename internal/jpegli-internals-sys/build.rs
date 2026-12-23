@@ -25,12 +25,12 @@ fn main() {
     // Let rustc know about our conditional cfg (silences unexpected-cfg lint)
     println!("cargo:rustc-check-cfg=cfg(missing_jpegli_cpp)");
 
-    // Re-probe when the submodule appears or vanishes; without this cargo
-    // replays a cached verdict from a tree state that no longer exists.
-    println!(
-        "cargo:rerun-if-changed={}",
-        jpegli_root.join("CMakeLists.txt").display()
-    );
+    // Cargo treats a missing watched file as changed on every build.
+    // Watch the empty submodule directory until initialization creates
+    // CMakeLists.txt, then track that file so removal is noticed too.
+    let cmake = jpegli_root.join("CMakeLists.txt");
+    let watch = if cmake.exists() { &cmake } else { &jpegli_root };
+    println!("cargo:rerun-if-changed={}", watch.display());
     println!("cargo:rerun-if-env-changed=ZENJPEG_SKIP_CPP");
 
     // Reasons to skip the C++ build and compile this crate EMPTY. Every
@@ -47,7 +47,7 @@ fn main() {
         degrade("ZENJPEG_SKIP_CPP is set");
         return;
     }
-    if !jpegli_root.join("CMakeLists.txt").exists() {
+    if !cmake.exists() {
         degrade(&format!(
             "jpegli-cpp submodule not found at {jpegli_root:?} \
              (init with: git submodule update --init --recursive)"

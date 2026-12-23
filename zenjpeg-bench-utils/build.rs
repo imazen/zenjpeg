@@ -24,12 +24,12 @@ fn main() {
         .unwrap()
         .join("internal")
         .join("jpegli-cpp");
-    // Re-probe when the submodule appears or vanishes; without this cargo
-    // replays a cached verdict from a tree state that no longer exists.
-    println!(
-        "cargo:rerun-if-changed={}",
-        jpegli_root.join("CMakeLists.txt").display()
-    );
+    // Cargo treats a missing watched file as changed on every build.
+    // Watch the empty submodule directory until initialization creates
+    // CMakeLists.txt, then track that file so removal is noticed too.
+    let cmake = jpegli_root.join("CMakeLists.txt");
+    let watch = if cmake.exists() { &cmake } else { &jpegli_root };
+    println!("cargo:rerun-if-changed={}", watch.display());
 
     let cpp_available = match std::env::var("DEP_JPEGLI_INTERNALS_FFI_AVAILABLE") {
         // The sys crate is a dependency (cjpegli-ffi on) and reported its
@@ -38,10 +38,7 @@ fn main() {
         // No metadata: the sys crate is not linked (cjpegli-ffi off, so our
         // FFI code is feature-gated off and the cfg is irrelevant). Fall back
         // to the submodule-presence probe, still honoring the skip override.
-        Err(_) => {
-            std::env::var_os("ZENJPEG_SKIP_CPP").is_none()
-                && jpegli_root.join("CMakeLists.txt").exists()
-        }
+        Err(_) => std::env::var_os("ZENJPEG_SKIP_CPP").is_none() && cmake.exists(),
     };
     if !cpp_available {
         println!("cargo:rustc-cfg=missing_jpegli_cpp");
