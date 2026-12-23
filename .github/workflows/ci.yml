@@ -33,17 +33,27 @@ env:
 
 jobs:
   test:
-    name: Test (${{ matrix.os }})
+    name: Test (${{ matrix.label || matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        suite: [platform]
         os:
           - ubuntu-latest
           - ubuntu-24.04-arm
           - macos-latest
           - windows-latest
           - windows-11-arm
+        # Linux also runs the external references and extra feature builds.
+        # Give each its own runner so neither waits for the platform suite.
+        include:
+          - os: ubuntu-latest
+            suite: references
+            label: Linux references and feature checks
+          - os: ubuntu-latest
+            suite: features
+            label: Linux extended and internal features
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
@@ -86,7 +96,10 @@ jobs:
           key: corpus-${{ runner.os }}-${{ hashFiles('zenjpeg/examples/metadata_corpus_prefetch.rs') }}
           restore-keys: corpus-${{ runner.os }}-
 
+      # Only successful prefetches save a cache. As on i686, an exact
+      # hit needs no build of the prefetch executable.
       - name: Prefetch metadata corpora before parallel tests
+        if: steps.corpus.outputs.cache-hit != 'true'
         shell: bash
         timeout-minutes: 20
         run: |
@@ -102,42 +115,47 @@ jobs:
           key: corpus-${{ runner.os }}-${{ hashFiles('zenjpeg/examples/metadata_corpus_prefetch.rs') }}
 
       - name: Test (defaults)
+        if: matrix.suite == 'platform'
         run: cargo nextest run -p zenjpeg --cargo-profile ci --no-fail-fast --lib --tests
+
+      - name: Test (all user features)
+        if: matrix.suite == 'platform'
+        run: cargo nextest run -p zenjpeg --cargo-profile ci --no-fail-fast --features "parallel,ultrahdr,zencodec,controlled-decode,inventory,extended-metadata,metadata-rewrite,layout,fast-restoration,smart-restoration" --lib --tests
 
       # nextest does not run doctests.
       - name: Doctests
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-latest' && matrix.suite == 'platform'
         run: cargo test -p zenjpeg --profile ci --doc
 
       - name: Build pinned native-precision JPEG oracle
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.suite == 'references'
         shell: bash
         run: |
           bash scripts/build-native-oracle.sh "$HOME/tmp/zenjpeg-oracle"
           echo "ZENJPEG_TURBO_BIN=$HOME/tmp/zenjpeg-oracle/build" >> "$GITHUB_ENV"
 
       - name: Encoder strip padding against libjpeg-turbo
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.suite == 'references'
         run: cargo test -p zenjpeg --profile ci --features parallel --test strip_padding -- --ignored --nocapture
 
       - name: Versioned strip padding decode hashes against libjpeg-turbo
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.suite == 'references'
         run: cargo test -p zenjpeg --profile ci --features parallel --test strip_padding_hashes independent_padding_decode_hashes -- --ignored --nocapture
 
       - name: Progressive decode hashes against libjpeg-turbo
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.suite == 'references'
         run: cargo test -p zenjpeg --profile ci --features parallel --test strip_padding_hashes independent_progressive_decode_hashes -- --ignored --exact --nocapture
 
       - name: Native-precision sample equality with libjpeg-turbo
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.suite == 'references'
         run: cargo test -p zenjpeg --profile ci --test native_precision -- --ignored --test-threads=1
 
       - name: zencodec native-depth exits against libjpeg-turbo
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.suite == 'references'
         run: cargo test -p zenjpeg --profile ci --features zencodec --test zencodec_native_depth -- --ignored
 
       - name: Ten-component reference parity
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.suite == 'references'
         shell: bash
         run: |
           export ZENJPEG_TURBO_SOURCE="$HOME/tmp/zenjpeg-oracle/libjpeg-turbo-3.2.1"
@@ -146,48 +164,45 @@ jobs:
           ZENJPEG_TURBO_BIN="$ZENJPEG_COMPONENT_ORACLE_DIR/build" cargo test -p zenjpeg --profile ci --test multicomponent -- --ignored ten_component_oracle_matrix
 
       - name: Deferred analysis dependencies stay out of release builds
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.suite == 'references'
         run: python3 scripts/check-analysis-dependencies.py
 
-      - name: Test (all user features)
-        run: cargo nextest run -p zenjpeg --cargo-profile ci --no-fail-fast --features "parallel,ultrahdr,zencodec,controlled-decode,inventory,extended-metadata,metadata-rewrite,layout,fast-restoration,smart-restoration" --lib --tests
-
       - name: Test (fast-restoration only, without smart-restoration)
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.suite == 'references'
         run: cargo test -p zenjpeg --profile ci --no-default-features --features fast-restoration --test restoration
       # Narrow feature permutations check which cfg combinations compile and
       # pass, not platform behaviour: every OS already runs the defaults and
       # all user features, so these run on one OS only.
       - name: Shared contracts without inventory
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.suite == 'references'
         run: cargo test -p zenjpeg --profile ci --features zencodec,metadata-rewrite --test shared_contracts
       # Consumers build zenjpeg unoptimized in their debug/test profiles and
       # decode on 2 MiB threads; reader construction must fit 1 MiB there.
       - name: Decoder stack demand (unoptimized)
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.suite == 'references'
         run: cargo test -p zenjpeg --profile unoptimized --features zencodec,controlled-decode --test stack_demand
 
 
       - name: Install lossless metadata oracles
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.suite == 'references'
         run: sudo apt-get update && sudo apt-get install -y libjpeg-turbo-progs libimage-exiftool-perl
 
       - name: Check lossless pixels and secondary metadata with independent readers
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.suite == 'references'
         env:
           ZENJPEG_ORACLE_TOOLS: "1"
         run: cargo test -p zenjpeg --profile ci --features ultrahdr --test lossless_oracle -- --test-threads=1
 
       - name: Inventory disabled through configured jobs
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.suite == 'references'
         run: cargo test -p zenjpeg --profile ci --features zencodec --test inventory_feature
 
       - name: Test (explicit extended JPEG, no other defaults)
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.suite == 'features'
         run: cargo test -p zenjpeg --profile ci --no-default-features --features extended-jpeg --lib --tests
 
       - name: Test (core JPEG without extended capability)
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.suite == 'features'
         run: cargo test -p zenjpeg --profile ci --no-default-features --test extended_jpeg_feature
 
       # One run with every feature that needs no external toolchain, internal
@@ -197,7 +212,7 @@ jobs:
       # build (cpp-parity job); the oracle, corpus and wasm gates need tools
       # other steps install.
       - name: Test (all features, internal included)
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.suite == 'features'
         run: cargo nextest run -p zenjpeg --cargo-profile ci --no-fail-fast --lib --tests --features "parallel,ultrahdr,zencodec,controlled-decode,inventory,extended-metadata,metadata-rewrite,layout,__recompress-expert,__boundary-rd,__bdrd-trace,__expert,__diagnostics,__test-utils,__dev,__profile,__debug-tokens,__alloc-instrument"
 
 
