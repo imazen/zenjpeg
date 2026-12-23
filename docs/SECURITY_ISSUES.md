@@ -222,7 +222,7 @@ These CVEs affect libjpeg-turbo and may inform our security posture.
 It does not call the affected C merged-upsampling routine. Its native reconstruction
 uses widened integer arithmetic and checked Rust slices. Native sample parity,
 malformed headers and truncated inputs are tested in `native_precision`,
-`multicomponent` and `native_hardening`; this is not a claim that safe Rust rules
+`multicomponent` and `decode_suite::native_hardening`; this is not a claim that safe Rust rules
 out every decoding or resource bug. See [native decoding](12bit-lossless-decoding.md).
 
 ---

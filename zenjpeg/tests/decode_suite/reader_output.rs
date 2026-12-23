@@ -276,9 +276,9 @@ fn native_packing_and_unsupported_requests() {
             )
             .is_err()
     );
-    let deep = include_bytes!("../fuzz/seeds/native/11-p12-c3-sof30-mode0-s1.jpg");
-    let gray = include_bytes!("../fuzz/seeds/native/01-p12-c1-sof30-mode0-s1.jpg");
-    let cmyk = include_bytes!("../fuzz/seeds/native/15-p8-c4-sof30-mode0-s1.jpg");
+    let deep = include_bytes!("../../fuzz/seeds/native/11-p12-c3-sof30-mode0-s1.jpg");
+    let gray = include_bytes!("../../fuzz/seeds/native/01-p12-c1-sof30-mode0-s1.jpg");
+    let cmyk = include_bytes!("../../fuzz/seeds/native/15-p8-c4-sof30-mode0-s1.jpg");
     let native = |format| Output::Bounded {
         format,
         via: Reconstruction::Native,
@@ -736,9 +736,9 @@ fn encoded_float_fallback_preserves_transfer() {
         check_float_rows(cfg.clone().deblock(mode), &data, 3, false);
     }
     for bytes in [
-        &include_bytes!("../fuzz/seeds/native/11-p12-c3-sof30-mode0-s1.jpg")[..],
-        include_bytes!("../fuzz/seeds/native/32-p12-c3-sof31-mode0-s1.jpg"),
-        include_bytes!("../fuzz/seeds/native/10-p8-c3-sof30-mode0-s1.jpg"),
+        &include_bytes!("../../fuzz/seeds/native/11-p12-c3-sof30-mode0-s1.jpg")[..],
+        include_bytes!("../../fuzz/seeds/native/32-p12-c3-sof31-mode0-s1.jpg"),
+        include_bytes!("../../fuzz/seeds/native/10-p8-c3-sof30-mode0-s1.jpg"),
     ] {
         check_float_rows(cfg.clone(), bytes, 3, false);
     }
@@ -809,7 +809,7 @@ fn source_reconstruction_never_switches_kernels_or_storage() {
         .scanline_reader(&data)
         .is_err()
     );
-    let deep = include_bytes!("../fuzz/seeds/native/32-p12-c3-sof31-mode0-s1.jpg");
+    let deep = include_bytes!("../../fuzz/seeds/native/32-p12-c3-sof31-mode0-s1.jpg");
     assert!(config(Rows::Rgb8, unclamped).scanline_reader(deep).is_err());
     let by_method = |method| {
         let via = Reconstruction::Unclamped(method);
@@ -894,7 +894,7 @@ fn byte_destination_rejects_word_rows_before_writing() {
 #[test]
 fn cmyk_byte_fallback_respects_rgb_transfer() {
     use zenjpeg::decoder::{OutputTarget, Rows};
-    let jpeg = include_bytes!("../fuzz/seeds/native/15-p8-c4-sof30-mode0-s1.jpg");
+    let jpeg = include_bytes!("../../fuzz/seeds/native/15-p8-c4-sof30-mode0-s1.jpg");
     let mut bytes = DecodeConfig::new()
         .with_output(Rows::Rgb8)
         .scanline_reader(jpeg)

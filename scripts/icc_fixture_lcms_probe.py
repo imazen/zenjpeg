@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What lcms makes of the ICC fixtures in tests/encode_carrier_policy.rs.
+"""What lcms makes of the ICC fixtures in tests/zencodec_suite/encode_carrier_policy.rs.
 
 Builds `not_identified()` (an unidentified RGB profile and the bytes named
 `lcms_2_17_rejects`) and Display P3 itself from zenpixels-convert's

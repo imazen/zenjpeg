@@ -10,7 +10,7 @@
 //! hang.
 
 /// The exact fuzz repro: a 292×259 progressive JPEG (3 scans, malformed DRIs).
-const REPRO: &[u8] = include_bytes!("../fuzz/regression/timeout-progressive-restart-drain-hang");
+const REPRO: &[u8] = include_bytes!("../../fuzz/regression/timeout-progressive-restart-drain-hang");
 
 #[test]
 fn progressive_restart_drain_does_not_hang_47() {

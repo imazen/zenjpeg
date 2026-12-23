@@ -199,12 +199,11 @@ FLOAT_ICC_FEATURES = ('parallel,ultrahdr,zencodec,controlled-decode,inventory,__
                       '__boundary-rd,__expert')
 # Fast, focused targets first: cargo stops at the first failing binary.
 FLOAT_ICC_TESTS = [
-    'float_icc_paths', '--lib', 'decode_into_parity', 'decode_path_dispatch_parity', 'metadata_limits', 'row_planning',
-    'profiled_encode', 'source_color_binding', 'encode_carrier_policy', 'pixel_interchange', 'controlled_decode',
-    'native_precision', 'zencodec_native_depth', 'grayscale_from_colour', 'strip_padding_hashes',
-    'encode_jfif_colour_mode', 'checked_metadata', 'libjpeg_idct_all_paths_parity', 'colorspace_oracles',
-    'colorspace_tiers', 'fuzz_regression', 'decode_cancellation', 'strip_padding', 'native_hardening',
-    'colorspace_paths', 'bundled']
+    'decode_suite', '--lib', 'decode_path_dispatch_parity', 'metadata_suite',
+    'zencodec_suite', 'controlled_decode', 'native_precision',
+    'zencodec_native_depth', 'strip_padding_hashes', 'encode_suite',
+    'colorspace_oracles', 'colorspace_tiers', 'fuzz_regression',
+    'strip_padding', 'colorspace_paths', 'bundled']
 
 
 def test_command(name):

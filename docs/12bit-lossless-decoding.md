@@ -254,7 +254,7 @@ poll the caller's cancellation token and preserve its `StopReason`, including
 `TimedOut`. Reader progress advances by completed output rows; collected buffered
 output reports its final height. The decoder does not finish a borrowed pulse.
 
-`tests/native_hardening.rs` checks every observed cancellation checkpoint for the
+`tests/decode_suite/native_hardening.rs` checks every observed cancellation checkpoint for the
 minimal native fixtures, borrowed/owned reader parity, poisoned stride padding,
 truncated prefixes, malformed marker fields, native output formats and rejected
 processing combinations. It also checks cancellation inside RGB and planar wave

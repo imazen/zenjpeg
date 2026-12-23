@@ -6,7 +6,7 @@
 #![cfg(all(feature = "zencodec", feature = "parallel"))]
 #![forbid(unsafe_code)]
 
-#[path = "../../tools/seq-http-stream/src/lib.rs"]
+#[path = "../../../tools/seq-http-stream/src/lib.rs"]
 mod witnesses;
 
 #[path = "native_streaming/failures.rs"]

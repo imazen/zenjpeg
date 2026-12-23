@@ -385,7 +385,7 @@ fn exif_without_required_orientation_tag_is_refused() {
 
 #[test]
 fn required_srgb_icc_is_verbatim_by_default_but_explicit_drop_refuses() {
-    let sample = include_bytes!("images/ultrahdr_sample.jpg");
+    let sample = include_bytes!("../images/ultrahdr_sample.jpg");
     let input = img_parts::jpeg::Jpeg::from_bytes(sample.as_slice().to_vec().into()).unwrap();
     let icc = input.icc_profile().expect("fixture contains the sRGB ICC");
     assert_eq!(

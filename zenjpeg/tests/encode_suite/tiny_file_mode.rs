@@ -10,7 +10,7 @@
 //! - `Force` + 4:2:0 + q=85 round-trips through the `image` crate.
 //! - `TinyFileMode::Auto` + XYB leaves XYB's canonical output unchanged.
 
-#[path = "../src/test_utils.rs"]
+#[path = "../../src/test_utils.rs"]
 mod test_utils;
 
 use test_utils::{TestImage, generate_gradient_d};

@@ -17,13 +17,9 @@
 //! `scripts/colorspace_mutation_reach.py` (`MUTATION_SET=float-icc`) checks
 //! that a wrong result at each float and ICC site fails a test.
 
-#[path = "support/jpeg_writer.rs"]
-#[allow(dead_code)]
-mod jpeg_writer;
-
+use crate::jpeg_writer::{self, Comp, Segment, Spec, app14, dc_block, jfif};
 use enough::Unstoppable;
 use imgref::ImgRefMut;
-use jpeg_writer::{Comp, Segment, Spec, app14, dc_block, jfif};
 use zenjpeg::decode::{Decoder, OutputTarget};
 use zenjpeg::types::PixelFormat;
 

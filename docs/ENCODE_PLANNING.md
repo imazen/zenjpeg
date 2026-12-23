@@ -54,8 +54,8 @@ time in a one-shot encode, each pushed batch in a row encode. XYB refuses non-sR
 pixels. A policy that leaves no ICC for colour identified as non-sRGB refuses; an
 unidentified metadata ICC can still be stripped.
 
-`tests/source_color_binding.rs` (jpeg-decoder reads back samples and ICC) and
-`tests/row_planning.rs` (3,332 plan-vs-startup cells, streamed header colour,
+`tests/zencodec_suite/source_color_binding.rs` (jpeg-decoder reads back samples and ICC) and
+`tests/zencodec_suite/row_planning.rs` (3,332 plan-vs-startup cells, streamed header colour,
 MPF, cancellation) hold these rules.
 
 ## Measured heap
