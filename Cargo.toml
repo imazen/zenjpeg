@@ -43,8 +43,9 @@ zune-jpeg = "0.5"      # Reference decoder for comparison (fastest pure Rust)
 # Quality metrics
 dssim-core = "3.4"
 fast-ssim2 = { version = "0.8.0", features = ["imgref"] }
+zenpsy-api = { version = "0.1.2", default-features = false }
 # Dev-only quality regression and measurement tooling; not a library dependency.
-zensim = { git = "https://github.com/imazen/zensim", rev = "f6ce89fd6d2675fc124eea7a124417235701c58e" }
+zensim = { git = "https://github.com/imazen/zensim", rev = "0279e9776d8675d0ee8eca527772e9c2925a7dd7" }
 rayon = "1.10"
 
 # Color conversion (for benchmarking/comparison - faster than libyuv)

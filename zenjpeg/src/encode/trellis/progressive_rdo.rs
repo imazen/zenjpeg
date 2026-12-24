@@ -2906,6 +2906,450 @@ fn run_dc_trellis_plane(
     Ok(())
 }
 
+// ============================================================================
+// Single-block empirical trellis + exact rate pricing for perceptual patch RDO
+// ============================================================================
+
+/// Empirical Huffman rate model and single-block trellis quantizer for one color
+/// component, supporting both sequential and multi-scan progressive (including SA)
+/// bitstreams.
+pub(crate) struct EmpiricalPlaneModel(EmpiricalPlaneModelInner);
+
+enum EmpiricalPlaneModelInner {
+    Sequential {
+        ac_table: RateTable,
+        lut: alloc::boxed::Box<AcRateLut>,
+        eob_len: f32,
+        dc_table: RateTable,
+    },
+    Progressive {
+        model: ComponentProgModel,
+        luts: Vec<Option<AcRateLut>>,
+        ref_est: [f32; 8],
+        has_sa: bool,
+        dc_table: RateTable,
+    },
+}
+
+impl EmpiricalPlaneModel {
+    /// Quantize a single raw DCT block at a caller-chosen scalar `lambda` using
+    /// the exact empirical sequential or progressive Viterbi trellis DP, keeping `dc`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn quantize_block(
+        &self,
+        raw_dct: &[i16; DCT_BLOCK_SIZE],
+        qvals_natural: &[u16; DCT_BLOCK_SIZE],
+        lambda_tbl: &[f32; DCT_BLOCK_SIZE],
+        lambda: f32,
+        speed_mode: TrellisSpeedMode,
+        dc: i16,
+    ) -> [i16; DCT_BLOCK_SIZE] {
+        let src = raw_i16_to_i32(raw_dct);
+        let mut natural = [0i16; DCT_BLOCK_SIZE];
+        natural[0] = dc;
+
+        match &self.0 {
+            EmpiricalPlaneModelInner::Sequential { lut, eob_len, .. } => {
+                trellis_band_al0(
+                    &src,
+                    &mut natural,
+                    qvals_natural,
+                    lambda_tbl,
+                    lambda,
+                    lut,
+                    speed_mode,
+                    1,
+                    63,
+                    *eob_len,
+                    *eob_len,
+                );
+            }
+            EmpiricalPlaneModelInner::Progressive {
+                model,
+                luts,
+                ref_est,
+                has_sa,
+                ..
+            } => {
+                let prep = if *has_sa {
+                    let mut p = SaBlockPrep {
+                        x_abs: [0; DCT_BLOCK_SIZE],
+                        signs: [1; DCT_BLOCK_SIZE],
+                        qs: [1; DCT_BLOCK_SIZE],
+                        qvals: [0; DCT_BLOCK_SIZE],
+                        ws: [0.0; DCT_BLOCK_SIZE],
+                        d0: [0.0; DCT_BLOCK_SIZE],
+                        ref_est: *ref_est,
+                    };
+                    for i in 1..DCT_BLOCK_SIZE {
+                        let z = JPEG_NATURAL_ORDER[i] as usize;
+                        let s = src[z];
+                        if s == 0 {
+                            continue;
+                        }
+                        let x = s.abs();
+                        let w = lambda * lambda_tbl[z];
+                        p.d0[i] = (x as f32).powi(2) * w;
+                        let q = 8 * qvals_natural[z] as i32;
+                        let qv = ((x + q / 2) / q).min(1023);
+                        if qv > 0 {
+                            p.x_abs[i] = x;
+                            p.signs[i] = if s < 0 { -1 } else { 1 };
+                            p.qs[i] = q;
+                            p.qvals[i] = qv;
+                            p.ws[i] = w;
+                        }
+                    }
+                    Some(p)
+                } else {
+                    None
+                };
+
+                for (first, lut) in model.first_scans.iter().zip(luts) {
+                    if let Some(lut) = lut {
+                        trellis_band_al0(
+                            &src,
+                            &mut natural,
+                            qvals_natural,
+                            lambda_tbl,
+                            lambda,
+                            lut,
+                            speed_mode,
+                            first.ss as usize,
+                            first.se as usize,
+                            first.eob_allzero,
+                            first.eob_trailing,
+                        );
+                    } else {
+                        trellis_band_sa_first(
+                            prep.as_ref().expect("SA first scan implies prep"),
+                            &mut natural,
+                            first,
+                            speed_mode,
+                        );
+                    }
+                }
+                if let Some(ref p) = prep {
+                    for ref_scan in &model.refine_scans {
+                        trellis_band_sa_refine(p, &mut natural, ref_scan);
+                    }
+                }
+            }
+        }
+
+        let mut zigzag = [0i16; DCT_BLOCK_SIZE];
+        for j in 0..DCT_BLOCK_SIZE {
+            zigzag[JPEG_ZIGZAG_ORDER[j] as usize] = natural[j];
+        }
+        zigzag
+    }
+
+    /// Exact empirical AC entropy bit cost of a zigzag-order quantized block.
+    #[must_use]
+    pub(crate) fn ac_bits(&self, zigzag: &[i16; DCT_BLOCK_SIZE]) -> f64 {
+        match &self.0 {
+            EmpiricalPlaneModelInner::Sequential {
+                ac_table, eob_len, ..
+            } => {
+                let zrl_len = ac_table.get_code_length(0xF0).max(1) as f64;
+                let mut bits = 0.0f64;
+                let mut zero_run = 0u8;
+                for &c in &zigzag[1..] {
+                    if c == 0 {
+                        zero_run += 1;
+                    } else {
+                        while zero_run >= 16 {
+                            bits += zrl_len;
+                            zero_run -= 16;
+                        }
+                        let cat = jpeg_nbits(c);
+                        let sym = (zero_run << 4) | cat;
+                        bits += ac_table.get_code_length(sym).max(1) as f64 + cat as f64;
+                        zero_run = 0;
+                    }
+                }
+                if zero_run > 0 {
+                    bits += *eob_len as f64;
+                }
+                bits
+            }
+            EmpiricalPlaneModelInner::Progressive { model, .. } => {
+                let mut bits = 0.0f64;
+                for first in &model.first_scans {
+                    let ss = first.ss as usize;
+                    let se = first.se as usize;
+                    let al = first.al;
+                    let zrl_len = first.table.get_code_length(0xF0).max(1) as f64;
+                    let mut zero_run = 0u8;
+                    let mut last_nz = 0usize;
+                    for (i, &c) in zigzag.iter().enumerate().take(se + 1).skip(ss) {
+                        let mag = c.unsigned_abs() >> al;
+                        if mag == 0 {
+                            zero_run += 1;
+                        } else {
+                            while zero_run >= 16 {
+                                bits += zrl_len;
+                                zero_run -= 16;
+                            }
+                            let cat = jpeg_nbits(mag as i16);
+                            let sym = (zero_run << 4) | cat;
+                            bits += first.table.get_code_length(sym).max(1) as f64 + cat as f64;
+                            zero_run = 0;
+                            last_nz = i;
+                        }
+                    }
+                    if last_nz == 0 {
+                        bits += first.eob_allzero as f64;
+                    } else if last_nz < se {
+                        bits += first.eob_trailing as f64;
+                    }
+                }
+                for ref_scan in &model.refine_scans {
+                    let ss = ref_scan.ss as usize;
+                    let se = ref_scan.se as usize;
+                    let al = ref_scan.al;
+                    let ah = al + 1;
+                    let zrl_len = ref_scan.table.get_code_length(0xF0).max(1) as f64;
+                    let mut zero_run = 0u8;
+                    let mut last_new = 0usize;
+                    for (i, &c) in zigzag.iter().enumerate().take(se + 1).skip(ss) {
+                        let mag = c.unsigned_abs();
+                        if (mag >> ah) > 0 {
+                            bits += 1.0;
+                        } else if (mag >> al) > 0 {
+                            while zero_run >= 16 {
+                                bits += zrl_len;
+                                zero_run -= 16;
+                            }
+                            let sym = (zero_run << 4) | 1;
+                            bits += ref_scan.table.get_code_length(sym).max(1) as f64 + 1.0;
+                            zero_run = 0;
+                            last_new = i;
+                        } else {
+                            zero_run += 1;
+                        }
+                    }
+                    if last_new == 0 {
+                        bits += ref_scan.eob_allzero as f64;
+                    } else if last_new < se {
+                        bits += ref_scan.eob_trailing as f64;
+                    }
+                }
+                bits
+            }
+        }
+    }
+
+    /// Exact empirical DC differential bit cost (Huffman length + category bits).
+    #[inline]
+    #[must_use]
+    pub(crate) fn dc_diff_bits(&self, diff: i32) -> f64 {
+        let dc_table = match &self.0 {
+            EmpiricalPlaneModelInner::Sequential { dc_table, .. }
+            | EmpiricalPlaneModelInner::Progressive { dc_table, .. } => dc_table,
+        };
+        let cat = jpeg_nbits(diff.clamp(-32767, 32767) as i16);
+        dc_table.get_code_length(cat).max(1) as f64 + cat as f64
+    }
+}
+
+/// Per-component empirical models, distortion tables, and base lambda params for
+/// [`crate::encode::patch_rdo`].
+pub(crate) struct PatchRdoModels {
+    pub(crate) planes: [EmpiricalPlaneModel; 3],
+    pub(crate) lambda_tbls: [[f32; DCT_BLOCK_SIZE]; 3],
+    pub(crate) speed_mode: TrellisSpeedMode,
+    pub(crate) max_dc_val: i32,
+    lambda_params: BlockLambdaParams,
+    pub(crate) cached_scans: Option<Vec<ProgressiveScan>>,
+}
+
+impl PatchRdoModels {
+    /// Compute the baseline trellis lambda for a single raw DCT block.
+    #[inline]
+    #[must_use]
+    pub(crate) fn base_block_lambda(&self, raw_dct: &[i16; DCT_BLOCK_SIZE]) -> f32 {
+        let src = raw_i16_to_i32(raw_dct);
+        self.lambda_params.compute(&src, 1.0)
+    }
+
+    /// Round-to-nearest (zero trellis pruning) AC quantization with fixed DC.
+    #[must_use]
+    pub(crate) fn round_ac_block(
+        raw_dct: &[i16; DCT_BLOCK_SIZE],
+        qvals_natural: &[u16; DCT_BLOCK_SIZE],
+        dc: i16,
+    ) -> [i16; DCT_BLOCK_SIZE] {
+        let src = raw_i16_to_i32(raw_dct);
+        let mut zigzag = [0i16; DCT_BLOCK_SIZE];
+        zigzag[0] = dc;
+        for i in 1..DCT_BLOCK_SIZE {
+            let z = JPEG_NATURAL_ORDER[i] as usize;
+            let s = src[z];
+            if s != 0 {
+                let q = 8 * u32::from(qvals_natural[z]);
+                let qv = ((s.unsigned_abs() + q / 2) / q).min(1023) as i16;
+                zigzag[i] = if s < 0 { -qv } else { qv };
+            }
+        }
+        zigzag
+    }
+}
+
+/// Build empirical sequential or progressive models + distortion tables for patch RDO.
+pub(crate) fn build_patch_rdo_models(
+    config: &ComputedConfig,
+    y_quant: &QuantTable,
+    cb_quant: &QuantTable,
+    cr_quant: &QuantTable,
+    strip: &StripProcessorOutput,
+) -> Result<PatchRdoModels> {
+    let is_color = !config.writes_gray() && !strip.cb_blocks.is_empty();
+    let max_dc_val = if config.use_xyb { 16383 } else { 1023 };
+    let mut trellis_cfg = config.trellis.unwrap_or_default();
+
+    let qybr_rdo: Option<(f32, f32, f32, [f32; 3], [f32; 3])> = if config.use_qybr {
+        if config.qybr_subsampling == crate::encode::encoder_types::QYbrSubsampling::ByQuarter {
+            Some((
+                0.2527,
+                -0.3926,
+                0.1970,
+                [-0.1798, -0.3500, 0.1704],
+                [1.0, 0.6015, 1.7982],
+            ))
+        } else {
+            Some((
+                0.4285,
+                -0.6147,
+                -0.0433,
+                [-0.1674, -0.3500, 0.1704],
+                [1.0, 0.4336, 2.0433],
+            ))
+        }
+    } else {
+        None
+    };
+
+    if let Some((_, _, shift_s2, _, _)) = qybr_rdo {
+        trellis_cfg.lambda_log_scale2 += shift_s2;
+    }
+
+    let base_mode = if config.trellis_rdo == TrellisRdoMode::PerceptualFull {
+        LambdaBaseMode::DampedNorm {
+            norm_scale: PERCEPTUAL_NORM_SCALE,
+            shift_s1: PERCEPTUAL_SHIFT_S1,
+        }
+    } else if let Some((norm_scale, shift_s1, _, _, _)) = qybr_rdo {
+        LambdaBaseMode::DampedNorm {
+            norm_scale,
+            shift_s1,
+        }
+    } else {
+        LambdaBaseMode::MozjpegNorm
+    };
+
+    let (sp_y, sp_cb, sp_cr) = if let Some((_, _, _, sp, _)) = qybr_rdo {
+        (sp[0], sp[1], sp[2])
+    } else if is_color
+        && !config.use_xyb
+        && !config.use_rgb
+        && config.subsampling == Subsampling::S444
+    {
+        (0.15, 0.15, 0.15)
+    } else {
+        (0.0, 0.0, 0.0)
+    };
+    let mut y_lambda_tbl = build_lambda_tbl(&y_quant.values, sp_y);
+    let mut cb_lambda_tbl = build_lambda_tbl(&cb_quant.values, sp_cb);
+    let mut cr_lambda_tbl = build_lambda_tbl(&cr_quant.values, sp_cr);
+    if let Some((_, _, _, _, ch_mult)) = qybr_rdo {
+        for v in &mut y_lambda_tbl {
+            *v *= ch_mult[0];
+        }
+        for v in &mut cb_lambda_tbl {
+            *v *= ch_mult[1];
+        }
+        for v in &mut cr_lambda_tbl {
+            *v *= ch_mult[2];
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    let use_parallel = config.parallel;
+    #[cfg(not(feature = "parallel"))]
+    let use_parallel = false;
+
+    let (planes, cached_scans) = if config.mode == JpegMode::Progressive {
+        let (prog_models, dc_tables, winning_scans) = build_empirical_progressive_models(
+            config,
+            &strip.y_blocks,
+            &strip.cb_blocks,
+            &strip.cr_blocks,
+            is_color,
+            UNSEEN_SYMBOL_BITS,
+            use_parallel,
+        )?;
+        let [m0, m1, m2] = prog_models;
+        let [d0, d1, d2] = dc_tables;
+        let make_prog = |model: ComponentProgModel, dc_table: RateTable| {
+            let mut ref_est = [4.0f32; 8];
+            for r in &model.refine_scans {
+                let a = (r.al as usize).min(ref_est.len() - 1);
+                ref_est[a] = r.table.get_code_length(0x01).max(1) as f32 + 1.0 + (r.al as f32);
+            }
+            let has_sa =
+                model.first_scans.iter().any(|s| s.al > 0) || !model.refine_scans.is_empty();
+            let luts = model
+                .first_scans
+                .iter()
+                .map(|s| (s.al == 0).then(|| AcRateLut::new(&s.table)))
+                .collect();
+            EmpiricalPlaneModel(EmpiricalPlaneModelInner::Progressive {
+                model,
+                luts,
+                ref_est,
+                has_sa,
+                dc_table,
+            })
+        };
+        (
+            [make_prog(m0, d0), make_prog(m1, d1), make_prog(m2, d2)],
+            winning_scans,
+        )
+    } else {
+        let (ac_tables, dc_tables) = build_empirical_sequential_tables(
+            config,
+            &strip.y_blocks,
+            &strip.cb_blocks,
+            &strip.cr_blocks,
+            is_color,
+            UNSEEN_SYMBOL_BITS,
+        )?;
+        let [a0, a1, a2] = ac_tables;
+        let [d0, d1, d2] = dc_tables;
+        let make_seq = |ac_table: RateTable, dc_table: RateTable| {
+            let eob_len = ac_table.get_code_length(0x00).max(1) as f32;
+            let lut = alloc::boxed::Box::new(AcRateLut::new(&ac_table));
+            EmpiricalPlaneModel(EmpiricalPlaneModelInner::Sequential {
+                ac_table,
+                lut,
+                eob_len,
+                dc_table,
+            })
+        };
+        ([make_seq(a0, d0), make_seq(a1, d1), make_seq(a2, d2)], None)
+    };
+
+    Ok(PatchRdoModels {
+        planes,
+        lambda_tbls: [y_lambda_tbl, cb_lambda_tbl, cr_lambda_tbl],
+        speed_mode: trellis_cfg.speed_mode,
+        max_dc_val,
+        lambda_params: BlockLambdaParams::new(&trellis_cfg, base_mode),
+        cached_scans,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

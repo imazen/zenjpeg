@@ -60,6 +60,7 @@ zencodec = { workspace = true }
 zencodec-coroutine = { version = "0.1.0", optional = true }
 zenmeta = { version = "0.1.0", default-features = false, features = ["gainmap"] }
 zenpixels = { workspace = true }
+zenpsy-api = { workspace = true }
 zenpixels-convert = { workspace = true, optional = true }
 garb = { workspace = true }  # SIMD pixel format conversions (rgb↔rgba/bgra)
 tinyvec = { workspace = true }  # Stack-allocated bounded vectors
@@ -170,8 +171,8 @@ img-parts = { workspace = true }
 # our git-rev zensim 0.3.0 — two incompatible `zensim` crates in the graph make
 # `RgbSlice`/`ImageSource` mismatch in dev examples (mozjpeg_parity_tuning).
 # Sourcing zensim-regress from the same rev unifies the graph onto one zensim.
-zensim-regress = { git = "https://github.com/imazen/zensim", rev = "f6ce89fd6d2675fc124eea7a124417235701c58e" }
-zensim = { workspace = true, features = ["classification"] }
+zensim-regress = { git = "https://github.com/imazen/zensim", rev = "0279e9776d8675d0ee8eca527772e9c2925a7dd7" }
+zensim = { workspace = true, features = ["classification", "imgref", "threads", "zenpsy"] }
 
 [features]
 # Qualified whole-source controlled decoding with admitted byte/row storage.

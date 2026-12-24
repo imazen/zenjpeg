@@ -92,6 +92,7 @@ pub mod strip;
 mod symbol_stream;
 
 // v2 types moved to encode root (v2/mod.rs re-exports these for compatibility)
+pub mod auto_pick;
 pub mod byte_encoders;
 #[cfg(feature = "__diagnostics")]
 #[doc(hidden)]
@@ -100,6 +101,7 @@ pub mod encoder_config;
 pub mod encoder_types;
 pub mod exif;
 pub mod extras;
+pub mod patch_rdo;
 pub mod request;
 
 /// Cross-codec uniformity bundle (`__expert`-gated). Mirrors

@@ -104,6 +104,19 @@ struct StreamingOutputState {
     )>,
 }
 
+/// Finalized pre-serialization encoder state retained for [`crate::encode::patch_rdo`].
+pub(crate) struct PreparedRdoState {
+    pub(crate) config: ComputedConfig,
+    pub(crate) y_quant: QuantTable,
+    pub(crate) cb_quant: QuantTable,
+    pub(crate) cr_quant: QuantTable,
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+    pub(crate) layout: super::layout::LayoutParams,
+    pub(crate) strip_output: crate::encode::strip::StripProcessorOutput,
+    pub(crate) cached_scans: Option<Vec<super::config::ProgressiveScan>>,
+}
+
 /// Streaming input JPEG encoder.
 ///
 /// Accepts rows incrementally and outputs JPEG at the end.
@@ -1308,6 +1321,58 @@ impl StreamingEncoder {
         self.finish_into_with_stop(output, Unstoppable)
     }
 
+    /// Ensure raw DCT blocks are retained across all strips (for post-strip patch RDO).
+    pub(crate) fn enable_raw_dct_retention(&mut self) -> Result<()> {
+        debug_assert!(self.streaming.is_none(), "patch RDO requires buffered mode");
+        if !self.processor.retains_raw_dct() {
+            self.processor.set_retain_raw_dct(true, false)?;
+        }
+        Ok(())
+    }
+
+    /// Finalize strips and run any configured heuristic trellis RDO while keeping
+    /// retained raw DCT blocks intact for perceptual [`crate::encode::patch_rdo`] refinement.
+    pub(crate) fn finalize_for_patch_rdo(self, stop: impl Stop) -> Result<PreparedRdoState> {
+        stop.check()?;
+        debug_assert!(self.streaming.is_none(), "patch RDO requires buffered mode");
+        debug_assert_eq!(self.rows_buffered, 0);
+        debug_assert_eq!(self.current_y, self.height);
+
+        let config = self.config;
+        let y_quant = self.y_quant;
+        let cb_quant = self.cb_quant;
+        let cr_quant = self.cr_quant;
+        let width = self.width;
+        let height = self.height;
+        let layout = self.processor.layout.clone();
+
+        let mut strip_output = self.processor.finalize()?;
+        let cached_scans = if config.trellis_rdo != super::trellis::TrellisRdoMode::Legacy {
+            super::trellis::progressive_rdo::run_trellis_rdo(
+                &config,
+                &y_quant,
+                &cb_quant,
+                &cr_quant,
+                &layout,
+                &mut strip_output,
+            )?
+        } else {
+            None
+        };
+
+        Ok(PreparedRdoState {
+            config,
+            y_quant,
+            cb_quant,
+            cr_quant,
+            width,
+            height,
+            layout,
+            strip_output,
+            cached_scans,
+        })
+    }
+
     /// Finishes encoding into provided buffer with cancellation support.
     pub(crate) fn finish_into_with_stop(
         mut self,
@@ -1630,7 +1695,7 @@ impl StreamingEncoder {
 
     /// Builds JPEG output from processed blocks into provided buffer.
     #[allow(clippy::too_many_arguments)]
-    fn build_jpeg_from_blocks_into(
+    pub(crate) fn build_jpeg_from_blocks_into(
         config: &ComputedConfig,
         y_quant: &QuantTable,
         cb_quant: &QuantTable,
