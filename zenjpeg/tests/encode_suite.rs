@@ -12,6 +12,8 @@ mod boundary_rd_integration;
 mod chroma_distance_scale;
 #[path = "encode_suite/chroma_quality_mozjpeg.rs"]
 mod chroma_quality_mozjpeg;
+#[path = "encode_suite/cmyk_ycck_encode.rs"]
+mod cmyk_ycck_encode;
 #[path = "encode_suite/diagnostics_capture.rs"]
 mod diagnostics_capture;
 #[path = "encode_suite/dqt_downgrade.rs"]

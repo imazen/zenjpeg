@@ -823,6 +823,8 @@ impl Stratum<'_> {
             ColorMode::QYbr { subsampling } => EncoderConfig::qybr(q, subsampling),
             ColorMode::Grayscale => EncoderConfig::grayscale(q),
             ColorMode::Rgb => EncoderConfig::rgb(q),
+            ColorMode::Cmyk => EncoderConfig::cmyk(q),
+            ColorMode::Ycck { subsampling } => EncoderConfig::ycck(q, subsampling),
         };
         let family = match (self.family, self.moz_cq_delta) {
             (
@@ -965,6 +967,13 @@ impl Stratum<'_> {
             },
             ColorMode::Grayscale => "gray",
             ColorMode::Rgb => "rgb",
+            ColorMode::Cmyk => "cmyk",
+            ColorMode::Ycck { subsampling } => match subsampling {
+                ChromaSubsampling::Quarter => "ycck420",
+                ChromaSubsampling::None => "ycck444",
+                ChromaSubsampling::HalfHorizontal => "ycck422",
+                ChromaSubsampling::HalfVertical => "ycck440",
+            },
         };
         let mut s = format!("{fam}_{co}_{sc}_{col}");
         if !self.aq {
@@ -1995,6 +2004,44 @@ mod tests {
                 parsed.get_color_mode(),
                 ColorMode::QYbr { subsampling } if subsampling == sub
             ));
+        }
+    }
+
+    #[test]
+    fn sweep_builds_and_names_cmyk_and_ycck_modes() {
+        for (mode, tok) in [
+            (ColorMode::Cmyk, "cmyk"),
+            (
+                ColorMode::Ycck {
+                    subsampling: ChromaSubsampling::None,
+                },
+                "ycck444",
+            ),
+            (
+                ColorMode::Ycck {
+                    subsampling: ChromaSubsampling::Quarter,
+                },
+                "ycck420",
+            ),
+            (
+                ColorMode::Ycck {
+                    subsampling: ChromaSubsampling::HalfHorizontal,
+                },
+                "ycck422",
+            ),
+            (
+                ColorMode::Ycck {
+                    subsampling: ChromaSubsampling::HalfVertical,
+                },
+                "ycck440",
+            ),
+        ] {
+            let mut axes = tiny_axes();
+            axes.color_modes = vec![mode];
+            let plan = SweepBuilder::new(axes, QualityGrid::Explicit(vec![80.0])).plan();
+            assert!(!plan.cells.is_empty());
+            assert!(plan.cells[0].id.contains(tok));
+            assert_eq!(plan.cells[0].config.get_color_mode(), mode);
         }
     }
 }

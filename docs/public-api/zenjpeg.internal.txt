@@ -11,26 +11,26 @@
 #
 #   pub modules                                90
 #   pub types (struct/enum/trait/alias)       352
-#   pub consts/statics                        415
+#   pub consts/statics                        416
 #   free functions                            386
-#   inherent methods                         1331
-#   struct fields                             812
-#   enum variants                             597
+#   inherent methods                         1334
+#   struct fields                             816
+#   enum variants                             606
 #   re-exports                                 14
 #   trait roster entries (type × trait)       752
 #   auto-trait-complete types                 149
 #   auto-trait exceptions                       9
 #
 # per-module pub lines:
-#   (root)                          139
+#   (root)                          141
 #   alloc                             1
 #   color                           131
 #   container                        31
 #   decode                          427
 #   decoder                          50
 #   detect                           46
-#   encode                         1640
-#   encoder                         189
+#   encode                         1654
+#   encoder                         190
 #   entropy                         100
 #   foundation                      360
 #   heuristics                        3
@@ -46,7 +46,7 @@
 #   types                           139
 #   ultrahdr                         11
 
-## items (3803 lines)
+## items (3820 lines)
 
 #[non_exhaustive] #[repr(u8)] pub enum types::ColorSpace [also: decode]
 #[non_exhaustive] pub enum decode::ChromaUpsampling
@@ -161,6 +161,7 @@ pub const fn encode::encoder_types::PixelLayout::bytes_per_pixel(&self) -> usize
 pub const fn encode::encoder_types::PixelLayout::channels(&self) -> usize
 pub const fn encode::encoder_types::PixelLayout::is_16bit(&self) -> bool
 pub const fn encode::encoder_types::PixelLayout::is_bgr(&self) -> bool
+pub const fn encode::encoder_types::PixelLayout::is_cmyk(&self) -> bool
 pub const fn encode::encoder_types::PixelLayout::is_float(&self) -> bool
 pub const fn encode::encoder_types::PixelLayout::is_grayscale(&self) -> bool
 pub const fn encode::encoder_types::PixelLayout::is_ycbcr(&self) -> bool
@@ -530,6 +531,7 @@ pub fn JpegEncoderConfig::with_huffman(self, impl core::convert::Into<encode::en
 pub fn JpegEncoderConfig::with_progressive(self, impl core::convert::Into<encode::encoder_types::ProgressiveScanMode>) -> Self
 pub fn JpegEncoderConfig::with_subsampling(self, encode::encoder_types::ChromaSubsampling) -> Self
 pub fn JpegEncoderConfig::ycbcr(f32, encode::encoder_types::ChromaSubsampling) -> Self
+pub fn JpegEncoderConfig::ycck(f32, encode::encoder_types::ChromaSubsampling) -> Self
 pub fn color::cmyk_adobe_to_rgb(u8, u8, u8, u8) -> (u8, u8, u8) [also: color::ycbcr]
 pub fn color::cmyk_planes_to_cmyk_u8(&[f32], &[f32], &[f32], &[f32], &mut [u8]) [also: color::ycbcr]
 pub fn color::cmyk_planes_to_rgb_u8(&[f32], &[f32], &[f32], &[f32], &mut [u8]) [also: color::ycbcr]
@@ -904,6 +906,7 @@ pub fn encode::encoder_config::EncoderConfig::auto_optimize(self, bool) -> Self
 pub fn encode::encoder_config::EncoderConfig::auto_pick(self) -> encode::auto_pick::AutoPick
 pub fn encode::encoder_config::EncoderConfig::boundary_rd(self, encode::encoder_config::BoundaryRd) -> Self
 pub fn encode::encoder_config::EncoderConfig::clone(&self) -> encode::encoder_config::EncoderConfig
+pub fn encode::encoder_config::EncoderConfig::cmyk(impl core::convert::Into<encode::encoder_types::Quality>) -> Self
 pub fn encode::encoder_config::EncoderConfig::color_mode(self, encode::encoder_types::ColorMode) -> Self
 pub fn encode::encoder_config::EncoderConfig::custom_huffman_tables(self, huffman::optimize::frequency::HuffmanTableSet) -> Self
 pub fn encode::encoder_config::EncoderConfig::deringing(self, bool) -> Self
@@ -969,6 +972,7 @@ pub fn encode::encoder_config::EncoderConfig::xyb(impl core::convert::Into<encod
 pub fn encode::encoder_config::EncoderConfig::xyb_effort(impl core::convert::Into<encode::encoder_types::Quality>, encode::encoder_types::XybSubsampling, encode::encoder_types::Effort) -> Self
 pub fn encode::encoder_config::EncoderConfig::ycbcr(impl core::convert::Into<encode::encoder_types::Quality>, encode::encoder_types::ChromaSubsampling) -> Self
 pub fn encode::encoder_config::EncoderConfig::ycbcr_effort(impl core::convert::Into<encode::encoder_types::Quality>, encode::encoder_types::ChromaSubsampling, encode::encoder_types::Effort) -> Self
+pub fn encode::encoder_config::EncoderConfig::ycck(impl core::convert::Into<encode::encoder_types::Quality>, encode::encoder_types::ChromaSubsampling) -> Self
 pub fn encode::encoder_config::NeighborScope::assert_fields_are_eq(&self)
 pub fn encode::encoder_config::NeighborScope::clone(&self) -> encode::encoder_config::NeighborScope
 pub fn encode::encoder_config::NeighborScope::default() -> encode::encoder_config::NeighborScope
@@ -2774,6 +2778,7 @@ pub encode::ChromaSubsampling::HalfHorizontal
 pub encode::ChromaSubsampling::HalfVertical
 pub encode::ChromaSubsampling::None
 pub encode::ChromaSubsampling::Quarter
+pub encode::ColorMode::Cmyk
 pub encode::ColorMode::Grayscale
 pub encode::ColorMode::QYbr
 pub encode::ColorMode::QYbr::subsampling: encode::encoder_types::QYbrSubsampling
@@ -2782,6 +2787,8 @@ pub encode::ColorMode::Xyb
 pub encode::ColorMode::Xyb::subsampling: encode::encoder_types::XybSubsampling
 pub encode::ColorMode::YCbCr
 pub encode::ColorMode::YCbCr::subsampling: encode::encoder_types::ChromaSubsampling
+pub encode::ColorMode::Ycck
+pub encode::ColorMode::Ycck::subsampling: encode::encoder_types::ChromaSubsampling
 pub encode::ColorPath::Grayscale
 pub encode::ColorPath::QYbr
 pub encode::ColorPath::QYbr::by_subsampling: encode::encoder_types::QYbrSubsampling
@@ -2899,6 +2906,7 @@ pub encode::ParallelEncoding::Auto
 pub encode::PixelLayout::Bgr8Srgb
 pub encode::PixelLayout::Bgra8Srgb
 pub encode::PixelLayout::Bgrx8Srgb
+pub encode::PixelLayout::Cmyk8
 pub encode::PixelLayout::Gray16Linear
 pub encode::PixelLayout::Gray8Srgb
 pub encode::PixelLayout::GrayF32Linear
@@ -3043,6 +3051,7 @@ pub encode::encoder_types::ChromaSubsampling::HalfHorizontal
 pub encode::encoder_types::ChromaSubsampling::HalfVertical
 pub encode::encoder_types::ChromaSubsampling::None
 pub encode::encoder_types::ChromaSubsampling::Quarter
+pub encode::encoder_types::ColorMode::Cmyk
 pub encode::encoder_types::ColorMode::Grayscale
 pub encode::encoder_types::ColorMode::QYbr
 pub encode::encoder_types::ColorMode::QYbr::subsampling: encode::encoder_types::QYbrSubsampling
@@ -3051,6 +3060,8 @@ pub encode::encoder_types::ColorMode::Xyb
 pub encode::encoder_types::ColorMode::Xyb::subsampling: encode::encoder_types::XybSubsampling
 pub encode::encoder_types::ColorMode::YCbCr
 pub encode::encoder_types::ColorMode::YCbCr::subsampling: encode::encoder_types::ChromaSubsampling
+pub encode::encoder_types::ColorMode::Ycck
+pub encode::encoder_types::ColorMode::Ycck::subsampling: encode::encoder_types::ChromaSubsampling
 pub encode::encoder_types::DownsamplingMethod::Box
 pub encode::encoder_types::DownsamplingMethod::GammaAware
 pub encode::encoder_types::DownsamplingMethod::GammaAwareIterative
@@ -3075,6 +3086,7 @@ pub encode::encoder_types::ParallelEncoding::Auto
 pub encode::encoder_types::PixelLayout::Bgr8Srgb
 pub encode::encoder_types::PixelLayout::Bgra8Srgb
 pub encode::encoder_types::PixelLayout::Bgrx8Srgb
+pub encode::encoder_types::PixelLayout::Cmyk8
 pub encode::encoder_types::PixelLayout::Gray16Linear
 pub encode::encoder_types::PixelLayout::Gray8Srgb
 pub encode::encoder_types::PixelLayout::GrayF32Linear
@@ -3397,6 +3409,7 @@ pub encode::v2::ChromaSubsampling::HalfHorizontal
 pub encode::v2::ChromaSubsampling::HalfVertical
 pub encode::v2::ChromaSubsampling::None
 pub encode::v2::ChromaSubsampling::Quarter
+pub encode::v2::ColorMode::Cmyk
 pub encode::v2::ColorMode::Grayscale
 pub encode::v2::ColorMode::QYbr
 pub encode::v2::ColorMode::QYbr::subsampling: encode::encoder_types::QYbrSubsampling
@@ -3405,6 +3418,8 @@ pub encode::v2::ColorMode::Xyb
 pub encode::v2::ColorMode::Xyb::subsampling: encode::encoder_types::XybSubsampling
 pub encode::v2::ColorMode::YCbCr
 pub encode::v2::ColorMode::YCbCr::subsampling: encode::encoder_types::ChromaSubsampling
+pub encode::v2::ColorMode::Ycck
+pub encode::v2::ColorMode::Ycck::subsampling: encode::encoder_types::ChromaSubsampling
 pub encode::v2::DownsamplingMethod::Box
 pub encode::v2::DownsamplingMethod::GammaAware
 pub encode::v2::DownsamplingMethod::GammaAwareIterative
@@ -3412,6 +3427,7 @@ pub encode::v2::ParallelEncoding::Auto
 pub encode::v2::PixelLayout::Bgr8Srgb
 pub encode::v2::PixelLayout::Bgra8Srgb
 pub encode::v2::PixelLayout::Bgrx8Srgb
+pub encode::v2::PixelLayout::Cmyk8
 pub encode::v2::PixelLayout::Gray16Linear
 pub encode::v2::PixelLayout::Gray8Srgb
 pub encode::v2::PixelLayout::GrayF32Linear
@@ -3448,6 +3464,7 @@ pub encoder::BoundaryRd::On(encode::encoder_config::BoundaryRdConfig)
 pub encoder::ColorMode::QYbr::subsampling: encode::encoder_types::QYbrSubsampling
 pub encoder::ColorMode::Xyb::subsampling: encode::encoder_types::XybSubsampling
 pub encoder::ColorMode::YCbCr::subsampling: encode::encoder_types::ChromaSubsampling
+pub encoder::ColorMode::Ycck::subsampling: encode::encoder_types::ChromaSubsampling
 pub encoder::ColorPath::Grayscale
 pub encoder::ColorPath::QYbr
 pub encoder::ColorPath::QYbr::by_subsampling: encode::encoder_types::QYbrSubsampling

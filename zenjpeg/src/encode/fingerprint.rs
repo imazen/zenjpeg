@@ -66,6 +66,8 @@ pub(crate) fn resolved_fingerprint(config: &EncoderConfig, layout: PixelLayout) 
         color_mode,
         ColorMode::YCbCr {
             subsampling: ChromaSubsampling::Quarter
+        } | ColorMode::Ycck {
+            subsampling: ChromaSubsampling::Quarter
         }
     ) && !layout.is_grayscale();
     let tables = resolve_quant_tables(TableResolveInputs {
@@ -79,7 +81,7 @@ pub(crate) fn resolved_fingerprint(config: &EncoderConfig, layout: PixelLayout) 
                 subsampling: super::encoder_types::QYbrSubsampling::ByQuarter
             }
         ),
-        use_rgb: matches!(color_mode, ColorMode::Rgb),
+        use_rgb: matches!(color_mode, ColorMode::Rgb | ColorMode::Cmyk),
         is_420,
         allow_16bit: *allow_16bit_quant_tables,
     });

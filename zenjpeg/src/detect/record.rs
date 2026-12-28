@@ -154,6 +154,10 @@ pub enum ColorFront {
     Rgb,
     /// QYbr constant-luminance opponent color space (ICC-tagged).
     QYbr,
+    /// 4-component untransformed CMYK (Adobe APP14 transform=0).
+    Cmyk,
+    /// 4-component YCCK (Adobe APP14 transform=2).
+    Ycck,
     /// A value this reader does not know.
     Unknown(u8),
 }
@@ -527,7 +531,7 @@ codes!(TableSource {
     Zen = 6,
     ZenSharedChroma = 7,
 });
-codes!(ColorFront { YCbCr = 0, Xyb = 1, Grayscale = 2, Rgb = 3, QYbr = 4 });
+codes!(ColorFront { YCbCr = 0, Xyb = 1, Grayscale = 2, Rgb = 3, QYbr = 4, Cmyk = 5, Ycck = 6 });
 codes!(SubsamplingCode {
     Full = 0,
     Quarter = 1,
