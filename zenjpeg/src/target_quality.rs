@@ -24,6 +24,163 @@
 
 use alloc::vec::Vec;
 
+use enough::Stop;
+use zenpsy_api::{Direction, EvalOpts, FrameView, PrepareReference, WarmReference};
+
+use crate::decode::DecodeConfig;
+use crate::encode::encoder_config::EncoderConfig;
+use crate::encode::encoder_types::{PixelLayout, Quality};
+use crate::error::Error;
+use crate::foundation::alloc::checked_size_2d;
+
+/// Safeguarded 1D bracketed secant / two-point extrapolation stepper shared by
+/// [`search_target`] and [`crate::encode::auto_pick::AutoPick`].
+///
+/// Tracks the tightest known lower bound `lo` (`f(q) < target`) and upper bound
+/// `hi` (`f(q) >= target`) for a monotone increasing curve `f(q)`, plus the
+/// previous same-side iterate so unbracketed searches extrapolate along the
+/// empirical slope instead of stepping blindly.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SecantBracket {
+    min_q: f32,
+    max_q: f32,
+    step: f32,
+    margin: f64,
+    lo: Option<(f32, f64)>,
+    hi: Option<(f32, f64)>,
+    prev_lo: Option<(f32, f64)>,
+    prev_hi: Option<(f32, f64)>,
+}
+
+impl SecantBracket {
+    #[must_use]
+    pub(crate) fn new(min_q: f32, max_q: f32, step: f32, margin: f64) -> Self {
+        let (min_q, max_q) = if min_q <= max_q {
+            (min_q, max_q)
+        } else {
+            (max_q, min_q)
+        };
+        Self {
+            min_q,
+            max_q,
+            step: step.max(1.0 / 64.0),
+            margin: margin.clamp(0.01, 0.45),
+            lo: None,
+            hi: None,
+            prev_lo: None,
+            prev_hi: None,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn record_lo(&mut self, q: f32, val: f64) {
+        self.prev_lo = self.lo;
+        self.lo = Some((q, val));
+    }
+
+    #[inline]
+    pub(crate) fn record_hi(&mut self, q: f32, val: f64) {
+        self.prev_hi = self.hi;
+        self.hi = Some((q, val));
+    }
+
+    #[inline]
+    pub(crate) fn hi(&self) -> Option<(f32, f64)> {
+        self.hi
+    }
+
+    /// Safeguarded secant interpolation between `(lq, lv)` and `(hq, hv)`.
+    #[inline]
+    pub(crate) fn interpolate(lq: f32, lv: f64, hq: f32, hv: f64, target: f64, margin: f64) -> f32 {
+        let span = hq - lq;
+        let dv = hv - lv;
+        if dv.abs() > 1e-9 {
+            let t = ((target - lv) / dv).clamp(margin, 1.0 - margin) as f32;
+            lq + t * span
+        } else {
+            lq + span * 0.5
+        }
+    }
+
+    /// Propose the next quality probe, or `None` when the bracket has reached
+    /// `step` resolution, pinned at a bound, or would repeat `cur_q`.
+    ///
+    /// - When both `lo` and `hi` are known, interpolates with safeguarded secant.
+    /// - When only one side is known:
+    ///   - If `jump_to_bound` is `true` (e.g., penultimate probe), jumps directly
+    ///     to `max_q` (when only `lo` is known) or `min_q` (when only `hi` is known).
+    ///   - Otherwise, if a previous same-side iterate gives a positive empirical
+    ///     slope, extrapolates along the secant line (clamped to move at least
+    ///     `min_extrap_step` toward the target).
+    ///   - Otherwise calls `fallback_up(lq, lv)` / `fallback_down(hq, hv)`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn next_q(
+        &self,
+        target: f64,
+        cur_q: f32,
+        jump_to_bound: bool,
+        min_up_step: f32,
+        min_down_step: f32,
+        snap_to_grid: bool,
+        fallback_up: impl FnOnce(f32, f64) -> f32,
+        fallback_down: impl FnOnce(f32, f64) -> f32,
+    ) -> Option<f32> {
+        let raw = match (self.lo, self.hi) {
+            (Some((lq, ls)), Some((hq, hs))) => {
+                if (hq - lq) <= self.step {
+                    return None;
+                }
+                Self::interpolate(lq, ls, hq, hs, target, self.margin)
+            }
+            (Some((lq, ls)), None) => {
+                if (self.max_q - lq) < self.step * 0.5 {
+                    return None;
+                }
+                if jump_to_bound {
+                    self.max_q
+                } else if let Some((pq, ps)) = self.prev_lo
+                    && (lq - pq).abs() > 1e-4
+                    && (ls - ps) / f64::from(lq - pq) > 1e-4
+                {
+                    let slope = (ls - ps) / f64::from(lq - pq);
+                    let est = f64::from(lq) + (target - ls) / slope;
+                    (est as f32).clamp((lq + min_up_step).min(self.max_q), self.max_q)
+                } else {
+                    fallback_up(lq, ls).min(self.max_q)
+                }
+            }
+            (None, Some((hq, hs))) => {
+                if (hq - self.min_q) < self.step * 0.5 {
+                    return None;
+                }
+                if jump_to_bound {
+                    self.min_q
+                } else if let Some((pq, ps)) = self.prev_hi
+                    && (pq - hq).abs() > 1e-4
+                    && (ps - hs) / f64::from(pq - hq) > 1e-4
+                {
+                    let slope = (ps - hs) / f64::from(pq - hq);
+                    let est = f64::from(hq) - (hs - target) / slope;
+                    (est as f32).clamp(self.min_q, (hq - min_down_step).max(self.min_q))
+                } else {
+                    fallback_down(hq, hs).max(self.min_q)
+                }
+            }
+            (None, None) => return None,
+        };
+
+        let snapped = if snap_to_grid {
+            ((raw / self.step).round() * self.step).clamp(self.min_q, self.max_q)
+        } else {
+            raw.clamp(self.min_q, self.max_q)
+        };
+        if (snapped - cur_q).abs() < self.step * 0.5 {
+            return None;
+        }
+        Some(snapped)
+    }
+}
+
 /// Search configuration for [`search_target`] / [`encode_with_target`].
 #[derive(Debug, Clone)]
 pub struct TargetOptions {
@@ -119,9 +276,7 @@ where
     let mut best_reaching: Option<(f32, f64)> = None;
     let mut best_any: Option<(f32, f64)> = None;
 
-    // Bracket: lo = highest q known BELOW target, hi = lowest q known AT/ABOVE.
-    let mut lo: Option<(f32, f64)> = None;
-    let mut hi: Option<(f32, f64)> = None;
+    let mut bracket = SecantBracket::new(min_q, max_q, options.quality_step, 0.1);
 
     let mut q = options
         .q_start
@@ -129,7 +284,6 @@ where
         .unwrap_or_else(|| anchor_guess(target))
         .clamp(min_q, max_q);
     let mut encodes = 0u8;
-    let step = options.quality_step.max(1.0 / 64.0);
 
     while encodes < max_encodes {
         let s = trial(q)?;
@@ -146,53 +300,23 @@ where
             break;
         }
         if s < target {
-            lo = Some((q, s));
+            bracket.record_lo(q, s);
         } else {
-            hi = Some((q, s));
+            bracket.record_hi(q, s);
         }
 
-        let next = match (lo, hi) {
-            (Some((lq, ls)), Some((hq, hs))) => {
-                let span = hq - lq;
-                if span <= step {
-                    break; // bracket at the quality-step resolution floor
-                }
-                let sec = if (hs - ls).abs() > 1e-9 {
-                    lq + ((target - ls) / (hs - ls)) as f32 * span
-                } else {
-                    lq + span / 2.0
-                };
-                // Clamp away from endpoints so the bracket provably shrinks.
-                sec.clamp(lq + span * 0.1, hq - span * 0.1)
-            }
-            (Some((lq, ls)), None) => {
-                // Under target, no upper bracket yet: extrapolate up.
-                let up = (((target - ls) as f32) * 1.2).max(4.0);
-                let n = (lq + up).min(max_q);
-                if n <= lq + step * 0.5 {
-                    break; // pinned at max_quality and still short
-                }
-                n
-            }
-            (None, Some((hq, hs))) => {
-                // At/above target, no lower bracket yet: extrapolate down.
-                let down = (((hs - target) as f32) * 1.2).max(4.0);
-                let n = (hq - down).max(min_q);
-                if n >= hq - step * 0.5 {
-                    break; // pinned at min_quality and still over
-                }
-                n
-            }
-            (None, None) => unreachable!("one of lo/hi is set after a trial"),
-        };
-
-        // Snap to the quality-step grid (zenjpeg quality is float-valued;
-        // the step is a search resolution, not a codec constraint) and stop
-        // if the search would repeat the same quality.
-        let next = ((next / step).round() * step).clamp(min_q, max_q);
-        if (next - q).abs() < step * 0.5 {
+        let Some(next) = bracket.next_q(
+            target,
+            q,
+            false,
+            4.0,
+            4.0,
+            true,
+            |lq, ls| lq + (((target - ls) as f32) * 1.2).max(4.0),
+            |hq, hs| hq - (((hs - target) as f32) * 1.2).max(4.0),
+        ) else {
             break;
-        }
+        };
         q = next;
     }
 
@@ -259,6 +383,90 @@ where
         .map(|(_, b)| b)
         .unwrap_or_default();
     Ok(TargetedEncode { data, search })
+}
+
+/// Run the target-quality loop directly against any [`zenpsy_api::PrepareReference`]
+/// metric (`zensim`, `fast-ssim2`, `butteraugli`, or custom).
+///
+/// Precomputes the reference representation once via `metric.warm_reference`,
+/// then searches quality via [`encode_with_target`] using `base_config` for
+/// encoding and `DecodeConfig::new().auto_orient(false)` for reconstruction.
+///
+/// For lower-is-better metrics ([`Direction::Lower`], e.g. Butteraugli/DSSIM),
+/// scores are negated automatically so higher values always mean better fidelity
+/// (pass a negated `target`, e.g. `-1.0` for `butteraugli <= 1.0`).
+#[allow(clippy::too_many_arguments)]
+pub fn encode_rgb8_with_zenpsy<M: PrepareReference>(
+    base_config: &EncoderConfig,
+    rgb: &[u8],
+    width: u32,
+    height: u32,
+    target: f64,
+    options: &TargetOptions,
+    metric: &M,
+    stop: impl Stop,
+) -> crate::error::Result<TargetedEncode> {
+    if width == 0 || height == 0 {
+        return Err(Error::invalid_dimensions(
+            width,
+            height,
+            "dimensions must be non-zero",
+        ));
+    }
+    let pixels = checked_size_2d(width as usize, height as usize)?;
+    let expected = checked_size_2d(pixels, 3)?;
+    if rgb.len() != expected {
+        return Err(Error::invalid_buffer_size(expected, rgb.len()));
+    }
+    stop.check()?;
+
+    let stride = checked_size_2d(width as usize, 3)?;
+    let ref_view = FrameView::Packed(
+        zenpixels::PixelView::new(rgb, width, height, stride, &zenpixels::formats::RGB8_SRGB)
+            .expect("validated RGB8 dimensions"),
+    );
+    let mut prepared = metric
+        .warm_reference(&ref_view, EvalOpts::new())
+        .map_err(|e| Error::invalid_config(alloc::format!("zenpsy prepare failed: {e}")))?;
+
+    let dec = DecodeConfig::new().auto_orient(false);
+    encode_with_target(target, options, |q| {
+        stop.check()?;
+        let cfg = base_config.clone().quality(Quality::ApproxJpegli(q));
+        let mut enc = cfg.encode_from_bytes(width, height, PixelLayout::Rgb8Srgb)?;
+        enc.push_packed(rgb, &stop)?;
+        let jpeg = enc.finish()?;
+        let decoded = dec.decode(&jpeg, &stop)?;
+        let dec_pixels = decoded
+            .into_pixels_u8()
+            .expect("default Srgb8 decoder always yields u8 pixels");
+        let cand_view = FrameView::Packed(
+            zenpixels::PixelView::new(
+                &dec_pixels,
+                width,
+                height,
+                stride,
+                &zenpixels::formats::RGB8_SRGB,
+            )
+            .expect("decoded RGB8 matches input dimensions"),
+        );
+        let mut score_val = None;
+        prepared
+            .with_evaluation(&cand_view, EvalOpts::new(), &mut |eval| {
+                if let Some(s) = eval.primary_score() {
+                    score_val = Some(match s.spec.direction() {
+                        Direction::Lower => -s.value,
+                        _ => s.value,
+                    });
+                }
+                Ok(())
+            })
+            .map_err(|e| Error::invalid_config(alloc::format!("zenpsy evaluate failed: {e}")))?;
+        let score = score_val.ok_or_else(|| {
+            Error::invalid_config("zenpsy metric emitted no primary score".into())
+        })?;
+        Ok((jpeg, score))
+    })
 }
 
 #[cfg(test)]
@@ -458,5 +666,105 @@ mod tests {
             Err::<(alloc::vec::Vec<u8>, f64), _>("enc-fail")
         });
         assert!(matches!(r, Err("enc-fail")));
+    }
+
+    #[test]
+    fn secant_bracket_handles_reversed_bounds_flat_intervals_and_bound_jumps() {
+        // Reversed (min_q > max_q) swaps cleanly
+        let b = SecantBracket::new(90.0, 10.0, 1.0, 0.15);
+        assert_eq!(b.hi(), None);
+        assert_eq!(
+            b.next_q(
+                50.0,
+                50.0,
+                false,
+                4.0,
+                2.0,
+                false,
+                |q, _| q + 5.0,
+                |q, _| q - 5.0
+            ),
+            None
+        );
+
+        // Flat bracket (dv == 0) bisects to midpoint
+        let mid = SecantBracket::interpolate(20.0, 50.0, 80.0, 50.0, 60.0, 0.15);
+        assert!((mid - 50.0).abs() < 1e-6);
+
+        // lo-only jump_to_bound -> max_q, plus repeated q -> fallback_up
+        let mut b_lo = SecantBracket::new(10.0, 95.0, 1.0, 0.15);
+        b_lo.record_lo(40.0, 60.0);
+        assert_eq!(
+            b_lo.next_q(
+                80.0,
+                40.0,
+                true,
+                4.0,
+                2.0,
+                false,
+                |q, _| q + 10.0,
+                |q, _| q - 10.0
+            ),
+            Some(95.0)
+        );
+        b_lo.record_lo(40.0, 61.0);
+        assert_eq!(
+            b_lo.next_q(
+                80.0,
+                40.0,
+                false,
+                4.0,
+                2.0,
+                false,
+                |q, _| q + 10.0,
+                |q, _| q - 10.0
+            ),
+            Some(50.0)
+        );
+        // hi-only jump_to_bound -> min_q, repeated q -> fallback_down, and non-positive slope
+        let mut b_hi = SecantBracket::new(10.0, 95.0, 1.0, 0.15);
+        b_hi.record_hi(70.0, 90.0);
+        assert_eq!(
+            b_hi.next_q(
+                80.0,
+                70.0,
+                true,
+                4.0,
+                2.0,
+                false,
+                |q, _| q + 10.0,
+                |q, _| q - 10.0
+            ),
+            Some(10.0)
+        );
+        b_hi.record_hi(70.0, 89.0);
+        assert_eq!(
+            b_hi.next_q(
+                80.0,
+                70.0,
+                false,
+                4.0,
+                2.0,
+                false,
+                |q, _| q + 10.0,
+                |q, _| q - 10.0
+            ),
+            Some(60.0)
+        );
+        // Unbracketed hi-only with non-positive slope uses fallback_down
+        b_hi.record_hi(50.0, 95.0);
+        assert!(
+            b_hi.next_q(
+                80.0,
+                50.0,
+                false,
+                4.0,
+                2.0,
+                false,
+                |q, _| q + 10.0,
+                |q, _| q - 10.0
+            )
+            .is_some()
+        );
     }
 }

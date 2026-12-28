@@ -9,9 +9,16 @@ use enough::Stop;
 use super::encoder_config::EncoderConfig;
 use super::encoder_types::{PixelLayout, YCbCrPlanes};
 use super::extras::inject_encoder_segments;
-use super::streaming::StreamingEncoder;
+use super::streaming::{PreparedRdoState, StreamingEncoder};
 use crate::error::{Error, Result};
 use crate::foundation::consts::MAX_ICC_BYTES_PER_MARKER;
+
+/// Editable pre-serialization state produced by [`BytesEncoder::finalize_for_patch_rdo`].
+pub(crate) struct PreparedBytesRdo {
+    pub(crate) config: EncoderConfig,
+    pub(crate) output: OutputPlan,
+    pub(crate) state: PreparedRdoState,
+}
 
 /// Encoder for raw byte input with explicit pixel layout.
 ///
@@ -487,6 +494,82 @@ impl BytesEncoder {
 
     // === Finish ===
 
+    /// Enable raw DCT retention on the inner strip processor for patch RDO.
+    pub(crate) fn enable_raw_dct_retention(&mut self) -> Result<()> {
+        self.inner.enable_raw_dct_retention()
+    }
+
+    /// Finalize pushed strips into an editable block-level RDO state.
+    pub(crate) fn finalize_for_patch_rdo(self, stop: impl Stop) -> Result<PreparedBytesRdo> {
+        debug_assert_eq!(self.inner.rows_pushed() as u32, self.height);
+        let state = self.inner.finalize_for_patch_rdo(stop)?;
+        Ok(PreparedBytesRdo {
+            config: self.config,
+            output: self.output,
+            state,
+        })
+    }
+
+    /// Serialize an edited [`PreparedBytesRdo`] state into a complete JPEG bitstream
+    /// with all configured metadata segments and ICC profiles applied.
+    pub(crate) fn finish_from_rdo_state(
+        mut prepared: PreparedBytesRdo,
+        output: &mut Vec<u8>,
+        stop: impl Stop,
+    ) -> Result<()> {
+        prepared.state.strip_output.drop_raw_dct();
+        StreamingEncoder::build_jpeg_from_blocks_into(
+            &prepared.state.config,
+            &prepared.state.y_quant,
+            &prepared.state.cb_quant,
+            &prepared.state.cr_quant,
+            prepared.state.width,
+            prepared.state.height,
+            prepared.state.strip_output,
+            prepared.state.cached_scans.as_deref(),
+            output,
+            stop,
+        )?;
+        prepared.output.apply(&mut prepared.config, output)
+    }
+
+    /// Emit a JPEG snapshot from a borrowed [`PreparedBytesRdo`] without consuming it
+    /// (used to record exact baseline size and fallback bytes before patch RDO mutates blocks).
+    pub(crate) fn serialize_rdo_snapshot(
+        prepared: &PreparedBytesRdo,
+        output: &mut Vec<u8>,
+        stop: impl Stop,
+    ) -> Result<()> {
+        let snap = crate::encode::strip::StripProcessorOutput {
+            y_blocks: prepared.state.strip_output.y_blocks.clone(),
+            cb_blocks: prepared.state.strip_output.cb_blocks.clone(),
+            cr_blocks: prepared.state.strip_output.cr_blocks.clone(),
+            aq_strengths: Vec::new(),
+            stats: Default::default(),
+            y_dc_raw: Vec::new(),
+            cb_dc_raw: Vec::new(),
+            cr_dc_raw: Vec::new(),
+            y_raw_dct: Vec::new(),
+            cb_raw_dct: Vec::new(),
+            cr_raw_dct: Vec::new(),
+        };
+        let mut cfg = prepared.config.clone();
+        let mut out_plan = prepared.output.clone();
+        StreamingEncoder::build_jpeg_from_blocks_into(
+            &prepared.state.config,
+            &prepared.state.y_quant,
+            &prepared.state.cb_quant,
+            &prepared.state.cr_quant,
+            prepared.state.width,
+            prepared.state.height,
+            snap,
+            prepared.state.cached_scans.as_deref(),
+            output,
+            stop,
+        )?;
+        out_plan.apply(&mut cfg, output)
+    }
+
     /// Finish encoding, return JPEG bytes.
     ///
     pub fn finish(self) -> Result<Vec<u8>> {
@@ -767,6 +850,7 @@ fn drop_caller_colour_signals(
 /// Metadata is normalized once, before encoding. Only an ICC profile without
 /// an MPF directory uses the direct, fallible APP2 writer. MPF needs every
 /// marker in the segment list when computing its image offsets.
+#[derive(Clone)]
 pub(crate) struct OutputPlan {
     direct_icc: Option<Vec<u8>>,
     pub(super) max_output: Option<u64>,

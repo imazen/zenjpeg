@@ -275,9 +275,9 @@ dependencies = [
 
 [[package]]
 name = "base64"
-version = "0.22.1"
+version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
+checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "bit-set"
@@ -3513,6 +3513,7 @@ dependencies = [
  "zenpixels 0.6.0",
  "zenpixels-convert 0.6.1",
  "zenpng",
+ "zenpsy-api",
  "zenresize",
  "zensim",
  "zensim-regress",
@@ -3695,6 +3696,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "zenpsy-api"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "daa785df9bd403ca91cb35d4eaf7ad1a9d8c07cf57f3760b6f922f6cedf6a3f1"
+dependencies = [
+ "enough",
+ "how-far",
+ "whereat",
+ "zenpixels 0.6.0",
+]
+
+[[package]]
 name = "zenresize"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3715,25 +3728,27 @@ dependencies = [
 [[package]]
 name = "zensim"
 version = "0.3.0"
-source = "git+https://github.com/imazen/zensim?rev=f6ce89fd6d2675fc124eea7a124417235701c58e#f6ce89fd6d2675fc124eea7a124417235701c58e"
+source = "git+https://github.com/imazen/zensim?rev=0279e9776d8675d0ee8eca527772e9c2925a7dd7#0279e9776d8675d0ee8eca527772e9c2925a7dd7"
 dependencies = [
  "archmage 0.9.33",
  "bytemuck",
  "enough",
+ "how-far",
  "imgref",
  "libm",
- "linear-srgb 0.6.15",
+ "linear-srgb 0.7.1",
  "magetypes",
  "rayon",
  "rgb",
  "thiserror 2.0.21",
  "zenpredict",
+ "zenpsy-api",
 ]
 
 [[package]]
 name = "zensim-regress"
 version = "0.4.0"
-source = "git+https://github.com/imazen/zensim?rev=f6ce89fd6d2675fc124eea7a124417235701c58e#f6ce89fd6d2675fc124eea7a124417235701c58e"
+source = "git+https://github.com/imazen/zensim?rev=0279e9776d8675d0ee8eca527772e9c2925a7dd7#0279e9776d8675d0ee8eca527772e9c2925a7dd7"
 dependencies = [
  "base64",
  "fs2",

@@ -1429,6 +1429,12 @@ impl StripProcessor {
         self.parallel = enable;
     }
 
+    /// Whether raw DCT retention is currently enabled.
+    #[inline]
+    pub(crate) fn retains_raw_dct(&self) -> bool {
+        self.retain_raw_dct
+    }
+
     /// Enable retaining raw f32 DCT blocks across all strips for post-strip two-pass
     /// empirical/perceptual trellis RDO. Pre-allocates with fallible capacity reservation.
     pub(crate) fn set_retain_raw_dct(

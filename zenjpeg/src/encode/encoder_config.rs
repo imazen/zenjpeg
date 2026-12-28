@@ -1642,6 +1642,21 @@ impl EncoderConfig {
         self.qybr_icc_profile
     }
 
+    /// Create an [`AutoPick`](super::auto_pick::AutoPick) builder inheriting this
+    /// configuration's encoding settings to automatically choose the best
+    /// `(color space × subsampling)` mode.
+    #[must_use]
+    pub fn auto_pick(self) -> super::auto_pick::AutoPick {
+        super::auto_pick::AutoPick::new(self)
+    }
+
+    /// Create a [`PatchRdo`](super::patch_rdo::PatchRdo) perceptual block-level
+    /// rate-distortion optimizer inheriting this configuration's encoding settings.
+    #[must_use]
+    pub fn patch_rdo(self) -> super::patch_rdo::PatchRdo {
+        super::patch_rdo::PatchRdo::new(self)
+    }
+
     // === Boundary-RD (issue #91, feature = "__boundary-rd") ===
 
     /// Enable or disable boundary-continuity refinement (issue #91).

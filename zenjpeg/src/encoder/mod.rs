@@ -158,6 +158,7 @@ pub use crate::encode::diagnostics;
 pub use crate::codec::JpegCustomParams;
 pub use crate::encode::HuffmanSymbolFrequencies;
 pub use crate::encode::Stop;
+pub use crate::encode::auto_pick;
 pub use crate::encode::byte_encoders::{BytesEncoder, Pixel, RgbEncoder, YCbCrPlanarEncoder};
 pub use crate::encode::encoder_config::EncoderConfig;
 #[cfg(feature = "__boundary-rd")]
@@ -174,6 +175,7 @@ pub use crate::encode::encoder_types::{
 };
 pub use crate::encode::exif::{Exif, ExifFields, Orientation};
 pub use crate::encode::extras::{EncoderSegment, EncoderSegments, MpfImage};
+pub use crate::encode::patch_rdo;
 pub use crate::encode::tuning::{EncodingTables, PerComponent, ScalingParams};
 // === Expert tuning surface ===
 // One trellis engine: `TrellisConfig` with `AqCoupling` (scale 0.0 = classic
