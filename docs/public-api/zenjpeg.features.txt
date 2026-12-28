@@ -13,7 +13,7 @@
 #   pub types (struct/enum/trait/alias)        72
 #   pub consts/statics                         30
 #   free functions                             19
-#   inherent methods                          137
+#   inherent methods                          138
 #   struct fields                             125
 #   enum variants                             124
 #   re-exports                                 29
@@ -25,14 +25,14 @@
 #   (root)                           88
 #   container                       211
 #   decoder                          10
-#   encoder                          13
+#   encoder                          14
 #   layout                           67
 #   metadata                          1
 #   recompress                       53
 #   restoration                      15
 #   ultrahdr                         83
 
-## items (536 lines)
+## items (537 lines)
 
 #[non_exhaustive] pub enum container::metadata::ItemKind<'a>
 pub container::metadata::ItemKind::Adobe(container::metadata::Adobe)
@@ -259,6 +259,7 @@ pub const fn restoration::Restoration::intent(self, zensr::api::Intent) -> Self 
 pub const fn restoration::Restoration::require_projection(self, bool) -> Self [also: (root)]
 pub const fn restoration::Restoration::smart() -> Self [also: (root)]
 pub fn decoder::ScanlineReader<'a>::gain_map_jpeg(&self) -> core::option::Option<&[u8]>
+pub fn encoder::auto_pick::AutoPick::parallel_candidates(self, bool) -> Self
 #[non_exhaustive] pub enum encoder::ParallelEncoding
 pub encoder::ParallelEncoding::Auto
 pub fn encoder::EncoderConfig::encode_bytes_parallel(&self, &[u8], u32, u32) -> encoder::Result<alloc::vec::Vec<u8>>

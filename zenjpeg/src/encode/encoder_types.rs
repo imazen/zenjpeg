@@ -601,281 +601,6 @@ pub struct YCbCrPlanes<'a> {
     pub cr_stride: usize,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::types::PixelFormat;
-
-    #[test]
-    fn test_quality_default() {
-        let q = Quality::default();
-        assert!(matches!(q, Quality::ApproxJpegli(90.0)));
-    }
-
-    #[test]
-    fn test_quality_from() {
-        let q: Quality = 85.0.into();
-        assert!(matches!(q, Quality::ApproxJpegli(85.0)));
-
-        let q: Quality = 75u8.into();
-        assert!(matches!(q, Quality::ApproxJpegli(75.0)));
-    }
-
-    #[test]
-    fn test_pixel_layout_bytes() {
-        assert_eq!(PixelLayout::Rgb8Srgb.bytes_per_pixel(), 3);
-        assert_eq!(PixelLayout::Rgbx8Srgb.bytes_per_pixel(), 4);
-        assert_eq!(PixelLayout::RgbF32Linear.bytes_per_pixel(), 12);
-        assert_eq!(PixelLayout::Gray8Srgb.bytes_per_pixel(), 1);
-    }
-
-    #[test]
-    fn test_chroma_subsampling_factors() {
-        assert_eq!(ChromaSubsampling::None.h_factor(), 1);
-        assert_eq!(ChromaSubsampling::None.v_factor(), 1);
-        assert_eq!(ChromaSubsampling::Quarter.h_factor(), 2);
-        assert_eq!(ChromaSubsampling::Quarter.v_factor(), 2);
-        assert_eq!(ChromaSubsampling::HalfHorizontal.h_factor(), 2);
-        assert_eq!(ChromaSubsampling::HalfHorizontal.v_factor(), 1);
-    }
-
-    #[test]
-    fn test_optimization_preset_all_variants() {
-        let all: Vec<_> = OptimizationPreset::all().collect();
-        assert_eq!(all.len(), 10);
-        // No duplicates
-        let mut set = std::collections::HashSet::new();
-        for p in &all {
-            assert!(set.insert(p), "duplicate preset: {:?}", p);
-        }
-    }
-
-    #[test]
-    fn test_optimization_preset_progressive_jpegli() {
-        assert!(!OptimizationPreset::JpegliBaseline.is_progressive());
-        assert!(OptimizationPreset::JpegliProgressive.is_progressive());
-    }
-    #[test]
-    fn test_optimization_preset_progressive_trellis() {
-        assert!(!OptimizationPreset::MozjpegBaseline.is_progressive());
-        assert!(OptimizationPreset::MozjpegProgressive.is_progressive());
-        assert!(OptimizationPreset::MozjpegMaxCompression.is_progressive());
-        assert!(!OptimizationPreset::HybridBaseline.is_progressive());
-        assert!(OptimizationPreset::HybridProgressive.is_progressive());
-        assert!(OptimizationPreset::HybridMaxCompression.is_progressive());
-    }
-
-    #[test]
-    fn test_optimization_preset_trellis_jpegli() {
-        assert!(!OptimizationPreset::JpegliBaseline.uses_trellis());
-        assert!(!OptimizationPreset::JpegliProgressive.uses_trellis());
-    }
-    #[test]
-    fn test_optimization_preset_trellis() {
-        assert!(OptimizationPreset::MozjpegBaseline.uses_trellis());
-        assert!(OptimizationPreset::MozjpegProgressive.uses_trellis());
-        assert!(OptimizationPreset::MozjpegMaxCompression.uses_trellis());
-        assert!(OptimizationPreset::HybridBaseline.uses_trellis());
-        assert!(OptimizationPreset::HybridProgressive.uses_trellis());
-        assert!(OptimizationPreset::HybridMaxCompression.uses_trellis());
-    }
-
-    #[test]
-    fn test_optimization_preset_aq_jpegli() {
-        assert!(OptimizationPreset::JpegliBaseline.uses_aq());
-        assert!(OptimizationPreset::JpegliProgressive.uses_aq());
-    }
-    #[test]
-    fn test_optimization_preset_aq_trellis() {
-        assert!(!OptimizationPreset::MozjpegBaseline.uses_aq());
-        assert!(!OptimizationPreset::MozjpegProgressive.uses_aq());
-        assert!(!OptimizationPreset::MozjpegMaxCompression.uses_aq());
-        assert!(OptimizationPreset::HybridBaseline.uses_aq());
-        assert!(OptimizationPreset::HybridProgressive.uses_aq());
-        assert!(OptimizationPreset::HybridMaxCompression.uses_aq());
-    }
-
-    #[test]
-    fn test_optimization_preset_scan_strategy_jpegli() {
-        assert_eq!(
-            OptimizationPreset::JpegliBaseline.scan_strategy(),
-            ScanStrategy::Default
-        );
-    }
-    #[test]
-    fn test_optimization_preset_scan_strategy_trellis() {
-        assert_eq!(
-            OptimizationPreset::MozjpegProgressive.scan_strategy(),
-            ScanStrategy::Mozjpeg
-        );
-        assert_eq!(
-            OptimizationPreset::MozjpegMaxCompression.scan_strategy(),
-            ScanStrategy::Search
-        );
-        assert_eq!(
-            OptimizationPreset::HybridMaxCompression.scan_strategy(),
-            ScanStrategy::Search
-        );
-    }
-
-    #[test]
-    fn test_optimization_preset_quant_table_source_jpegli() {
-        assert_eq!(
-            OptimizationPreset::JpegliBaseline.quant_table_source(),
-            QuantTableSource::Jpegli
-        );
-        assert_eq!(
-            OptimizationPreset::JpegliProgressive.quant_table_source(),
-            QuantTableSource::Jpegli
-        );
-    }
-    #[test]
-    fn test_optimization_preset_quant_table_source_trellis() {
-        assert_eq!(
-            OptimizationPreset::MozjpegBaseline.quant_table_source(),
-            QuantTableSource::MozjpegDefault
-        );
-        assert_eq!(
-            OptimizationPreset::MozjpegProgressive.quant_table_source(),
-            QuantTableSource::MozjpegDefault
-        );
-        assert_eq!(
-            OptimizationPreset::MozjpegMaxCompression.quant_table_source(),
-            QuantTableSource::MozjpegDefault
-        );
-        assert_eq!(
-            OptimizationPreset::HybridBaseline.quant_table_source(),
-            QuantTableSource::Jpegli
-        );
-        assert_eq!(
-            OptimizationPreset::HybridProgressive.quant_table_source(),
-            QuantTableSource::Jpegli
-        );
-        assert_eq!(
-            OptimizationPreset::HybridMaxCompression.quant_table_source(),
-            QuantTableSource::Jpegli
-        );
-    }
-
-    #[test]
-    fn test_quant_table_source_default() {
-        assert_eq!(QuantTableSource::default(), QuantTableSource::Jpegli);
-    }
-
-    #[test]
-    fn test_optimization_preset_display() {
-        assert_eq!(
-            OptimizationPreset::JpegliBaseline.to_string(),
-            "jpegli-baseline"
-        );
-    }
-    #[test]
-    fn test_optimization_preset_display_trellis() {
-        assert_eq!(
-            OptimizationPreset::HybridMaxCompression.to_string(),
-            "hybrid-max"
-        );
-    }
-
-    #[test]
-    fn test_pixel_format_to_layout_conversion() {
-        // 8-bit → sRGB gamma
-        assert_eq!(PixelLayout::from(PixelFormat::Rgb), PixelLayout::Rgb8Srgb);
-        assert_eq!(PixelLayout::from(PixelFormat::Rgba), PixelLayout::Rgba8Srgb);
-        assert_eq!(PixelLayout::from(PixelFormat::Bgr), PixelLayout::Bgr8Srgb);
-        assert_eq!(PixelLayout::from(PixelFormat::Bgra), PixelLayout::Bgra8Srgb);
-        assert_eq!(PixelLayout::from(PixelFormat::Bgrx), PixelLayout::Bgrx8Srgb);
-        assert_eq!(PixelLayout::from(PixelFormat::Gray), PixelLayout::Gray8Srgb);
-
-        // 16-bit → linear light
-        assert_eq!(
-            PixelLayout::from(PixelFormat::Rgb16),
-            PixelLayout::Rgb16Linear
-        );
-        assert_eq!(
-            PixelLayout::from(PixelFormat::Rgba16),
-            PixelLayout::Rgba16Linear
-        );
-        assert_eq!(
-            PixelLayout::from(PixelFormat::Gray16),
-            PixelLayout::Gray16Linear
-        );
-
-        // f32 → linear light
-        assert_eq!(
-            PixelLayout::from(PixelFormat::RgbF32),
-            PixelLayout::RgbF32Linear
-        );
-        assert_eq!(
-            PixelLayout::from(PixelFormat::RgbaF32),
-            PixelLayout::RgbaF32Linear
-        );
-        assert_eq!(
-            PixelLayout::from(PixelFormat::GrayF32),
-            PixelLayout::GrayF32Linear
-        );
-    }
-
-    #[test]
-    fn test_pixel_layout_to_format_conversion() {
-        // sRGB 8-bit → 8-bit format
-        assert_eq!(PixelFormat::from(PixelLayout::Rgb8Srgb), PixelFormat::Rgb);
-        // Pre-converted YCbCr sizes like RGB of its sample type.
-        for layout in [PixelLayout::YCbCr8, PixelLayout::YCbCrF32] {
-            assert_eq!(
-                PixelFormat::from(layout).bytes_per_pixel(),
-                layout.bytes_per_pixel(),
-                "{layout:?}"
-            );
-        }
-        assert_eq!(PixelFormat::from(PixelLayout::Bgr8Srgb), PixelFormat::Bgr);
-        assert_eq!(PixelFormat::from(PixelLayout::Rgba8Srgb), PixelFormat::Rgba);
-        assert_eq!(PixelFormat::from(PixelLayout::Rgbx8Srgb), PixelFormat::Rgba); // RGBX maps to RGBA
-
-        // Linear 16-bit → 16-bit format
-        assert_eq!(
-            PixelFormat::from(PixelLayout::Rgb16Linear),
-            PixelFormat::Rgb16
-        );
-        assert_eq!(
-            PixelFormat::from(PixelLayout::Rgba16Linear),
-            PixelFormat::Rgba16
-        );
-
-        // Linear f32 → f32 format
-        assert_eq!(
-            PixelFormat::from(PixelLayout::RgbF32Linear),
-            PixelFormat::RgbF32
-        );
-        assert_eq!(
-            PixelFormat::from(PixelLayout::RgbaF32Linear),
-            PixelFormat::RgbaF32
-        );
-    }
-
-    #[test]
-    fn test_roundtrip_conversions() {
-        // Test that common formats roundtrip correctly
-        let formats = vec![
-            PixelFormat::Rgb,
-            PixelFormat::Bgr,
-            PixelFormat::Gray,
-            PixelFormat::Rgb16,
-            PixelFormat::RgbF32,
-        ];
-
-        for pf in formats {
-            let pl: PixelLayout = pf.into();
-            let pf2: PixelFormat = pl.into();
-            assert_eq!(
-                pf, pf2,
-                "Roundtrip failed for {:?} -> {:?} -> {:?}",
-                pf, pl, pf2
-            );
-        }
-    }
-}
-
 // =============================================================================
 // Optimization Presets
 // =============================================================================
@@ -1771,6 +1496,281 @@ impl From<crate::types::PixelFormat> for PixelLayout {
 
             // CMYK → treat as RGB (best effort, will be converted)
             PixelFormat::Cmyk => Self::Rgba8Srgb,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::PixelFormat;
+
+    #[test]
+    fn test_quality_default() {
+        let q = Quality::default();
+        assert!(matches!(q, Quality::ApproxJpegli(90.0)));
+    }
+
+    #[test]
+    fn test_quality_from() {
+        let q: Quality = 85.0.into();
+        assert!(matches!(q, Quality::ApproxJpegli(85.0)));
+
+        let q: Quality = 75u8.into();
+        assert!(matches!(q, Quality::ApproxJpegli(75.0)));
+    }
+
+    #[test]
+    fn test_pixel_layout_bytes() {
+        assert_eq!(PixelLayout::Rgb8Srgb.bytes_per_pixel(), 3);
+        assert_eq!(PixelLayout::Rgbx8Srgb.bytes_per_pixel(), 4);
+        assert_eq!(PixelLayout::RgbF32Linear.bytes_per_pixel(), 12);
+        assert_eq!(PixelLayout::Gray8Srgb.bytes_per_pixel(), 1);
+    }
+
+    #[test]
+    fn test_chroma_subsampling_factors() {
+        assert_eq!(ChromaSubsampling::None.h_factor(), 1);
+        assert_eq!(ChromaSubsampling::None.v_factor(), 1);
+        assert_eq!(ChromaSubsampling::Quarter.h_factor(), 2);
+        assert_eq!(ChromaSubsampling::Quarter.v_factor(), 2);
+        assert_eq!(ChromaSubsampling::HalfHorizontal.h_factor(), 2);
+        assert_eq!(ChromaSubsampling::HalfHorizontal.v_factor(), 1);
+    }
+
+    #[test]
+    fn test_optimization_preset_all_variants() {
+        let all: Vec<_> = OptimizationPreset::all().collect();
+        assert_eq!(all.len(), 10);
+        // No duplicates
+        let mut set = std::collections::HashSet::new();
+        for p in &all {
+            assert!(set.insert(p), "duplicate preset: {:?}", p);
+        }
+    }
+
+    #[test]
+    fn test_optimization_preset_progressive_jpegli() {
+        assert!(!OptimizationPreset::JpegliBaseline.is_progressive());
+        assert!(OptimizationPreset::JpegliProgressive.is_progressive());
+    }
+    #[test]
+    fn test_optimization_preset_progressive_trellis() {
+        assert!(!OptimizationPreset::MozjpegBaseline.is_progressive());
+        assert!(OptimizationPreset::MozjpegProgressive.is_progressive());
+        assert!(OptimizationPreset::MozjpegMaxCompression.is_progressive());
+        assert!(!OptimizationPreset::HybridBaseline.is_progressive());
+        assert!(OptimizationPreset::HybridProgressive.is_progressive());
+        assert!(OptimizationPreset::HybridMaxCompression.is_progressive());
+    }
+
+    #[test]
+    fn test_optimization_preset_trellis_jpegli() {
+        assert!(!OptimizationPreset::JpegliBaseline.uses_trellis());
+        assert!(!OptimizationPreset::JpegliProgressive.uses_trellis());
+    }
+    #[test]
+    fn test_optimization_preset_trellis() {
+        assert!(OptimizationPreset::MozjpegBaseline.uses_trellis());
+        assert!(OptimizationPreset::MozjpegProgressive.uses_trellis());
+        assert!(OptimizationPreset::MozjpegMaxCompression.uses_trellis());
+        assert!(OptimizationPreset::HybridBaseline.uses_trellis());
+        assert!(OptimizationPreset::HybridProgressive.uses_trellis());
+        assert!(OptimizationPreset::HybridMaxCompression.uses_trellis());
+    }
+
+    #[test]
+    fn test_optimization_preset_aq_jpegli() {
+        assert!(OptimizationPreset::JpegliBaseline.uses_aq());
+        assert!(OptimizationPreset::JpegliProgressive.uses_aq());
+    }
+    #[test]
+    fn test_optimization_preset_aq_trellis() {
+        assert!(!OptimizationPreset::MozjpegBaseline.uses_aq());
+        assert!(!OptimizationPreset::MozjpegProgressive.uses_aq());
+        assert!(!OptimizationPreset::MozjpegMaxCompression.uses_aq());
+        assert!(OptimizationPreset::HybridBaseline.uses_aq());
+        assert!(OptimizationPreset::HybridProgressive.uses_aq());
+        assert!(OptimizationPreset::HybridMaxCompression.uses_aq());
+    }
+
+    #[test]
+    fn test_optimization_preset_scan_strategy_jpegli() {
+        assert_eq!(
+            OptimizationPreset::JpegliBaseline.scan_strategy(),
+            ScanStrategy::Default
+        );
+    }
+    #[test]
+    fn test_optimization_preset_scan_strategy_trellis() {
+        assert_eq!(
+            OptimizationPreset::MozjpegProgressive.scan_strategy(),
+            ScanStrategy::Mozjpeg
+        );
+        assert_eq!(
+            OptimizationPreset::MozjpegMaxCompression.scan_strategy(),
+            ScanStrategy::Search
+        );
+        assert_eq!(
+            OptimizationPreset::HybridMaxCompression.scan_strategy(),
+            ScanStrategy::Search
+        );
+    }
+
+    #[test]
+    fn test_optimization_preset_quant_table_source_jpegli() {
+        assert_eq!(
+            OptimizationPreset::JpegliBaseline.quant_table_source(),
+            QuantTableSource::Jpegli
+        );
+        assert_eq!(
+            OptimizationPreset::JpegliProgressive.quant_table_source(),
+            QuantTableSource::Jpegli
+        );
+    }
+    #[test]
+    fn test_optimization_preset_quant_table_source_trellis() {
+        assert_eq!(
+            OptimizationPreset::MozjpegBaseline.quant_table_source(),
+            QuantTableSource::MozjpegDefault
+        );
+        assert_eq!(
+            OptimizationPreset::MozjpegProgressive.quant_table_source(),
+            QuantTableSource::MozjpegDefault
+        );
+        assert_eq!(
+            OptimizationPreset::MozjpegMaxCompression.quant_table_source(),
+            QuantTableSource::MozjpegDefault
+        );
+        assert_eq!(
+            OptimizationPreset::HybridBaseline.quant_table_source(),
+            QuantTableSource::Jpegli
+        );
+        assert_eq!(
+            OptimizationPreset::HybridProgressive.quant_table_source(),
+            QuantTableSource::Jpegli
+        );
+        assert_eq!(
+            OptimizationPreset::HybridMaxCompression.quant_table_source(),
+            QuantTableSource::Jpegli
+        );
+    }
+
+    #[test]
+    fn test_quant_table_source_default() {
+        assert_eq!(QuantTableSource::default(), QuantTableSource::Jpegli);
+    }
+
+    #[test]
+    fn test_optimization_preset_display() {
+        assert_eq!(
+            OptimizationPreset::JpegliBaseline.to_string(),
+            "jpegli-baseline"
+        );
+    }
+    #[test]
+    fn test_optimization_preset_display_trellis() {
+        assert_eq!(
+            OptimizationPreset::HybridMaxCompression.to_string(),
+            "hybrid-max"
+        );
+    }
+
+    #[test]
+    fn test_pixel_format_to_layout_conversion() {
+        // 8-bit → sRGB gamma
+        assert_eq!(PixelLayout::from(PixelFormat::Rgb), PixelLayout::Rgb8Srgb);
+        assert_eq!(PixelLayout::from(PixelFormat::Rgba), PixelLayout::Rgba8Srgb);
+        assert_eq!(PixelLayout::from(PixelFormat::Bgr), PixelLayout::Bgr8Srgb);
+        assert_eq!(PixelLayout::from(PixelFormat::Bgra), PixelLayout::Bgra8Srgb);
+        assert_eq!(PixelLayout::from(PixelFormat::Bgrx), PixelLayout::Bgrx8Srgb);
+        assert_eq!(PixelLayout::from(PixelFormat::Gray), PixelLayout::Gray8Srgb);
+
+        // 16-bit → linear light
+        assert_eq!(
+            PixelLayout::from(PixelFormat::Rgb16),
+            PixelLayout::Rgb16Linear
+        );
+        assert_eq!(
+            PixelLayout::from(PixelFormat::Rgba16),
+            PixelLayout::Rgba16Linear
+        );
+        assert_eq!(
+            PixelLayout::from(PixelFormat::Gray16),
+            PixelLayout::Gray16Linear
+        );
+
+        // f32 → linear light
+        assert_eq!(
+            PixelLayout::from(PixelFormat::RgbF32),
+            PixelLayout::RgbF32Linear
+        );
+        assert_eq!(
+            PixelLayout::from(PixelFormat::RgbaF32),
+            PixelLayout::RgbaF32Linear
+        );
+        assert_eq!(
+            PixelLayout::from(PixelFormat::GrayF32),
+            PixelLayout::GrayF32Linear
+        );
+    }
+
+    #[test]
+    fn test_pixel_layout_to_format_conversion() {
+        // sRGB 8-bit → 8-bit format
+        assert_eq!(PixelFormat::from(PixelLayout::Rgb8Srgb), PixelFormat::Rgb);
+        // Pre-converted YCbCr sizes like RGB of its sample type.
+        for layout in [PixelLayout::YCbCr8, PixelLayout::YCbCrF32] {
+            assert_eq!(
+                PixelFormat::from(layout).bytes_per_pixel(),
+                layout.bytes_per_pixel(),
+                "{layout:?}"
+            );
+        }
+        assert_eq!(PixelFormat::from(PixelLayout::Bgr8Srgb), PixelFormat::Bgr);
+        assert_eq!(PixelFormat::from(PixelLayout::Rgba8Srgb), PixelFormat::Rgba);
+        assert_eq!(PixelFormat::from(PixelLayout::Rgbx8Srgb), PixelFormat::Rgba); // RGBX maps to RGBA
+
+        // Linear 16-bit → 16-bit format
+        assert_eq!(
+            PixelFormat::from(PixelLayout::Rgb16Linear),
+            PixelFormat::Rgb16
+        );
+        assert_eq!(
+            PixelFormat::from(PixelLayout::Rgba16Linear),
+            PixelFormat::Rgba16
+        );
+
+        // Linear f32 → f32 format
+        assert_eq!(
+            PixelFormat::from(PixelLayout::RgbF32Linear),
+            PixelFormat::RgbF32
+        );
+        assert_eq!(
+            PixelFormat::from(PixelLayout::RgbaF32Linear),
+            PixelFormat::RgbaF32
+        );
+    }
+
+    #[test]
+    fn test_roundtrip_conversions() {
+        // Test that common formats roundtrip correctly
+        let formats = vec![
+            PixelFormat::Rgb,
+            PixelFormat::Bgr,
+            PixelFormat::Gray,
+            PixelFormat::Rgb16,
+            PixelFormat::RgbF32,
+        ];
+
+        for pf in formats {
+            let pl: PixelLayout = pf.into();
+            let pf2: PixelFormat = pl.into();
+            assert_eq!(
+                pf, pf2,
+                "Roundtrip failed for {:?} -> {:?} -> {:?}",
+                pf, pl, pf2
+            );
         }
     }
 }
