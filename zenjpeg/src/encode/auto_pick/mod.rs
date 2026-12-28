@@ -612,13 +612,13 @@ impl AutoPick {
         let eval_results = self.evaluate_all(rgb, width, height, &prepared, &stop, run_parallel)?;
         let mut picked = self.select_winner(eval_results)?;
 
-        let prepared_ref = prepared.into_inner();
+        let mut prepared_ref = prepared.into_inner();
         let win_cfg = self.base_config.clone().color_mode(picked.chosen).quality(
             crate::encode::encoder_types::Quality::ApproxJpegli(picked.chosen_quality),
         );
         let refined = crate::encode::patch_rdo::PatchRdo::new(win_cfg)
             .config(patch_rdo)
-            .encode_rgb8_with_prepared(rgb, width, height, &prepared_ref, &stop)?;
+            .encode_rgb8_with_prepared_mut(rgb, width, height, &mut prepared_ref, &stop)?;
 
         // Re-score the finalized refined JPEG through the exact same decoder + metric path
         // so `chosen_score` and acceptance decisions reflect the true decoded bitstream.

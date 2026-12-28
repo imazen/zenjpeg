@@ -115,6 +115,7 @@ pub(crate) struct PreparedRdoState {
     pub(crate) layout: super::layout::LayoutParams,
     pub(crate) strip_output: crate::encode::strip::StripProcessorOutput,
     pub(crate) cached_scans: Option<Vec<super::config::ProgressiveScan>>,
+    pub(crate) lambda_maps: Option<super::trellis::progressive_rdo::TrellisLambdaMaps>,
 }
 
 /// Streaming input JPEG encoder.
@@ -1347,18 +1348,19 @@ impl StreamingEncoder {
         let layout = self.processor.layout.clone();
 
         let mut strip_output = self.processor.finalize()?;
-        let cached_scans = if config.trellis_rdo != super::trellis::TrellisRdoMode::Legacy {
-            super::trellis::progressive_rdo::run_trellis_rdo(
-                &config,
-                &y_quant,
-                &cb_quant,
-                &cr_quant,
-                &layout,
-                &mut strip_output,
-            )?
-        } else {
-            None
-        };
+        let (cached_scans, lambda_maps) =
+            if config.trellis_rdo != super::trellis::TrellisRdoMode::Legacy {
+                super::trellis::progressive_rdo::run_trellis_rdo_returning_maps(
+                    &config,
+                    &y_quant,
+                    &cb_quant,
+                    &cr_quant,
+                    &layout,
+                    &mut strip_output,
+                )?
+            } else {
+                (None, None)
+            };
 
         Ok(PreparedRdoState {
             config,
@@ -1370,6 +1372,7 @@ impl StreamingEncoder {
             layout,
             strip_output,
             cached_scans,
+            lambda_maps,
         })
     }
 

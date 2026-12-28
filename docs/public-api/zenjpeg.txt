@@ -6,39 +6,39 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjpeg.txt 2182 lines (supported surface) | zenjpeg.features.txt 618 added (features: controlled-decode,extended-jpeg,extended-metadata,fast-restoration,inventory,layout,metadata,metadata-rewrite,parallel,recompress,smart-restoration,ultrahdr,zencodec) | zenjpeg.internal.txt 3997 lines (1063 hidden + 8108 excluded-feature)
+# files: zenjpeg.txt 2226 lines (supported surface) | zenjpeg.features.txt 618 added (features: controlled-decode,extended-jpeg,extended-metadata,fast-restoration,inventory,layout,metadata,metadata-rewrite,parallel,recompress,smart-restoration,ultrahdr,zencodec) | zenjpeg.internal.txt 4059 lines (1068 hidden + 8331 excluded-feature)
 
 ## summary
 #
-#   pub modules                                23
-#   pub types (struct/enum/trait/alias)       195
-#   pub consts/statics                        156
+#   pub modules                                24
+#   pub types (struct/enum/trait/alias)       200
+#   pub consts/statics                        176
 #   pub macros                                  2
 #   free functions                             70
-#   inherent methods                          657
+#   inherent methods                          664
 #   struct fields                             440
-#   enum variants                             503
+#   enum variants                             509
 #   re-exports                                  2
-#   trait roster entries (type × trait)       675
+#   trait roster entries (type × trait)       696
 #   conditional trait impls (verbatim)          8
-#   auto-trait-complete types                 145
+#   auto-trait-complete types                 150
 #   auto-trait exceptions                      18
 #
 # per-module pub lines:
-#   (root)                          120
+#   (root)                          140
 #   blur                              1
 #   container                       297
 #   deblock                          16
 #   decoder                         632
 #   detect                          146
-#   encoder                         736
+#   encoder                         755
 #   heuristics                       24
 #   lossless                         43
 #   profile                           7
 #   streaming                         7
 #   target_quality                   19
 
-## items (1990 lines)
+## items (2029 lines)
 
 pub mod zenjpeg
 pub mod blur
@@ -1237,8 +1237,45 @@ pub trait encoder::auto_pick::QualityScorer
 pub type encoder::auto_pick::QualityScorer::Prepared<'a> where Self: 'a: encoder::auto_pick::PreparedScorer
 pub fn encoder::auto_pick::QualityScorer::prepare<'a>(&'a self, &'a [u8], u32, u32) -> encoder::Result<Self::Prepared>
 pub fn encoder::auto_pick::default_rd_lambda(f32) -> f64
+pub mod encoder::map_aq
+#[non_exhaustive] pub enum encoder::map_aq::MapBlockPool
+pub encoder::map_aq::MapBlockPool::Mean
+pub encoder::map_aq::MapBlockPool::P4
+pub encoder::map_aq::MapBlockPool::Rms
+#[non_exhaustive] pub enum encoder::map_aq::MapCenterMode
+pub encoder::map_aq::MapCenterMode::ActiveGeomMean
+pub encoder::map_aq::MapCenterMode::AllGeomMean
+pub encoder::map_aq::MapCenterMode::MeanDensity
+pub struct encoder::map_aq::MapAq
+pub const fn encoder::map_aq::MapAq::config(self, encoder::map_aq::MapAqConfig) -> Self
+pub fn encoder::map_aq::MapAq::encode_rgb8<M>(&self, &[u8], u32, u32, &M, impl enough::Stop) -> encoder::Result<encoder::map_aq::MapAqResult> where M: zenpsy_api::metric::PrepareReference
+pub fn encoder::map_aq::MapAq::encode_rgb8_with_prepared<P>(&self, &[u8], u32, u32, &mut P, impl enough::Stop) -> encoder::Result<encoder::map_aq::MapAqResult> where P: zenpsy_api::metric::WarmReference
+pub fn encoder::map_aq::MapAq::encode_rgb8_with_prepared_and_patch_rdo<P>(&self, &[u8], u32, u32, &mut P, encoder::patch_rdo::PatchRdoConfig, impl enough::Stop) -> encoder::Result<encoder::map_aq::MapAqResult> where P: zenpsy_api::metric::WarmReference + zenpsy_api::patch::PreparePatchSession
+pub fn encoder::map_aq::MapAq::new(encoder::EncoderConfig) -> Self
+#[non_exhaustive] pub struct encoder::map_aq::MapAqConfig
+pub const fn encoder::map_aq::MapAqConfig::center(self, encoder::map_aq::MapCenterMode) -> Self
+pub const fn encoder::map_aq::MapAqConfig::chroma_strength(self, f64) -> Self
+pub const fn encoder::map_aq::MapAqConfig::error_floor(self, f64) -> Self
+pub const fn encoder::map_aq::MapAqConfig::iterations(self, u8) -> Self
+pub const fn encoder::map_aq::MapAqConfig::keep_prior(self, bool) -> Self
+pub const fn encoder::map_aq::MapAqConfig::lambda_bias(self, f64) -> Self
+pub const fn encoder::map_aq::MapAqConfig::log_clamp(self, f64, f64) -> Self
+pub const fn encoder::map_aq::MapAqConfig::mult_bounds(self, f32, f32) -> Self
+pub const fn encoder::map_aq::MapAqConfig::new() -> Self
+pub const fn encoder::map_aq::MapAqConfig::pool(self, encoder::map_aq::MapBlockPool) -> Self
+pub const fn encoder::map_aq::MapAqConfig::preserve_geom_mean(self, bool) -> Self
+pub const fn encoder::map_aq::MapAqConfig::strength(self, f64) -> Self
+#[non_exhaustive] pub struct encoder::map_aq::MapAqResult
+pub const fn encoder::map_aq::MapAqResult::baseline_bytes(&self) -> usize
+pub const fn encoder::map_aq::MapAqResult::baseline_score(&self) -> f64
+pub fn encoder::map_aq::MapAqResult::into_jpeg(self) -> alloc::vec::Vec<u8>
+pub const fn encoder::map_aq::MapAqResult::iterations_run(&self) -> u8
+pub fn encoder::map_aq::MapAqResult::jpeg(&self) -> &[u8]
+pub const fn encoder::map_aq::MapAqResult::refined_bytes(&self) -> usize
+pub const fn encoder::map_aq::MapAqResult::refined_score(&self) -> f64
 pub mod encoder::patch_rdo
 pub struct encoder::patch_rdo::PatchRdo
+pub const fn encoder::patch_rdo::PatchRdo::auto_lambda(self, bool) -> Self
 pub const fn encoder::patch_rdo::PatchRdo::config(self, encoder::patch_rdo::PatchRdoConfig) -> Self
 pub const fn encoder::patch_rdo::PatchRdo::distortion_regularization(self, f64) -> Self
 pub fn encoder::patch_rdo::PatchRdo::encode_rgb8<M>(&self, &[u8], u32, u32, &M, impl enough::Stop) -> encoder::Result<encoder::patch_rdo::PatchRdoResult> where M: zenpsy_api::metric::PrepareReference, <M as zenpsy_api::metric::PrepareReference>::Prepared: zenpsy_api::patch::PreparePatchSession
@@ -1251,6 +1288,7 @@ pub const fn encoder::patch_rdo::PatchRdo::optimize_chroma(self, bool) -> Self
 pub const fn encoder::patch_rdo::PatchRdo::optimize_dc(self, bool) -> Self
 pub const fn encoder::patch_rdo::PatchRdo::passes(self, u8) -> Self
 pub struct encoder::patch_rdo::PatchRdoConfig
+pub const fn encoder::patch_rdo::PatchRdoConfig::auto_lambda(self, bool) -> Self
 pub const fn encoder::patch_rdo::PatchRdoConfig::distortion_regularization(self, f64) -> Self
 pub const fn encoder::patch_rdo::PatchRdoConfig::lambda(self, f64) -> Self
 pub const fn encoder::patch_rdo::PatchRdoConfig::max_block_error_ratio(self, f64) -> Self
@@ -1641,6 +1679,7 @@ pub fn encoder::EncoderConfig::is_aq_enabled(&self) -> bool
 pub fn encoder::EncoderConfig::is_optimize_huffman(&self) -> bool
 pub fn encoder::EncoderConfig::is_progressive(&self) -> bool
 pub fn encoder::EncoderConfig::is_separate_chroma_tables(&self) -> bool
+pub fn encoder::EncoderConfig::map_aq(self) -> encoder::map_aq::MapAq
 pub fn encoder::EncoderConfig::patch_rdo(self) -> encoder::patch_rdo::PatchRdo
 pub fn encoder::EncoderConfig::pre_blur(self, f32) -> Self
 pub fn encoder::EncoderConfig::progressive(self, impl core::convert::Into<encoder::ProgressiveScanMode>) -> Self
@@ -2031,7 +2070,7 @@ pub fn target_quality::search_target<E, Err>(f64, &target_quality::TargetOptions
 pub macro profile_block!
 pub macro profile_scope!
 
-## trait impls (165 types)
+## trait impls (170 types)
 
 container::marker::MarkerIter<'a>: Iterator
 container::marker::MarkerKind: Clone, Copy, Debug, Eq, PartialEq
@@ -2167,6 +2206,11 @@ encoder::auto_pick::FnScorer<F>: Clone, Copy, Debug
 encoder::auto_pick::PickObjective: Clone, Copy, Debug, Default, PartialEq
 encoder::auto_pick::ZenpsyScorer<'_, M>: Clone, Copy
 encoder::auto_pick::ZenpsyScorer<'a, M>: Debug
+encoder::map_aq::MapAq: Clone, Debug
+encoder::map_aq::MapAqConfig: Clone, Copy, Debug, Default, PartialEq
+encoder::map_aq::MapAqResult: Clone, Debug
+encoder::map_aq::MapBlockPool: Clone, Copy, Debug, Default, Eq, PartialEq
+encoder::map_aq::MapCenterMode: Clone, Copy, Debug, Default, Eq, PartialEq
 encoder::patch_rdo::PatchRdo: Clone, Debug
 encoder::patch_rdo::PatchRdoConfig: Clone, Copy, Debug, Default, PartialEq
 encoder::patch_rdo::PatchRdoResult: Clone, Debug
@@ -2209,7 +2253,7 @@ impl<M> encoder::auto_pick::QualityScorer for encoder::auto_pick::ZenpsyScorer<'
 
 ## auto traits
 
-145 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+150 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 decoder::DecodeConfig: !RefUnwindSafe !UnwindSafe
 decoder::DecodePool: !Freeze
 decoder::DecodeRequest<'a>: !RefUnwindSafe !UnwindSafe

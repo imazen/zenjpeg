@@ -24,6 +24,29 @@
 
 mod recon;
 
+pub(crate) mod recon_bridge {
+    use super::PlaneReconstructor;
+    use crate::encode::byte_encoders::PreparedBytesRdo;
+    use crate::error::Result;
+    use alloc::vec::Vec;
+
+    pub(crate) struct ReconHandle(#[allow(dead_code)] PlaneReconstructor);
+
+    impl ReconHandle {
+        pub(crate) fn new_from_state(prep: &PreparedBytesRdo) -> Result<(Self, Vec<u8>)> {
+            let (recon, rgb) = PlaneReconstructor::new_from_blocks(
+                &prep.state.config,
+                &prep.state.y_quant,
+                &prep.state.cb_quant,
+                &prep.state.cr_quant,
+                &prep.state.layout,
+                &prep.state.strip_output,
+            )?;
+            Ok((Self(recon), rgb))
+        }
+    }
+}
+
 use alloc::vec::Vec;
 
 use enough::Stop;
@@ -72,6 +95,7 @@ pub struct PatchRdoConfig {
     min_gain: f64,
     distortion_regularization: f64,
     max_block_error_ratio: f64,
+    auto_lambda: bool,
 }
 
 impl Default for PatchRdoConfig {
@@ -96,6 +120,7 @@ impl PatchRdoConfig {
             min_gain: 0.0,
             distortion_regularization: 0.0,
             max_block_error_ratio: 1.30,
+            auto_lambda: false,
         }
     }
 
@@ -161,6 +186,22 @@ impl PatchRdoConfig {
     pub const fn max_block_error_ratio(mut self, ratio: f64) -> Self {
         self.max_block_error_ratio = ratio;
         self
+    }
+
+    /// Empirically calibrate the Lagrangian slope `lambda = d(score) / d(ln(bytes))` from
+    /// the metric itself via a single pilot trellis perturbation when `lambda` is unset
+    /// (default `false`, preserving [`default_rd_lambda`] for 0–100 score scales).
+    ///
+    /// Enable this for metrics on arbitrary score scales (for example JND-scale metrics
+    /// where `d(score) / d(ln(bytes))` is ~1–2 instead of ~15–25).
+    #[must_use]
+    pub const fn auto_lambda(mut self, enable: bool) -> Self {
+        self.auto_lambda = enable;
+        self
+    }
+
+    pub(crate) const fn uses_auto_lambda(&self) -> bool {
+        self.lambda.is_none() && self.auto_lambda
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
@@ -343,6 +384,13 @@ impl PatchRdo {
         self
     }
 
+    /// Enable empirical per-image Lagrangian slope calibration when `lambda` is unset.
+    #[must_use]
+    pub const fn auto_lambda(mut self, enable: bool) -> Self {
+        self.config = self.config.auto_lambda(enable);
+        self
+    }
+
     /// Encode packed `RGB8` sRGB input (`width * height * 3` bytes) using `metric`,
     /// preparing the reference once and running perceptual block RDO via its [`PatchSession`].
     pub fn encode_rgb8<M>(
@@ -366,11 +414,41 @@ impl PatchRdo {
             PixelView::new(rgb, width, height, stride, &RGB8_SRGB)
                 .expect("validated RGB8 dimensions"),
         );
-        let prepared = metric
+        let mut prepared = metric
             .warm_reference(&ref_view, EvalOpts::new())
             .map_err(|e| Error::invalid_config(alloc::format!("zenpsy prepare failed: {e}")))?;
 
-        self.encode_rgb8_with_prepared(rgb, width, height, &prepared, stop)
+        let mut cfg = self.base_config.clone();
+        if !matches!(cfg.huffman, HuffmanStrategy::Optimize) {
+            cfg.huffman = HuffmanStrategy::Optimize;
+        }
+        let mut enc = cfg.encode_from_bytes(width, height, PixelLayout::Rgb8Srgb)?;
+        enc.enable_raw_dct_retention()?;
+        enc.push_packed(rgb, &stop)?;
+        let prep = enc.finalize_for_patch_rdo(&stop)?;
+
+        let eff_config = if self.config.lambda.is_none() && self.config.auto_lambda {
+            let calibrated = calibrate_lambda_from_state(
+                &prep,
+                width,
+                height,
+                &mut prepared,
+                self.base_config.quality.to_internal(),
+            )?;
+            self.config.lambda(calibrated)
+        } else {
+            self.config
+        };
+
+        refine_prepared_state(
+            prep,
+            self.base_config.quality.to_internal(),
+            width,
+            height,
+            &prepared,
+            eff_config,
+            stop,
+        )
     }
 
     /// Encode packed `RGB8` sRGB input using an already-prepared [`PreparePatchSession`]
@@ -399,136 +477,344 @@ impl PatchRdo {
         let mut enc = cfg.encode_from_bytes(width, height, PixelLayout::Rgb8Srgb)?;
         enc.enable_raw_dct_retention()?;
         enc.push_packed(rgb, &stop)?;
-        let mut prep = enc.finalize_for_patch_rdo(&stop)?;
+        let prep = enc.finalize_for_patch_rdo(&stop)?;
 
-        let mut baseline_jpeg = Vec::new();
-        BytesEncoder::serialize_rdo_snapshot(&prep, &mut baseline_jpeg, &stop)?;
-        let baseline_bytes = baseline_jpeg.len();
+        refine_prepared_state(
+            prep,
+            self.base_config.quality.to_internal(),
+            width,
+            height,
+            prepared,
+            self.config,
+            stop,
+        )
+    }
 
-        let models = build_patch_rdo_models(
-            &prep.state.config,
-            &prep.state.y_quant,
-            &prep.state.cb_quant,
-            &prep.state.cr_quant,
-            &prep.state.strip_output,
-        )?;
-        if prep.state.cached_scans.is_none() {
-            prep.state.cached_scans = models.cached_scans.clone();
+    pub(crate) fn encode_rgb8_with_prepared_mut<P>(
+        &self,
+        rgb: &[u8],
+        width: u32,
+        height: u32,
+        prepared: &mut P,
+        stop: impl Stop,
+    ) -> Result<PatchRdoResult>
+    where
+        P: PreparePatchSession,
+    {
+        validate_rgb8(rgb, width, height)?;
+        self.config.validate()?;
+        stop.check()?;
+
+        let mut cfg = self.base_config.clone();
+        if !matches!(cfg.huffman, HuffmanStrategy::Optimize) {
+            cfg.huffman = HuffmanStrategy::Optimize;
         }
+        let mut enc = cfg.encode_from_bytes(width, height, PixelLayout::Rgb8Srgb)?;
+        enc.enable_raw_dct_retention()?;
+        enc.push_packed(rgb, &stop)?;
+        let prep = enc.finalize_for_patch_rdo(&stop)?;
 
-        let (mut recon, baseline_rgb) = PlaneReconstructor::new_from_blocks(
-            &prep.state.config,
-            &prep.state.y_quant,
-            &prep.state.cb_quant,
-            &prep.state.cr_quant,
-            &prep.state.layout,
-            &prep.state.strip_output,
-        )?;
-
-        let stride = checked_size_2d(width as usize, 3)?;
-        let base_view = FrameView::Packed(
-            PixelView::new(&baseline_rgb, width, height, stride, &RGB8_SRGB)
-                .expect("baseline RGB8 matches validated dimensions"),
-        );
-        let mut session = prepared
-            .warm_patch_session(&base_view, EvalOpts::new())
-            .map_err(|e| Error::invalid_config(alloc::format!("patch session init failed: {e}")))?;
-
-        let baseline_score = extract_current_score(&session)?;
-        let lambda_ln = self
-            .config
-            .lambda
-            .unwrap_or_else(|| default_rd_lambda(self.base_config.quality.to_internal()));
-
-        let mut total_q_sse = plane_q_sse(
-            &prep.state.strip_output.y_raw_dct,
-            &prep.state.strip_output.y_blocks,
-            &prep.state.y_quant.values,
-        );
-        let is_color = !prep.state.config.writes_gray();
-        if is_color {
-            total_q_sse += plane_q_sse(
-                &prep.state.strip_output.cb_raw_dct,
-                &prep.state.strip_output.cb_blocks,
-                &prep.state.cb_quant.values,
-            );
-            total_q_sse += plane_q_sse(
-                &prep.state.strip_output.cr_raw_dct,
-                &prep.state.strip_output.cr_blocks,
-                &prep.state.cr_quant.values,
-            );
-        }
-
-        let mut stats = SweepStats {
-            committed_score: baseline_score,
-            total_bits: (baseline_bytes as f64) * 8.0,
-            total_q_sse: total_q_sse.max(1.0),
-            patches_probed: 0,
-            patches_committed: 0,
-            blocks_visited: 0,
-        };
-
-        let passes = self.config.passes.clamp(1, 4);
-        let max_probes = (self.config.max_probes_per_block as usize).clamp(1, MAX_CANDS_PER_BLOCK);
-
-        // Optimize luma first, then chroma. For XYB, plane 1 is luma Y, plane 0 is X, plane 2 is B.
-        let plane_order: &[usize] = if !is_color || !self.config.optimize_chroma {
-            if prep.state.config.use_xyb {
-                &[1]
-            } else {
-                &[0]
-            }
-        } else if prep.state.config.use_xyb {
-            &[1, 0, 2]
+        let eff_config = if self.config.uses_auto_lambda() {
+            let calibrated = calibrate_lambda_from_state(
+                &prep,
+                width,
+                height,
+                prepared,
+                self.base_config.quality.to_internal(),
+            )?;
+            self.config.lambda(calibrated)
         } else {
-            &[0, 1, 2]
+            self.config
         };
 
-        for _pass in 0..passes {
-            let commits_before = stats.patches_committed;
-            for &plane_idx in plane_order {
-                sweep_plane(
-                    plane_idx,
-                    &mut prep,
-                    &models,
-                    &mut recon,
-                    &mut session,
-                    lambda_ln,
-                    self.config.min_gain,
-                    self.config.distortion_regularization,
-                    self.config.max_block_error_ratio,
-                    self.config.optimize_dc,
-                    max_probes,
-                    &mut stats,
-                    &stop,
-                )?;
-            }
-            if stats.patches_committed == commits_before {
-                break;
-            }
-        }
+        refine_prepared_state(
+            prep,
+            self.base_config.quality.to_internal(),
+            width,
+            height,
+            prepared,
+            eff_config,
+            stop,
+        )
+    }
+}
 
-        drop(session);
+pub(crate) fn refine_prepared_state<P: PreparePatchSession>(
+    mut prep: PreparedBytesRdo,
+    base_quality_internal: f32,
+    width: u32,
+    height: u32,
+    prepared: &P,
+    config: PatchRdoConfig,
+    stop: impl Stop,
+) -> Result<PatchRdoResult> {
+    let mut baseline_jpeg = Vec::new();
+    BytesEncoder::serialize_rdo_snapshot(&prep, &mut baseline_jpeg, &stop)?;
+    let baseline_bytes = baseline_jpeg.len();
 
-        let (jpeg, refined_bytes) = if stats.patches_committed == 0 {
-            (baseline_jpeg, baseline_bytes)
+    let models = build_patch_rdo_models(
+        &prep.state.config,
+        &prep.state.y_quant,
+        &prep.state.cb_quant,
+        &prep.state.cr_quant,
+        &prep.state.strip_output,
+    )?;
+    if prep.state.cached_scans.is_none() {
+        prep.state.cached_scans = models.cached_scans.clone();
+    }
+
+    let (mut recon, baseline_rgb) = PlaneReconstructor::new_from_blocks(
+        &prep.state.config,
+        &prep.state.y_quant,
+        &prep.state.cb_quant,
+        &prep.state.cr_quant,
+        &prep.state.layout,
+        &prep.state.strip_output,
+    )?;
+
+    let stride = checked_size_2d(width as usize, 3)?;
+    let base_view = FrameView::Packed(
+        PixelView::new(&baseline_rgb, width, height, stride, &RGB8_SRGB)
+            .expect("baseline RGB8 matches validated dimensions"),
+    );
+    let mut session = prepared
+        .warm_patch_session(&base_view, EvalOpts::new())
+        .map_err(|e| Error::invalid_config(alloc::format!("patch session init failed: {e}")))?;
+
+    let baseline_score = extract_current_score(&session)?;
+    let lambda_ln = config
+        .lambda
+        .unwrap_or_else(|| default_rd_lambda(base_quality_internal));
+
+    let mut total_q_sse = plane_q_sse(
+        &prep.state.strip_output.y_raw_dct,
+        &prep.state.strip_output.y_blocks,
+        &prep.state.y_quant.values,
+    );
+    let is_color = !prep.state.config.writes_gray();
+    if is_color {
+        total_q_sse += plane_q_sse(
+            &prep.state.strip_output.cb_raw_dct,
+            &prep.state.strip_output.cb_blocks,
+            &prep.state.cb_quant.values,
+        );
+        total_q_sse += plane_q_sse(
+            &prep.state.strip_output.cr_raw_dct,
+            &prep.state.strip_output.cr_blocks,
+            &prep.state.cr_quant.values,
+        );
+    }
+
+    let mut stats = SweepStats {
+        committed_score: baseline_score,
+        total_bits: (baseline_bytes as f64) * 8.0,
+        total_q_sse: total_q_sse.max(1.0),
+        patches_probed: 0,
+        patches_committed: 0,
+        blocks_visited: 0,
+    };
+
+    let passes = config.passes.clamp(1, 4);
+    let max_probes = (config.max_probes_per_block as usize).clamp(1, MAX_CANDS_PER_BLOCK);
+
+    // Optimize luma first, then chroma. For XYB, plane 1 is luma Y, plane 0 is X, plane 2 is B.
+    let plane_order: &[usize] = if !is_color || !config.optimize_chroma {
+        if prep.state.config.use_xyb {
+            &[1]
         } else {
-            let mut refined_jpeg = Vec::new();
-            BytesEncoder::finish_from_rdo_state(prep, &mut refined_jpeg, &stop)?;
-            let len = refined_jpeg.len();
-            (refined_jpeg, len)
-        };
+            &[0]
+        }
+    } else if prep.state.config.use_xyb {
+        &[1, 0, 2]
+    } else {
+        &[0, 1, 2]
+    };
 
-        Ok(PatchRdoResult {
-            jpeg,
-            baseline_bytes,
-            refined_bytes,
-            baseline_score,
-            refined_score: stats.committed_score,
-            patches_probed: stats.patches_probed,
-            patches_committed: stats.patches_committed,
-            blocks_visited: stats.blocks_visited,
+    for _pass in 0..passes {
+        let commits_before = stats.patches_committed;
+        for &plane_idx in plane_order {
+            sweep_plane(
+                plane_idx,
+                &mut prep,
+                &models,
+                &mut recon,
+                &mut session,
+                lambda_ln,
+                config.min_gain,
+                config.distortion_regularization,
+                config.max_block_error_ratio,
+                config.optimize_dc,
+                max_probes,
+                &mut stats,
+                &stop,
+            )?;
+        }
+        if stats.patches_committed == commits_before {
+            break;
+        }
+    }
+
+    drop(session);
+
+    let (jpeg, refined_bytes) = if stats.patches_committed == 0 {
+        (baseline_jpeg, baseline_bytes)
+    } else {
+        let mut refined_jpeg = Vec::new();
+        BytesEncoder::finish_from_rdo_state(prep, &mut refined_jpeg, &stop)?;
+        let len = refined_jpeg.len();
+        (refined_jpeg, len)
+    };
+
+    Ok(PatchRdoResult {
+        jpeg,
+        baseline_bytes,
+        refined_bytes,
+        baseline_score,
+        refined_score: stats.committed_score,
+        patches_probed: stats.patches_probed,
+        patches_committed: stats.patches_committed,
+        blocks_visited: stats.blocks_visited,
+    })
+}
+
+/// Empirically measure `d(score) / d(ln(bytes))` for an arbitrary `zenpsy_api` metric
+/// by comparing the current pass-1 reconstruction against a coarser (`0.45×` trellis lambda)
+/// luma perturbation. Falls back to [`default_rd_lambda`] when the perturbation moves rate
+/// or score negligibly (e.g. flat solid images).
+pub(crate) fn calibrate_lambda_from_state<P: zenpsy_api::WarmReference>(
+    prep: &PreparedBytesRdo,
+    width: u32,
+    height: u32,
+    prepared: &mut P,
+    base_quality_internal: f32,
+) -> Result<f64> {
+    let fallback = default_rd_lambda(base_quality_internal);
+    let models = build_patch_rdo_models(
+        &prep.state.config,
+        &prep.state.y_quant,
+        &prep.state.cb_quant,
+        &prep.state.cr_quant,
+        &prep.state.strip_output,
+    )?;
+    let (base_recon, base_rgb) = PlaneReconstructor::new_from_blocks(
+        &prep.state.config,
+        &prep.state.y_quant,
+        &prep.state.cb_quant,
+        &prep.state.cr_quant,
+        &prep.state.layout,
+        &prep.state.strip_output,
+    )?;
+    let stride = checked_size_2d(width as usize, 3)?;
+    let base_view = FrameView::Packed(
+        PixelView::new(&base_rgb, width, height, stride, &RGB8_SRGB)
+            .expect("baseline RGB8 matches validated dimensions"),
+    );
+    let mut base_score = None;
+    prepared
+        .with_evaluation(&base_view, EvalOpts::new(), &mut |eval| {
+            base_score = extract_eval_score(eval);
+            Ok(())
         })
+        .map_err(|e| Error::invalid_config(alloc::format!("lambda calib base failed: {e}")))?;
+    let Some(s0) = base_score else {
+        return Ok(fallback);
+    };
+
+    // Perturb luma plane with coarser trellis lambda (0.45×) and estimate bit delta.
+    let plane_idx = if prep.state.config.use_xyb && !prep.state.config.writes_gray() {
+        1
+    } else {
+        0
+    };
+    let (blocks_w, blocks_h) = base_recon.plane_block_dims(plane_idx);
+    let (blocks, raw_dcts, qvals) = match plane_idx {
+        0 => (
+            &prep.state.strip_output.y_blocks,
+            &prep.state.strip_output.y_raw_dct,
+            &prep.state.y_quant.values,
+        ),
+        _ => (
+            &prep.state.strip_output.cb_blocks,
+            &prep.state.strip_output.cb_raw_dct,
+            &prep.state.cb_quant.values,
+        ),
+    };
+    let model = &models.planes[plane_idx];
+    let lambda_tbl = &models.lambda_tbls[plane_idx];
+    let mut probe_recon = base_recon;
+    let mut delta_bits = 0.0f64;
+    let mut changed = 0usize;
+    for by in 0..blocks_h {
+        for bx in 0..blocks_w {
+            let idx = by * blocks_w + bx;
+            let cur = blocks[idx];
+            let raw = &raw_dcts[idx];
+            if !raw[1..].iter().any(|&v| v != 0) {
+                continue;
+            }
+            let base_lam = models.base_block_lambda(raw);
+            let cand = model.quantize_block(
+                raw,
+                qvals,
+                lambda_tbl,
+                base_lam * 0.45,
+                models.speed_mode,
+                cur[0],
+            );
+            if cand != cur {
+                delta_bits += model.ac_bits(&cand) - model.ac_bits(&cur);
+                probe_recon.write_block(plane_idx, bx, by, &cand, qvals);
+                changed += 1;
+            }
+        }
+    }
+    if changed == 0 || !delta_bits.is_finite() || delta_bits >= -8.0 {
+        return Ok(fallback);
+    }
+
+    let mut probe_rgb = alloc::vec![0u8; base_rgb.len()];
+    probe_recon.render_rect_rgb8(
+        zenpixels::PixelRect::new(0, 0, width, height),
+        &mut probe_rgb,
+    );
+    let probe_view = FrameView::Packed(
+        PixelView::new(&probe_rgb, width, height, stride, &RGB8_SRGB)
+            .expect("probe RGB8 matches validated dimensions"),
+    );
+    let mut probe_score = None;
+    prepared
+        .with_evaluation(&probe_view, EvalOpts::new(), &mut |eval| {
+            probe_score = extract_eval_score(eval);
+            Ok(())
+        })
+        .map_err(|e| Error::invalid_config(alloc::format!("lambda calib probe failed: {e}")))?;
+    let Some(s1) = probe_score else {
+        return Ok(fallback);
+    };
+
+    // Approximate baseline total bits via empirical model across active planes.
+    let mut est_bits = 0.0f64;
+    for (p, blks) in [
+        (0usize, &prep.state.strip_output.y_blocks),
+        (1, &prep.state.strip_output.cb_blocks),
+        (2, &prep.state.strip_output.cr_blocks),
+    ] {
+        if p > 0 && prep.state.config.writes_gray() {
+            break;
+        }
+        let pm = &models.planes[p];
+        for b in blks {
+            est_bits += pm.ac_bits(b);
+        }
+    }
+    let est_bits = (est_bits + 2048.0).max(64.0);
+    let new_bits = (est_bits + delta_bits).max(64.0);
+    let d_ln_b = est_bits.ln() - new_bits.ln();
+    let d_score = s0 - s1;
+    if d_ln_b > 0.005 && d_score.is_finite() && d_score > 0.0 {
+        Ok((d_score / d_ln_b).clamp(0.05, 80.0))
+    } else {
+        Ok(fallback)
     }
 }
 

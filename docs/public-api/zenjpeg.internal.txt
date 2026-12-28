@@ -9,27 +9,27 @@
 
 ## summary
 #
-#   pub modules                                89
-#   pub types (struct/enum/trait/alias)       347
-#   pub consts/statics                        395
+#   pub modules                                90
+#   pub types (struct/enum/trait/alias)       352
+#   pub consts/statics                        415
 #   free functions                            386
-#   inherent methods                         1306
+#   inherent methods                         1331
 #   struct fields                             812
-#   enum variants                             591
+#   enum variants                             597
 #   re-exports                                 14
-#   trait roster entries (type × trait)       728
-#   auto-trait-complete types                 144
+#   trait roster entries (type × trait)       752
+#   auto-trait-complete types                 149
 #   auto-trait exceptions                       9
 #
 # per-module pub lines:
-#   (root)                          119
+#   (root)                          139
 #   alloc                             1
 #   color                           131
 #   container                        31
 #   decode                          427
 #   decoder                          50
 #   detect                           46
-#   encode                         1603
+#   encode                         1640
 #   encoder                         189
 #   entropy                         100
 #   foundation                      360
@@ -46,7 +46,7 @@
 #   types                           139
 #   ultrahdr                         11
 
-## items (3746 lines)
+## items (3803 lines)
 
 #[non_exhaustive] #[repr(u8)] pub enum types::ColorSpace [also: decode]
 #[non_exhaustive] pub enum decode::ChromaUpsampling
@@ -93,6 +93,8 @@
 #[non_exhaustive] pub enum encode::auto_pick::PickObjective
 #[non_exhaustive] pub enum encode::encoder_types::AqMode
 #[non_exhaustive] pub enum encode::encoder_types::TinyFileMode
+#[non_exhaustive] pub enum encode::map_aq::MapBlockPool
+#[non_exhaustive] pub enum encode::map_aq::MapCenterMode
 #[non_exhaustive] pub enum quant::Quality [also: encode, encode::encoder_types, encode::v2]
 #[non_exhaustive] pub enum quant::identify::TableId [also: recompress::expert]
 #[non_exhaustive] pub enum quant::quality_conversion::QualityComparisonMetric
@@ -114,6 +116,8 @@
 #[non_exhaustive] pub struct encode::RetryPolicy [also: encode::encoder_config, encoder]
 #[non_exhaustive] pub struct encode::SeamPenalty [also: encode::encoder_config, encoder]
 #[non_exhaustive] pub struct encode::auto_pick::CandidateOutcome
+#[non_exhaustive] pub struct encode::map_aq::MapAqConfig
+#[non_exhaustive] pub struct encode::map_aq::MapAqResult
 #[non_exhaustive] pub struct recompress::expert::EmitConfig
 #[repr(C, align(16))] pub struct foundation::simd_types::Block8x8i16
 #[repr(C, align(32))] pub struct foundation::simd_types::Block8x8f
@@ -168,6 +172,25 @@ pub const fn encode::encoder_types::QuantTableConfig::jpegli_chroma_scale(f32) -
 pub const fn encode::encoder_types::QuantTableConfig::quant_source(&self) -> encode::encoder_types::QuantTableSource
 pub const fn encode::encoder_types::QuantTableConfig::separate_chroma_tables(&self) -> bool
 pub const fn encode::encoder_types::QuantTableConfig::zen_chroma_scale(f32) -> Self
+pub const fn encode::map_aq::MapAq::config(self, encode::map_aq::MapAqConfig) -> Self
+pub const fn encode::map_aq::MapAqConfig::center(self, encode::map_aq::MapCenterMode) -> Self
+pub const fn encode::map_aq::MapAqConfig::chroma_strength(self, f64) -> Self
+pub const fn encode::map_aq::MapAqConfig::error_floor(self, f64) -> Self
+pub const fn encode::map_aq::MapAqConfig::iterations(self, u8) -> Self
+pub const fn encode::map_aq::MapAqConfig::keep_prior(self, bool) -> Self
+pub const fn encode::map_aq::MapAqConfig::lambda_bias(self, f64) -> Self
+pub const fn encode::map_aq::MapAqConfig::log_clamp(self, f64, f64) -> Self
+pub const fn encode::map_aq::MapAqConfig::mult_bounds(self, f32, f32) -> Self
+pub const fn encode::map_aq::MapAqConfig::new() -> Self
+pub const fn encode::map_aq::MapAqConfig::pool(self, encode::map_aq::MapBlockPool) -> Self
+pub const fn encode::map_aq::MapAqConfig::preserve_geom_mean(self, bool) -> Self
+pub const fn encode::map_aq::MapAqConfig::strength(self, f64) -> Self
+pub const fn encode::map_aq::MapAqResult::baseline_bytes(&self) -> usize
+pub const fn encode::map_aq::MapAqResult::baseline_score(&self) -> f64
+pub const fn encode::map_aq::MapAqResult::iterations_run(&self) -> u8
+pub const fn encode::map_aq::MapAqResult::refined_bytes(&self) -> usize
+pub const fn encode::map_aq::MapAqResult::refined_score(&self) -> f64
+pub const fn encode::patch_rdo::PatchRdo::auto_lambda(self, bool) -> Self
 pub const fn encode::patch_rdo::PatchRdo::config(self, encode::patch_rdo::PatchRdoConfig) -> Self
 pub const fn encode::patch_rdo::PatchRdo::distortion_regularization(self, f64) -> Self
 pub const fn encode::patch_rdo::PatchRdo::lambda(self, f64) -> Self
@@ -176,6 +199,7 @@ pub const fn encode::patch_rdo::PatchRdo::max_probes_per_block(self, u8) -> Self
 pub const fn encode::patch_rdo::PatchRdo::optimize_chroma(self, bool) -> Self
 pub const fn encode::patch_rdo::PatchRdo::optimize_dc(self, bool) -> Self
 pub const fn encode::patch_rdo::PatchRdo::passes(self, u8) -> Self
+pub const fn encode::patch_rdo::PatchRdoConfig::auto_lambda(self, bool) -> Self
 pub const fn encode::patch_rdo::PatchRdoConfig::distortion_regularization(self, f64) -> Self
 pub const fn encode::patch_rdo::PatchRdoConfig::lambda(self, f64) -> Self
 pub const fn encode::patch_rdo::PatchRdoConfig::max_block_error_ratio(self, f64) -> Self
@@ -917,6 +941,7 @@ pub fn encode::encoder_config::EncoderConfig::is_aq_enabled(&self) -> bool
 pub fn encode::encoder_config::EncoderConfig::is_optimize_huffman(&self) -> bool
 pub fn encode::encoder_config::EncoderConfig::is_progressive(&self) -> bool
 pub fn encode::encoder_config::EncoderConfig::is_separate_chroma_tables(&self) -> bool
+pub fn encode::encoder_config::EncoderConfig::map_aq(self) -> encode::map_aq::MapAq
 pub fn encode::encoder_config::EncoderConfig::optimization(self, encode::encoder_types::OptimizationPreset) -> Self
 pub fn encode::encoder_config::EncoderConfig::parallel(self, encode::encoder_types::ParallelEncoding) -> Self
 pub fn encode::encoder_config::EncoderConfig::patch_rdo(self) -> encode::patch_rdo::PatchRdo
@@ -1204,6 +1229,30 @@ pub fn encode::mage_simd::mage_ratio_of_derivatives_inv_x8(archmage::tokens::gen
 pub fn encode::mage_simd::mage_ratio_of_derivatives_x8(archmage::tokens::generated::x86::X64V3Token, core::core_arch::x86::__m256) -> core::core_arch::x86::__m256
 pub fn encode::mage_simd::mage_rgb_to_ycbcr_8px(archmage::tokens::generated::x86::X64V3Token, &[f32; 8], &[f32; 8], &[f32; 8], &mut [f32; 8], &mut [f32; 8], &mut [f32; 8])
 pub fn encode::mage_simd::mage_transpose_8x8_inplace(archmage::tokens::generated::x86::X64V3Token, &mut [core::core_arch::x86::__m256; 8])
+pub fn encode::map_aq::MapAq::clone(&self) -> encode::map_aq::MapAq
+pub fn encode::map_aq::MapAq::encode_rgb8<M>(&self, &[u8], u32, u32, &M, impl enough::Stop) -> encoder::Result<encode::map_aq::MapAqResult> where M: zenpsy_api::metric::PrepareReference
+pub fn encode::map_aq::MapAq::encode_rgb8_with_prepared<P>(&self, &[u8], u32, u32, &mut P, impl enough::Stop) -> encoder::Result<encode::map_aq::MapAqResult> where P: zenpsy_api::metric::WarmReference
+pub fn encode::map_aq::MapAq::encode_rgb8_with_prepared_and_patch_rdo<P>(&self, &[u8], u32, u32, &mut P, encode::patch_rdo::PatchRdoConfig, impl enough::Stop) -> encoder::Result<encode::map_aq::MapAqResult> where P: zenpsy_api::metric::WarmReference + zenpsy_api::patch::PreparePatchSession
+pub fn encode::map_aq::MapAq::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn encode::map_aq::MapAq::new(encode::encoder_config::EncoderConfig) -> Self
+pub fn encode::map_aq::MapAqConfig::clone(&self) -> encode::map_aq::MapAqConfig
+pub fn encode::map_aq::MapAqConfig::default() -> Self
+pub fn encode::map_aq::MapAqConfig::eq(&self, &encode::map_aq::MapAqConfig) -> bool
+pub fn encode::map_aq::MapAqConfig::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn encode::map_aq::MapAqResult::clone(&self) -> encode::map_aq::MapAqResult
+pub fn encode::map_aq::MapAqResult::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn encode::map_aq::MapAqResult::into_jpeg(self) -> alloc::vec::Vec<u8>
+pub fn encode::map_aq::MapAqResult::jpeg(&self) -> &[u8]
+pub fn encode::map_aq::MapBlockPool::assert_fields_are_eq(&self)
+pub fn encode::map_aq::MapBlockPool::clone(&self) -> encode::map_aq::MapBlockPool
+pub fn encode::map_aq::MapBlockPool::default() -> encode::map_aq::MapBlockPool
+pub fn encode::map_aq::MapBlockPool::eq(&self, &encode::map_aq::MapBlockPool) -> bool
+pub fn encode::map_aq::MapBlockPool::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn encode::map_aq::MapCenterMode::assert_fields_are_eq(&self)
+pub fn encode::map_aq::MapCenterMode::clone(&self) -> encode::map_aq::MapCenterMode
+pub fn encode::map_aq::MapCenterMode::default() -> encode::map_aq::MapCenterMode
+pub fn encode::map_aq::MapCenterMode::eq(&self, &encode::map_aq::MapCenterMode) -> bool
+pub fn encode::map_aq::MapCenterMode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn encode::parallel::ParallelEntropyConfig::clone(&self) -> encode::parallel::ParallelEntropyConfig
 pub fn encode::parallel::ParallelEntropyConfig::standard() -> Self
 pub fn encode::parallel::parallel_dct_chroma_blocks(&[f32], &[f32], usize, usize, usize, &mut alloc::vec::Vec<foundation::simd_types::Block8x8f>, &mut alloc::vec::Vec<foundation::simd_types::Block8x8f>)
@@ -2184,6 +2233,7 @@ pub mod encode::extras
 pub mod encode::internal_params
 pub mod encode::linear_lut
 pub mod encode::mage_simd
+pub mod encode::map_aq
 pub mod encode::parallel
 pub mod encode::patch_rdo
 pub mod encode::plan
@@ -2298,6 +2348,7 @@ pub struct encode::diagnostics::BlockDiagnostics [also: encoder::diagnostics]
 pub struct encode::diagnostics::ComponentDiagnostics [also: encoder::diagnostics]
 pub struct encode::diagnostics::DiagnosticsHandle(_) [also: encoder::diagnostics]
 pub struct encode::diagnostics::EncodeDiagnostics [also: encoder::diagnostics]
+pub struct encode::map_aq::MapAq
 pub struct encode::parallel::ParallelEntropyConfig
 pub struct encode::patch_rdo::PatchRdo
 pub struct encode::patch_rdo::PatchRdoConfig
@@ -3182,6 +3233,12 @@ pub encode::internal_params::InternalParams::restart_mcu_rows: core::option::Opt
 pub encode::internal_params::InternalParams::scan_strategy: core::option::Option<encode::encoder_types::ScanStrategy>
 pub encode::internal_params::InternalParams::tiny_file_mode: core::option::Option<encode::encoder_types::TinyFileMode>
 pub encode::internal_params::InternalParams::trellis: core::option::Option<encode::trellis::compat::TrellisConfig>
+pub encode::map_aq::MapBlockPool::Mean
+pub encode::map_aq::MapBlockPool::P4
+pub encode::map_aq::MapBlockPool::Rms
+pub encode::map_aq::MapCenterMode::ActiveGeomMean
+pub encode::map_aq::MapCenterMode::AllGeomMean
+pub encode::map_aq::MapCenterMode::MeanDensity
 pub encode::parallel::ParallelEntropyConfig::ac_chroma: huffman::encode::HuffmanEncodeTable
 pub encode::parallel::ParallelEntropyConfig::ac_luma: huffman::encode::HuffmanEncodeTable
 pub encode::parallel::ParallelEntropyConfig::dc_chroma: huffman::encode::HuffmanEncodeTable
@@ -3795,7 +3852,7 @@ pub types::Subsampling::S422
 pub types::Subsampling::S440
 pub types::Subsampling::S444
 
-## trait impls (241 types)
+## trait impls (246 types)
 
 CmykHandling: TrivialClone
 alloc::vec::Vec<T>: From<foundation::instrumented_vec::InstrumentedVec<T>>
@@ -3912,6 +3969,11 @@ encode::extras::MpfImage: Clone, Debug
 encode::extras::SegmentType: Clone, Copy, Debug, Eq, Hash, PartialEq, TrivialClone
 encode::internal_params::ColorPath: Clone, Copy, Debug, Eq, PartialEq, TrivialClone
 encode::internal_params::InternalParams: Clone, Debug, Default
+encode::map_aq::MapAq: Clone, Debug
+encode::map_aq::MapAqConfig: Clone, Copy, Debug, Default, PartialEq, TrivialClone
+encode::map_aq::MapAqResult: Clone, Debug
+encode::map_aq::MapBlockPool: Clone, Copy, Debug, Default, Eq, PartialEq, TrivialClone
+encode::map_aq::MapCenterMode: Clone, Copy, Debug, Default, Eq, PartialEq, TrivialClone
 encode::parallel::ParallelEntropyConfig: Clone
 encode::patch_rdo::PatchRdo: Clone, Debug
 encode::patch_rdo::PatchRdoConfig: Clone, Copy, Debug, Default, PartialEq, TrivialClone
@@ -4041,7 +4103,7 @@ ultrahdr::UltraHdrMode: TrivialClone
 
 ## auto traits
 
-144 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+149 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 encode::auto_pick::AutoPick: !RefUnwindSafe !UnwindSafe
 encode::byte_encoders::BytesEncoder: !RefUnwindSafe !Sync !UnwindSafe
 encode::byte_encoders::RgbEncoder<P>: !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe

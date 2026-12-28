@@ -239,6 +239,17 @@ fn build_lambda_tbl(
     tbl
 }
 
+/// Per-component multiplicative trellis lambda maps (one entry per 8×8 block).
+#[derive(Debug, Clone)]
+pub(crate) struct TrellisLambdaMaps {
+    /// Component 0 (`Y` in YCbCr/QYbr/Gray/Rgb; `X` in XYB).
+    pub(crate) y: Vec<f32>,
+    /// Component 1 (`Cb` in YCbCr, `RG` in QYbr, `G` in Rgb, perceptual `Y` in XYB).
+    pub(crate) cb: Vec<f32>,
+    /// Component 2 (`Cr` in YCbCr, `BY` in QYbr, `B` in XYB/Rgb).
+    pub(crate) cr: Vec<f32>,
+}
+
 /// Run empirical progressive/sequential trellis RDO over retained raw DCT blocks.
 ///
 /// Returns `Some(winning_scans)` when `ScanStrategy::Search` selected and priced
@@ -253,14 +264,75 @@ pub(crate) fn run_trellis_rdo(
     layout: &LayoutParams,
     strip: &mut StripProcessorOutput,
 ) -> Result<Option<Vec<ProgressiveScan>>> {
-    if config.trellis_rdo == TrellisRdoMode::Legacy || strip.y_raw_dct.is_empty() {
-        return Ok(None);
+    let (scans, _maps) = run_trellis_rdo_inner(
+        config, y_quant, cb_quant, cr_quant, layout, strip, None, false,
+    )?;
+    Ok(scans)
+}
+
+/// Run empirical trellis RDO and return both the winning progressive scan script
+/// and the per-block multiplicative lambda maps used in Pass 2.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_trellis_rdo_returning_maps(
+    config: &ComputedConfig,
+    y_quant: &QuantTable,
+    cb_quant: &QuantTable,
+    cr_quant: &QuantTable,
+    layout: &LayoutParams,
+    strip: &mut StripProcessorOutput,
+) -> Result<(Option<Vec<ProgressiveScan>>, Option<TrellisLambdaMaps>)> {
+    run_trellis_rdo_inner(
+        config, y_quant, cb_quant, cr_quant, layout, strip, None, true,
+    )
+}
+
+/// Re-run Pass 2 (empirical progressive/sequential trellis + empirical DC trellis)
+/// directly using caller-supplied per-block multiplicative lambda maps (skipping
+/// open-loop T2, pilot Pass 1, and heuristic T1).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_trellis_rdo_with_maps(
+    config: &ComputedConfig,
+    y_quant: &QuantTable,
+    cb_quant: &QuantTable,
+    cr_quant: &QuantTable,
+    layout: &LayoutParams,
+    strip: &mut StripProcessorOutput,
+    maps: &TrellisLambdaMaps,
+) -> Result<Option<Vec<ProgressiveScan>>> {
+    let (scans, _maps) = run_trellis_rdo_inner(
+        config,
+        y_quant,
+        cb_quant,
+        cr_quant,
+        layout,
+        strip,
+        Some(maps),
+        false,
+    )?;
+    Ok(scans)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_trellis_rdo_inner(
+    config: &ComputedConfig,
+    y_quant: &QuantTable,
+    cb_quant: &QuantTable,
+    cr_quant: &QuantTable,
+    layout: &LayoutParams,
+    strip: &mut StripProcessorOutput,
+    external_maps: Option<&TrellisLambdaMaps>,
+    return_maps: bool,
+) -> Result<(Option<Vec<ProgressiveScan>>, Option<TrellisLambdaMaps>)> {
+    if (external_maps.is_none() && config.trellis_rdo == TrellisRdoMode::Legacy)
+        || strip.y_raw_dct.is_empty()
+    {
+        return Ok((None, None));
     }
     let Some(trellis_cfg) = config.trellis else {
-        return Ok(None);
+        return Ok((None, None));
     };
     if !trellis_cfg.is_enabled() {
-        return Ok(None);
+        return Ok((None, None));
     }
 
     let is_color = !config.writes_gray() && !strip.cb_raw_dct.is_empty();
@@ -373,7 +445,9 @@ pub(crate) fn run_trellis_rdo(
     // ------------------------------------------------------------------------
     // Optional Pass A (PerceptualFull): O(width) open-loop T2_imij lambda maps
     // ------------------------------------------------------------------------
-    let (mut luma_lambda_map, mut cb_lambda_map, mut cr_lambda_map) = if perceptual {
+    let (mut luma_lambda_map, mut cb_lambda_map, mut cr_lambda_map) = if external_maps.is_some() {
+        (None, None, None)
+    } else if perceptual {
         let luma_map = build_t2_imij_lambda_map_streaming(
             use_xyb,
             is_color,
@@ -412,11 +486,14 @@ pub(crate) fn run_trellis_rdo(
     // ------------------------------------------------------------------------
     // Pass 1 (pilot): EmpiricalFast reuses StripProcessor's SIMD ZeroBias pilot;
     // EmpiricalTwoPass & PerceptualFull run Annex-K trellis as Pass 1.
+    // External lambda maps skip Pass 1 and proceed directly to Pass 2.
     // ------------------------------------------------------------------------
-    if matches!(
-        config.trellis_rdo,
-        TrellisRdoMode::EmpiricalTwoPass | TrellisRdoMode::PerceptualFull
-    ) {
+    if external_maps.is_none()
+        && matches!(
+            config.trellis_rdo,
+            TrellisRdoMode::EmpiricalTwoPass | TrellisRdoMode::PerceptualFull
+        )
+    {
         let std_tables = StandardRateTables::new();
         quantize_plane_sequential_trellis(
             &strip.y_raw_dct,
@@ -469,7 +546,8 @@ pub(crate) fn run_trellis_rdo(
     // ------------------------------------------------------------------------
     // Optional Pass B (PerceptualFull): O(width) closed-loop T1 seam/visibility
     // ------------------------------------------------------------------------
-    if perceptual
+    if external_maps.is_none()
+        && perceptual
         && let (Some(ym), Some(cbm), Some(crm)) = (
             luma_lambda_map.as_mut(),
             cb_lambda_map.as_mut(),
@@ -504,6 +582,16 @@ pub(crate) fn run_trellis_rdo(
         )?;
     }
 
+    let y_map_ref = external_maps
+        .map(|m| m.y.as_slice())
+        .or(luma_lambda_map.as_deref());
+    let cb_map_ref = external_maps
+        .map(|m| m.cb.as_slice())
+        .or(cb_lambda_map.as_deref());
+    let cr_map_ref = external_maps
+        .map(|m| m.cr.as_slice())
+        .or(cr_lambda_map.as_deref());
+
     // ------------------------------------------------------------------------
     // Pass 2: Build empirical Huffman rate models & run exact AC trellis
     // ------------------------------------------------------------------------
@@ -526,7 +614,7 @@ pub(crate) fn run_trellis_rdo(
             &prog_models[0],
             &trellis_cfg,
             base_mode,
-            luma_lambda_map.as_deref(),
+            y_map_ref,
             max_dc_val,
             use_parallel,
         );
@@ -539,7 +627,7 @@ pub(crate) fn run_trellis_rdo(
                 &prog_models[1],
                 &trellis_cfg,
                 base_mode,
-                cb_lambda_map.as_deref(),
+                cb_map_ref,
                 max_dc_val,
                 use_parallel,
             );
@@ -551,7 +639,7 @@ pub(crate) fn run_trellis_rdo(
                 &prog_models[2],
                 &trellis_cfg,
                 base_mode,
-                cr_lambda_map.as_deref(),
+                cr_map_ref,
                 max_dc_val,
                 use_parallel,
             );
@@ -574,7 +662,7 @@ pub(crate) fn run_trellis_rdo(
             &ac_tables[0],
             &trellis_cfg,
             base_mode,
-            luma_lambda_map.as_deref(),
+            y_map_ref,
             max_dc_val,
             use_parallel,
         );
@@ -587,7 +675,7 @@ pub(crate) fn run_trellis_rdo(
                 &ac_tables[1],
                 &trellis_cfg,
                 base_mode,
-                cb_lambda_map.as_deref(),
+                cb_map_ref,
                 max_dc_val,
                 use_parallel,
             );
@@ -599,7 +687,7 @@ pub(crate) fn run_trellis_rdo(
                 &ac_tables[2],
                 &trellis_cfg,
                 base_mode,
-                cr_lambda_map.as_deref(),
+                cr_map_ref,
                 max_dc_val,
                 use_parallel,
             );
@@ -678,7 +766,17 @@ pub(crate) fn run_trellis_rdo(
         }
     }
 
-    Ok(cached_scans)
+    let saved_maps = if return_maps {
+        if let (Some(y), Some(cb), Some(cr)) = (luma_lambda_map, cb_lambda_map, cr_lambda_map) {
+            Some(TrellisLambdaMaps { y, cb, cr })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    Ok((cached_scans, saved_maps))
 }
 
 // ============================================================================
@@ -687,7 +785,7 @@ pub(crate) fn run_trellis_rdo(
 
 /// Map a luma-grid multiplier map `(y_bw, y_bh)` onto a (possibly subsampled)
 /// target plane grid `(dst_bw, dst_bh)` via log-space geometric mean.
-fn map_luma_to_plane(
+pub(crate) fn map_luma_to_plane(
     luma_map: &[f32],
     y_bw: usize,
     y_bh: usize,

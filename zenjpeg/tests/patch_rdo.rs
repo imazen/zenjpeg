@@ -668,3 +668,84 @@ fn eval_patch_rdo_cid22_training() {
     report_bd("AutoPick+PatchRdo vs YCbCr-420", &y420_base, &ap_pr);
     report_bd("AutoPick+PatchRdo vs AutoPick", &ap_only, &ap_pr);
 }
+
+#[test]
+fn map_aq_and_auto_lambda_with_zensim_and_independent_decode() {
+    use zenjpeg::encoder::map_aq::{MapAqConfig, MapBlockPool, MapCenterMode};
+    use zenpsy_api::{EvalOpts, FrameView, PrepareReference};
+
+    let (w, h) = (128u32, 96u32);
+    let rgb = make_photo_like(w as usize, h as usize);
+    let metric = ZenpsyMetric::for_rdo(ZensimProfile::B);
+
+    // YCbCr 4:2:0 MapAq verified with independent zune-jpeg decode
+    let map_res = EncoderConfig::ycbcr(72.0, ChromaSubsampling::Quarter)
+        .optimization(OptimizationPreset::HybridMaxCompression)
+        .map_aq()
+        .config(
+            MapAqConfig::new()
+                .strength(0.6)
+                .iterations(2)
+                .pool(MapBlockPool::Rms)
+                .center(MapCenterMode::ActiveGeomMean)
+                .preserve_geom_mean(true),
+        )
+        .encode_rgb8(&rgb, w, h, &metric, Unstoppable)
+        .expect("map_aq ycbcr");
+    let mut zune = zune_jpeg::JpegDecoder::new(std::io::Cursor::new(map_res.jpeg()));
+    let zune_rgb = zune.decode().expect("zune-jpeg decode map_aq output");
+    assert_eq!(zune_rgb.len(), rgb.len());
+
+    // QYbr & XYB MapAq + chained PatchRdo with auto_lambda(true)
+    let ref_view = FrameView::Packed(
+        zenpixels::PixelView::new(&rgb, w, h, w as usize * 3, &zenpixels::formats::RGB8_SRGB)
+            .unwrap(),
+    );
+    let mut prep = metric
+        .warm_reference(&ref_view, EvalOpts::new())
+        .expect("warm zensim");
+    for cfg in [
+        EncoderConfig::qybr(72.0, QYbrSubsampling::ByQuarter)
+            .optimization(OptimizationPreset::HybridMaxCompression),
+        EncoderConfig::xyb(72.0, XybSubsampling::BQuarter)
+            .optimization(OptimizationPreset::HybridMaxCompression),
+    ] {
+        let chained = cfg
+            .map_aq()
+            .encode_rgb8_with_prepared_and_patch_rdo(
+                &rgb,
+                w,
+                h,
+                &mut prep,
+                PatchRdoConfig::new().auto_lambda(true),
+                Unstoppable,
+            )
+            .expect("chained map_aq + patch_rdo");
+        let dec = Decoder::new()
+            .auto_orient(false)
+            .decode(chained.jpeg(), Unstoppable)
+            .expect("decode chained output");
+        assert_eq!((dec.width(), dec.height()), (w, h));
+    }
+
+    // AutoPick + PatchRdo with auto_lambda(true)
+    let picked = EncoderConfig::ycbcr(72.0, ChromaSubsampling::Quarter)
+        .optimization(OptimizationPreset::HybridMaxCompression)
+        .auto_pick()
+        .candidates(CandidateSet::subsampled())
+        .objective(PickObjective::rate_distortion())
+        .encode_rgb8_zenpsy_patch_rdo(
+            &rgb,
+            w,
+            h,
+            &metric,
+            PatchRdoConfig::new().auto_lambda(true),
+            Unstoppable,
+        )
+        .expect("auto_pick + auto_lambda patch_rdo");
+    let dec = Decoder::new()
+        .auto_orient(false)
+        .decode(picked.jpeg(), Unstoppable)
+        .expect("decode auto_pick output");
+    assert_eq!((dec.width(), dec.height()), (w, h));
+}

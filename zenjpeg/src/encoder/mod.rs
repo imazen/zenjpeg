@@ -175,6 +175,7 @@ pub use crate::encode::encoder_types::{
 };
 pub use crate::encode::exif::{Exif, ExifFields, Orientation};
 pub use crate::encode::extras::{EncoderSegment, EncoderSegments, MpfImage};
+pub use crate::encode::map_aq;
 pub use crate::encode::patch_rdo;
 pub use crate::encode::tuning::{EncodingTables, PerComponent, ScalingParams};
 // === Expert tuning surface ===

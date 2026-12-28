@@ -101,6 +101,7 @@ pub mod encoder_config;
 pub mod encoder_types;
 pub mod exif;
 pub mod extras;
+pub mod map_aq;
 pub mod patch_rdo;
 pub mod request;
 

@@ -1657,6 +1657,13 @@ impl EncoderConfig {
         super::patch_rdo::PatchRdo::new(self)
     }
 
+    /// Create a [`MapAq`](super::map_aq::MapAq) closed-loop spatial error-map
+    /// trellis lambda optimizer inheriting this configuration's encoding settings.
+    #[must_use]
+    pub fn map_aq(self) -> super::map_aq::MapAq {
+        super::map_aq::MapAq::new(self)
+    }
+
     // === Boundary-RD (issue #91, feature = "__boundary-rd") ===
 
     /// Enable or disable boundary-continuity refinement (issue #91).
