@@ -1,4 +1,5 @@
 //! Zero-copy iterator over top-level JPEG marker segments.
+#![allow(clippy::items_after_test_module)]
 //!
 //! # Why this module exists
 //!
