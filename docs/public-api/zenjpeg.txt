@@ -1249,8 +1249,8 @@ pub encoder::map_aq::MapCenterMode::MeanDensity
 pub struct encoder::map_aq::MapAq
 pub const fn encoder::map_aq::MapAq::config(self, encoder::map_aq::MapAqConfig) -> Self
 pub fn encoder::map_aq::MapAq::encode_rgb8<M>(&self, &[u8], u32, u32, &M, impl enough::Stop) -> encoder::Result<encoder::map_aq::MapAqResult> where M: zenpsy_api::metric::PrepareReference
-pub fn encoder::map_aq::MapAq::encode_rgb8_with_prepared<P>(&self, &[u8], u32, u32, &mut P, impl enough::Stop) -> encoder::Result<encoder::map_aq::MapAqResult> where P: zenpsy_api::metric::WarmReference
-pub fn encoder::map_aq::MapAq::encode_rgb8_with_prepared_and_patch_rdo<P>(&self, &[u8], u32, u32, &mut P, encoder::patch_rdo::PatchRdoConfig, impl enough::Stop) -> encoder::Result<encoder::map_aq::MapAqResult> where P: zenpsy_api::metric::WarmReference + zenpsy_api::patch::PreparePatchSession
+pub fn encoder::map_aq::MapAq::encode_rgb8_with_prepared<P>(&self, &[u8], u32, u32, &mut zenpsy_api::metric::PreparedReference<P>, impl enough::Stop) -> encoder::Result<encoder::map_aq::MapAqResult> where P: zenpsy_api::metric::WarmReference
+pub fn encoder::map_aq::MapAq::encode_rgb8_with_prepared_and_patch_rdo<P>(&self, &[u8], u32, u32, &mut zenpsy_api::metric::PreparedReference<P>, encoder::patch_rdo::PatchRdoConfig, impl enough::Stop) -> encoder::Result<encoder::map_aq::MapAqResult> where P: zenpsy_api::metric::WarmReference + zenpsy_api::patch::PreparePatchSession
 pub fn encoder::map_aq::MapAq::new(encoder::EncoderConfig) -> Self
 #[non_exhaustive] pub struct encoder::map_aq::MapAqConfig
 pub const fn encoder::map_aq::MapAqConfig::center(self, encoder::map_aq::MapCenterMode) -> Self
@@ -1279,7 +1279,7 @@ pub const fn encoder::patch_rdo::PatchRdo::auto_lambda(self, bool) -> Self
 pub const fn encoder::patch_rdo::PatchRdo::config(self, encoder::patch_rdo::PatchRdoConfig) -> Self
 pub const fn encoder::patch_rdo::PatchRdo::distortion_regularization(self, f64) -> Self
 pub fn encoder::patch_rdo::PatchRdo::encode_rgb8<M>(&self, &[u8], u32, u32, &M, impl enough::Stop) -> encoder::Result<encoder::patch_rdo::PatchRdoResult> where M: zenpsy_api::metric::PrepareReference, <M as zenpsy_api::metric::PrepareReference>::Prepared: zenpsy_api::patch::PreparePatchSession
-pub fn encoder::patch_rdo::PatchRdo::encode_rgb8_with_prepared<P>(&self, &[u8], u32, u32, &P, impl enough::Stop) -> encoder::Result<encoder::patch_rdo::PatchRdoResult> where P: zenpsy_api::patch::PreparePatchSession
+pub fn encoder::patch_rdo::PatchRdo::encode_rgb8_with_prepared<P>(&self, &[u8], u32, u32, &zenpsy_api::metric::PreparedReference<P>, impl enough::Stop) -> encoder::Result<encoder::patch_rdo::PatchRdoResult> where P: zenpsy_api::patch::PreparePatchSession
 pub const fn encoder::patch_rdo::PatchRdo::lambda(self, f64) -> Self
 pub const fn encoder::patch_rdo::PatchRdo::max_block_error_ratio(self, f64) -> Self
 pub const fn encoder::patch_rdo::PatchRdo::max_probes_per_block(self, u8) -> Self

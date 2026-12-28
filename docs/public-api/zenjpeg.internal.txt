@@ -1231,8 +1231,8 @@ pub fn encode::mage_simd::mage_rgb_to_ycbcr_8px(archmage::tokens::generated::x86
 pub fn encode::mage_simd::mage_transpose_8x8_inplace(archmage::tokens::generated::x86::X64V3Token, &mut [core::core_arch::x86::__m256; 8])
 pub fn encode::map_aq::MapAq::clone(&self) -> encode::map_aq::MapAq
 pub fn encode::map_aq::MapAq::encode_rgb8<M>(&self, &[u8], u32, u32, &M, impl enough::Stop) -> encoder::Result<encode::map_aq::MapAqResult> where M: zenpsy_api::metric::PrepareReference
-pub fn encode::map_aq::MapAq::encode_rgb8_with_prepared<P>(&self, &[u8], u32, u32, &mut P, impl enough::Stop) -> encoder::Result<encode::map_aq::MapAqResult> where P: zenpsy_api::metric::WarmReference
-pub fn encode::map_aq::MapAq::encode_rgb8_with_prepared_and_patch_rdo<P>(&self, &[u8], u32, u32, &mut P, encode::patch_rdo::PatchRdoConfig, impl enough::Stop) -> encoder::Result<encode::map_aq::MapAqResult> where P: zenpsy_api::metric::WarmReference + zenpsy_api::patch::PreparePatchSession
+pub fn encode::map_aq::MapAq::encode_rgb8_with_prepared<P>(&self, &[u8], u32, u32, &mut zenpsy_api::metric::PreparedReference<P>, impl enough::Stop) -> encoder::Result<encode::map_aq::MapAqResult> where P: zenpsy_api::metric::WarmReference
+pub fn encode::map_aq::MapAq::encode_rgb8_with_prepared_and_patch_rdo<P>(&self, &[u8], u32, u32, &mut zenpsy_api::metric::PreparedReference<P>, encode::patch_rdo::PatchRdoConfig, impl enough::Stop) -> encoder::Result<encode::map_aq::MapAqResult> where P: zenpsy_api::metric::WarmReference + zenpsy_api::patch::PreparePatchSession
 pub fn encode::map_aq::MapAq::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn encode::map_aq::MapAq::new(encode::encoder_config::EncoderConfig) -> Self
 pub fn encode::map_aq::MapAqConfig::clone(&self) -> encode::map_aq::MapAqConfig
@@ -1263,7 +1263,7 @@ pub fn encode::parallel::recommended_threads(u32, u32, usize) -> usize
 pub fn encode::parallel::should_use_parallel(u32, u32, usize) -> bool
 pub fn encode::patch_rdo::PatchRdo::clone(&self) -> encode::patch_rdo::PatchRdo
 pub fn encode::patch_rdo::PatchRdo::encode_rgb8<M>(&self, &[u8], u32, u32, &M, impl enough::Stop) -> encoder::Result<encode::patch_rdo::PatchRdoResult> where M: zenpsy_api::metric::PrepareReference, <M as zenpsy_api::metric::PrepareReference>::Prepared: zenpsy_api::patch::PreparePatchSession
-pub fn encode::patch_rdo::PatchRdo::encode_rgb8_with_prepared<P>(&self, &[u8], u32, u32, &P, impl enough::Stop) -> encoder::Result<encode::patch_rdo::PatchRdoResult> where P: zenpsy_api::patch::PreparePatchSession
+pub fn encode::patch_rdo::PatchRdo::encode_rgb8_with_prepared<P>(&self, &[u8], u32, u32, &zenpsy_api::metric::PreparedReference<P>, impl enough::Stop) -> encoder::Result<encode::patch_rdo::PatchRdoResult> where P: zenpsy_api::patch::PreparePatchSession
 pub fn encode::patch_rdo::PatchRdo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn encode::patch_rdo::PatchRdo::new(encode::encoder_config::EncoderConfig) -> Self
 pub fn encode::patch_rdo::PatchRdoConfig::clone(&self) -> encode::patch_rdo::PatchRdoConfig

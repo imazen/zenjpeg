@@ -672,7 +672,7 @@ fn eval_patch_rdo_cid22_training() {
 #[test]
 fn map_aq_and_auto_lambda_with_zensim_and_independent_decode() {
     use zenjpeg::encoder::map_aq::{MapAqConfig, MapBlockPool, MapCenterMode};
-    use zenpsy_api::{EvalOpts, FrameView, PrepareReference};
+    use zenpsy_api::{EvalOpts, FrameView};
 
     let (w, h) = (128u32, 96u32);
     let rgb = make_photo_like(w as usize, h as usize);
@@ -701,9 +701,8 @@ fn map_aq_and_auto_lambda_with_zensim_and_independent_decode() {
         zenpixels::PixelView::new(&rgb, w, h, w as usize * 3, &zenpixels::formats::RGB8_SRGB)
             .unwrap(),
     );
-    let mut prep = metric
-        .warm_reference(&ref_view, EvalOpts::new())
-        .expect("warm zensim");
+    let mut prep =
+        zenpsy_api::prepare_reference(&metric, &ref_view, EvalOpts::new()).expect("prepare zensim");
     for cfg in [
         EncoderConfig::qybr(72.0, QYbrSubsampling::ByQuarter)
             .optimization(OptimizationPreset::HybridMaxCompression),

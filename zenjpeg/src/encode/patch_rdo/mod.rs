@@ -23,6 +23,7 @@
 //! bits in smooth gradients, edges, and text—with strong cross-metric transfer.
 
 mod recon;
+pub(crate) mod zenpsy_input;
 
 pub(crate) mod recon_bridge {
     use super::PlaneReconstructor;
@@ -50,10 +51,10 @@ pub(crate) mod recon_bridge {
 use alloc::vec::Vec;
 
 use enough::Stop;
-use zenpixels::{PixelView, formats::RGB8_SRGB};
 use zenpsy_api::{
-    Direction, EvalOpts, EvaluationRef, FrameView, PatchDecision, PatchSession,
-    PreparePatchSession, PrepareReference,
+    Direction, ErrorKind, EvalOpts, EvaluationRef, InputFormatPreference, PatchDecision,
+    PatchSession, PreparePatchSession, PrepareReference, PreparedReference, ScoreScale,
+    StageDecision,
 };
 
 use crate::encode::auto_pick::default_rd_lambda;
@@ -64,10 +65,13 @@ use crate::encode::encoder_types::{HuffmanStrategy, PixelLayout, QYbrSubsampling
 use crate::encode::layout::LayoutParams;
 use crate::encode::trellis::progressive_rdo::{PatchRdoModels, build_patch_rdo_models};
 use crate::error::{Error, Result};
-use crate::foundation::alloc::checked_size_2d;
+use crate::foundation::alloc::{checked_size_2d, try_alloc_zeroed_bytes};
 use crate::foundation::consts::{DCT_BLOCK_SIZE, JPEG_ZIGZAG_ORDER};
 
 use recon::PlaneReconstructor;
+use zenpsy_input::{
+    input_pref_from_bound_spec, map_metric_err, with_metric_frame_view, with_patch_frame_view,
+};
 
 /// Maximum patch rectangle side length in pixels (`18` for 2×2 triangle-upsampled chroma:
 /// 16 luma pixels + 1 neighbor pixel on each edge).
@@ -409,56 +413,31 @@ impl PatchRdo {
         self.config.validate()?;
         stop.check()?;
 
-        let stride = checked_size_2d(width as usize, 3)?;
-        let ref_view = FrameView::Packed(
-            PixelView::new(rgb, width, height, stride, &RGB8_SRGB)
-                .expect("validated RGB8 dimensions"),
-        );
-        let mut prepared = metric
-            .warm_reference(&ref_view, EvalOpts::new())
-            .map_err(|e| Error::invalid_config(alloc::format!("zenpsy prepare failed: {e}")))?;
-
-        let mut cfg = self.base_config.clone();
-        if !matches!(cfg.huffman, HuffmanStrategy::Optimize) {
-            cfg.huffman = HuffmanStrategy::Optimize;
-        }
-        let mut enc = cfg.encode_from_bytes(width, height, PixelLayout::Rgb8Srgb)?;
-        enc.enable_raw_dct_retention()?;
-        enc.push_packed(rgb, &stop)?;
-        let prep = enc.finalize_for_patch_rdo(&stop)?;
-
-        let eff_config = if self.config.lambda.is_none() && self.config.auto_lambda {
-            let calibrated = calibrate_lambda_from_state(
-                &prep,
-                width,
-                height,
-                &mut prepared,
-                self.base_config.quality.to_internal(),
-            )?;
-            self.config.lambda(calibrated)
-        } else {
-            self.config
-        };
-
-        refine_prepared_state(
-            prep,
-            self.base_config.quality.to_internal(),
-            width,
-            height,
-            &prepared,
-            eff_config,
-            stop,
-        )
+        let stop_pulse = zenpsy_api::how_far::StopOnly::borrowed(&stop);
+        let prep_opts = EvalOpts::new().with_pulse(&stop_pulse);
+        let input_pref = metric.preferred_input_format();
+        let prepared = with_metric_frame_view(rgb, width, height, input_pref, |ref_view| {
+            zenpsy_api::prepare_reference(metric, ref_view, prep_opts)
+                .map_err(|e| map_metric_err("zenpsy prepare failed", e))
+        })?;
+        self.encode_rgb8_with_prepared(rgb, width, height, &prepared, stop)
     }
 
-    /// Encode packed `RGB8` sRGB input using an already-prepared [`PreparePatchSession`]
-    /// reference (avoids recomputing the reference pyramid when chained after [`crate::encode::auto_pick::AutoPick`]).
+    /// Encode packed `RGB8` sRGB input using an already-prepared checked
+    /// [`zenpsy_api::PreparedReference`] (avoids recomputing the reference pyramid when
+    /// chained after [`crate::encode::auto_pick::AutoPick`] or reused across qualities).
+    ///
+    /// Fails fast before encoding if `prepared` was bound to different dimensions or an
+    /// unsupported pixel layout, or if `prepared.supports_patch_session()` is `false`.
+    /// Empirical slope calibration runs through `&PreparedReference<P>` via
+    /// [`zenpsy_api::PreparedReference::with_evaluation_shared`] (falling back seamlessly
+    /// to a patch session when a metric does not override `evaluate_shared`).
     pub fn encode_rgb8_with_prepared<P>(
         &self,
         rgb: &[u8],
         width: u32,
         height: u32,
-        prepared: &P,
+        prepared: &PreparedReference<P>,
         stop: impl Stop,
     ) -> Result<PatchRdoResult>
     where
@@ -466,6 +445,12 @@ impl PatchRdo {
     {
         validate_rgb8(rgb, width, height)?;
         self.config.validate()?;
+        let input_pref = input_pref_from_bound_spec(&prepared.bound_frame_spec(), width, height)?;
+        if !prepared.supports_patch_session() {
+            return Err(Error::invalid_config(
+                "zenpsy prepared reference does not support patch sessions".into(),
+            ));
+        }
         stop.check()?;
 
         // Ensure buffered mode so all blocks and raw DCTs are available for post-strip RDO.
@@ -485,69 +470,29 @@ impl PatchRdo {
             width,
             height,
             prepared,
+            input_pref,
             self.config,
-            stop,
-        )
-    }
-
-    pub(crate) fn encode_rgb8_with_prepared_mut<P>(
-        &self,
-        rgb: &[u8],
-        width: u32,
-        height: u32,
-        prepared: &mut P,
-        stop: impl Stop,
-    ) -> Result<PatchRdoResult>
-    where
-        P: PreparePatchSession,
-    {
-        validate_rgb8(rgb, width, height)?;
-        self.config.validate()?;
-        stop.check()?;
-
-        let mut cfg = self.base_config.clone();
-        if !matches!(cfg.huffman, HuffmanStrategy::Optimize) {
-            cfg.huffman = HuffmanStrategy::Optimize;
-        }
-        let mut enc = cfg.encode_from_bytes(width, height, PixelLayout::Rgb8Srgb)?;
-        enc.enable_raw_dct_retention()?;
-        enc.push_packed(rgb, &stop)?;
-        let prep = enc.finalize_for_patch_rdo(&stop)?;
-
-        let eff_config = if self.config.uses_auto_lambda() {
-            let calibrated = calibrate_lambda_from_state(
-                &prep,
-                width,
-                height,
-                prepared,
-                self.base_config.quality.to_internal(),
-            )?;
-            self.config.lambda(calibrated)
-        } else {
-            self.config
-        };
-
-        refine_prepared_state(
-            prep,
-            self.base_config.quality.to_internal(),
-            width,
-            height,
-            prepared,
-            eff_config,
             stop,
         )
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn refine_prepared_state<P: PreparePatchSession>(
     mut prep: PreparedBytesRdo,
     base_quality_internal: f32,
     width: u32,
     height: u32,
-    prepared: &P,
+    prepared: &PreparedReference<P>,
+    input_pref: InputFormatPreference,
     config: PatchRdoConfig,
     stop: impl Stop,
 ) -> Result<PatchRdoResult> {
+    if !prepared.supports_patch_session() {
+        return Err(Error::invalid_config(
+            "zenpsy prepared reference does not support patch sessions".into(),
+        ));
+    }
     let mut baseline_jpeg = Vec::new();
     BytesEncoder::serialize_rdo_snapshot(&prep, &mut baseline_jpeg, &stop)?;
     let baseline_bytes = baseline_jpeg.len();
@@ -572,19 +517,43 @@ pub(crate) fn refine_prepared_state<P: PreparePatchSession>(
         &prep.state.strip_output,
     )?;
 
-    let stride = checked_size_2d(width as usize, 3)?;
-    let base_view = FrameView::Packed(
-        PixelView::new(&baseline_rgb, width, height, stride, &RGB8_SRGB)
-            .expect("baseline RGB8 matches validated dimensions"),
-    );
-    let mut session = prepared
-        .warm_patch_session(&base_view, EvalOpts::new())
-        .map_err(|e| Error::invalid_config(alloc::format!("patch session init failed: {e}")))?;
+    let stop_pulse = zenpsy_api::how_far::StopOnly::borrowed(&stop);
+    let eval_opts = EvalOpts::new().with_pulse(&stop_pulse);
+    let mut session =
+        with_metric_frame_view(&baseline_rgb, width, height, input_pref, |base_view| {
+            prepared
+                .prepare_patch_session(base_view, eval_opts)
+                .map_err(|e| map_metric_err("patch session init failed", e))
+        })?;
 
-    let baseline_score = extract_current_score(&session)?;
-    let lambda_ln = config
-        .lambda
-        .unwrap_or_else(|| default_rd_lambda(base_quality_internal));
+    let (baseline_score, is_hundred_pt) = extract_current_score_info(&session)?;
+    let lambda_ln = if let Some(explicit) = config.lambda {
+        explicit
+    } else if !config.uses_auto_lambda() && is_hundred_pt {
+        // Default 0-100 quality-calibrated lambda is valid only when the active
+        // rdo_score() genuinely lives on a 0-100 headline scale (not LinearEnergy).
+        default_rd_lambda(base_quality_internal)
+    } else {
+        match calibrate_lambda_from_state(&prep, width, height, prepared, input_pref, &stop)? {
+            Some(calibrated) => calibrated,
+            None if is_hundred_pt => default_rd_lambda(base_quality_internal),
+            None => {
+                // Non-0-100 metric produced a flat/non-monotonic perturbation bracket
+                // (e.g. flat solid image or constant score). Do not substitute a
+                // 0-100 constant in mismatched units; emit the baseline JPEG cleanly.
+                return Ok(PatchRdoResult {
+                    jpeg: baseline_jpeg,
+                    baseline_bytes,
+                    refined_bytes: baseline_bytes,
+                    baseline_score,
+                    refined_score: baseline_score,
+                    patches_probed: 0,
+                    patches_committed: 0,
+                    blocks_visited: 0,
+                });
+            }
+        }
+    };
 
     let mut total_q_sse = plane_q_sse(
         &prep.state.strip_output.y_raw_dct,
@@ -639,6 +608,7 @@ pub(crate) fn refine_prepared_state<P: PreparePatchSession>(
                 &models,
                 &mut recon,
                 &mut session,
+                input_pref,
                 lambda_ln,
                 config.min_gain,
                 config.distortion_regularization,
@@ -677,18 +647,15 @@ pub(crate) fn refine_prepared_state<P: PreparePatchSession>(
     })
 }
 
-/// Empirically measure `d(score) / d(ln(bytes))` for an arbitrary `zenpsy_api` metric
-/// by comparing the current pass-1 reconstruction against a coarser (`0.45×` trellis lambda)
-/// luma perturbation. Falls back to [`default_rd_lambda`] when the perturbation moves rate
-/// or score negligibly (e.g. flat solid images).
-pub(crate) fn calibrate_lambda_from_state<P: zenpsy_api::WarmReference>(
+/// Build the baseline and coarser (`0.45×` trellis lambda) luma probe reconstructions
+/// along with the empirical `Δln(bytes)` used by [`calibrate_lambda_from_state`].
+fn build_lambda_calibration_pair(
     prep: &PreparedBytesRdo,
     width: u32,
     height: u32,
-    prepared: &mut P,
-    base_quality_internal: f32,
-) -> Result<f64> {
-    let fallback = default_rd_lambda(base_quality_internal);
+    stop: &impl Stop,
+) -> Result<Option<(Vec<u8>, Vec<u8>, f64)>> {
+    stop.check()?;
     let models = build_patch_rdo_models(
         &prep.state.config,
         &prep.state.y_quant,
@@ -704,21 +671,6 @@ pub(crate) fn calibrate_lambda_from_state<P: zenpsy_api::WarmReference>(
         &prep.state.layout,
         &prep.state.strip_output,
     )?;
-    let stride = checked_size_2d(width as usize, 3)?;
-    let base_view = FrameView::Packed(
-        PixelView::new(&base_rgb, width, height, stride, &RGB8_SRGB)
-            .expect("baseline RGB8 matches validated dimensions"),
-    );
-    let mut base_score = None;
-    prepared
-        .with_evaluation(&base_view, EvalOpts::new(), &mut |eval| {
-            base_score = extract_eval_score(eval);
-            Ok(())
-        })
-        .map_err(|e| Error::invalid_config(alloc::format!("lambda calib base failed: {e}")))?;
-    let Some(s0) = base_score else {
-        return Ok(fallback);
-    };
 
     // Perturb luma plane with coarser trellis lambda (0.45×) and estimate bit delta.
     let plane_idx = if prep.state.config.use_xyb && !prep.state.config.writes_gray() {
@@ -745,6 +697,7 @@ pub(crate) fn calibrate_lambda_from_state<P: zenpsy_api::WarmReference>(
     let mut delta_bits = 0.0f64;
     let mut changed = 0usize;
     for by in 0..blocks_h {
+        stop.check()?;
         for bx in 0..blocks_w {
             let idx = by * blocks_w + bx;
             let cur = blocks[idx];
@@ -769,28 +722,15 @@ pub(crate) fn calibrate_lambda_from_state<P: zenpsy_api::WarmReference>(
         }
     }
     if changed == 0 || !delta_bits.is_finite() || delta_bits >= -8.0 {
-        return Ok(fallback);
+        return Ok(None);
     }
 
-    let mut probe_rgb = alloc::vec![0u8; base_rgb.len()];
+    stop.check()?;
+    let mut probe_rgb = try_alloc_zeroed_bytes(base_rgb.len(), "patch_rdo calibration probe rgb")?;
     probe_recon.render_rect_rgb8(
         zenpixels::PixelRect::new(0, 0, width, height),
         &mut probe_rgb,
     );
-    let probe_view = FrameView::Packed(
-        PixelView::new(&probe_rgb, width, height, stride, &RGB8_SRGB)
-            .expect("probe RGB8 matches validated dimensions"),
-    );
-    let mut probe_score = None;
-    prepared
-        .with_evaluation(&probe_view, EvalOpts::new(), &mut |eval| {
-            probe_score = extract_eval_score(eval);
-            Ok(())
-        })
-        .map_err(|e| Error::invalid_config(alloc::format!("lambda calib probe failed: {e}")))?;
-    let Some(s1) = probe_score else {
-        return Ok(fallback);
-    };
 
     // Approximate baseline total bits via empirical model across active planes.
     let mut est_bits = 0.0f64;
@@ -810,12 +750,100 @@ pub(crate) fn calibrate_lambda_from_state<P: zenpsy_api::WarmReference>(
     let est_bits = (est_bits + 2048.0).max(64.0);
     let new_bits = (est_bits + delta_bits).max(64.0);
     let d_ln_b = est_bits.ln() - new_bits.ln();
-    let d_score = s0 - s1;
-    if d_ln_b > 0.005 && d_score.is_finite() && d_score > 0.0 {
-        Ok((d_score / d_ln_b).clamp(0.05, 80.0))
-    } else {
-        Ok(fallback)
+    if d_ln_b <= 0.005 {
+        return Ok(None);
     }
+    Ok(Some((base_rgb, probe_rgb, d_ln_b)))
+}
+
+fn finalize_calibrated_lambda(s0: Option<f64>, s1: Option<f64>, d_ln_b: f64) -> Option<f64> {
+    if let (Some(s0), Some(s1)) = (s0, s1) {
+        let d_score = s0 - s1;
+        if d_score.is_finite() && d_score > 0.0 {
+            let slope = d_score / d_ln_b;
+            if slope.is_finite() && slope > 0.0 {
+                return Some(slope);
+            }
+        }
+    }
+    None
+}
+
+/// Empirically measure scale-free `d(score) / d(ln(bytes))` through a shared
+/// `&PreparedReference<P>`, preferring [`PreparedReference::with_evaluation_shared`]
+/// and falling back to a temporary checked [`PatchSession`] (`with_current` +
+/// `reset_candidate`) if the metric does not override `evaluate_shared`.
+///
+/// Returns `Ok(None)` when the perturbation bracket is flat or non-monotonic.
+pub(crate) fn calibrate_lambda_from_state<P: PreparePatchSession>(
+    prep: &PreparedBytesRdo,
+    width: u32,
+    height: u32,
+    prepared: &PreparedReference<P>,
+    input_pref: InputFormatPreference,
+    stop: &impl Stop,
+) -> Result<Option<f64>> {
+    let Some((base_rgb, probe_rgb, d_ln_b)) =
+        build_lambda_calibration_pair(prep, width, height, stop)?
+    else {
+        return Ok(None);
+    };
+
+    let stop_pulse = zenpsy_api::how_far::StopOnly::borrowed(stop);
+    let eval_opts = EvalOpts::new().with_pulse(&stop_pulse);
+
+    let shared_base = with_metric_frame_view(&base_rgb, width, height, input_pref, |view| {
+        let mut s = None;
+        let res = prepared.with_evaluation_shared(view, eval_opts, &mut |eval| {
+            s = extract_eval_score(eval);
+            Ok(())
+        });
+        match res {
+            Ok(()) => Ok(Some(s)),
+            Err(e) if e.error().kind() == ErrorKind::UnsupportedRequest => Ok(None),
+            Err(e) => Err(map_metric_err("lambda calib base failed", e)),
+        }
+    })?;
+
+    if let Some(s0) = shared_base {
+        let s1 = with_metric_frame_view(&probe_rgb, width, height, input_pref, |view| {
+            let mut s = None;
+            prepared
+                .with_evaluation_shared(view, eval_opts, &mut |eval| {
+                    s = extract_eval_score(eval);
+                    Ok(())
+                })
+                .map_err(|e| map_metric_err("lambda calib probe failed", e))?;
+            Ok(s)
+        })?;
+        return Ok(finalize_calibrated_lambda(s0, s1, d_ln_b));
+    }
+
+    // Metric did not override `evaluate_shared`; evaluate the pair through a
+    // checked PatchSession (`&self` on `PreparedReference<P>`).
+    let mut sess = with_metric_frame_view(&base_rgb, width, height, input_pref, |view| {
+        prepared
+            .prepare_patch_session(view, eval_opts)
+            .map_err(|e| map_metric_err("lambda calib session failed", e))
+    })?;
+    let mut s0 = None;
+    sess.with_current(&mut |eval| {
+        s0 = extract_eval_score(eval);
+        Ok(())
+    })
+    .map_err(|e| map_metric_err("lambda calib current failed", e))?;
+    with_metric_frame_view(&probe_rgb, width, height, input_pref, |view| {
+        sess.reset_candidate(view, eval_opts)
+            .map_err(|e| map_metric_err("lambda calib probe failed", e))?;
+        Ok(())
+    })?;
+    let mut s1 = None;
+    sess.with_current(&mut |eval| {
+        s1 = extract_eval_score(eval);
+        Ok(())
+    })
+    .map_err(|e| map_metric_err("lambda calib probe current failed", e))?;
+    Ok(finalize_calibrated_lambda(s0, s1, d_ln_b))
 }
 
 struct SweepStats {
@@ -834,6 +862,7 @@ fn sweep_plane<S: PatchSession>(
     models: &PatchRdoModels,
     recon: &mut PlaneReconstructor,
     session: &mut S,
+    input_pref: InputFormatPreference,
     lambda_ln: f64,
     min_gain: f64,
     reg_weight: f64,
@@ -872,7 +901,10 @@ fn sweep_plane<S: PatchSession>(
 
     let mut patch_buf = [0u8; MAX_PATCH_RGB_BYTES];
     let mut best_patch_buf = [0u8; MAX_PATCH_RGB_BYTES];
+    let mut patch_f32_buf = [0.0f32; MAX_PATCH_RGB_BYTES];
     let mut cands = [[0i16; DCT_BLOCK_SIZE]; MAX_CANDS_PER_BLOCK];
+    let stop_pulse = zenpsy_api::how_far::StopOnly::borrowed(stop);
+    let eval_opts = EvalOpts::new().with_pulse(&stop_pulse);
 
     let total_blocks = blocks.len();
     for by in 0..blocks_h {
@@ -947,7 +979,6 @@ fn sweep_plane<S: PatchSession>(
             let rw = rect.width as usize;
             let rh = rect.height as usize;
             let patch_bytes = rw * rh * 3;
-            let patch_stride = rw * 3;
             debug_assert!(patch_bytes <= MAX_PATCH_RGB_BYTES);
 
             let cur_ac_bits = model.ac_bits(&cur);
@@ -968,67 +999,180 @@ fn sweep_plane<S: PatchSession>(
             let saved_block = recon.save_block(plane_idx, bx, by);
             // (cand_i, score, delta_bits, delta_q_sse, gain)
             let mut best: Option<(usize, f64, f64, f64, f64)> = None;
-            let mut last_committed = false;
 
-            for (ci, cand) in cands[..n_cands].iter().enumerate() {
-                let delta_ac = model.ac_bits(cand) - cur_ac_bits;
-                let delta_dc = if cand[0] != cur[0] {
-                    dc_local_bits(model, prev_dc, i32::from(cand[0]), next_dc) - cur_dc_bits
-                } else {
-                    0.0
-                };
-                let delta_bits = delta_ac + delta_dc;
-                let delta_q_sse = block_q_sse(raw, cand, qvals) - cur_q_sse;
+            if n_cands >= 2
+                && let Some(staged) = session.as_staged_mut()
+            {
+                staged.discard_staged();
+                for (ci, cand) in cands[..n_cands].iter().enumerate() {
+                    let delta_ac = model.ac_bits(cand) - cur_ac_bits;
+                    let delta_dc = if cand[0] != cur[0] {
+                        dc_local_bits(model, prev_dc, i32::from(cand[0]), next_dc) - cur_dc_bits
+                    } else {
+                        0.0
+                    };
+                    let delta_bits = delta_ac + delta_dc;
+                    let delta_q_sse = block_q_sse(raw, cand, qvals) - cur_q_sse;
 
-                recon.write_block(plane_idx, bx, by, cand, qvals);
-                recon.render_rect_rgb8(rect, &mut patch_buf[..patch_bytes]);
+                    recon.write_block(plane_idx, bx, by, cand, qvals);
+                    recon.render_rect_rgb8(rect, &mut patch_buf[..patch_bytes]);
 
-                let patch_view = FrameView::Packed(
-                    PixelView::new(
-                        &patch_buf[..patch_bytes],
-                        rect.width,
-                        rect.height,
-                        patch_stride,
-                        &RGB8_SRGB,
-                    )
-                    .expect("validated patch rect"),
-                );
-
-                stats.patches_probed += 1;
-                let is_last = ci + 1 == n_cands;
-
-                if is_last {
+                    stats.patches_probed += 1;
                     let prev_best_gain = best.map_or(min_gain, |(_, _, _, _, g)| g);
                     let mut score_out = None;
-                    let decision = session
-                        .try_patch(rect, &patch_view, EvalOpts::new(), &mut |eval| {
-                            if let Some(sc) = extract_eval_score(eval) {
-                                score_out = Some(sc);
-                                let gain = compute_gain(
-                                    stats.committed_score,
-                                    stats.total_bits,
-                                    stats.total_q_sse,
-                                    sc,
-                                    delta_bits,
-                                    delta_q_sse,
-                                    lambda_ln,
-                                    reg_weight,
-                                );
-                                if gain > prev_best_gain {
-                                    return Ok(PatchDecision::Commit);
-                                }
-                            }
-                            Ok(PatchDecision::Rollback)
-                        })
-                        .map_err(|e| {
-                            Error::invalid_config(alloc::format!("patch try_patch failed: {e}"))
-                        })?;
+                    let mut cand_gain = f64::NEG_INFINITY;
+                    let decision = with_patch_frame_view(
+                        &patch_buf[..patch_bytes],
+                        &mut patch_f32_buf,
+                        rect.width,
+                        rect.height,
+                        input_pref,
+                        |patch_view| {
+                            staged
+                                .stage_patch(rect, patch_view, eval_opts, &mut |eval| {
+                                    if let Some(sc) = extract_eval_score(eval) {
+                                        score_out = Some(sc);
+                                        let gain = compute_gain(
+                                            stats.committed_score,
+                                            stats.total_bits,
+                                            stats.total_q_sse,
+                                            sc,
+                                            delta_bits,
+                                            delta_q_sse,
+                                            lambda_ln,
+                                            reg_weight,
+                                        );
+                                        cand_gain = gain;
+                                        if gain > prev_best_gain {
+                                            return Ok(StageDecision::KeepAsBest);
+                                        }
+                                    }
+                                    Ok(StageDecision::Discard)
+                                })
+                                .map_err(|e| map_metric_err("patch stage_patch failed", e))
+                        },
+                    )?;
                     let cand_score = score_out.ok_or_else(|| {
-                        Error::invalid_config(
-                            "zenpsy patch session emitted no primary score".into(),
-                        )
+                        Error::invalid_config("zenpsy patch session emitted no usable score".into())
                     })?;
-                    if decision == PatchDecision::Commit {
+                    if decision == StageDecision::KeepAsBest {
+                        best = Some((ci, cand_score, delta_bits, delta_q_sse, cand_gain));
+                    }
+                }
+
+                if let Some((best_i, best_score, best_delta_bits, best_delta_q_sse, _)) = best {
+                    let best_cand = cands[best_i];
+                    staged
+                        .commit_staged()
+                        .map_err(|e| map_metric_err("patch commit_staged failed", e))?;
+                    recon.write_block(plane_idx, bx, by, &best_cand, qvals);
+                    let mut cur_score = None;
+                    staged
+                        .with_current(&mut |eval| {
+                            cur_score = extract_eval_score(eval);
+                            Ok(())
+                        })
+                        .map_err(|e| map_metric_err("patch with_current after commit failed", e))?;
+                    stats.committed_score = cur_score.unwrap_or(best_score);
+                    blocks[idx] = best_cand;
+                    stats.total_bits = (stats.total_bits + best_delta_bits).max(8.0);
+                    stats.total_q_sse = (stats.total_q_sse + best_delta_q_sse).max(1.0);
+                    stats.patches_committed += 1;
+                } else {
+                    recon.restore_block(plane_idx, bx, by, saved_block);
+                }
+            } else {
+                let mut last_committed = false;
+                for (ci, cand) in cands[..n_cands].iter().enumerate() {
+                    let delta_ac = model.ac_bits(cand) - cur_ac_bits;
+                    let delta_dc = if cand[0] != cur[0] {
+                        dc_local_bits(model, prev_dc, i32::from(cand[0]), next_dc) - cur_dc_bits
+                    } else {
+                        0.0
+                    };
+                    let delta_bits = delta_ac + delta_dc;
+                    let delta_q_sse = block_q_sse(raw, cand, qvals) - cur_q_sse;
+
+                    recon.write_block(plane_idx, bx, by, cand, qvals);
+                    recon.render_rect_rgb8(rect, &mut patch_buf[..patch_bytes]);
+
+                    stats.patches_probed += 1;
+                    let is_last = ci + 1 == n_cands;
+
+                    if is_last {
+                        let prev_best_gain = best.map_or(min_gain, |(_, _, _, _, g)| g);
+                        let mut score_out = None;
+                        let decision = with_patch_frame_view(
+                            &patch_buf[..patch_bytes],
+                            &mut patch_f32_buf,
+                            rect.width,
+                            rect.height,
+                            input_pref,
+                            |patch_view| {
+                                session
+                                    .try_patch(rect, patch_view, eval_opts, &mut |eval| {
+                                        if let Some(sc) = extract_eval_score(eval) {
+                                            score_out = Some(sc);
+                                            let gain = compute_gain(
+                                                stats.committed_score,
+                                                stats.total_bits,
+                                                stats.total_q_sse,
+                                                sc,
+                                                delta_bits,
+                                                delta_q_sse,
+                                                lambda_ln,
+                                                reg_weight,
+                                            );
+                                            if gain > prev_best_gain {
+                                                return Ok(PatchDecision::Commit);
+                                            }
+                                        }
+                                        Ok(PatchDecision::Rollback)
+                                    })
+                                    .map_err(|e| map_metric_err("patch try_patch failed", e))
+                            },
+                        )?;
+                        let cand_score = score_out.ok_or_else(|| {
+                            Error::invalid_config(
+                                "zenpsy patch session emitted no usable score".into(),
+                            )
+                        })?;
+                        if decision == PatchDecision::Commit {
+                            let gain = compute_gain(
+                                stats.committed_score,
+                                stats.total_bits,
+                                stats.total_q_sse,
+                                cand_score,
+                                delta_bits,
+                                delta_q_sse,
+                                lambda_ln,
+                                reg_weight,
+                            );
+                            best = Some((ci, cand_score, delta_bits, delta_q_sse, gain));
+                            last_committed = true;
+                        }
+                    } else {
+                        let mut score_out = None;
+                        with_patch_frame_view(
+                            &patch_buf[..patch_bytes],
+                            &mut patch_f32_buf,
+                            rect.width,
+                            rect.height,
+                            input_pref,
+                            |patch_view| {
+                                session
+                                    .with_probe_patch(rect, patch_view, eval_opts, &mut |eval| {
+                                        score_out = extract_eval_score(eval);
+                                        Ok(())
+                                    })
+                                    .map_err(|e| map_metric_err("patch probe failed", e))
+                            },
+                        )?;
+                        let cand_score = score_out.ok_or_else(|| {
+                            Error::invalid_config(
+                                "zenpsy patch session emitted no usable score".into(),
+                            )
+                        })?;
                         let gain = compute_gain(
                             stats.committed_score,
                             stats.total_bits,
@@ -1039,76 +1183,47 @@ fn sweep_plane<S: PatchSession>(
                             lambda_ln,
                             reg_weight,
                         );
-                        best = Some((ci, cand_score, delta_bits, delta_q_sse, gain));
-                        last_committed = true;
-                    }
-                } else {
-                    let mut score_out = None;
-                    session
-                        .with_probe_patch(rect, &patch_view, EvalOpts::new(), &mut |eval| {
-                            score_out = extract_eval_score(eval);
-                            Ok(())
-                        })
-                        .map_err(|e| {
-                            Error::invalid_config(alloc::format!("patch probe failed: {e}"))
-                        })?;
-                    let cand_score = score_out.ok_or_else(|| {
-                        Error::invalid_config(
-                            "zenpsy patch session emitted no primary score".into(),
-                        )
-                    })?;
-                    let gain = compute_gain(
-                        stats.committed_score,
-                        stats.total_bits,
-                        stats.total_q_sse,
-                        cand_score,
-                        delta_bits,
-                        delta_q_sse,
-                        lambda_ln,
-                        reg_weight,
-                    );
-                    let beats = best.map_or(gain > min_gain, |(_, _, _, _, bg)| gain > bg);
-                    if beats {
-                        best = Some((ci, cand_score, delta_bits, delta_q_sse, gain));
-                        best_patch_buf[..patch_bytes].copy_from_slice(&patch_buf[..patch_bytes]);
+                        let beats = best.map_or(gain > min_gain, |(_, _, _, _, bg)| gain > bg);
+                        if beats {
+                            best = Some((ci, cand_score, delta_bits, delta_q_sse, gain));
+                            best_patch_buf[..patch_bytes]
+                                .copy_from_slice(&patch_buf[..patch_bytes]);
+                        }
                     }
                 }
-            }
 
-            if let Some((best_i, best_score, best_delta_bits, best_delta_q_sse, _)) = best {
-                let best_cand = cands[best_i];
-                if !last_committed {
-                    let best_view = FrameView::Packed(
-                        PixelView::new(
+                if let Some((best_i, best_score, best_delta_bits, best_delta_q_sse, _)) = best {
+                    let best_cand = cands[best_i];
+                    if !last_committed {
+                        let mut applied_score = None;
+                        with_patch_frame_view(
                             &best_patch_buf[..patch_bytes],
+                            &mut patch_f32_buf,
                             rect.width,
                             rect.height,
-                            patch_stride,
-                            &RGB8_SRGB,
-                        )
-                        .expect("validated best patch rect"),
-                    );
-                    let mut applied_score = None;
-                    session
-                        .with_apply_patch(rect, &best_view, EvalOpts::new(), &mut |eval| {
-                            applied_score = extract_eval_score(eval);
-                            Ok(())
-                        })
-                        .map_err(|e| {
-                            Error::invalid_config(alloc::format!("patch commit failed: {e}"))
-                        })?;
-                    recon.write_block(plane_idx, bx, by, &best_cand, qvals);
-                    stats.committed_score = applied_score.unwrap_or(best_score);
+                            input_pref,
+                            |best_view| {
+                                session
+                                    .with_apply_patch(rect, best_view, eval_opts, &mut |eval| {
+                                        applied_score = extract_eval_score(eval);
+                                        Ok(())
+                                    })
+                                    .map_err(|e| map_metric_err("patch commit failed", e))
+                            },
+                        )?;
+                        recon.write_block(plane_idx, bx, by, &best_cand, qvals);
+                        stats.committed_score = applied_score.unwrap_or(best_score);
+                    } else {
+                        // Last candidate is already written into `recon` and committed in `session`.
+                        stats.committed_score = best_score;
+                    }
+                    blocks[idx] = best_cand;
+                    stats.total_bits = (stats.total_bits + best_delta_bits).max(8.0);
+                    stats.total_q_sse = (stats.total_q_sse + best_delta_q_sse).max(1.0);
+                    stats.patches_committed += 1;
                 } else {
-                    // Last candidate is already written into `recon` and committed in `session`.
-                    stats.committed_score = best_score;
+                    recon.restore_block(plane_idx, bx, by, saved_block);
                 }
-                blocks[idx] = best_cand;
-                stats.total_bits = (stats.total_bits + best_delta_bits).max(8.0);
-                stats.total_q_sse = (stats.total_q_sse + best_delta_q_sse).max(1.0);
-                stats.patches_committed += 1;
-            } else {
-                recon.restore_block(plane_idx, bx, by, saved_block);
             }
         }
     }
@@ -1228,23 +1343,33 @@ fn restart_reset_period(config: &ComputedConfig, layout: &LayoutParams, plane_id
     ri.saturating_mul(blocks_per_mcu)
 }
 
-fn extract_eval_score(eval: &EvaluationRef<'_>) -> Option<f64> {
-    eval.primary_score().map(|s| match s.spec.direction() {
+fn extract_eval_score_info(eval: &EvaluationRef<'_>) -> Option<(f64, bool)> {
+    let s = eval.rdo_score()?;
+    let val = match s.spec.direction() {
         Direction::Lower => -s.value,
-        _ => s.value,
-    })
+        Direction::Higher => s.value,
+        _ => return None,
+    };
+    let is_hundred_pt = s.spec.direction() == Direction::Higher
+        && s.spec.perfect() == Some(100.0)
+        && s.spec.scale() != ScoreScale::LinearEnergy;
+    Some((val, is_hundred_pt))
 }
 
-fn extract_current_score<S: PatchSession>(session: &S) -> Result<f64> {
-    let mut score_val = None;
+fn extract_eval_score(eval: &EvaluationRef<'_>) -> Option<f64> {
+    extract_eval_score_info(eval).map(|(v, _)| v)
+}
+
+fn extract_current_score_info<S: PatchSession>(session: &S) -> Result<(f64, bool)> {
+    let mut info = None;
     session
         .with_current(&mut |eval| {
-            score_val = extract_eval_score(eval);
+            info = extract_eval_score_info(eval);
             Ok(())
         })
-        .map_err(|e| Error::invalid_config(alloc::format!("patch with_current failed: {e}")))?;
-    score_val.ok_or_else(|| {
-        Error::invalid_config("zenpsy patch session emitted no baseline primary score".into())
+        .map_err(|e| map_metric_err("patch with_current failed", e))?;
+    info.ok_or_else(|| {
+        Error::invalid_config("zenpsy patch session emitted no baseline usable score".into())
     })
 }
 
@@ -1274,8 +1399,8 @@ mod tests {
     use enough::Unstoppable;
     use zenpixels::PixelRect;
     use zenpsy_api::{
-        ErrorKind as MetricErrorKind, Evaluation, Metric, MetricError, MetricId, MetricResult,
-        Score, ScoreSpec, WarmReference,
+        ErrorKind as MetricErrorKind, Evaluation, FrameView, Metric, MetricError, MetricId,
+        MetricResult, Score, ScoreSpec, WarmReference,
     };
 
     static MOCK_HIGHER: ScoreSpec = ScoreSpec::new("mock-hi", Direction::Higher);
@@ -2013,6 +2138,832 @@ mod tests {
                 Unstoppable,
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn patch_rdo_staged_evaluate_shared_preferred_format_rdo_score_and_fail_fast() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        use zenpsy_api::{
+            FrameView, InputFormatPreference, ScoreScale, SpatialPooling, StageDecision,
+            StagedPatchSession,
+        };
+
+        #[derive(Default)]
+        struct Counters {
+            stage_calls: AtomicUsize,
+            commit_staged_calls: AtomicUsize,
+            probe_calls: AtomicUsize,
+            apply_calls: AtomicUsize,
+            try_calls: AtomicUsize,
+            eval_shared_calls: AtomicUsize,
+            warm_session_calls: AtomicUsize,
+            seen_fmt: AtomicUsize, // 1=RGB8, 2=F32Packed, 3=F32Planar
+        }
+
+        fn frame_to_rgb8_and_kind(frame: &FrameView<'_>) -> MetricResult<(Vec<u8>, usize)> {
+            match frame {
+                FrameView::Packed(p) if p.format() == &zenpixels::formats::RGB8_SRGB => {
+                    let mut out = Vec::with_capacity((p.width() * p.height() * 3) as usize);
+                    for y in 0..p.height() {
+                        out.extend_from_slice(&p.row(y)[..(p.width() * 3) as usize]);
+                    }
+                    Ok((out, 1))
+                }
+                FrameView::Packed(p) if p.format() == &zenpixels::formats::RGBF32_LINEAR => {
+                    let mut out = Vec::with_capacity((p.width() * p.height() * 3) as usize);
+                    for y in 0..p.height() {
+                        let row: &[f32] =
+                            bytemuck::cast_slice(&p.row(y)[..(p.width() * 12) as usize]);
+                        for &v in row {
+                            out.push(linear_srgb::default::linear_to_srgb_u8(v));
+                        }
+                    }
+                    Ok((out, 2))
+                }
+                FrameView::Planar(p) => {
+                    let (w, h) = (p.width() as usize, p.height() as usize);
+                    let ps = p.planes();
+                    let mut out = Vec::with_capacity(w * h * 3);
+                    for y in 0..h {
+                        let rr = ps[0].row_as::<f32>(y as u32).unwrap();
+                        let gr = ps[1].row_as::<f32>(y as u32).unwrap();
+                        let br = ps[2].row_as::<f32>(y as u32).unwrap();
+                        for x in 0..w {
+                            out.push(linear_srgb::default::linear_to_srgb_u8(rr[x]));
+                            out.push(linear_srgb::default::linear_to_srgb_u8(gr[x]));
+                            out.push(linear_srgb::default::linear_to_srgb_u8(br[x]));
+                        }
+                    }
+                    Ok((out, 3))
+                }
+                _ => Err(mock_err(MetricErrorKind::UnsupportedInput)),
+            }
+        }
+
+        static MAX_DEAD: ScoreSpec = ScoreSpec::new("max_dead", Direction::Lower)
+            .with_perfect(0.0)
+            .with_spatial_pooling(SpatialPooling::Max);
+        static LIN_E: ScoreSpec = ScoreSpec::new("lin_e", Direction::Lower)
+            .with_perfect(0.0)
+            .with_scale(ScoreScale::LinearEnergy)
+            .with_spatial_pooling(SpatialPooling::Mean);
+
+        struct RichEval {
+            with_max_dead: bool,
+            val: f64,
+        }
+        impl Evaluation for RichEval {
+            fn scores(&self) -> impl Iterator<Item = Score<'_>> {
+                let mut v = alloc::vec::Vec::with_capacity(2);
+                if self.with_max_dead {
+                    v.push(Score::new(&MAX_DEAD, 42.0)); // constant flat-gradient Max
+                    v.push(Score::new(&LIN_E, self.val));
+                } else {
+                    v.push(Score::new(&MOCK_HIGHER, self.val));
+                }
+                v.into_iter()
+            }
+        }
+
+        struct RichMetric {
+            pref: InputFormatPreference,
+            staged: bool,
+            supports_patch: bool,
+            supports_shared: bool,
+            with_max_dead: bool,
+            counters: alloc::sync::Arc<Counters>,
+        }
+        struct RichPrepared {
+            ref_rgb: Vec<u8>,
+            width: usize,
+            staged: bool,
+            supports_patch: bool,
+            supports_shared: bool,
+            with_max_dead: bool,
+            counters: alloc::sync::Arc<Counters>,
+        }
+        struct RichSession<'a> {
+            prep: &'a RichPrepared,
+            cur_rgb: Vec<u8>,
+            staged_buf: Option<Vec<u8>>,
+        }
+
+        impl RichPrepared {
+            fn score_rgb(&self, cand: &[u8]) -> RichEval {
+                let mut mse = 0.0f64;
+                for (&a, &b) in self.ref_rgb.iter().zip(cand) {
+                    let d = f64::from(a) - f64::from(b);
+                    mse += d * d;
+                }
+                mse /= self.ref_rgb.len().max(1) as f64;
+                if self.with_max_dead {
+                    RichEval {
+                        with_max_dead: true,
+                        val: mse.sqrt(),
+                    }
+                } else {
+                    let s = if mse <= 1e-12 {
+                        100.0
+                    } else {
+                        (10.0 * (255.0 * 255.0 / mse).log10() * 2.0).clamp(0.0, 100.0)
+                    };
+                    RichEval {
+                        with_max_dead: false,
+                        val: s,
+                    }
+                }
+            }
+        }
+
+        impl Metric for RichMetric {
+            type Output = RichEval;
+            fn id(&self) -> MetricId {
+                MetricId::new("rich-013-mock", zenpsy_api::implementation!(1))
+            }
+            fn preferred_input_format(&self) -> InputFormatPreference {
+                self.pref
+            }
+            fn evaluate(
+                &mut self,
+                r: &FrameView<'_>,
+                c: &FrameView<'_>,
+                opts: EvalOpts<'_>,
+            ) -> MetricResult<Self::Output> {
+                self.warm_reference(r, opts)?.evaluate(c, opts)
+            }
+        }
+        impl PrepareReference for RichMetric {
+            type Prepared = RichPrepared;
+            fn warm_reference(
+                &self,
+                r: &FrameView<'_>,
+                _: EvalOpts<'_>,
+            ) -> MetricResult<Self::Prepared> {
+                let (ref_rgb, kind) = frame_to_rgb8_and_kind(r)?;
+                self.counters.seen_fmt.store(kind, Ordering::SeqCst);
+                Ok(RichPrepared {
+                    ref_rgb,
+                    width: r.width() as usize,
+                    staged: self.staged,
+                    supports_patch: self.supports_patch,
+                    supports_shared: self.supports_shared,
+                    with_max_dead: self.with_max_dead,
+                    counters: alloc::sync::Arc::clone(&self.counters),
+                })
+            }
+        }
+        impl WarmReference for RichPrepared {
+            type Output = RichEval;
+            fn evaluate(
+                &mut self,
+                c: &FrameView<'_>,
+                _: EvalOpts<'_>,
+            ) -> MetricResult<Self::Output> {
+                let (cand, _) = frame_to_rgb8_and_kind(c)?;
+                Ok(self.score_rgb(&cand))
+            }
+            fn evaluate_shared(
+                &self,
+                c: &FrameView<'_>,
+                _: EvalOpts<'_>,
+            ) -> MetricResult<Self::Output> {
+                if !self.supports_shared {
+                    return Err(mock_err(MetricErrorKind::UnsupportedRequest));
+                }
+                self.counters
+                    .eval_shared_calls
+                    .fetch_add(1, Ordering::SeqCst);
+                let (cand, _) = frame_to_rgb8_and_kind(c)?;
+                Ok(self.score_rgb(&cand))
+            }
+        }
+        impl PreparePatchSession for RichPrepared {
+            type Session<'a>
+                = RichSession<'a>
+            where
+                Self: 'a;
+            fn supports_patch_session(&self) -> bool {
+                self.supports_patch
+            }
+            fn warm_patch_session<'a>(
+                &'a self,
+                b: &FrameView<'_>,
+                _: EvalOpts<'_>,
+            ) -> MetricResult<Self::Session<'a>> {
+                self.counters
+                    .warm_session_calls
+                    .fetch_add(1, Ordering::SeqCst);
+                let (cur_rgb, _) = frame_to_rgb8_and_kind(b)?;
+                Ok(RichSession {
+                    prep: self,
+                    cur_rgb,
+                    staged_buf: None,
+                })
+            }
+        }
+        impl RichSession<'_> {
+            fn patch_rgb(&self, rect: PixelRect, patch: &FrameView<'_>) -> MetricResult<Vec<u8>> {
+                let (p, _) = frame_to_rgb8_and_kind(patch)?;
+                let mut tmp = self.cur_rgb.clone();
+                let rw = rect.width as usize;
+                let rh = rect.height as usize;
+                for dy in 0..rh {
+                    let src = dy * rw * 3;
+                    let dst = ((rect.y as usize + dy) * self.prep.width + rect.x as usize) * 3;
+                    tmp[dst..dst + rw * 3].copy_from_slice(&p[src..src + rw * 3]);
+                }
+                Ok(tmp)
+            }
+        }
+        impl PatchSession for RichSession<'_> {
+            type Output = RichEval;
+            fn with_current(
+                &self,
+                consumer: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<()>,
+            ) -> MetricResult<()> {
+                let ev = self.prep.score_rgb(&self.cur_rgb);
+                consumer(&EvaluationRef::new(&ev))
+            }
+            fn reset_candidate(
+                &mut self,
+                b: &FrameView<'_>,
+                _: EvalOpts<'_>,
+            ) -> MetricResult<Self::Output> {
+                self.staged_buf = None;
+                let (cur_rgb, _) = frame_to_rgb8_and_kind(b)?;
+                self.cur_rgb = cur_rgb;
+                Ok(self.prep.score_rgb(&self.cur_rgb))
+            }
+            fn probe_patch(
+                &mut self,
+                region: PixelRect,
+                patch: &FrameView<'_>,
+                _: EvalOpts<'_>,
+            ) -> MetricResult<Self::Output> {
+                self.prep
+                    .counters
+                    .probe_calls
+                    .fetch_add(1, Ordering::SeqCst);
+                let tmp = self.patch_rgb(region, patch)?;
+                Ok(self.prep.score_rgb(&tmp))
+            }
+            fn apply_patch(
+                &mut self,
+                region: PixelRect,
+                patch: &FrameView<'_>,
+                _: EvalOpts<'_>,
+            ) -> MetricResult<Self::Output> {
+                self.staged_buf = None;
+                self.prep
+                    .counters
+                    .apply_calls
+                    .fetch_add(1, Ordering::SeqCst);
+                self.cur_rgb = self.patch_rgb(region, patch)?;
+                Ok(self.prep.score_rgb(&self.cur_rgb))
+            }
+            fn try_patch(
+                &mut self,
+                region: PixelRect,
+                patch: &FrameView<'_>,
+                _: EvalOpts<'_>,
+                decide: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<PatchDecision>,
+            ) -> MetricResult<PatchDecision> {
+                self.prep.counters.try_calls.fetch_add(1, Ordering::SeqCst);
+                let tmp = self.patch_rgb(region, patch)?;
+                let ev = self.prep.score_rgb(&tmp);
+                let d = decide(&EvaluationRef::new(&ev))?;
+                if d == PatchDecision::Commit {
+                    self.staged_buf = None;
+                    self.cur_rgb = tmp;
+                }
+                Ok(d)
+            }
+            fn as_staged(&self) -> Option<&dyn StagedPatchSession<Output = Self::Output>> {
+                self.prep.staged.then_some(self as _)
+            }
+            fn as_staged_mut(
+                &mut self,
+            ) -> Option<&mut dyn StagedPatchSession<Output = Self::Output>> {
+                self.prep.staged.then_some(self as _)
+            }
+        }
+        impl StagedPatchSession for RichSession<'_> {
+            fn has_staged(&self) -> bool {
+                self.staged_buf.is_some()
+            }
+            fn stage_patch(
+                &mut self,
+                region: PixelRect,
+                patch: &FrameView<'_>,
+                _: EvalOpts<'_>,
+                decide: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<StageDecision>,
+            ) -> MetricResult<StageDecision> {
+                self.prep
+                    .counters
+                    .stage_calls
+                    .fetch_add(1, Ordering::SeqCst);
+                let tmp = self.patch_rgb(region, patch)?;
+                let ev = self.prep.score_rgb(&tmp);
+                let d = decide(&EvaluationRef::new(&ev))?;
+                if d == StageDecision::KeepAsBest {
+                    self.staged_buf = Some(tmp);
+                }
+                Ok(d)
+            }
+            fn commit_staged(&mut self) -> MetricResult<()> {
+                let Some(buf) = self.staged_buf.take() else {
+                    return Err(mock_err(MetricErrorKind::InvalidConfig));
+                };
+                self.prep
+                    .counters
+                    .commit_staged_calls
+                    .fetch_add(1, Ordering::SeqCst);
+                self.cur_rgb = buf;
+                Ok(())
+            }
+            fn discard_staged(&mut self) {
+                self.staged_buf = None;
+            }
+        }
+
+        let (w, h) = (48u32, 32u32);
+        let rgb = make_pattern(w as usize, h as usize);
+        let cfg = EncoderConfig::ycbcr(72.0, ChromaSubsampling::Quarter)
+            .optimization(OptimizationPreset::HybridMaxCompression);
+
+        // 1. StagedPatchSession avoids apply_patch re-probing and matches fallback bit-for-bit!
+        let c_staged = alloc::sync::Arc::new(Counters::default());
+        let m_staged = RichMetric {
+            pref: InputFormatPreference::SrgbU8Packed,
+            staged: true,
+            supports_patch: true,
+            supports_shared: true,
+            with_max_dead: false,
+            counters: alloc::sync::Arc::clone(&c_staged),
+        };
+        let c_fallback = alloc::sync::Arc::new(Counters::default());
+        let m_fallback = RichMetric {
+            pref: InputFormatPreference::SrgbU8Packed,
+            staged: false,
+            supports_patch: true,
+            supports_shared: true,
+            with_max_dead: false,
+            counters: alloc::sync::Arc::clone(&c_fallback),
+        };
+        let pr_cfg = PatchRdoConfig::new()
+            .max_probes_per_block(6)
+            .auto_lambda(true);
+        let res_staged = cfg
+            .clone()
+            .patch_rdo()
+            .config(pr_cfg)
+            .encode_rgb8(&rgb, w, h, &m_staged, Unstoppable)
+            .unwrap();
+        let res_fallback = cfg
+            .clone()
+            .patch_rdo()
+            .config(pr_cfg)
+            .encode_rgb8(&rgb, w, h, &m_fallback, Unstoppable)
+            .unwrap();
+        assert_eq!(res_staged.jpeg(), res_fallback.jpeg());
+        assert_eq!(res_staged.patches_probed(), res_fallback.patches_probed());
+        assert_eq!(
+            res_staged.patches_committed(),
+            res_fallback.patches_committed()
+        );
+        assert!(c_staged.stage_calls.load(Ordering::SeqCst) > 0);
+        assert!(c_staged.commit_staged_calls.load(Ordering::SeqCst) > 0);
+        assert_eq!(c_staged.apply_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(c_staged.probe_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(c_staged.eval_shared_calls.load(Ordering::SeqCst), 2);
+
+        // 2. encode_rgb8_with_prepared(&PreparedReference<P>) with auto_lambda(true)
+        //    uses evaluate_shared(&self) (and falls back cleanly via PatchSession when
+        //    supports_shared == false)!
+        let prep_shared = zenpsy_api::prepare_reference(
+            &m_staged,
+            &FrameView::Packed(
+                zenpixels::PixelView::new(
+                    &rgb,
+                    w,
+                    h,
+                    (w * 3) as usize,
+                    &zenpixels::formats::RGB8_SRGB,
+                )
+                .unwrap(),
+            ),
+            EvalOpts::new(),
+        )
+        .unwrap();
+        let prev_shared = c_staged.eval_shared_calls.load(Ordering::SeqCst);
+        let res_prep_shared = cfg
+            .clone()
+            .patch_rdo()
+            .auto_lambda(true)
+            .encode_rgb8_with_prepared(&rgb, w, h, &prep_shared, Unstoppable)
+            .unwrap();
+        assert_eq!(res_prep_shared.jpeg(), res_staged.jpeg());
+        assert_eq!(
+            c_staged.eval_shared_calls.load(Ordering::SeqCst),
+            prev_shared + 2
+        );
+
+        // Mismatched PreparedReference dimensions must fail fast before encoding.
+        let small_rgb = alloc::vec![128u8; 16 * 16 * 3];
+        let prep_small = zenpsy_api::prepare_reference(
+            &m_staged,
+            &FrameView::Packed(
+                zenpixels::PixelView::new(
+                    &small_rgb,
+                    16,
+                    16,
+                    16 * 3,
+                    &zenpixels::formats::RGB8_SRGB,
+                )
+                .unwrap(),
+            ),
+            EvalOpts::new(),
+        )
+        .unwrap();
+        assert!(
+            cfg.clone()
+                .patch_rdo()
+                .encode_rgb8_with_prepared(&rgb, w, h, &prep_small, Unstoppable)
+                .is_err()
+        );
+
+        let c_noshared = alloc::sync::Arc::new(Counters::default());
+        let m_noshared = RichMetric {
+            pref: InputFormatPreference::SrgbU8Packed,
+            staged: true,
+            supports_patch: true,
+            supports_shared: false,
+            with_max_dead: false,
+            counters: alloc::sync::Arc::clone(&c_noshared),
+        };
+        let prep_noshared = zenpsy_api::prepare_reference(
+            &m_noshared,
+            &FrameView::Packed(
+                zenpixels::PixelView::new(
+                    &rgb,
+                    w,
+                    h,
+                    (w * 3) as usize,
+                    &zenpixels::formats::RGB8_SRGB,
+                )
+                .unwrap(),
+            ),
+            EvalOpts::new(),
+        )
+        .unwrap();
+        let res_prep_noshared = cfg
+            .clone()
+            .patch_rdo()
+            .auto_lambda(true)
+            .encode_rgb8_with_prepared(&rgb, w, h, &prep_noshared, Unstoppable)
+            .unwrap();
+        assert_eq!(res_prep_noshared.jpeg(), res_staged.jpeg());
+        assert_eq!(c_noshared.eval_shared_calls.load(Ordering::SeqCst), 0);
+
+        // 3. supports_patch_session() == false fails fast before warm_patch_session!
+        let c_nopatch = alloc::sync::Arc::new(Counters::default());
+        let m_nopatch = RichMetric {
+            pref: InputFormatPreference::SrgbU8Packed,
+            staged: false,
+            supports_patch: false,
+            supports_shared: true,
+            with_max_dead: false,
+            counters: alloc::sync::Arc::clone(&c_nopatch),
+        };
+        assert!(
+            cfg.clone()
+                .patch_rdo()
+                .encode_rgb8(&rgb, w, h, &m_nopatch, Unstoppable)
+                .is_err()
+        );
+        assert!(
+            AutoPick::new(cfg.clone())
+                .candidates(CandidateSet::ycbcr_only())
+                .encode_rgb8_zenpsy_patch_rdo(&rgb, w, h, &m_nopatch, pr_cfg, Unstoppable)
+                .is_err()
+        );
+        assert_eq!(c_nopatch.warm_session_calls.load(Ordering::SeqCst), 0);
+
+        // 4. preferred_input_format(): LinearRgbF32Planar & LinearRgbF32Packed respected!
+        for (pref, expected_kind) in [
+            (InputFormatPreference::LinearRgbF32Planar, 3usize),
+            (InputFormatPreference::LinearRgbF32Packed, 2usize),
+        ] {
+            let c_fmt = alloc::sync::Arc::new(Counters::default());
+            let m_fmt = RichMetric {
+                pref,
+                staged: true,
+                supports_patch: true,
+                supports_shared: true,
+                with_max_dead: false,
+                counters: alloc::sync::Arc::clone(&c_fmt),
+            };
+            let res_fmt = cfg
+                .clone()
+                .patch_rdo()
+                .max_probes_per_block(3)
+                .encode_rgb8(&rgb, w, h, &m_fmt, Unstoppable)
+                .unwrap();
+            assert!(!res_fmt.jpeg().is_empty());
+            assert_eq!(c_fmt.seen_fmt.load(Ordering::SeqCst), expected_kind);
+        }
+
+        // 5. rdo_score() skips flat-gradient SpatialPooling::Max and optimizes via LinearEnergy!
+        let c_rdo = alloc::sync::Arc::new(Counters::default());
+        let m_rdo = RichMetric {
+            pref: InputFormatPreference::SrgbU8Packed,
+            staged: true,
+            supports_patch: true,
+            supports_shared: true,
+            with_max_dead: true,
+            counters: alloc::sync::Arc::clone(&c_rdo),
+        };
+        let res_rdo = cfg
+            .clone()
+            .patch_rdo()
+            .auto_lambda(true)
+            .max_probes_per_block(4)
+            .encode_rgb8(&rgb, w, h, &m_rdo, Unstoppable)
+            .unwrap();
+        assert!(
+            res_rdo.patches_committed() > 0,
+            "rdo_score() must bypass flat-gradient SpatialPooling::Max"
+        );
+        assert!(res_rdo.baseline_score() <= 0.0);
+
+        // 6. P0 regression: default config (auto_lambda=false, lambda=None) with a
+        //    metric emitting BOTH a 0-100 headline AND a small-magnitude LinearEnergy
+        //    score (~1/1000th scale) must calibrate lambda in LinearEnergy units rather
+        //    than applying 0-100 default_rd_lambda(q), bounding headline quality loss!
+        static P0_SPECS: [ScoreSpec; 2] = [
+            ScoreSpec::new("headline100", Direction::Higher)
+                .with_perfect(100.0)
+                .with_scale(zenpsy_api::ScoreScale::Psychophysical),
+            ScoreSpec::new("small_energy", Direction::Lower)
+                .with_perfect(0.0)
+                .with_scale(zenpsy_api::ScoreScale::LinearEnergy)
+                .with_spatial_pooling(zenpsy_api::SpatialPooling::Mean),
+        ];
+
+        struct SmallEnergyEval {
+            energy: f64,
+        }
+        impl Evaluation for SmallEnergyEval {
+            fn scores(&self) -> impl Iterator<Item = Score<'_>> {
+                [
+                    Score::new(&P0_SPECS[0], 100.0 - 1000.0 * self.energy),
+                    Score::new(&P0_SPECS[1], self.energy),
+                ]
+                .into_iter()
+            }
+        }
+        struct SmallEnergyMetric {
+            cancel_on_eval: bool,
+        }
+        struct SmallEnergyPrep {
+            ref_rgb: Vec<u8>,
+            w: u32,
+            h: u32,
+            cancel_on_eval: bool,
+        }
+        struct SmallEnergySess<'a> {
+            prep: &'a SmallEnergyPrep,
+            live: Vec<u8>,
+            sse: f64,
+        }
+        impl SmallEnergyPrep {
+            fn sse_of(&self, view: &FrameView<'_>) -> MetricResult<f64> {
+                let FrameView::Packed(p) = view else {
+                    return zenpsy_api::fail(MetricError::new(MetricErrorKind::UnsupportedInput));
+                };
+                let mut sum = 0.0;
+                for y in 0..self.h {
+                    let row = p.row(y);
+                    let off = (y * self.w * 3) as usize;
+                    for i in 0..(self.w * 3) as usize {
+                        let d = f64::from(self.ref_rgb[off + i]) - f64::from(row[i]);
+                        sum += d * d;
+                    }
+                }
+                Ok(sum)
+            }
+            fn energy(&self, sse: f64) -> f64 {
+                sse / (self.ref_rgb.len() as f64 * 255.0 * 255.0)
+            }
+        }
+        impl Metric for SmallEnergyMetric {
+            type Output = SmallEnergyEval;
+            fn id(&self) -> MetricId {
+                MetricId::new("small-energy-p0-mock", zenpsy_api::implementation!(1))
+            }
+            fn score_specs(&self) -> &[ScoreSpec] {
+                &P0_SPECS
+            }
+            fn evaluate(
+                &mut self,
+                r: &FrameView<'_>,
+                c: &FrameView<'_>,
+                o: EvalOpts<'_>,
+            ) -> MetricResult<Self::Output> {
+                self.warm_reference(r, o)?.evaluate(c, o)
+            }
+        }
+        impl WarmReference for SmallEnergyPrep {
+            type Output = SmallEnergyEval;
+            fn evaluate(
+                &mut self,
+                c: &FrameView<'_>,
+                o: EvalOpts<'_>,
+            ) -> MetricResult<Self::Output> {
+                self.evaluate_shared(c, o)
+            }
+            fn evaluate_shared(
+                &self,
+                c: &FrameView<'_>,
+                o: EvalOpts<'_>,
+            ) -> MetricResult<Self::Output> {
+                o.checkpoint()?;
+                if self.cancel_on_eval {
+                    return zenpsy_api::fail(MetricError::stopped(enough::StopReason::TimedOut));
+                }
+                Ok(SmallEnergyEval {
+                    energy: self.energy(self.sse_of(c)?),
+                })
+            }
+        }
+        impl PrepareReference for SmallEnergyMetric {
+            type Prepared = SmallEnergyPrep;
+            fn warm_reference(
+                &self,
+                r: &FrameView<'_>,
+                o: EvalOpts<'_>,
+            ) -> MetricResult<Self::Prepared> {
+                o.checkpoint()?;
+                let FrameView::Packed(p) = r else {
+                    return zenpsy_api::fail(MetricError::new(MetricErrorKind::UnsupportedInput));
+                };
+                let (w, h) = (p.width(), p.height());
+                let mut ref_rgb = Vec::with_capacity((w * h * 3) as usize);
+                for y in 0..h {
+                    ref_rgb.extend_from_slice(&p.row(y)[..(w * 3) as usize]);
+                }
+                Ok(SmallEnergyPrep {
+                    ref_rgb,
+                    w,
+                    h,
+                    cancel_on_eval: self.cancel_on_eval,
+                })
+            }
+        }
+        impl PreparePatchSession for SmallEnergyPrep {
+            type Session<'a>
+                = SmallEnergySess<'a>
+            where
+                Self: 'a;
+            fn warm_patch_session<'a>(
+                &'a self,
+                b: &FrameView<'_>,
+                o: EvalOpts<'_>,
+            ) -> MetricResult<Self::Session<'a>> {
+                o.checkpoint()?;
+                let FrameView::Packed(p) = b else {
+                    return zenpsy_api::fail(MetricError::new(MetricErrorKind::UnsupportedInput));
+                };
+                let mut live = Vec::with_capacity(self.ref_rgb.len());
+                for y in 0..self.h {
+                    live.extend_from_slice(&p.row(y)[..(self.w * 3) as usize]);
+                }
+                let sse = self.sse_of(b)?;
+                Ok(SmallEnergySess {
+                    prep: self,
+                    live,
+                    sse,
+                })
+            }
+        }
+        impl SmallEnergySess<'_> {
+            fn delta_sse(&self, rect: PixelRect, patch: &FrameView<'_>) -> MetricResult<f64> {
+                let FrameView::Packed(p) = patch else {
+                    return zenpsy_api::fail(MetricError::new(MetricErrorKind::UnsupportedInput));
+                };
+                let mut d = 0.0;
+                for py in 0..rect.height {
+                    let prow = p.row(py);
+                    let off = (((rect.y + py) * self.prep.w + rect.x) * 3) as usize;
+                    for i in 0..(rect.width * 3) as usize {
+                        let r = f64::from(self.prep.ref_rgb[off + i]);
+                        let old = r - f64::from(self.live[off + i]);
+                        let new = r - f64::from(prow[i]);
+                        d += new * new - old * old;
+                    }
+                }
+                Ok(d)
+            }
+        }
+        impl PatchSession for SmallEnergySess<'_> {
+            type Output = SmallEnergyEval;
+            fn with_current(
+                &self,
+                c: &mut dyn FnMut(&EvaluationRef<'_>) -> MetricResult<()>,
+            ) -> MetricResult<()> {
+                let ev = SmallEnergyEval {
+                    energy: self.prep.energy(self.sse),
+                };
+                c(&EvaluationRef::new(&ev))
+            }
+            fn reset_candidate(
+                &mut self,
+                b: &FrameView<'_>,
+                o: EvalOpts<'_>,
+            ) -> MetricResult<Self::Output> {
+                let s = self.prep.warm_patch_session(b, o)?;
+                self.live = s.live;
+                self.sse = s.sse;
+                Ok(SmallEnergyEval {
+                    energy: self.prep.energy(self.sse),
+                })
+            }
+            fn probe_patch(
+                &mut self,
+                r: PixelRect,
+                p: &FrameView<'_>,
+                o: EvalOpts<'_>,
+            ) -> MetricResult<Self::Output> {
+                o.checkpoint()?;
+                let d = self.delta_sse(r, p)?;
+                Ok(SmallEnergyEval {
+                    energy: self.prep.energy(self.sse + d),
+                })
+            }
+            fn apply_patch(
+                &mut self,
+                r: PixelRect,
+                p: &FrameView<'_>,
+                o: EvalOpts<'_>,
+            ) -> MetricResult<Self::Output> {
+                o.checkpoint()?;
+                let d = self.delta_sse(r, p)?;
+                let FrameView::Packed(pk) = p else {
+                    return zenpsy_api::fail(MetricError::new(MetricErrorKind::UnsupportedInput));
+                };
+                for py in 0..r.height {
+                    let off = (((r.y + py) * self.prep.w + r.x) * 3) as usize;
+                    let len = (r.width * 3) as usize;
+                    self.live[off..off + len].copy_from_slice(&pk.row(py)[..len]);
+                }
+                self.sse += d;
+                Ok(SmallEnergyEval {
+                    energy: self.prep.energy(self.sse),
+                })
+            }
+        }
+
+        let res_small_default = cfg
+            .clone()
+            .patch_rdo()
+            .encode_rgb8(
+                &rgb,
+                w,
+                h,
+                &SmallEnergyMetric {
+                    cancel_on_eval: false,
+                },
+                Unstoppable,
+            )
+            .unwrap();
+        let headline_base = 100.0 + 1000.0 * res_small_default.baseline_score();
+        let headline_ref = 100.0 + 1000.0 * res_small_default.refined_score();
+        let headline_loss = headline_base - headline_ref;
+        assert!(
+            headline_loss < 2.5,
+            "default PatchRdo must calibrate lambda for small-magnitude LinearEnergy instead of crushing quality with 0-100 default_rd_lambda: headline_base={headline_base:.2}, headline_ref={headline_ref:.2}, loss={headline_loss:.2}"
+        );
+
+        // 7. Metric ErrorKind::Stopped(TimedOut) maps to zenjpeg ErrorKind::Cancelled(TimedOut).
+        let err_stop = cfg
+            .clone()
+            .patch_rdo()
+            .auto_lambda(true)
+            .encode_rgb8(
+                &rgb,
+                w,
+                h,
+                &SmallEnergyMetric {
+                    cancel_on_eval: true,
+                },
+                Unstoppable,
+            )
+            .unwrap_err();
+        assert_eq!(
+            err_stop.kind(),
+            &crate::error::ErrorKind::Cancelled(enough::StopReason::TimedOut),
+            "metric Stopped(TimedOut) must map to Cancelled(TimedOut), got {err_stop:?}"
         );
     }
 }

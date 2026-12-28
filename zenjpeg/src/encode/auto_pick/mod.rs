@@ -213,7 +213,7 @@ pub enum PickObjective {
         min_score: f64,
         /// Early-stop score overshoot tolerance above `min_score` (default `0.25`).
         tolerance: f64,
-        /// Maximum quality probes per candidate (default `6`, clamped to `1..=20`).
+        /// Maximum quality probes per candidate (default `5`, clamped to `1..=20`).
         max_iters: u8,
     },
     /// Quality search per candidate to stay within `bytes <= max_bytes` at maximum score.
@@ -223,7 +223,7 @@ pub enum PickObjective {
     MaxBytes {
         /// Hard output size ceiling in bytes.
         max_bytes: usize,
-        /// Maximum quality probes per candidate (default `6`, clamped to `1..=20`).
+        /// Maximum quality probes per candidate (default `5`, clamped to `1..=20`).
         max_iters: u8,
     },
 }
@@ -558,8 +558,19 @@ impl AutoPick {
         M: zenpsy_api::PrepareReference,
         M::Prepared: Send,
     {
+        self.validate(rgb.len(), width, height)?;
+        stop.check()?;
+
         let scorer = ZenpsyScorer::new(metric);
-        self.encode_rgb8(rgb, width, height, &scorer, stop)
+        let prepared = scorer::StopAwareZenpsyScorer {
+            inner: scorer.prepare_with_stop(rgb, width, height, &stop)?,
+            stop: &stop,
+        };
+        stop.check()?;
+
+        let run_parallel = self.should_run_parallel();
+        let eval_results = self.evaluate_all(rgb, width, height, &prepared, &stop, run_parallel)?;
+        self.select_winner(eval_results)
     }
 
     /// Convenience wrapper using any [`zenpsy_api::PrepareReference`] metric on 8-bit sRGB input.
@@ -576,8 +587,11 @@ impl AutoPick {
         M: zenpsy_api::PrepareReference,
         M::Prepared: Send,
     {
-        let scorer = ZenpsyScorer::new(metric);
-        self.encode_bytes(data, width, height, layout, &scorer, stop)
+        if layout == PixelLayout::Rgb8Srgb {
+            return self.encode_rgb8_zenpsy(data, width, height, metric, stop);
+        }
+        let rgb = layout_to_rgb8(data, width, height, layout)?;
+        self.encode_rgb8_zenpsy(&rgb, width, height, metric, stop)
     }
 
     /// Run 3×2 [`AutoPick`] using a [`zenpsy_api::PrepareReference`] metric whose prepared
@@ -605,24 +619,36 @@ impl AutoPick {
         stop.check()?;
 
         let scorer = ZenpsyScorer::new(metric);
-        let prepared = scorer.prepare(rgb, width, height)?;
+        let prepared = scorer::StopAwareZenpsyScorer {
+            inner: scorer.prepare_with_stop(rgb, width, height, &stop)?,
+            stop: &stop,
+        };
+        if !prepared.inner.supports_patch_session() {
+            return Err(Error::invalid_config(
+                "zenpsy prepared reference does not support patch sessions".into(),
+            ));
+        }
         stop.check()?;
 
         let run_parallel = self.should_run_parallel();
         let eval_results = self.evaluate_all(rgb, width, height, &prepared, &stop, run_parallel)?;
         let mut picked = self.select_winner(eval_results)?;
 
-        let mut prepared_ref = prepared.into_inner();
+        let input_pref = prepared.inner.input_pref();
+        let prepared_ref = prepared.inner.into_inner();
         let win_cfg = self.base_config.clone().color_mode(picked.chosen).quality(
             crate::encode::encoder_types::Quality::ApproxJpegli(picked.chosen_quality),
         );
         let refined = crate::encode::patch_rdo::PatchRdo::new(win_cfg)
             .config(patch_rdo)
-            .encode_rgb8_with_prepared_mut(rgb, width, height, &mut prepared_ref, &stop)?;
+            .encode_rgb8_with_prepared(rgb, width, height, &prepared_ref, &stop)?;
 
         // Re-score the finalized refined JPEG through the exact same decoder + metric path
         // so `chosen_score` and acceptance decisions reflect the true decoded bitstream.
-        let prepared_check = PreparedZenpsyScorer::from_parts(prepared_ref, width, height)?;
+        let prepared_check = scorer::StopAwareZenpsyScorer {
+            inner: PreparedZenpsyScorer::from_parts(prepared_ref, width, height, input_pref)?,
+            stop: &stop,
+        };
         let refined_score =
             self.decode_and_score(refined.jpeg(), width, height, &prepared_check, &stop, false)?;
         let refined_bytes = refined.jpeg().len();

@@ -25,11 +25,12 @@
 use alloc::vec::Vec;
 
 use enough::Stop;
-use zenpsy_api::{Direction, EvalOpts, FrameView, PrepareReference, WarmReference};
+use zenpsy_api::{Direction, EvalOpts, PrepareReference};
 
 use crate::decode::DecodeConfig;
 use crate::encode::encoder_config::EncoderConfig;
 use crate::encode::encoder_types::{PixelLayout, Quality};
+use crate::encode::patch_rdo::zenpsy_input::{map_metric_err, with_metric_frame_view};
 use crate::error::Error;
 use crate::foundation::alloc::checked_size_2d;
 
@@ -420,14 +421,13 @@ pub fn encode_rgb8_with_zenpsy<M: PrepareReference>(
     }
     stop.check()?;
 
-    let stride = checked_size_2d(width as usize, 3)?;
-    let ref_view = FrameView::Packed(
-        zenpixels::PixelView::new(rgb, width, height, stride, &zenpixels::formats::RGB8_SRGB)
-            .expect("validated RGB8 dimensions"),
-    );
-    let mut prepared = metric
-        .warm_reference(&ref_view, EvalOpts::new())
-        .map_err(|e| Error::invalid_config(alloc::format!("zenpsy prepare failed: {e}")))?;
+    let stop_pulse = zenpsy_api::how_far::StopOnly::borrowed(&stop);
+    let eval_opts = EvalOpts::new().with_pulse(&stop_pulse);
+    let input_pref = metric.preferred_input_format();
+    let mut prepared = with_metric_frame_view(rgb, width, height, input_pref, |ref_view| {
+        zenpsy_api::prepare_reference(metric, ref_view, eval_opts)
+            .map_err(|e| map_metric_err("zenpsy prepare failed", e))
+    })?;
 
     let dec = DecodeConfig::new().auto_orient(false);
     encode_with_target(target, options, |q| {
@@ -440,30 +440,31 @@ pub fn encode_rgb8_with_zenpsy<M: PrepareReference>(
         let dec_pixels = decoded
             .into_pixels_u8()
             .expect("default Srgb8 decoder always yields u8 pixels");
-        let cand_view = FrameView::Packed(
-            zenpixels::PixelView::new(
-                &dec_pixels,
-                width,
-                height,
-                stride,
-                &zenpixels::formats::RGB8_SRGB,
-            )
-            .expect("decoded RGB8 matches input dimensions"),
-        );
-        let mut score_val = None;
-        prepared
-            .with_evaluation(&cand_view, EvalOpts::new(), &mut |eval| {
-                if let Some(s) = eval.primary_score() {
-                    score_val = Some(match s.spec.direction() {
-                        Direction::Lower => -s.value,
-                        _ => s.value,
-                    });
-                }
-                Ok(())
+        let score = with_metric_frame_view(&dec_pixels, width, height, input_pref, |cand_view| {
+            let mut score_val = None;
+            let mut unordered_key: Option<alloc::string::String> = None;
+            prepared
+                .with_evaluation(cand_view, eval_opts, &mut |eval| {
+                    if let Some(s) = eval.primary_score() {
+                        match s.spec.direction() {
+                            Direction::Lower => score_val = Some(-s.value),
+                            Direction::Higher => score_val = Some(s.value),
+                            _ => {
+                                unordered_key = Some(alloc::string::String::from(s.spec.key()));
+                            }
+                        }
+                    }
+                    Ok(())
+                })
+                .map_err(|e| map_metric_err("zenpsy evaluate failed", e))?;
+            if let Some(key) = unordered_key {
+                return Err(Error::invalid_config(alloc::format!(
+                    "zenpsy primary score `{key}` has non-ordered direction and cannot guide target quality"
+                )));
+            }
+            score_val.ok_or_else(|| {
+                Error::invalid_config("zenpsy metric emitted no primary score".into())
             })
-            .map_err(|e| Error::invalid_config(alloc::format!("zenpsy evaluate failed: {e}")))?;
-        let score = score_val.ok_or_else(|| {
-            Error::invalid_config("zenpsy metric emitted no primary score".into())
         })?;
         Ok((jpeg, score))
     })

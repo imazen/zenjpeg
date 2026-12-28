@@ -11,22 +11,27 @@
 //! multipliers), allocating bits toward visually salient errors while shedding bits from
 //! heavily masked regions.
 
-use alloc::vec;
 use alloc::vec::Vec;
 
 use enough::Stop;
-use zenpixels::{PixelRect, PixelView, formats::RGB8_SRGB};
-use zenpsy_api::{Direction, EvalOpts, FrameView, MapView, PrepareReference, WarmReference};
+use zenpixels::PixelRect;
+use zenpsy_api::{
+    Direction, EvalOpts, InputFormatPreference, MapView, PrepareReference, PreparedReference,
+    WarmReference,
+};
 
 use crate::encode::byte_encoders::{BytesEncoder, PreparedBytesRdo};
 use crate::encode::encoder_config::EncoderConfig;
 use crate::encode::encoder_types::{HuffmanStrategy, PixelLayout};
 use crate::encode::patch_rdo::recon_bridge::ReconHandle;
+use crate::encode::patch_rdo::zenpsy_input::{
+    input_pref_from_bound_spec, map_metric_err, with_metric_frame_view,
+};
 use crate::encode::trellis::progressive_rdo::{
     TrellisLambdaMaps, map_luma_to_plane, run_trellis_rdo_with_maps,
 };
 use crate::error::{Error, Result};
-use crate::foundation::alloc::checked_size_2d;
+use crate::foundation::alloc::{checked_size_2d, try_alloc_filled, try_alloc_vec};
 
 /// Spatial pooling mode used when aggregating a [`MapView`] onto each 8×8 luma block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -329,32 +334,48 @@ impl MapAq {
         self.config.validate()?;
         stop.check()?;
 
-        let stride = checked_size_2d(width as usize, 3)?;
-        let ref_view = FrameView::Packed(
-            PixelView::new(rgb, width, height, stride, &RGB8_SRGB)
-                .expect("validated RGB8 dimensions"),
-        );
-        let mut prepared = metric
-            .warm_reference(&ref_view, EvalOpts::new())
-            .map_err(|e| Error::invalid_config(alloc::format!("zenpsy prepare failed: {e}")))?;
+        let stop_pulse = zenpsy_api::how_far::StopOnly::borrowed(&stop);
+        let prep_opts = EvalOpts::new().with_pulse(&stop_pulse);
+        let input_pref = metric.preferred_input_format();
+        let mut prepared = with_metric_frame_view(rgb, width, height, input_pref, |ref_view| {
+            zenpsy_api::prepare_reference(metric, ref_view, prep_opts)
+                .map_err(|e| map_metric_err("zenpsy prepare failed", e))
+        })?;
 
-        self.encode_rgb8_with_prepared(rgb, width, height, &mut prepared, stop)
+        let (prep, baseline_bytes, baseline_score, refined_score, iterations_run) =
+            self.run_map_aq_state(rgb, width, height, &mut prepared, input_pref, &stop)?;
+        let mut jpeg = Vec::new();
+        BytesEncoder::finish_from_rdo_state(prep, &mut jpeg, &stop)?;
+        let refined_bytes = jpeg.len();
+        Ok(MapAqResult {
+            jpeg,
+            baseline_bytes,
+            refined_bytes,
+            baseline_score,
+            refined_score,
+            iterations_run,
+        })
     }
 
-    /// Encode packed `RGB8` sRGB input reusing an already-prepared [`WarmReference`].
+    /// Encode packed `RGB8` sRGB input reusing an already-prepared checked
+    /// [`zenpsy_api::PreparedReference`].
+    ///
+    /// Fails fast if `prepared` was bound to different dimensions or an unsupported
+    /// pixel layout.
     pub fn encode_rgb8_with_prepared<P>(
         &self,
         rgb: &[u8],
         width: u32,
         height: u32,
-        prepared: &mut P,
+        prepared: &mut PreparedReference<P>,
         stop: impl Stop,
     ) -> Result<MapAqResult>
     where
         P: WarmReference,
     {
+        let input_pref = input_pref_from_bound_spec(&prepared.bound_frame_spec(), width, height)?;
         let (prep, baseline_bytes, baseline_score, refined_score, iterations_run) =
-            self.run_map_aq_state(rgb, width, height, prepared, &stop)?;
+            self.run_map_aq_state(rgb, width, height, prepared, input_pref, &stop)?;
         let mut jpeg = Vec::new();
         BytesEncoder::finish_from_rdo_state(prep, &mut jpeg, &stop)?;
         let refined_bytes = jpeg.len();
@@ -369,14 +390,14 @@ impl MapAq {
     }
 
     /// Run closed-loop [`MapAq`] first, then refine the resulting blocks directly with
-    /// [`crate::encode::patch_rdo::PatchRdo`] reusing both the prepared reference pyramid
-    /// and the retained raw DCT state.
+    /// [`crate::encode::patch_rdo::PatchRdo`] reusing both the prepared checked reference
+    /// pyramid and the retained raw DCT state.
     pub fn encode_rgb8_with_prepared_and_patch_rdo<P>(
         &self,
         rgb: &[u8],
         width: u32,
         height: u32,
-        prepared: &mut P,
+        prepared: &mut PreparedReference<P>,
         patch_rdo: crate::encode::patch_rdo::PatchRdoConfig,
         stop: impl Stop,
     ) -> Result<MapAqResult>
@@ -384,27 +405,22 @@ impl MapAq {
         P: WarmReference + zenpsy_api::PreparePatchSession,
     {
         patch_rdo.validate()?;
+        let pref = input_pref_from_bound_spec(&prepared.bound_frame_spec(), width, height)?;
+        if !prepared.supports_patch_session() {
+            return Err(Error::invalid_config(
+                "zenpsy prepared reference does not support patch sessions".into(),
+            ));
+        }
         let (prep, baseline_bytes, baseline_score, _map_score, iterations_run) =
-            self.run_map_aq_state(rgb, width, height, prepared, &stop)?;
-        let eff_prdo = if patch_rdo.uses_auto_lambda() {
-            let calibrated = crate::encode::patch_rdo::calibrate_lambda_from_state(
-                &prep,
-                width,
-                height,
-                prepared,
-                self.base_config.quality.to_internal(),
-            )?;
-            patch_rdo.lambda(calibrated)
-        } else {
-            patch_rdo
-        };
+            self.run_map_aq_state(rgb, width, height, prepared, pref, &stop)?;
         let prdo_res = crate::encode::patch_rdo::refine_prepared_state(
             prep,
             self.base_config.quality.to_internal(),
             width,
             height,
             prepared,
-            eff_prdo,
+            pref,
+            patch_rdo,
             &stop,
         )?;
         let refined_bytes = prdo_res.refined_bytes();
@@ -424,7 +440,8 @@ impl MapAq {
         rgb: &[u8],
         width: u32,
         height: u32,
-        prepared: &mut P,
+        prepared: &mut PreparedReference<P>,
+        input_pref: InputFormatPreference,
         stop: &impl Stop,
     ) -> Result<(PreparedBytesRdo, usize, f64, f64, u8)> {
         validate_rgb8(rgb, width, height)?;
@@ -459,30 +476,35 @@ impl MapAq {
             (prep.state.layout.c_blocks_w, prep.state.layout.c_blocks_h)
         };
 
+        let y_blocks = checked_size_2d(y_bw, y_bh)?;
+        let cb_blocks = checked_size_2d(cb_bw, cb_bh)?;
+        let cr_blocks = checked_size_2d(cr_bw, cr_bh)?;
+
         let mut maps = if self.config.keep_prior
             && let Some(existing) = prep.state.lambda_maps.take()
         {
             existing
         } else {
             TrellisLambdaMaps {
-                y: vec![1.0f32; y_bw * y_bh],
+                y: try_alloc_filled(y_blocks, 1.0f32, "map_aq y lambda map")?,
                 cb: if is_color {
-                    vec![1.0f32; cb_bw * cb_bh]
+                    try_alloc_filled(cb_blocks, 1.0f32, "map_aq cb lambda map")?
                 } else {
                     Vec::new()
                 },
                 cr: if is_color {
-                    vec![1.0f32; cr_bw * cr_bh]
+                    try_alloc_filled(cr_blocks, 1.0f32, "map_aq cr lambda map")?
                 } else {
                     Vec::new()
                 },
             }
         };
 
-        let stride = checked_size_2d(width as usize, 3)?;
-        let map_opts = EvalOpts::new().with_native_map();
+        let stop_pulse = zenpsy_api::how_far::StopOnly::borrowed(stop);
+        let map_opts = EvalOpts::new().with_native_map().with_pulse(&stop_pulse);
+        let final_opts = EvalOpts::new().with_pulse(&stop_pulse);
         let block_p_np =
-            compute_block_p_nonphoto_rgb8(rgb, width as usize, height as usize, y_bw, y_bh);
+            compute_block_p_nonphoto_rgb8(rgb, width as usize, height as usize, y_bw, y_bh)?;
         let mut baseline_score = f64::NAN;
         let mut last_score = f64::NAN;
         let mut iterations_run = 0u8;
@@ -490,43 +512,39 @@ impl MapAq {
         for iter in 0..self.config.iterations {
             stop.check()?;
             let (_recon, cur_rgb) = ReconHandle::new_from_state(&prep)?;
-            let cand_view = FrameView::Packed(
-                PixelView::new(&cur_rgb, width, height, stride, &RGB8_SRGB)
-                    .expect("reconstructed RGB8 matches validated dimensions"),
-            );
 
-            let mut iter_score = None;
-            let mut block_errs = vec![0.0f64; y_bw * y_bh];
+            let mut block_errs = try_alloc_vec::<f64>(y_blocks, "map_aq block_errs")?;
             let pool = self.config.pool;
-            prepared
-                .with_evaluation(&cand_view, map_opts, &mut |eval| {
-                    iter_score = eval.primary_score().map(|s| match s.spec.direction() {
-                        Direction::Lower => -s.value,
-                        _ => s.value,
-                    });
-                    let map = eval.primary_map().ok_or_else(|| {
-                        whereat::at(
-                            zenpsy_api::MetricError::new(zenpsy_api::ErrorKind::NoMap)
-                                .with_message("metric emitted no native spatial map"),
-                        )
-                    })?;
-                    pool_map_to_luma_blocks(
-                        &map,
-                        width,
-                        height,
-                        y_bw,
-                        y_bh,
-                        pool,
-                        &mut block_errs,
-                    )?;
-                    Ok(())
+            let score = with_metric_frame_view(&cur_rgb, width, height, input_pref, |cand_view| {
+                let mut iter_score = None;
+                prepared
+                    .with_evaluation(cand_view, map_opts, &mut |eval| {
+                        iter_score = eval.rdo_score().and_then(|s| match s.spec.direction() {
+                            Direction::Lower => Some(-s.value),
+                            Direction::Higher => Some(s.value),
+                            _ => None,
+                        });
+                        let map = eval.primary_map().ok_or_else(|| {
+                            whereat::at(
+                                zenpsy_api::MetricError::new(zenpsy_api::ErrorKind::NoMap)
+                                    .with_message("metric emitted no native spatial map"),
+                            )
+                        })?;
+                        pool_map_to_luma_blocks(
+                            &map,
+                            width,
+                            height,
+                            y_bw,
+                            y_bh,
+                            pool,
+                            &mut block_errs,
+                        )?;
+                        Ok(())
+                    })
+                    .map_err(|e| map_metric_err("map_aq evaluate failed", e))?;
+                iter_score.ok_or_else(|| {
+                    Error::invalid_config("zenpsy metric emitted no usable RDO score".into())
                 })
-                .map_err(|e| {
-                    Error::invalid_config(alloc::format!("map_aq evaluate failed: {e}"))
-                })?;
-
-            let score = iter_score.ok_or_else(|| {
-                Error::invalid_config("zenpsy metric emitted no primary score".into())
             })?;
             if iter == 0 {
                 baseline_score = score;
@@ -609,21 +627,20 @@ impl MapAq {
         // Re-evaluate final score after the last trellis pass (if iterations > 0).
         if iterations_run > 0 {
             let (_recon, final_rgb) = ReconHandle::new_from_state(&prep)?;
-            let cand_view = FrameView::Packed(
-                PixelView::new(&final_rgb, width, height, stride, &RGB8_SRGB)
-                    .expect("final RGB8 matches validated dimensions"),
-            );
-            let mut final_score = None;
-            prepared
-                .with_evaluation(&cand_view, EvalOpts::new(), &mut |eval| {
-                    final_score = eval.primary_score().map(|s| match s.spec.direction() {
-                        Direction::Lower => -s.value,
-                        _ => s.value,
-                    });
-                    Ok(())
-                })
-                .map_err(|e| {
-                    Error::invalid_config(alloc::format!("map_aq final evaluate failed: {e}"))
+            let final_score =
+                with_metric_frame_view(&final_rgb, width, height, input_pref, |cand_view| {
+                    let mut final_score = None;
+                    prepared
+                        .with_evaluation(cand_view, final_opts, &mut |eval| {
+                            final_score = eval.rdo_score().and_then(|s| match s.spec.direction() {
+                                Direction::Lower => Some(-s.value),
+                                Direction::Higher => Some(s.value),
+                                _ => None,
+                            });
+                            Ok(())
+                        })
+                        .map_err(|e| map_metric_err("map_aq final evaluate failed", e))?;
+                    Ok(final_score)
                 })?;
             if let Some(sc) = final_score {
                 last_score = sc;
@@ -713,13 +730,14 @@ fn compute_block_p_nonphoto_rgb8(
     h: usize,
     y_bw: usize,
     y_bh: usize,
-) -> Vec<f64> {
+) -> Result<Vec<f64>> {
     let tw = w.div_ceil(16);
     let th = h.div_ceil(16);
-    let tile_p = compute_p_nonphoto_16x16_rgb8(rgb, w, h, tw, th);
-    let mut bp = vec![0.0f64; y_bw * y_bh];
+    let tile_p = compute_p_nonphoto_16x16_rgb8(rgb, w, h, tw, th)?;
+    let n_blocks = checked_size_2d(y_bw, y_bh)?;
+    let mut bp = try_alloc_vec::<f64>(n_blocks, "map_aq block_p_nonphoto")?;
     if tw == 0 || th == 0 {
-        return bp;
+        return Ok(bp);
     }
     for by in 0..y_bh {
         let ty = (by / 2).min(th - 1);
@@ -728,24 +746,30 @@ fn compute_block_p_nonphoto_rgb8(
             bp[by * y_bw + bx] = tile_p[ty * tw + tx];
         }
     }
-    bp
+    Ok(bp)
 }
 
-fn compute_p_nonphoto_16x16_rgb8(rgb: &[u8], w: usize, h: usize, tw: usize, th: usize) -> Vec<f64> {
+fn compute_p_nonphoto_16x16_rgb8(
+    rgb: &[u8],
+    w: usize,
+    h: usize,
+    tw: usize,
+    th: usize,
+) -> Result<Vec<f64>> {
     fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
         let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     }
 
-    let n = tw * th;
-    let mut p_raw = vec![0.0f64; n];
+    let n = checked_size_2d(tw, th)?;
+    let mut p_raw = try_alloc_vec::<f64>(n, "map_aq tile p_nonphoto raw")?;
     if w == 0 || h == 0 || n == 0 {
-        return p_raw;
+        return Ok(p_raw);
     }
     // Heap-allocated 32,768-bit (4 KiB) palette occupancy table + touched-word list
     // keeps stack usage minimal while clearing in O(unique colors per tile).
-    let mut bitset = vec![0u64; 512];
-    let mut touched = vec![0u16; 256];
+    let mut bitset = try_alloc_vec::<u64>(512, "map_aq tile palette bitset")?;
+    let mut touched = try_alloc_vec::<u16>(256, "map_aq tile palette touched")?;
     for ty in 0..th {
         let y0 = ty * 16;
         if y0 >= h {
@@ -846,7 +870,7 @@ fn compute_p_nonphoto_16x16_rgb8(rgb: &[u8], w: usize, h: usize, tw: usize, th: 
 
     // Separable 3×3 tile smoothing [0.15, 0.70, 0.15] removes hard tile boundaries
     // across photo/UI transitions inside hybrid images.
-    let mut tmp = vec![0.0f64; n];
+    let mut tmp = try_alloc_vec::<f64>(n, "map_aq tile p_nonphoto tmp")?;
     for ty in 0..th {
         for tx in 0..tw {
             let xl = tx.saturating_sub(1);
@@ -856,7 +880,7 @@ fn compute_p_nonphoto_16x16_rgb8(rgb: &[u8], w: usize, h: usize, tw: usize, th: 
                 + 0.15 * p_raw[ty * tw + xr];
         }
     }
-    let mut out = vec![0.0f64; n];
+    let mut out = try_alloc_vec::<f64>(n, "map_aq tile p_nonphoto out")?;
     for ty in 0..th {
         let yt = ty.saturating_sub(1);
         let yb = (ty + 1).min(th - 1);
@@ -865,7 +889,7 @@ fn compute_p_nonphoto_16x16_rgb8(rgb: &[u8], w: usize, h: usize, tw: usize, th: 
                 0.15 * tmp[yt * tw + tx] + 0.70 * tmp[ty * tw + tx] + 0.15 * tmp[yb * tw + tx];
         }
     }
-    out
+    Ok(out)
 }
 
 fn apply_scale_invariant_update(
@@ -897,14 +921,12 @@ fn apply_scale_invariant_update(
         if !(mean_e > 1e-12 && mean_e.is_finite()) {
             return;
         }
-        let mut active = vec![false; n];
         let mut sum_log = 0.0f64;
         let mut prior_log = 0.0f64;
         let mut n_act = 0usize;
         for i in 0..n {
             let en = errs[i] / mean_e;
             if en > 1e-4 {
-                active[i] = true;
                 sum_log += (en + floor).ln();
                 prior_log += f64::from(lambda_map[i].max(1e-6)).ln();
                 n_act += 1;
@@ -918,10 +940,10 @@ fn apply_scale_invariant_update(
 
         let mut new_log = 0.0f64;
         for i in 0..n {
-            if !active[i] {
+            let en = errs[i] / mean_e;
+            if en <= 1e-4 || !en.is_finite() {
                 continue;
             }
-            let en = errs[i] / mean_e;
             let p_np = block_p_np
                 .and_then(|v| v.get(i).copied())
                 .unwrap_or(0.0)
@@ -936,7 +958,8 @@ fn apply_scale_invariant_update(
         if cfg.preserve_geom_mean {
             let scale = (prior_log_mean - new_log / (n_act as f64)).exp();
             for i in 0..n {
-                if !active[i] {
+                let en = errs[i] / mean_e;
+                if en <= 1e-4 || !en.is_finite() {
                     continue;
                 }
                 lambda_map[i] = (f64::from(lambda_map[i]) * scale)
@@ -1047,7 +1070,10 @@ mod tests {
     use crate::encode::encoder_types::{
         ChromaSubsampling, OptimizationPreset, QYbrSubsampling, XybSubsampling,
     };
+    use alloc::vec;
     use enough::Unstoppable;
+    use zenpixels::{PixelView, formats::RGB8_SRGB};
+    use zenpsy_api::FrameView;
     use zenpsy_api::{
         ErrorKind as MetricErrorKind, Evaluation, Metric, MetricError, MetricId, MetricResult,
         PatchDecision, PatchSession, PreparePatchSession, Score, ScoreSpec, WarmReference,
@@ -1523,17 +1549,23 @@ mod tests {
         // Combined MapAq + PatchRdo with auto_lambda(true) and scale invariance check
         let ref_view =
             FrameView::Packed(PixelView::new(&rgb, w, h, w as usize * 3, &RGB8_SRGB).unwrap());
-        let mut p1 = MockMetric {
-            fault: Fault::None,
-            scale: 1.0,
-        }
-        .warm_reference(&ref_view, EvalOpts::new())
+        let mut p1 = zenpsy_api::prepare_reference(
+            &MockMetric {
+                fault: Fault::None,
+                scale: 1.0,
+            },
+            &ref_view,
+            EvalOpts::new(),
+        )
         .unwrap();
-        let mut p10 = MockMetric {
-            fault: Fault::None,
-            scale: 10.0,
-        }
-        .warm_reference(&ref_view, EvalOpts::new())
+        let p10 = zenpsy_api::prepare_reference(
+            &MockMetric {
+                fault: Fault::None,
+                scale: 10.0,
+            },
+            &ref_view,
+            EvalOpts::new(),
+        )
         .unwrap();
 
         let mut enc = EncoderConfig::ycbcr(72.0, ChromaSubsampling::Quarter)
@@ -1543,25 +1575,44 @@ mod tests {
         enc.enable_raw_dct_retention().unwrap();
         enc.push_packed(&rgb, Unstoppable).unwrap();
         let prep = enc.finalize_for_patch_rdo(Unstoppable).unwrap();
-        let l1 = crate::encode::patch_rdo::calibrate_lambda_from_state(&prep, w, h, &mut p1, 72.0)
-            .unwrap();
-        let l10 =
-            crate::encode::patch_rdo::calibrate_lambda_from_state(&prep, w, h, &mut p10, 72.0)
-                .unwrap();
+        let l1 = crate::encode::patch_rdo::calibrate_lambda_from_state(
+            &prep,
+            w,
+            h,
+            &p1,
+            InputFormatPreference::SrgbU8Packed,
+            &Unstoppable,
+        )
+        .unwrap()
+        .expect("textured image should calibrate lambda");
+        let l10 = crate::encode::patch_rdo::calibrate_lambda_from_state(
+            &prep,
+            w,
+            h,
+            &p10,
+            InputFormatPreference::SrgbU8Packed,
+            &Unstoppable,
+        )
+        .unwrap()
+        .expect("textured image should calibrate 10x lambda");
         assert!(
             (l10 / l1 - 10.0).abs() < 0.25,
             "expected 10× auto_lambda scaling, got {l1} vs {l10}"
         );
 
-        // Flat solid image falls back cleanly to default_rd_lambda
+        // Flat solid image has zero perturbation delta -> returns Ok(None) (no
+        // mismatched-units 0-100 fallback constant injected for non-0-100 metrics).
         let flat = vec![128u8; (w * h * 3) as usize];
         let flat_view =
             FrameView::Packed(PixelView::new(&flat, w, h, w as usize * 3, &RGB8_SRGB).unwrap());
-        let mut pf = MockMetric {
-            fault: Fault::None,
-            scale: 1.0,
-        }
-        .warm_reference(&flat_view, EvalOpts::new())
+        let pf = zenpsy_api::prepare_reference(
+            &MockMetric {
+                fault: Fault::None,
+                scale: 1.0,
+            },
+            &flat_view,
+            EvalOpts::new(),
+        )
         .unwrap();
         let mut fenc = EncoderConfig::ycbcr(72.0, ChromaSubsampling::Quarter)
             .optimization(OptimizationPreset::HybridMaxCompression)
@@ -1570,9 +1621,19 @@ mod tests {
         fenc.enable_raw_dct_retention().unwrap();
         fenc.push_packed(&flat, Unstoppable).unwrap();
         let fprep = fenc.finalize_for_patch_rdo(Unstoppable).unwrap();
-        let lf = crate::encode::patch_rdo::calibrate_lambda_from_state(&fprep, w, h, &mut pf, 72.0)
-            .unwrap();
-        assert!((lf - crate::encode::auto_pick::default_rd_lambda(72.0)).abs() < 1e-6);
+        let lf = crate::encode::patch_rdo::calibrate_lambda_from_state(
+            &fprep,
+            w,
+            h,
+            &pf,
+            InputFormatPreference::SrgbU8Packed,
+            &Unstoppable,
+        )
+        .unwrap();
+        assert!(
+            lf.is_none(),
+            "flat image should report None slope, got {lf:?}"
+        );
 
         let chained = EncoderConfig::ycbcr(72.0, ChromaSubsampling::Quarter)
             .optimization(OptimizationPreset::HybridMaxCompression)
@@ -1675,7 +1736,7 @@ mod tests {
                 }
             }
         }
-        let tiles = compute_p_nonphoto_16x16_rgb8(&hybrid, w, h, w / 16, h / 16);
+        let tiles = compute_p_nonphoto_16x16_rgb8(&hybrid, w, h, w / 16, h / 16).unwrap();
         let photo_col_mean = (tiles[0] + tiles[4]) * 0.5;
         let ui_col_mean = (tiles[3] + tiles[7]) * 0.5;
         assert!(

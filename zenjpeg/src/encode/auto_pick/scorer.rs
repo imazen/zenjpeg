@@ -2,8 +2,12 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use zenpsy_api::{Direction, EvalOpts, FrameView, PrepareReference, WarmReference};
+use enough::Stop;
+use zenpsy_api::{
+    Direction, EvalOpts, InputFormatPreference, PrepareReference, PreparedReference, WarmReference,
+};
 
+use crate::encode::patch_rdo::zenpsy_input::{map_metric_err, with_metric_frame_view};
 use crate::error::{Error, Result};
 use crate::foundation::alloc::checked_size_2d;
 
@@ -127,31 +131,97 @@ impl<'a, M> ZenpsyScorer<'a, M> {
 
 /// Prepared reference handle for [`ZenpsyScorer`].
 pub struct PreparedZenpsyScorer<P> {
-    prepared: Mutex<P>,
+    prepared: Mutex<PreparedReference<P>>,
     width: u32,
     height: u32,
-    stride: usize,
+    input_pref: InputFormatPreference,
 }
 
 impl<P> PreparedZenpsyScorer<P> {
-    /// Wrap an already-prepared `zenpsy_api` reference for full-frame scoring.
-    pub(crate) fn from_parts(prepared: P, width: u32, height: u32) -> Result<Self> {
-        let stride = checked_size_2d(width as usize, 3)?;
+    /// Wrap an already-prepared checked `zenpsy_api` reference for full-frame scoring.
+    pub(crate) fn from_parts(
+        prepared: PreparedReference<P>,
+        width: u32,
+        height: u32,
+        input_pref: InputFormatPreference,
+    ) -> Result<Self> {
+        let _ = checked_size_2d(width as usize, 3)?;
         Ok(Self {
             prepared: Mutex::new(prepared),
             width,
             height,
-            stride,
+            input_pref,
         })
     }
 
-    /// Recover the underlying prepared reference so it can be reused directly
+    pub(crate) const fn input_pref(&self) -> InputFormatPreference {
+        self.input_pref
+    }
+
+    /// Recover the underlying checked prepared reference so it can be reused directly
     /// (for example, to launch a [`zenpsy_api::PreparePatchSession`] pass without
     /// rebuilding the reference pyramid).
-    pub(crate) fn into_inner(self) -> P {
+    pub(crate) fn into_inner(self) -> PreparedReference<P> {
         self.prepared
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl<P: zenpsy_api::PreparePatchSession> PreparedZenpsyScorer<P> {
+    pub(crate) fn supports_patch_session(&self) -> bool {
+        self.prepared
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .supports_patch_session()
+    }
+}
+
+impl<P> PreparedZenpsyScorer<P>
+where
+    P: WarmReference + Send,
+{
+    pub(crate) fn score_with_stop(&self, decoded_rgb: &[u8], stop: &dyn Stop) -> Result<f64> {
+        let pixels = checked_size_2d(self.width as usize, self.height as usize)?;
+        let expected = checked_size_2d(pixels, 3)?;
+        if decoded_rgb.len() != expected {
+            return Err(Error::invalid_buffer_size(expected, decoded_rgb.len()));
+        }
+        let stop_pulse = zenpsy_api::how_far::StopOnly::borrowed(stop);
+        let opts = EvalOpts::new().with_pulse(&stop_pulse);
+        with_metric_frame_view(
+            decoded_rgb,
+            self.width,
+            self.height,
+            self.input_pref,
+            |cand_view| {
+                let mut guard = self.prepared.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut score_val = None;
+                let mut unordered_key: Option<alloc::string::String> = None;
+                guard
+                    .with_evaluation(cand_view, opts, &mut |eval| {
+                        if let Some(s) = eval.primary_score() {
+                            match s.spec.direction() {
+                                Direction::Lower => score_val = Some(-s.value),
+                                Direction::Higher => score_val = Some(s.value),
+                                _ => {
+                                    unordered_key = Some(alloc::string::String::from(s.spec.key()));
+                                }
+                            }
+                        }
+                        Ok(())
+                    })
+                    .map_err(|e| map_metric_err("zenpsy evaluate failed", e))?;
+                if let Some(key) = unordered_key {
+                    return Err(Error::invalid_config(alloc::format!(
+                        "zenpsy primary score `{key}` has non-ordered direction and cannot guide AutoPick"
+                    )));
+                }
+                score_val.ok_or_else(|| {
+                    Error::invalid_config("zenpsy metric emitted no primary score".into())
+                })
+            },
+        )
     }
 }
 
@@ -160,36 +230,64 @@ where
     P: WarmReference + Send,
 {
     fn score(&self, decoded_rgb: &[u8]) -> Result<f64> {
-        let pixels = checked_size_2d(self.width as usize, self.height as usize)?;
-        let expected = checked_size_2d(pixels, 3)?;
-        if decoded_rgb.len() != expected {
-            return Err(Error::invalid_buffer_size(expected, decoded_rgb.len()));
+        self.score_with_stop(decoded_rgb, &enough::Unstoppable)
+    }
+}
+
+impl<'a, M> ZenpsyScorer<'a, M>
+where
+    M: PrepareReference,
+    M::Prepared: Send,
+{
+    pub(crate) fn prepare_with_stop(
+        &self,
+        original_rgb: &[u8],
+        width: u32,
+        height: u32,
+        stop: &dyn Stop,
+    ) -> Result<PreparedZenpsyScorer<M::Prepared>> {
+        if width == 0 || height == 0 {
+            return Err(Error::invalid_dimensions(
+                width,
+                height,
+                "dimensions must be non-zero",
+            ));
         }
-        let cand_view = FrameView::Packed(
-            zenpixels::PixelView::new(
-                decoded_rgb,
-                self.width,
-                self.height,
-                self.stride,
-                &zenpixels::formats::RGB8_SRGB,
-            )
-            .expect("validated RGB8 candidate dimensions"),
-        );
-        let mut guard = self.prepared.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut score_val = None;
-        guard
-            .with_evaluation(&cand_view, EvalOpts::new(), &mut |eval| {
-                if let Some(s) = eval.primary_score() {
-                    score_val = Some(match s.spec.direction() {
-                        Direction::Lower => -s.value,
-                        _ => s.value,
-                    });
-                }
-                Ok(())
-            })
-            .map_err(|e| Error::invalid_config(alloc::format!("zenpsy evaluate failed: {e}")))?;
-        score_val
-            .ok_or_else(|| Error::invalid_config("zenpsy metric emitted no primary score".into()))
+        let pixels = checked_size_2d(width as usize, height as usize)?;
+        let expected = checked_size_2d(pixels, 3)?;
+        if original_rgb.len() != expected {
+            return Err(Error::invalid_buffer_size(expected, original_rgb.len()));
+        }
+        let stop_pulse = zenpsy_api::how_far::StopOnly::borrowed(stop);
+        let opts = EvalOpts::new().with_pulse(&stop_pulse);
+        let input_pref = self.metric.preferred_input_format();
+        let prepared =
+            with_metric_frame_view(original_rgb, width, height, input_pref, |ref_view| {
+                zenpsy_api::prepare_reference(self.metric, ref_view, opts)
+                    .map_err(|e| map_metric_err("zenpsy prepare failed", e))
+            })?;
+        Ok(PreparedZenpsyScorer {
+            prepared: Mutex::new(prepared),
+            width,
+            height,
+            input_pref,
+        })
+    }
+}
+
+/// Internal `PreparedScorer` wrapper forwarding a caller's [`Stop`] token into
+/// `zenpsy_api::EvalOpts` on every `AutoPick` candidate evaluation.
+pub(crate) struct StopAwareZenpsyScorer<'s, P> {
+    pub(crate) inner: PreparedZenpsyScorer<P>,
+    pub(crate) stop: &'s dyn Stop,
+}
+
+impl<P> PreparedScorer for StopAwareZenpsyScorer<'_, P>
+where
+    P: WarmReference + Send,
+{
+    fn score(&self, decoded_rgb: &[u8]) -> Result<f64> {
+        self.inner.score_with_stop(decoded_rgb, self.stop)
     }
 }
 
@@ -209,38 +307,6 @@ where
         width: u32,
         height: u32,
     ) -> Result<Self::Prepared<'a>> {
-        if width == 0 || height == 0 {
-            return Err(Error::invalid_dimensions(
-                width,
-                height,
-                "dimensions must be non-zero",
-            ));
-        }
-        let pixels = checked_size_2d(width as usize, height as usize)?;
-        let expected = checked_size_2d(pixels, 3)?;
-        if original_rgb.len() != expected {
-            return Err(Error::invalid_buffer_size(expected, original_rgb.len()));
-        }
-        let stride = checked_size_2d(width as usize, 3)?;
-        let ref_view = FrameView::Packed(
-            zenpixels::PixelView::new(
-                original_rgb,
-                width,
-                height,
-                stride,
-                &zenpixels::formats::RGB8_SRGB,
-            )
-            .expect("validated RGB8 reference dimensions"),
-        );
-        let prepared = self
-            .metric
-            .warm_reference(&ref_view, EvalOpts::new())
-            .map_err(|e| Error::invalid_config(alloc::format!("zenpsy prepare failed: {e}")))?;
-        Ok(PreparedZenpsyScorer {
-            prepared: Mutex::new(prepared),
-            width,
-            height,
-            stride,
-        })
+        self.prepare_with_stop(original_rgb, width, height, &enough::Unstoppable)
     }
 }
