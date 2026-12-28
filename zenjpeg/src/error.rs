@@ -1125,12 +1125,85 @@ impl zencodec::errors::CategorizedError for Error {
 // (both `At<_>` types are foreign), so an already-located `At<ErrorKind>` is
 // converted at the call site with `.map_err(zencodec::CodecError::of)` instead.
 
+fn limit_exceeded_from_kind(kind: &ErrorKind) -> Option<zencodec::LimitExceeded> {
+    use zencodec::LimitExceeded;
+    use zencodec::errors::LimitKind;
+    match *kind {
+        ErrorKind::ImageTooLarge { pixels, limit } => Some(LimitExceeded::Pixels {
+            actual: pixels,
+            max: limit,
+        }),
+        ErrorKind::ResourceLimitExceeded {
+            kind,
+            actual,
+            limit,
+        } => match kind {
+            LimitKind::Width => Some(LimitExceeded::Width {
+                actual: u32::try_from(actual).unwrap_or(u32::MAX),
+                max: u32::try_from(limit).unwrap_or(u32::MAX),
+            }),
+            LimitKind::Height => Some(LimitExceeded::Height {
+                actual: u32::try_from(actual).unwrap_or(u32::MAX),
+                max: u32::try_from(limit).unwrap_or(u32::MAX),
+            }),
+            LimitKind::Pixels => Some(LimitExceeded::Pixels { actual, max: limit }),
+            LimitKind::Memory => Some(LimitExceeded::Memory { actual, max: limit }),
+            LimitKind::InputSize => Some(LimitExceeded::InputSize { actual, max: limit }),
+            LimitKind::OutputSize => Some(LimitExceeded::OutputSize { actual, max: limit }),
+            LimitKind::Frames => Some(LimitExceeded::Frames {
+                actual: u32::try_from(actual).unwrap_or(u32::MAX),
+                max: u32::try_from(limit).unwrap_or(u32::MAX),
+            }),
+            LimitKind::TotalPixels => Some(LimitExceeded::TotalPixels { actual, max: limit }),
+            LimitKind::Duration => Some(LimitExceeded::Duration { actual, max: limit }),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Wrapper preserving the native [`ErrorKind`] Display message while exposing
+/// a typed [`zencodec::LimitExceeded`] cause through `core::error::Error::source`
+/// so both human-readable messages and `zencodec::CodecErrorExt::limit_exceeded()`
+/// work across every trait boundary.
+#[derive(Debug)]
+struct LimitEnvelopeDetail {
+    message: String,
+    cause: zencodec::LimitExceeded,
+}
+
+impl fmt::Display for LimitEnvelopeDetail {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl core::error::Error for LimitEnvelopeDetail {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        Some(&self.cause)
+    }
+}
+
 impl From<Error> for At<zencodec::CodecError> {
     /// Wrap the already-located [`struct@Error`] (`At<ErrorKind>`) as the shared
     /// envelope, preserving its existing `whereat` trace and reading category +
-    /// codec name from the inner [`ErrorKind`].
+    /// codec name from the inner [`ErrorKind`]. Resource-limit errors carry a
+    /// typed [`zencodec::LimitExceeded`] cause so generic callers can recover
+    /// the violated cap via [`zencodec::CodecErrorExt::limit_exceeded`].
     #[inline]
     fn from(err: Error) -> Self {
+        use zencodec::errors::CategorizedError;
+        if let Some(cause) = limit_exceeded_from_kind(err.kind()) {
+            let category = cause.category();
+            let message = format!("{}", err.kind());
+            return err.into_inner().map_error(|_| {
+                zencodec::CodecError::from_parts(
+                    Some("zenjpeg"),
+                    category,
+                    alloc::boxed::Box::new(LimitEnvelopeDetail { message, cause }),
+                )
+            });
+        }
         zencodec::CodecError::of(err.into_inner())
     }
 }
@@ -1142,8 +1215,7 @@ impl From<ErrorKind> for At<zencodec::CodecError> {
     #[track_caller]
     #[inline]
     fn from(kind: ErrorKind) -> Self {
-        use whereat::ErrorAtExt;
-        zencodec::CodecError::of(kind.start_at())
+        Error::new(kind).into()
     }
 }
 
@@ -1520,5 +1592,61 @@ mod tests {
                 "expected Image-origin classification for {msg:?}"
             );
         }
+    }
+
+    #[cfg(feature = "zencodec")]
+    #[test]
+    fn limit_exceeded_cause_covers_all_limit_kinds() {
+        use zencodec::errors::LimitKind;
+        use zencodec::{CodecError, CodecErrorExt as _, LimitExceeded};
+
+        let cases = [
+            (LimitKind::Width, LimitExceeded::Width { actual: 9, max: 4 }),
+            (
+                LimitKind::Height,
+                LimitExceeded::Height { actual: 9, max: 4 },
+            ),
+            (
+                LimitKind::Pixels,
+                LimitExceeded::Pixels { actual: 9, max: 4 },
+            ),
+            (
+                LimitKind::Memory,
+                LimitExceeded::Memory { actual: 9, max: 4 },
+            ),
+            (
+                LimitKind::InputSize,
+                LimitExceeded::InputSize { actual: 9, max: 4 },
+            ),
+            (
+                LimitKind::OutputSize,
+                LimitExceeded::OutputSize { actual: 9, max: 4 },
+            ),
+            (
+                LimitKind::Frames,
+                LimitExceeded::Frames { actual: 9, max: 4 },
+            ),
+            (
+                LimitKind::TotalPixels,
+                LimitExceeded::TotalPixels { actual: 9, max: 4 },
+            ),
+            (
+                LimitKind::Duration,
+                LimitExceeded::Duration { actual: 9, max: 4 },
+            ),
+        ];
+        for (kind, expected) in cases {
+            let err = Error::resource_limit_exceeded(kind, 9, 4);
+            let ce: whereat::At<CodecError> = err.into();
+            assert_eq!(ce.error().limit_exceeded(), Some(&expected));
+            assert!(!ce.error().to_string().is_empty());
+        }
+
+        // Unmapped LimitKind (Scans) and non-limit errors expose no LimitExceeded cause.
+        let scan_limit: whereat::At<CodecError> =
+            Error::resource_limit_exceeded(LimitKind::Scans, 9, 4).into();
+        assert_eq!(scan_limit.error().limit_exceeded(), None);
+        let non_limit: whereat::At<CodecError> = Error::cancelled().into();
+        assert_eq!(non_limit.error().limit_exceeded(), None);
     }
 }

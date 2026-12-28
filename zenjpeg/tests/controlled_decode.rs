@@ -1186,3 +1186,37 @@ fn controlled_decode_marks_qybr_unsupported_color() {
     assert!(format!("{err:?}").contains("UnsupportedColor"));
     assert_eq!(sink.effects, 0);
 }
+
+#[test]
+fn controlled_decode_allow_exif_false_preserves_orientation() {
+    use zencodec::decode::DecodePolicy;
+    use zencodec::{Orientation, OrientationHint};
+    use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig as NativeEncoder, Exif, PixelLayout};
+
+    let rgb = vec![128u8; 24 * 16 * 3];
+    let mut orient_exif = zenmeta::exif::Exif::new(zenmeta::exif::TextEncoding::Ascii);
+    orient_exif.set_orientation(Orientation::Rotate90);
+    let oriented = NativeEncoder::ycbcr(85.0, ChromaSubsampling::Quarter)
+        .progressive(false)
+        .request()
+        .exif(Exif::raw(zenmeta::exif::serialize(&orient_exif)))
+        .encode_bytes(&rgb, 24, 16, PixelLayout::Rgb8Srgb)
+        .unwrap();
+
+    let no_exif = DecodePolicy::none().with_allow_exif(false);
+    let native = JpegDecoderConfig::new()
+        .job()
+        .with_orientation(OrientationHint::Preserve)
+        .try_with_policy(no_exif)
+        .unwrap()
+        .dyn_controlled_decoder(&[], budget())
+        .unwrap();
+    let mut resolver =
+        |_q: Question<'_>| -> Result<Decision, At<Infallible>> { Ok(Decision::UsePreset) };
+    let mut session = PolicyDecoder::new(native, &mut resolver);
+    let mut sink = Sink::default();
+    drive_from_slice(&mut session, &oriented, &mut sink, None, 64).unwrap();
+    let details = session.take_details().unwrap();
+    assert!(details.info.embedded_metadata.exif.is_none());
+    assert_eq!(details.info.orientation, Orientation::Rotate90);
+}

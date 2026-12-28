@@ -137,6 +137,13 @@ pub(super) fn start(
                 true,
             )?;
             let mut full = to_image_info(&full_header);
+            if !super::will_auto_orient(job.orientation)
+                && full.embedded_metadata.exif.is_none()
+                && let Some(orient) = crate::decode::find_exif_orientation(data)
+            {
+                full = full
+                    .with_orientation(zencodec::Orientation::from_exif(orient).unwrap_or_default());
+            }
             super::super::info::populate_complete_container_scope(data, &mut full);
             let mut output = job.output_info(data)?;
             output.native_format =

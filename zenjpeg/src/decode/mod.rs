@@ -3477,6 +3477,29 @@ pub(crate) fn find_exif_orientation(data: &[u8]) -> Option<u8> {
     crate::lossless::parse_exif_orientation(first_exif_segment(data)?.payload)
 }
 
+/// Scan only JPEG header markers before the first SOS/EOI for an EXIF
+/// orientation tag (matching header-probe scope when `allow_exif = false`).
+#[cfg(feature = "zencodec")]
+pub(crate) fn find_header_exif_orientation(data: &[u8]) -> Option<u8> {
+    if !data.starts_with(&[0xff, 0xd8]) {
+        return None;
+    }
+    for span in crate::container::MarkerIter::for_decoder_metadata(data) {
+        if matches!(
+            span.kind,
+            crate::container::MarkerKind::Sos | crate::container::MarkerKind::Eoi
+        ) {
+            break;
+        }
+        if span.kind == crate::container::MarkerKind::App(1)
+            && span.payload.starts_with(b"Exif\0\0")
+        {
+            return crate::lossless::parse_exif_orientation(span.payload);
+        }
+    }
+    None
+}
+
 /// The first EXIF segment reported by native metadata, including inter-scan
 /// and post-scan segments. An absent orientation in it does not select a
 /// different EXIF packet. Shared with inventory; never search inside payloads.
