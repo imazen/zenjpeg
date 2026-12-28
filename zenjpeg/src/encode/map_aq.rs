@@ -481,6 +481,8 @@ impl MapAq {
 
         let stride = checked_size_2d(width as usize, 3)?;
         let map_opts = EvalOpts::new().with_native_map();
+        let block_p_np =
+            compute_block_p_nonphoto_rgb8(rgb, width as usize, height as usize, y_bw, y_bh);
         let mut baseline_score = f64::NAN;
         let mut last_score = f64::NAN;
         let mut iterations_run = 0u8;
@@ -538,7 +540,13 @@ impl MapAq {
             } else {
                 &mut maps.y
             };
-            apply_scale_invariant_update(luma_target, &block_errs, &self.config, step_strength);
+            apply_scale_invariant_update(
+                luma_target,
+                &block_errs,
+                Some(&block_p_np),
+                &self.config,
+                step_strength,
+            );
 
             if is_color {
                 let luma_copy = if use_xyb {
@@ -683,9 +691,187 @@ fn pool_map_to_luma_blocks(
     Ok(())
 }
 
+/// Continuous non-photo damping factor applied per 8×8 luma block
+/// (`eff_step = step_strength * (1.0 - NONPHOTO_AQ_DAMP * p_nonphoto)`).
+///
+/// Flat/sharp-step UI and graphic blocks have far lower spatial masking than natural
+/// photographic textures, so damping AQ swings smoothly on non-photo tiles prevents
+/// ringing/blocking regressions on screens and hybrid photo+UI images without hard
+/// per-frame mode cliffs.
+const NONPHOTO_AQ_DAMP: f64 = 0.60;
+
+/// Fast, deterministic, per-16×16-tile continuous non-photo probability in `[0.0, 1.0]`,
+/// upsampled onto the 8×8 luma block grid (`y_bw × y_bh`).
+///
+/// Combines three local cues with a smooth 3×3 separable tile filter:
+/// - exact adjacent RGB flat-run fraction,
+/// - small luma gradient (`|ΔY| ∈ [1, 3]`) sensor-noise veto, and
+/// - sharp step-edge dominance (`|ΔY| >= 16`) plus quantized 5-5-5 RGB palette sparsity.
+fn compute_block_p_nonphoto_rgb8(
+    rgb: &[u8],
+    w: usize,
+    h: usize,
+    y_bw: usize,
+    y_bh: usize,
+) -> Vec<f64> {
+    let tw = w.div_ceil(16);
+    let th = h.div_ceil(16);
+    let tile_p = compute_p_nonphoto_16x16_rgb8(rgb, w, h, tw, th);
+    let mut bp = vec![0.0f64; y_bw * y_bh];
+    if tw == 0 || th == 0 {
+        return bp;
+    }
+    for by in 0..y_bh {
+        let ty = (by / 2).min(th - 1);
+        for bx in 0..y_bw {
+            let tx = (bx / 2).min(tw - 1);
+            bp[by * y_bw + bx] = tile_p[ty * tw + tx];
+        }
+    }
+    bp
+}
+
+fn compute_p_nonphoto_16x16_rgb8(rgb: &[u8], w: usize, h: usize, tw: usize, th: usize) -> Vec<f64> {
+    fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
+        let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    let n = tw * th;
+    let mut p_raw = vec![0.0f64; n];
+    if w == 0 || h == 0 || n == 0 {
+        return p_raw;
+    }
+    // Heap-allocated 32,768-bit (4 KiB) palette occupancy table + touched-word list
+    // keeps stack usage minimal while clearing in O(unique colors per tile).
+    let mut bitset = vec![0u64; 512];
+    let mut touched = vec![0u16; 256];
+    for ty in 0..th {
+        let y0 = ty * 16;
+        if y0 >= h {
+            continue;
+        }
+        let bh = (y0 + 16).min(h) - y0;
+        for tx in 0..tw {
+            let x0 = tx * 16;
+            if x0 >= w {
+                continue;
+            }
+            let bw = (x0 + 16).min(w) - x0;
+            let mut exact_eq = 0u32;
+            let mut pair_cnt = 0u32;
+            let mut small_g = 0u32;
+            let mut sharp_g = 0u32;
+            let mut n_touched = 0usize;
+            let mut uniq = 0u32;
+            for r in 0..bh {
+                let row_off = (y0 + r) * w * 3;
+                for c in 0..bw {
+                    let o = row_off + (x0 + c) * 3;
+                    let rv = rgb[o];
+                    let gv = rgb[o + 1];
+                    let bv = rgb[o + 2];
+                    let yv = (77 * i32::from(rv) + 150 * i32::from(gv) + 29 * i32::from(bv)) >> 8;
+                    let code = ((usize::from(rv) >> 3) << 10)
+                        | ((usize::from(gv) >> 3) << 5)
+                        | (usize::from(bv) >> 3);
+                    let wi = code >> 6;
+                    let bit = 1u64 << (code & 63);
+                    if (bitset[wi] & bit) == 0 {
+                        if bitset[wi] == 0 {
+                            touched[n_touched] = wi as u16;
+                            n_touched += 1;
+                        }
+                        bitset[wi] |= bit;
+                        uniq += 1;
+                    }
+                    if c + 1 < bw {
+                        let o2 = o + 3;
+                        let r2 = rgb[o2];
+                        let g2 = rgb[o2 + 1];
+                        let b2 = rgb[o2 + 2];
+                        if rv == r2 && gv == g2 && bv == b2 {
+                            exact_eq += 1;
+                        }
+                        let y2 =
+                            (77 * i32::from(r2) + 150 * i32::from(g2) + 29 * i32::from(b2)) >> 8;
+                        let dy = (yv - y2).abs();
+                        if (1..=3).contains(&dy) {
+                            small_g += 1;
+                        } else if dy >= 16 {
+                            sharp_g += 1;
+                        }
+                        pair_cnt += 1;
+                    }
+                    if r + 1 < bh {
+                        let o2 = o + w * 3;
+                        let r2 = rgb[o2];
+                        let g2 = rgb[o2 + 1];
+                        let b2 = rgb[o2 + 2];
+                        if rv == r2 && gv == g2 && bv == b2 {
+                            exact_eq += 1;
+                        }
+                        let y2 =
+                            (77 * i32::from(r2) + 150 * i32::from(g2) + 29 * i32::from(b2)) >> 8;
+                        let dy = (yv - y2).abs();
+                        if (1..=3).contains(&dy) {
+                            small_g += 1;
+                        } else if dy >= 16 {
+                            sharp_g += 1;
+                        }
+                        pair_cnt += 1;
+                    }
+                }
+            }
+            for &wi in &touched[..n_touched] {
+                bitset[usize::from(wi)] = 0;
+            }
+            let denom = f64::from(pair_cnt.max(1));
+            let flat_run = f64::from(exact_eq) / denom;
+            let small_grad = f64::from(small_g) / denom;
+            let sharp_grad = f64::from(sharp_g) / denom;
+            let step_ratio = sharp_grad / (sharp_grad + 2.0 * small_grad + 0.02);
+
+            let no_sensor_noise = 1.0 - smoothstep(0.08, 0.28, small_grad);
+            let s_flat = smoothstep(0.28, 0.65, flat_run) * no_sensor_noise;
+            let s_step = smoothstep(0.15, 0.45, flat_run)
+                * smoothstep(0.012, 0.07, sharp_grad)
+                * smoothstep(0.20, 0.65, step_ratio);
+            let s_pal = smoothstep(14.0, 4.0, f64::from(uniq))
+                * no_sensor_noise
+                * smoothstep(0.15, 0.45, flat_run);
+            p_raw[ty * tw + tx] = 1.0 - (1.0 - s_flat) * (1.0 - s_step) * (1.0 - 0.75 * s_pal);
+        }
+    }
+
+    // Separable 3×3 tile smoothing [0.15, 0.70, 0.15] removes hard tile boundaries
+    // across photo/UI transitions inside hybrid images.
+    let mut tmp = vec![0.0f64; n];
+    for ty in 0..th {
+        for tx in 0..tw {
+            let xl = tx.saturating_sub(1);
+            let xr = (tx + 1).min(tw - 1);
+            tmp[ty * tw + tx] = 0.15 * p_raw[ty * tw + xl]
+                + 0.70 * p_raw[ty * tw + tx]
+                + 0.15 * p_raw[ty * tw + xr];
+        }
+    }
+    let mut out = vec![0.0f64; n];
+    for ty in 0..th {
+        let yt = ty.saturating_sub(1);
+        let yb = (ty + 1).min(th - 1);
+        for tx in 0..tw {
+            out[ty * tw + tx] =
+                0.15 * tmp[yt * tw + tx] + 0.70 * tmp[ty * tw + tx] + 0.15 * tmp[yb * tw + tx];
+        }
+    }
+    out
+}
+
 fn apply_scale_invariant_update(
     lambda_map: &mut [f32],
     errs: &[f64],
+    block_p_np: Option<&[f64]>,
     cfg: &MapAqConfig,
     step_strength: f64,
 ) {
@@ -693,28 +879,81 @@ fn apply_scale_invariant_update(
     if n == 0 || step_strength == 0.0 {
         return;
     }
+    let floor = cfg.error_floor;
+
+    if cfg.center == MapCenterMode::ActiveGeomMean {
+        let mut sum_pos = 0.0f64;
+        let mut cnt_pos = 0usize;
+        for &e in &errs[..n] {
+            if e.is_finite() && e > 0.0 {
+                sum_pos += e;
+                cnt_pos += 1;
+            }
+        }
+        if cnt_pos == 0 {
+            return;
+        }
+        let mean_e = sum_pos / (cnt_pos as f64);
+        if !(mean_e > 1e-12 && mean_e.is_finite()) {
+            return;
+        }
+        let mut active = vec![false; n];
+        let mut sum_log = 0.0f64;
+        let mut prior_log = 0.0f64;
+        let mut n_act = 0usize;
+        for i in 0..n {
+            let en = errs[i] / mean_e;
+            if en > 1e-4 {
+                active[i] = true;
+                sum_log += (en + floor).ln();
+                prior_log += f64::from(lambda_map[i].max(1e-6)).ln();
+                n_act += 1;
+            }
+        }
+        if n_act == 0 {
+            return;
+        }
+        let ref_log = sum_log / (n_act as f64);
+        let prior_log_mean = prior_log / (n_act as f64);
+
+        let mut new_log = 0.0f64;
+        for i in 0..n {
+            if !active[i] {
+                continue;
+            }
+            let en = errs[i] / mean_e;
+            let p_np = block_p_np
+                .and_then(|v| v.get(i).copied())
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0);
+            let eff_step = step_strength * (1.0 - NONPHOTO_AQ_DAMP * p_np);
+            let delta = ((en + floor).ln() - ref_log).clamp(-cfg.max_log_down, cfg.max_log_up);
+            let next = (f64::from(lambda_map[i]) * (eff_step * delta).exp() * cfg.lambda_bias)
+                .clamp(f64::from(cfg.min_mult), f64::from(cfg.max_mult));
+            lambda_map[i] = next as f32;
+            new_log += next.max(1e-6).ln();
+        }
+        if cfg.preserve_geom_mean {
+            let scale = (prior_log_mean - new_log / (n_act as f64)).exp();
+            for i in 0..n {
+                if !active[i] {
+                    continue;
+                }
+                lambda_map[i] = (f64::from(lambda_map[i]) * scale)
+                    .clamp(f64::from(cfg.min_mult), f64::from(cfg.max_mult))
+                    as f32;
+            }
+        }
+        return;
+    }
+
     let sum_e: f64 = errs[..n].iter().copied().sum();
     let mean_e = sum_e / (n as f64);
     if !(mean_e > 1e-12 && mean_e.is_finite()) {
         return;
     }
-    let floor = cfg.error_floor;
     let ref_log = match cfg.center {
-        MapCenterMode::ActiveGeomMean => {
-            let mut s = 0.0f64;
-            let mut cnt = 0usize;
-            for &e in &errs[..n] {
-                let en = e / mean_e;
-                if en > 1e-4 {
-                    s += (en + floor).ln();
-                    cnt += 1;
-                }
-            }
-            if cnt == 0 {
-                return;
-            }
-            s / (cnt as f64)
-        }
+        MapCenterMode::ActiveGeomMean => unreachable!(),
         MapCenterMode::AllGeomMean => {
             let s: f64 = errs[..n].iter().map(|&e| (e / mean_e + floor).ln()).sum();
             s / (n as f64)
@@ -734,8 +973,13 @@ fn apply_scale_invariant_update(
 
     for i in 0..n {
         let en = errs[i] / mean_e;
+        let p_np = block_p_np
+            .and_then(|v| v.get(i).copied())
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
+        let eff_step = step_strength * (1.0 - NONPHOTO_AQ_DAMP * p_np);
         let delta = ((en + floor).ln() - ref_log).clamp(-cfg.max_log_down, cfg.max_log_up);
-        let next = (f64::from(lambda_map[i]) * (step_strength * delta).exp() * cfg.lambda_bias)
+        let next = (f64::from(lambda_map[i]) * (eff_step * delta).exp() * cfg.lambda_bias)
             .clamp(f64::from(cfg.min_mult), f64::from(cfg.max_mult));
         lambda_map[i] = next as f32;
     }
@@ -1345,9 +1589,98 @@ mod tests {
         assert!(!chained.jpeg().is_empty());
 
         let mut no_map_target = vec![1.0f32; 4];
-        apply_scale_invariant_update(&mut no_map_target, &[0.0; 4], &MapAqConfig::default(), 0.5);
+        apply_scale_invariant_update(
+            &mut no_map_target,
+            &[0.0; 4],
+            None,
+            &MapAqConfig::default(),
+            0.5,
+        );
         assert_eq!(no_map_target, vec![1.0; 4]);
-        apply_scale_invariant_update(&mut no_map_target, &[1.0; 4], &MapAqConfig::default(), 0.0);
+        apply_scale_invariant_update(
+            &mut no_map_target,
+            &[1.0; 4],
+            None,
+            &MapAqConfig::default(),
+            0.0,
+        );
         assert_eq!(no_map_target, vec![1.0; 4]);
+    }
+
+    #[test]
+    fn map_aq_active_centering_and_nonphoto_damping() {
+        // Sparse screen-like error map: 6 flat zero-error blocks + 2 active blocks.
+        // Inactive flat blocks must stay untouched at prior 1.0, and the active geometric
+        // mean must stay centered at 1.0 without inflating active lambdas.
+        let mut lams = vec![1.0f32; 8];
+        let errs = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 2.0];
+        let p_photo = [0.0f64; 8];
+        apply_scale_invariant_update(
+            &mut lams,
+            &errs,
+            Some(&p_photo),
+            &MapAqConfig::default(),
+            0.8,
+        );
+        for &v in &lams[..6] {
+            assert_eq!(v, 1.0, "inactive flat block must remain untouched");
+        }
+        let act_geom = (f64::from(lams[6]) * f64::from(lams[7])).sqrt();
+        assert!(
+            (act_geom - 1.0).abs() < 1e-4,
+            "active geometric mean must remain centered at 1.0, got {act_geom}"
+        );
+        assert!(lams[7] > 1.0 && lams[6] < 1.0);
+
+        // Non-photo damping reduces log-domain swing smoothly on synthetic tiles.
+        let mut lams_np = vec![1.0f32; 8];
+        let p_ui = [1.0f64; 8];
+        apply_scale_invariant_update(
+            &mut lams_np,
+            &errs,
+            Some(&p_ui),
+            &MapAqConfig::default(),
+            0.8,
+        );
+        assert!(
+            lams_np[7] < lams[7] && lams_np[6] > lams[6],
+            "non-photo damping must narrow lambda swing: photo=({},{}) vs ui=({},{})",
+            lams[6],
+            lams[7],
+            lams_np[6],
+            lams_np[7]
+        );
+
+        // Continuous p_nonphoto classifier separates noisy photo-like half from
+        // flat/sharp-step UI half inside a 64x32 hybrid frame.
+        let (w, h) = (64usize, 32usize);
+        let mut hybrid = vec![240u8; w * h * 3];
+        let mut rng = 0x1234_5678u32;
+        for y in 0..h {
+            for x in 0..w / 2 {
+                rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let n = ((rng >> 24) & 3) as u8;
+                let o = (y * w + x) * 3;
+                hybrid[o] = (60 + (x * 3) as u8).saturating_add(n);
+                hybrid[o + 1] = (80 + (y * 3) as u8).saturating_add(n ^ 1);
+                hybrid[o + 2] = (100 + ((x + y) * 2) as u8).saturating_add(n ^ 2);
+            }
+            // Crisp dark UI rule/text strokes on solid light background in right half.
+            if y % 8 == 4 {
+                for x in (w / 2 + 4)..(w - 4) {
+                    let o = (y * w + x) * 3;
+                    hybrid[o] = 20;
+                    hybrid[o + 1] = 20;
+                    hybrid[o + 2] = 20;
+                }
+            }
+        }
+        let tiles = compute_p_nonphoto_16x16_rgb8(&hybrid, w, h, w / 16, h / 16);
+        let photo_col_mean = (tiles[0] + tiles[4]) * 0.5;
+        let ui_col_mean = (tiles[3] + tiles[7]) * 0.5;
+        assert!(
+            photo_col_mean < 0.25 && ui_col_mean > 0.75,
+            "expected clean hybrid tile separation, got photo={photo_col_mean:.3} ui={ui_col_mean:.3}"
+        );
     }
 }
