@@ -30,10 +30,10 @@ jobs:
           fi
 
       - name: Run tests
-        run: cargo test --locked -p zenjpeg --release --features parallel,ultrahdr,zencodec
+        run: cargo test --locked -p zenjpeg --release --features parallel,ultrahdr,zencodec,cms-lcms
 
       - name: Build docs
-        run: cargo doc --locked -p zenjpeg --no-deps --features parallel,ultrahdr,zencodec
+        run: cargo doc --locked -p zenjpeg --no-deps --features parallel,ultrahdr,zencodec,cms-lcms
 
       # The maintainer releases and publishes after all tag checks pass.
       - name: Verify the crates.io package

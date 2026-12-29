@@ -7,7 +7,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.9.1] - Unreleased
+## [0.10.0] - 2027-01-02
+
+### Breaking Changes & Migration
+
+- **Unified decoder output selection (`DecodeConfig::with_output`, #347):** Retired separate `output_format`, `output_target`, `idct_method`, and `dequant_bias` setters on `DecodeConfig` / `Decoder`. Select output in one call with `DecodeConfig::with_output(Output::...)`:
+  - `Output::Pixels { format, target }` for source-space whole-image decoding (or pass a bare `PixelFormat` for byte output).
+  - `Output::Source { format: Rows::..., via: Reconstruction::... }` for typed scanline reader methods (`Rows::Rgb8`, `Rows::Gray8`, `Rows::Components16`, `Rows::NativeStrip`, etc.).
+  - `Output::Bounded { format, via }` and `Output::Extended { format, dequant }` for exact untagged `zenpixels::PixelFormat` output.
+  Scanline readers now bind their output format at preparation time, refuse mismatched row reads without advancing the cursor, and bound restart-wave memory across borrowed and owned inputs.
+- **Consolidated encoder scan, table, and downsampling controls (#349, #377):** Removed redundant configuration setters and preserved explicit progressive scan modes across effort selection. Removed the public `TinyFileMode` enum, `EncoderConfig::{tiny_file_mode, get_tiny_file_mode}`, `EncodePlan::tiny_file_active`, and dead `should_activate_tiny_file_mode*` helpers; exact automatic shared-table selection for small images remains always active internally.
+- **Removed built-in CMS (`moxcms`) and `correct_color` (#332) and made `ultrahdr`/`zencodec` CMS backends opt-in (#378):** Removed the `moxcms` feature, `DecodeConfig::correct_color`, `decoder::TargetColorSpace`, and `color::icc::apply_icc_transform{,_f32}` (dropping `moxcms` and `pxfm`, ~3.5 MB of code). Decoupled ICC CMS backends from `ultrahdr` and `zencodec` into selectable `cms-lcms` (Pure safe-Rust `lcms`, preferred when both are enabled) and `cms-moxcms` (`moxcms`, unsafe SIMD) features without exposing `zenpixels-convert` in `zenjpeg`'s public types. Enable `cms-lcms` or `cms-moxcms` if you need ICC profile conversion in `ultrahdr` or `zencodec`; decoders continue returning source-space pixels alongside embedded ICC profiles, and XYB JPEGs still decode to sRGB without a CMS.
+- **Double-underscored internal features (#332):** Renamed internal unstable features with a `__` prefix (`boundary-rd` → `__boundary-rd`, `recompress-expert` → `__recompress-expert`, `_dev` → `__dev`) and removed the unused `web-sys` feature. `__`-prefixed features are not covered by semver.
+- **Removed unreachable decoder types (#325):** Removed `decoder::DecodedImage` and `decoder::DecodedImageF32`; decodes return `DecodeResult`.
+- **Companion `zenyuv 0.3.0` (#379):** Workspace depends on `zenyuv 0.3.0` (which removes `Matrix::WebpEncoder`, dead `SharpYuvConfig::refine_y`/`with_refine_y()`, renames `_dev` → `__dev`, and adds fallible `YuvContext::encode_sharp_420_f32_from_f32`; see `zenyuv/CHANGELOG.md`).
+
+### Added
+
+- **Native 4-component CMYK and YCCK encoding (#368, closes #365):** Added `EncoderConfig::cmyk(quality)` (Adobe APP14 transform `0`, 4:4:4) and `EncoderConfig::ycck(quality, subsampling)` (Adobe APP14 transform `2`, 4:4:4 / 4:2:2 / 4:4:0 / 4:2:0) for `PixelLayout::Cmyk8` (Adobe-inverted `0 = 100% ink, 255 = 0% ink`), plus `JpegEncoderConfig::cmyk` / `JpegEncoderConfig::ycck` for `zencodec` with explicit polarity and CMYK ICC validation. Supports baseline, progressive, restart markers, 16-bit DQT downgrade, and custom/fixed/optimized Huffman tables; verified against libjpeg-turbo `djpeg -strict`.
+- **Opt-in `analyzer-offer` chroma-subsampling routing (#370, #371):** Added opt-in `analyzer-offer` feature (`zenjpeg::encoder::content_routing`) for YCbCr `4:4:4` vs `4:2:0` routing from a caller-supplied `zenanalyze-api` offer with tuned Tier-2 routing and zero analyzer implementation or learned-picker dependencies.
+- **QYbr perceptual encoding and Q.3 fractional IDCT (#353, #354, #358):** Added `EncoderConfig::qybr` encoding with automatic compact ICC v4 profile embedding, `IdctMethod::Fractional` (Q.3 SIMD decode for YCbCr/QYbr), and `IdctMethod::Auto` (Q.3 except all-1s 4:4:4 Q100) paired with optional neural restoration.
+- **Optional neural JPEG artifact restoration:** Added `fast-restoration` and `smart-restoration` features backed by `zensr`.
+- **Closed-loop spatial AQ (`MapAq`) and empirical `PatchRdo` auto-lambda (#366, #372):** Added `MapAq` spatial adaptive quantization (normalized by `ScoreScale` with `1.5×` default multiplier bounds), `AutoPick` quality/mode search with `zenpsy-api 0.1.3`, and `PatchRdo` coefficient refinement.
+- **Borrowed strided f32 YCbCr planar encoding (#297):** Added `YCbCrPlanarEncoder::push_subsampled_view` for strided f32 `zenpixels::PlanarView` input, preserving chroma alignment across row batches.
+
+### Fixed
+
+- **Encoder input and mode validation (#376):** Reject `XYB` combined with `FixedAnnexK` Huffman tables explicitly instead of silently overriding, and reject non-finite (`NaN`/`±inf`) float encode inputs across byte and streaming encoders.
+- **`zencodec` contract-honesty fixes (#367, closes #363):**
+  - Enforced standalone `max_width`, `max_height`, and `max_memory` limits consistently on push, streaming, and `output_info()` decode paths, preserving typed `LimitKind` (`Width`, `Height`, `Pixels`, `Memory`, `InputSize`, `OutputSize`, etc.) in `LimitExceeded`.
+  - Fixed decoded-view transcodes under `MetadataPolicy::DISCARD_ALL` so they no longer re-emit source ICC/CICP profiles while still stripping safely.
+  - Enforced discovery-first header probes and preserved EXIF orientation semantics when `allow_exif = false` (including Ultra HDR reconstruction and controlled decode).
+- **Encoder limits and metadata sharing (#348):** Enforced `EncodeRequest` output/memory/dimension limits consistently before allocation and unified metadata segment handling across packed and planar paths.
+- **Ultra HDR and color-space correctness (#337, #345, #352):**
+  - Refined decode peak bounds, probed XMP gain maps, and added direct `RGBF32` Ultra HDR encoding (#352).
+  - Preserved CMYK ink passthrough and decode format preferences across `zencodec` paths, treated CMYK ICC on 1/3-component JPEGs as source metadata, and reported synthesized JPEG alpha as opaque (#345).
+  - Fixed Ultra HDR luma gain maps (`encode_ultrahdr_luma`, `encode_ultrahdr_with_curve`) darkening tones below SDR white (`GainMapConfig::new()` boost range now starts at `0.5`).
+  - Clamped linear float input to `[0, 1]` instead of tone-mapping above 1 (#317), fixed pre-converted `PixelLayout::YCbCr8`/`YCbCrF32` encoding (#318), and capped linear XYB input at `256` to prevent DC `i16::MIN` saturation (#319).
+- **Decoder path parity and robustness (#301, #302, #303, #305, #311, #312, #326, #328, #339, #340, #343, #344):**
+  - Fixed float-target scanline readers (`OutputTarget::*F32*`) on rotated readers, format switches, strict scan endings, wave-parallel `Precise` parity, cancellation checks, and `max_memory` accounting.
+  - Fixed `scanline_reader()` deblocking (`DeblockMode::Boundary4Tap` / `Auto`) and gray reads (`read_rows_gray*` / `decode_rows(Gray)`) to match `decode()` pixel-for-pixel across orientations and sampling shapes; `DeblockMode::Auto` is now `Boundary4Tap` on every output; CMYK/YCCK gray output returns `UnsupportedFeature` consistently.
+  - Aligned restart-marker `Strictness` and truncation handling across one-shot, strip, and wave-parallel decoders; enforced T.81's 10-block interleaved MCU limit under `Strictness::Strict` (`DecodeWarning::InterleavedMcuTooLarge`); fixed arithmetic-coded restart boundaries (#299) and fractional component ratios (3:2, 4:3); fixed trellis saturated DC quantization (#312).
+  - Made `parallel` scanline readers serve gray, f32, YCbCr, and component reads bit-identically to single-threaded decode, stay sequential when wave memory exceeds `max_memory`, and reuse coefficient/plane buffers to lower peak decode RAM.
+
+### Performance
+
+- **XYB decode & Huffman clustering:** Avoided closures inside `#[attune]` SIMD decode helpers (~5× faster XYB decode) and added optimal 1/2/3-table Huffman clustering in sequential XYB.
+- **Deblocking:** `Boundary4Tap` on 8-bit output is 4–6× faster (~1.3 ms at 2048×1360) with identical pixels.
+- **Trellis & scan search:** Vectorized single-pass AC trellis (~2× faster) and RDO band trellis (~1.5–1.8× faster `HybridBaseline`), switched progressive scan search histograms to per-block bitmasks (~2× faster, 2.6× lower peak heap, exact refinement-scan pricing), and switched classic Huffman length construction to a heap (~1.25× faster small `MaxCompression`), all byte-identical except exact refinement-scan pricing.
+- **Zero-allocation Sharp YUV & progressive counting buffer (#375):** Eliminated per-call full-frame scratch allocations in `zenyuv` Sharp YUV (`rgb_to_yuv444_y_only` stack chunks + 2-row `SharpYuvWorkspace` strip) and skipped refinement-bit storage in progressive token counting buffers.
+- **WASM SIMD128:** Vectorized `zenyuv` RGB→YCbCr 4:4:4/4:2:0 kernels and removed NaN-fixup branches in AQ fuzzy erosion (~1.1–1.3× faster WASM encodes, byte-identical).
+- **Cross-tier determinism (#324):** Identical encoder output across FMA tiers with exact tier tests under `__precise-fma`.
+
+### Internal & Tooling
+
+- `zjpeg` (unpublished CLI): `--apply-icc` now converts through `zenpixels-convert` (sRGB only, refuses non-RGB profiles), `--xyb` preserves its XYB ICC profile, added lossless `--trim` opt-in (#314), and deblocked output on the source JPEG block grid (#344).
+- Grouped 63 integration tests into five subsystem suites and switched CI to a single `ci` test profile with `nextest` (#335).
+
+## [0.9.1] - 2026-12-15
 
 - Fixed `zencodec` push decoding of `GRAYF32_LINEAR`. Grayscale samples now use the same linear-light values as streaming reads, including padded output rows.
 - Fixed Ultra HDR reconstruction when the SDR base carries a synthesized BT.2020 profile with the sRGB transfer curve. Ultra HDR base conversion and `zencodec` linear ICC encoding now use pure-Rust LCMS. Native `.correct_color()` and XYB decoding still use `moxcms`.

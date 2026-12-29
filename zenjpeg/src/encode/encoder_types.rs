@@ -1,5 +1,4 @@
 //! Core types for the v2 encoder API.
-#![allow(clippy::items_after_test_module)]
 
 /// Quality/compression setting.
 ///

@@ -1,12 +1,12 @@
 [package]
 name = "zenjpeg"
-version = "0.9.1"
+version = "0.10.0"
 edition = "2024"
 license = "AGPL-3.0-only OR LicenseRef-Imazen-Commercial"
 repository = "https://github.com/imazen/zenjpeg"
 documentation = "https://docs.rs/zenjpeg"
 readme = "README.crates.md"
-description = "Pure Rust JPEG encoder/decoder with perceptual optimizations"
+description = "Pure safe-Rust JPEG encoder/decoder with perceptual optimizations"
 keywords = ["jpeg", "image", "encoder", "decoder", "compression"]
 categories = ["multimedia::images", "encoding"]
 authors = ["Lilith River <lilith@imazen.io>"]
@@ -32,6 +32,7 @@ exclude = [
     "refactor.md",
     "xyb.md",
     "QUALITY_INVESTIGATION.md",
+    "src/**/*.md",
     ".gitignore",
     "CLAUDE.md",
     "CONTEXT-HANDOFF.md",

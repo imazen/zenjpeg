@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.3.0] - Unreleased
+## [0.3.0] - 2027-01-02
 
 ### Breaking
 
@@ -14,9 +14,20 @@
 
 ### Changed
 
-- Zero-allocation Sharp YUV (`rgb_to_yuv420_sharp_f32` streams 2-row luma strips in `SharpYuvWorkspace`, and `rgb_to_yuv444_y_only` uses a fixed 4096-pixel stack scratch buffer).
-- Remove unused `libm` dependency and dead `gamma.rs` module.
+- Bump MSRV from `1.85` to `1.89` (aligned with `archmage` / `magetypes` `0.9.33`).
+
+## [0.2.1] - 2027-01-02
+
+### Changed
+
 - Faster wasm SIMD128 RGB to YCbCr encode (4:4:4 and 4:2:0): vector deinterleave, chroma averaging and narrowing instead of per-pixel scalar loads, lane extracts and stores. Output is unchanged.
+- Eliminated per-call full-frame scratch allocations in Sharp YUV (`rgb_to_yuv444_y_only` uses fixed 4096-pixel stack discard chunks; `rgb_to_yuv420_sharp_f32` reuses a fallibly allocated 2-row luma strip inside `SharpYuvWorkspace`). Output is bit-identical.
+- Removed unused `libm` dependency and unreferenced `src/gamma.rs`.
+
+### Fixed
+
+- Updated `Matrix::WebpEncoder`, `YuvContext`, crate-level docs, `README.md`, and `justfile` benchmark target (`rgb_to_yuv_bench`) to match the 0.2 API.
+- Fixed `clippy::items-after-test-module` in `src/types.rs`.
 
 ## [0.2.0] - 2026-12-10
 

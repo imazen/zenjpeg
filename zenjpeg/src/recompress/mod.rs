@@ -4,7 +4,7 @@
 //! Entry point: [`recompress`]. Recompression uses the one-shot calibrated
 //! router. Measured IQA refinement is deferred to `to-revisit/zenanalyze`;
 //! results do not report a measured score. The `__recompress-expert` feature
-//! exposes the [`expert`] internals.
+//! exposes the `expert` internals.
 //!
 //! Moved into the zenjpeg crate 2026-05-29 (was the standalone
 //! `zenjpeg-recompress` crate); reaches zenjpeg's `pub(crate)` codec

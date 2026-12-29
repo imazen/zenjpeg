@@ -16,7 +16,7 @@
   </picture>
 </a>
 
-zenjpeg is a JPEG codec written in pure, safe Rust with row-by-row streaming and optional parallel encoding and decoding.
+zenjpeg is a pure safe-Rust JPEG codec with row-by-row streaming and optional parallel encoding and decoding.
 It combines original perceptual optimizations with techniques from [mozjpeg](https://github.com/mozilla/mozjpeg) (trellis quantization and overshoot deringing) and [jpegli](https://github.com/google/jpegli) (adaptive quantization and XYB color).
 
 In our [four-photo benchmark](#performance), zenjpeg decoded progressive JPEGs
@@ -24,14 +24,14 @@ In our [four-photo benchmark](#performance), zenjpeg decoded progressive JPEGs
 standard restart markers, zenjpeg reached **3× libjpeg-turbo’s speed**.
 This exploratory run used eight zenjpeg workers and one libjpeg-turbo thread.
 
-The codec uses safe SIMD dispatch (`#![forbid(unsafe_code)]`) and supports Ultra HDR
-gain maps, lossless DCT transforms, and JPEG-to-JPEG recompression.
+The codec uses safe SIMD dispatch and supports Ultra HDR
+gain maps, native CMYK/YCCK encoding, lossless DCT transforms, and JPEG-to-JPEG recompression.
 
 ## Quick Start
 
 ```toml
 [dependencies]
-zenjpeg = "0.9"
+zenjpeg = "0.10"
 ```
 
 ### Encode
@@ -57,8 +57,9 @@ let (width, height) = result.dimensions();
 ```
 
 Twelve-bit DCT and predictive lossless JPEG can retain their native sample range
-with `OutputTarget::Native16` or strided `read_rows_rgb16` / `read_rows_gray16`.
-See [native-precision decoding](docs/12bit-lossless-decoding.md) for supported modes,
+with `Decoder::new().with_output(Output::Pixels { format: Some(PixelFormat::Rgb), target: OutputTarget::Native16 })`
+or `with_output(Output::Source { format: Rows::Rgb16, via: Reconstruction::Native })` for strided scanline reads.
+See [native-precision decoding](https://github.com/imazen/zenjpeg/blob/main/docs/12bit-lossless-decoding.md) for supported modes,
 precision semantics, and the libjpeg-turbo parity checks.
 
 ### Streaming Decode (Row-by-Row)
@@ -123,11 +124,17 @@ set all limits in one value (and reuse them via the request builder), use
 
 | Feature | Default | Description |
 |---------|---------|-------------|
+| `extended-jpeg` | yes | Arithmetic, 12-bit DCT and predictive lossless decoding; disable defaults for the smaller core decoder |
+| `metadata` | yes | XMP container directories (`container::xmp`), gain-map and depth-map detection, and the `detect` encoder probe |
 | `parallel` | no | Multi-threaded encode/decode via rayon |
-| `ultrahdr` | no | Ultra HDR gain map encoding and decoding. Uses pure-Rust LCMS for base image ICC conversion. |
-| `zencodec` | no | Cross-codec pipelines. Uses pure-Rust LCMS for linear ICC encoding. |
+| `ultrahdr` | no | Ultra HDR gain map encoding and decoding (add `cms-lcms` or `cms-moxcms` for non-substitutable base ICC conversion) |
+| `zencodec` | no | Cross-codec pipelines via `zencodec` (add `cms-lcms` or `cms-moxcms` for linear ICC encoding) |
+| `cms-lcms` | no | Pure safe-Rust ICC color management backend (`lcms` via `zenpixels-convert`; preferred when both CMS features are enabled) |
+| `cms-moxcms` | no | Alternative ICC color management backend (`moxcms` via `zenpixels-convert`; uses unsafe SIMD) |
 | `layout` | no | Lossless transforms + lossy decode→resize→encode pipeline |
 | `recompress` | no | JPEG→JPEG recompression to a target perceptual quality (see [Recompress](#recompress)). Core path; no heavy deps |
+| `fast-restoration` / `smart-restoration` | no | Optional neural JPEG artifact restoration via `zensr` |
+| `analyzer-offer` | no | Opt-in YCbCr `4:4:4` vs `4:2:0` chroma-subsampling routing from a caller-supplied `zenanalyze-api` offer |
 
 Features prefixed `__` are internal (tests, research, unstable expert APIs) and not covered by semver.
 
@@ -138,11 +145,11 @@ The decoder API is prerelease and may change.
 ```toml
 # Encode + decode (most common)
 [dependencies]
-zenjpeg = "0.9"
+zenjpeg = "0.10"
 
 # High-performance server (parallel encode + decode)
 [dependencies]
-zenjpeg = { version = "0.9", features = ["parallel"] }
+zenjpeg = { version = "0.10", features = ["parallel"] }
 
 ```
 
@@ -155,6 +162,9 @@ zenjpeg = { version = "0.9", features = ["parallel"] }
 | `EncoderConfig::ycbcr(q, sub)` | Standard JPEG (most compatible) |
 | `EncoderConfig::xyb(q, b_sub)` | XYB perceptual color (better quality, zenjpeg decodes it to sRGB; other decoders need ICC support) |
 | `EncoderConfig::grayscale(q)` | Single-channel |
+| `EncoderConfig::rgb(q)` | No color transform — channels stored verbatim as R, G, B at 4:4:4 (Adobe APP14 transform=0) |
+| `EncoderConfig::cmyk(q)` | 4-component CMYK passthrough (Adobe APP14 transform=0, `PixelLayout::Cmyk8`) |
+| `EncoderConfig::ycck(q, sub)` | 4-component YCCK with chroma subsampling (Adobe APP14 transform=2, `PixelLayout::Cmyk8`) |
 
 Quality accepts a plain number (`85` or `85.0`, the 0–100 scale) or a `Quality`
 variant (see [Quality Options](#quality-options)).
@@ -554,7 +564,7 @@ so this case needs `enough` as a direct dependency:
 
 ```toml
 [dependencies]
-zenjpeg = "0.9"
+zenjpeg = "0.10"
 enough = "0.4"
 ```
 
@@ -748,7 +758,7 @@ and [mozjpeg](https://github.com/mozilla/mozjpeg)
 32 bytes and the decoder’s float scratch storage aligned to 4 bytes.
 `memchr` searches for JPEG markers in scan data and metadata.
 
-Pure Rust with zero C/FFI runtime dependencies. Core dependencies are Imazen's own safe SIMD/codec stack (`archmage`, `magetypes`, `safe_unaligned_simd`, `zenyuv`, `linear-srgb`, `garb`, `zenpixels`, `zencodec`, `zenmeta`, `enough`, `how-far`, `whereat`) plus minimal vetted Rust utilities (`aligned-vec`, `bytemuck`, `imgref`, `memchr`, `rgb`, `thiserror`, `tinyvec`). Optional features add `zenpixels-convert` with `lcms` (`zencodec`/`ultrahdr`), `zentone` (`ultrahdr`), `zenresize` (`layout`), and `rayon` (`parallel`).
+Pure safe-Rust with zero C/FFI runtime dependencies. Core dependencies are Imazen's own safe SIMD/codec stack (`archmage`, `magetypes`, `safe_unaligned_simd`, `zenyuv`, `linear-srgb`, `garb`, `zenpixels`, `zenpsy-api`, `zencodec`, `zenmeta`, `enough`, `how-far`, `whereat`) plus minimal vetted Rust utilities (`aligned-vec`, `bytemuck`, `imgref`, `memchr`, `rgb`, `thiserror`, `tinyvec`). Optional features add `zenpixels-convert` (`zencodec`/`ultrahdr`) with selectable ICC CMS backends `cms-lcms` (Pure safe-Rust `lcms`) or `cms-moxcms` (`moxcms`, unsafe SIMD), `zentone` (`ultrahdr`), `zenresize` (`layout`), `zensr` (`fast-restoration`/`smart-restoration`), `zenanalyze-api` (`analyzer-offer`), `zencodec-coroutine` (`controlled-decode`), and `rayon` (`parallel`).
 
 ## AI Disclosure
 
