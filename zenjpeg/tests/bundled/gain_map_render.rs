@@ -402,15 +402,14 @@ fn components_gain_map_oriented_with_base() {
     }
 }
 
-/// Probes honor `with_limits` like the decode path does: a header whose
-/// dimensions exceed the inner config's default pixel cap probes fine when
-/// the job raises `max_pixels` (and still fails without it).
+/// Discovery-first `probe()` reports dimensions above the default decode pixel
+/// cap so callers can inspect `ImageInfo` and call `limits.check_image_info`,
+/// while `decode()` still rejects 132 MP under the 120 MP default cap.
 #[test]
 fn probe_honors_job_limits() {
+    use zencodec::decode::Decode as _;
     // Patch a real fixture's SOF dimensions up to 12000x11000 (132 MP) —
     // read_info only parses headers, so no scan data needs to match.
-    // 132 MP is above the 120 MP default cap (raised from 100 MP in #172),
-    // so the default probe must still reject it.
     let mut jpeg = ultrahdr_jpeg();
     let sof = jpeg
         .windows(2)
@@ -419,10 +418,20 @@ fn probe_honors_job_limits() {
     jpeg[sof + 5..sof + 7].copy_from_slice(&11000u16.to_be_bytes()); // height
     jpeg[sof + 7..sof + 9].copy_from_slice(&12000u16.to_be_bytes()); // width
 
-    let probe_default = JpegDecoderConfig::new().job().probe(&jpeg);
+    let info_default = JpegDecoderConfig::new()
+        .job()
+        .probe(&jpeg)
+        .expect("discovery-first probe must report oversized dimensions");
+    assert_eq!((info_default.width, info_default.height), (12000, 11000));
+
+    let decode_default = JpegDecoderConfig::new()
+        .job()
+        .decoder(jpeg.as_slice().into(), &[])
+        .unwrap()
+        .decode();
     assert!(
-        probe_default.is_err(),
-        "132 MP must exceed the default probe cap (precondition)"
+        decode_default.is_err(),
+        "132 MP decode must still exceed the default 120 MP cap"
     );
 
     let info = JpegDecoderConfig::new()
@@ -561,4 +570,41 @@ fn luma_gain_map_restores_levels_below_and_above_sdr_white() {
             );
         }
     }
+}
+
+#[test]
+fn reconstruct_hdr_allow_exif_false_preserves_orientation() {
+    use zencodec::decode::DecodePolicy;
+    use zencodec::{Orientation, OrientationHint};
+
+    let base = ultrahdr_jpeg();
+    // Inject a minimal EXIF APP1 with orientation = Rotate90 right after SOI.
+    let mut orient_exif = zenmeta::exif::Exif::new(zenmeta::exif::TextEncoding::Ascii);
+    orient_exif.set_orientation(Orientation::Rotate90);
+    let raw_exif = zenmeta::exif::serialize(&orient_exif);
+    let mut payload = b"Exif\0\0".to_vec();
+    payload.extend_from_slice(&raw_exif);
+    let len = (payload.len() + 2) as u16;
+    let mut oriented = Vec::with_capacity(base.len() + payload.len() + 4);
+    oriented.extend_from_slice(&base[..2]);
+    oriented.extend_from_slice(&[0xFF, 0xE1]);
+    oriented.extend_from_slice(&len.to_be_bytes());
+    oriented.extend_from_slice(&payload);
+    oriented.extend_from_slice(&base[2..]);
+
+    let no_exif = DecodePolicy::none().with_allow_exif(false);
+    let out = JpegDecoderConfig::new()
+        .job()
+        .with_orientation(OrientationHint::Preserve)
+        .try_with_policy(no_exif)
+        .unwrap()
+        .with_gain_map_render(zencodec::gainmap::GainMapRender::ReconstructHdr {
+            target_headroom: None,
+        })
+        .decoder(oriented.as_slice().into(), &[])
+        .unwrap()
+        .decode()
+        .unwrap();
+    assert!(out.info().embedded_metadata.exif.is_none());
+    assert_eq!(out.info().orientation, Orientation::Rotate90);
 }

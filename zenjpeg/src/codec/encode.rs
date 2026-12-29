@@ -560,6 +560,7 @@ impl zencodec::encode::EncoderConfig for JpegEncoderConfig {
             pulse: None,
             metadata: None,
             metadata_requirement: None,
+            discard_icc: false,
             limits: ResourceLimits::none(),
             policy: None,
             image_size: None,
@@ -582,6 +583,10 @@ pub struct JpegEncodeJob {
     /// Policy-filtered record accepted by the checked setter. A later legacy
     /// setter may change metadata, but cannot erase this obligation.
     metadata_requirement: Option<Metadata>,
+    /// Checked metadata policy explicitly drops ICC profiles (e.g. `DISCARD_ALL`).
+    /// Must never silently re-emit source ICC bytes carried on pixel descriptors
+    /// or relabel unconverted wide-gamut samples as sRGB.
+    discard_icc: bool,
     limits: ResourceLimits,
     policy: Option<zencodec::encode::EncodePolicy>,
     /// Image dimensions, set via `with_canvas_size`. When known, enables true
@@ -598,6 +603,7 @@ impl JpegEncodeJob {
             pulse: self.pulse,
             metadata: self.metadata,
             metadata_requirement: self.metadata_requirement,
+            discard_icc: self.discard_icc,
             limits: self.limits,
             policy: self.policy,
             image_size: self.image_size,
@@ -689,6 +695,7 @@ impl JpegEncodeJob {
             ));
         }
         self.metadata = Some(retained.clone());
+        self.discard_icc = matches!(policy.fields().icc, zencodec::IccRetention::Drop);
         Ok(self.metadata_requirement.insert(retained))
     }
 }
@@ -820,6 +827,8 @@ pub struct JpegEncoder {
     metadata: Option<Metadata>,
     /// Checked carrier obligations survive into every encode entry point.
     metadata_requirement: Option<Metadata>,
+    /// Checked metadata policy explicitly drops ICC profiles (e.g. `DISCARD_ALL`).
+    discard_icc: bool,
     limits: ResourceLimits,
     policy: Option<zencodec::encode::EncodePolicy>,
     /// Optional canvas size declared via `with_canvas_size` (validated on `row_encoder`).
@@ -1948,7 +1957,17 @@ impl JpegEncoder {
         }
         let mut wrote_required_icc = false;
         let mut wrote_icc = false;
-        if icc.is_some() || cicp.is_some() {
+        if self.discard_icc && (icc.is_some() || cicp.is_some()) {
+            // Checked ICC discard (`DISCARD_ALL` / `IccRetention::Drop`) must
+            // never silently re-emit source ICC bytes carried on the pixel
+            // descriptor, nor silently relabel non-sRGB pixels as sRGB.
+            if !is_default_meaning((icc.map(|i| &i[..]), cicp), gray) {
+                return Err(Error::encode_policy_rejected(
+                    "the policy forbids embedding the ICC profile, leaving no carrier \
+                     for this image's colour",
+                ));
+            }
+        } else if icc.is_some() || cicp.is_some() {
             // Checked ICC retention is exact even for redundant sRGB. Only
             // supply Verbatim as the default: an explicit conflicting color
             // policy remains authoritative and is rejected below if it drops it.
@@ -2150,12 +2169,9 @@ impl JpegEncoder {
         layout: PixelLayout,
         header_bytes: u64,
     ) -> Result<(), Error> {
-        self.limits.check_dimensions(width, height).map_err(|_| {
-            Error::image_too_large(
-                width as u64 * height as u64,
-                self.limits.max_pixels.unwrap_or(0),
-            )
-        })?;
+        self.limits
+            .check_dimensions(width, height)
+            .map_err(Error::from)?;
         // JPEG SOF dimensions are 16-bit (1..=65535). Reject invalid dimensions
         // before running memory heuristics, which align dimensions to MCU multiples
         // and would overflow `usize` on 32-bit targets for near-u32::MAX inputs.

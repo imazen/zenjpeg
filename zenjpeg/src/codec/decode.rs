@@ -492,13 +492,21 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
         if let Some(stop) = &self.stop {
             stop.check().map_err(Error::from)?;
         }
-        // Check input size limits
+        // Discovery-first (Model A): honor cancellation, `max_input_bytes`,
+        // and `DecodePolicy` metadata suppression without rejecting valid
+        // oversized image dimensions or future decode-buffer memory caps.
         self.check_input_size(data)?;
-        let info = read_job_info(&self.limit_adjusted_inner(), data, self.policy.as_ref())?;
+        let info = read_job_info(&self.probe_config(), data, self.policy.as_ref())?;
         if let Some(stop) = &self.stop {
             stop.check().map_err(Error::from)?;
         }
         let mut image_info = to_image_info(&info);
+        if image_info.embedded_metadata.exif.is_none()
+            && let Some(orient) = crate::decode::find_header_exif_orientation(data)
+        {
+            image_info = image_info
+                .with_orientation(zencodec::Orientation::from_exif(orient).unwrap_or_default());
+        }
         if !image_info.supplements.gain_map && super::info::jpeg_headers_indicate_gain_map(data) {
             image_info.supplements.gain_map = true;
         }
@@ -510,17 +518,24 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
     }
 
     fn probe_full(&self, data: &[u8]) -> Result<ImageInfo, Self::Error> {
-        self.check_input_size(data)?;
         let stop: &dyn enough::Stop = match &self.stop {
             Some(stop) => stop,
             None => &enough::Unstoppable,
         };
-        let info = self.limit_adjusted_inner().read_full_info_preserving(
+        stop.check().map_err(Error::from)?;
+        self.check_input_size(data)?;
+        let info = self.probe_config().read_full_info_preserving(
             data,
             &metadata_preserve(self.policy.as_ref()),
             stop,
         )?;
         let mut image_info = to_image_info(&info);
+        if image_info.embedded_metadata.exif.is_none()
+            && let Some(orient) = crate::decode::find_exif_orientation(data)
+        {
+            image_info = image_info
+                .with_orientation(zencodec::Orientation::from_exif(orient).unwrap_or_default());
+        }
         // Full-file discovery distinguishes an ordinary primary image from
         // embedded gain-map/multi-image content, even when the signal is late.
         // Header probes deliberately retain Unknown.
@@ -543,7 +558,7 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
             stop.check().map_err(Error::from)?;
         }
         self.check_input_size(data)?;
-        let info = read_job_info(&self.limit_adjusted_inner(), data, self.policy.as_ref())?;
+        let info = read_job_info(&self.probe_config(), data, self.policy.as_ref())?;
         if let Some(stop) = &self.stop {
             stop.check().map_err(Error::from)?;
         }
@@ -634,9 +649,16 @@ impl<'a> zencodec::decode::DecodeJob<'a> for JpegDecodeJob {
             self.check_progressive_policy(header.mode)?;
             let mut info = to_image_info(&header);
 
-            // If auto-orient was applied, report Identity orientation
+            // If auto-orient was applied, report Identity orientation; otherwise
+            // preserve orientation even when `allow_exif = false` suppressed the
+            // raw EXIF blob.
             if will_auto_orient(self.orientation) {
                 info = info.with_orientation(zencodec::Orientation::Identity);
+            } else if info.embedded_metadata.exif.is_none()
+                && let Some(orient) = crate::decode::find_exif_orientation(&data)
+            {
+                info = info
+                    .with_orientation(zencodec::Orientation::from_exif(orient).unwrap_or_default());
             }
 
             let raw_cmyk = is_raw_cmyk(self.config.cmyk_handling, header.num_components);
@@ -814,10 +836,21 @@ impl JpegDecodeJob {
             !can_try_stream,
         ))
     }
+    /// Discovery-first (Model A) config for `probe()`, `probe_full()`, and
+    /// `output_info()`: disables decode-stage pixel and raster-memory caps so
+    /// callers can inspect `ImageInfo` and call `limits.check_image_info(&info)`
+    /// or pick a decode path, while still honoring cancellation,
+    /// `max_input_bytes`, and `DecodePolicy` metadata suppression.
+    fn probe_config(&self) -> crate::decode::DecodeConfig {
+        let mut cfg = self.config.inner.clone();
+        cfg = cfg.max_pixels(0);
+        cfg = cfg.max_memory(0);
+        cfg
+    }
+
     /// The inner decode config with this job's resource limits applied —
-    /// probes must honor `with_limits` exactly like the decode path does
-    /// (a 108 MP corpus file probes fine under a raised `max_pixels` but the
-    /// inner config's default cap rejected it).
+    /// decode paths honor `with_limits` overrides over the inner config's caps.
+    #[cfg(any(feature = "inventory", feature = "controlled-decode"))]
     fn limit_adjusted_inner(&self) -> crate::decode::DecodeConfig {
         let mut cfg = self.config.inner.clone();
         if let Some(max) = self.limits.max_pixels {
@@ -1868,6 +1901,13 @@ impl<'a> JpegDecoder<'a> {
             if let Some(extras) = result.extras() {
                 info = populate_info_from_jpeg_extras(info, extras, self.orientation);
             }
+            if !will_auto_orient(self.orientation)
+                && info.embedded_metadata.exif.is_none()
+                && let Some(orient) = crate::decode::find_exif_orientation(&data)
+            {
+                info = info
+                    .with_orientation(zencodec::Orientation::from_exif(orient).unwrap_or_default());
+            }
 
             let jpeg_extras = result.take_extras();
             #[cfg(feature = "fast-restoration")]
@@ -2194,6 +2234,13 @@ impl JpegDecoder<'_> {
 
         let mut info = ImageInfo::new(hdr.width(), hdr.height(), ImageFormat::Jpeg);
         info = populate_info_from_jpeg_extras(info, &extras, self.orientation);
+        if !will_auto_orient(self.orientation)
+            && info.embedded_metadata.exif.is_none()
+            && let Some(orient) = crate::decode::find_exif_orientation(&self.data)
+        {
+            info =
+                info.with_orientation(zencodec::Orientation::from_exif(orient).unwrap_or_default());
+        }
 
         // Content light uses the reconstructed native-gamut MaxRGB.
         // Mastering peak describes the encoded alternate capacity.

@@ -3850,4 +3850,448 @@ mod incremental_decode_tests {
             "unexpected error for deblocked with_native_planar: {err}"
         );
     }
+
+    #[test]
+    fn issue_363_discard_all_limits_probes_and_allow_exif_orientation() {
+        use zencodec::advanced::MetadataFields;
+        use zencodec::decode::{
+            Decode as _, DecodeJob as _, DecodePolicy, DecoderConfig as _, Event,
+            IncrementalDecode as _, Input, StreamingDecode as _,
+        };
+        use zencodec::encode::{
+            EncodeDeclaration, EncodeJob as _, Encoder as _, EncoderConfig as _, RowEncoder as _,
+        };
+        use zencodec::errors::{ErrorCategory, LimitKind, PolicyKind, ResourceError};
+        use zencodec::{LimitExceeded, Metadata, MetadataPolicy, Orientation, OrientationHint};
+        use zenpixels_convert::icc_profiles::DISPLAY_P3_V4;
+
+        struct TestSink {
+            width: u32,
+            stride: usize,
+            buf: Vec<u8>,
+        }
+        impl zencodec::decode::DecodeRowSink for TestSink {
+            fn begin(
+                &mut self,
+                width: u32,
+                height: u32,
+                descriptor: zenpixels::PixelFormat,
+            ) -> Result<(), zencodec::decode::SinkError> {
+                self.width = width;
+                self.stride = width as usize * descriptor.layout().bytes_per_pixel();
+                self.buf.resize(self.stride * height as usize, 0);
+                Ok(())
+            }
+            fn provide_next_buffer(
+                &mut self,
+                strip: zencodec::advanced::RowStrip,
+                descriptor: &zenpixels::PixelFormat,
+            ) -> Result<zenpixels::PixelViewMut<'_>, zencodec::decode::SinkError> {
+                let start = strip.y as usize * self.stride;
+                let end = start + strip.height as usize * self.stride;
+                zenpixels::PixelViewMut::new(
+                    &mut self.buf[start..end],
+                    self.width,
+                    strip.height,
+                    self.stride,
+                    descriptor.clone(),
+                )
+                .map_err(|e| Box::new(e) as zencodec::decode::SinkError)
+            }
+        }
+
+        let (w, h) = (32u32, 24u32);
+        let pixels: Vec<u8> = (0..(w * h * 3) as usize)
+            .map(|i| ((i * 29 + 17) % 256) as u8)
+            .collect();
+        let srgb_icc = JpegDecoderConfig::new()
+            .job()
+            .probe(include_bytes!("../../fuzz/seeds/Canon_40D.jpg"))
+            .unwrap()
+            .source_color
+            .icc_profile
+            .expect("Canon_40D seed carries an sRGB ICC profile");
+        assert!(zenpixels::icc::IccIdentification::is_common_srgb(&srgb_icc));
+
+        // 1. Checked DISCARD_ALL on decoded-view transcode:
+        //    - sRGB v4 ICC JPEG -> decoded PixelView -> encode with DISCARD_ALL must NOT
+        //      re-emit the source sRGB ICC bytes.
+        //    - Display P3 v4 ICC JPEG -> decoded PixelView -> encode with DISCARD_ALL must
+        //      fail closed rather than re-emitting P3 ICC or relabeling P3 as sRGB.
+        let srgb_jpeg = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+            .progressive(false)
+            .request()
+            .icc_profile(&srgb_icc)
+            .encode_bytes(&pixels, w, h, PixelLayout::Rgb8Srgb)
+            .unwrap();
+        let p3_jpeg = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+            .progressive(false)
+            .request()
+            .icc_profile(DISPLAY_P3_V4)
+            .encode_bytes(&pixels, w, h, PixelLayout::Rgb8Srgb)
+            .unwrap();
+
+        let discard_all = MetadataPolicy::Custom(MetadataFields::DISCARD_ALL);
+
+        let decoded_srgb = JpegDecoderConfig::new()
+            .job()
+            .decoder(Cow::Borrowed(&srgb_jpeg), &[])
+            .unwrap()
+            .decode()
+            .unwrap();
+        assert!(decoded_srgb.info().source_color.icc_profile.is_some());
+        let transcoded_srgb = JpegEncoderConfig::new()
+            .job()
+            .try_with_metadata_policy(decoded_srgb.info().metadata(), discard_all)
+            .unwrap()
+            .encoder()
+            .unwrap()
+            .encode(decoded_srgb.pixels())
+            .unwrap();
+        let re_probed = JpegDecoderConfig::new()
+            .probe_full_metadata(transcoded_srgb.data())
+            .unwrap();
+        assert!(
+            re_probed.source_color.icc_profile.is_none(),
+            "checked DISCARD_ALL must not re-emit source sRGB ICC profile"
+        );
+        // Same guarantee through row_encoder.
+        let srgb_decl = EncodeDeclaration::new(w, h, decoded_srgb.pixels().format().clone());
+        let mut srgb_row = JpegEncoderConfig::new()
+            .job()
+            .try_with_metadata_policy(decoded_srgb.info().metadata(), discard_all)
+            .unwrap()
+            .row_encoder(&srgb_decl)
+            .unwrap();
+        srgb_row.push_rows(decoded_srgb.pixels()).unwrap();
+        let srgb_row_out = srgb_row.finish().unwrap();
+        assert!(
+            JpegDecoderConfig::new()
+                .probe_full_metadata(srgb_row_out.data())
+                .unwrap()
+                .source_color
+                .icc_profile
+                .is_none(),
+            "checked DISCARD_ALL row_encoder must not re-emit source sRGB ICC profile"
+        );
+
+        let decoded_p3 = JpegDecoderConfig::new()
+            .job()
+            .decoder(Cow::Borrowed(&p3_jpeg), &[])
+            .unwrap()
+            .decode()
+            .unwrap();
+        assert!(decoded_p3.info().source_color.icc_profile.is_some());
+        let p3_err = JpegEncoderConfig::new()
+            .job()
+            .try_with_metadata_policy(decoded_p3.info().metadata(), discard_all)
+            .unwrap()
+            .encoder()
+            .unwrap()
+            .encode(decoded_p3.pixels())
+            .expect_err("checked DISCARD_ALL must fail closed on Display P3 decoded view");
+        assert_eq!(
+            p3_err.error().category(),
+            ErrorCategory::Policy(PolicyKind::Encode)
+        );
+        let p3_decl = EncodeDeclaration::new(w, h, decoded_p3.pixels().format().clone());
+        let p3_row_err = JpegEncoderConfig::new()
+            .job()
+            .try_with_metadata_policy(decoded_p3.info().metadata(), discard_all)
+            .unwrap()
+            .row_encoder(&p3_decl)
+            .expect_err("checked DISCARD_ALL row_encoder must fail closed on Display P3");
+        assert_eq!(
+            p3_row_err.error().category(),
+            ErrorCategory::Policy(PolicyKind::Encode)
+        );
+        // CICP-described wide-gamut pixels (Display P3 without an ICC blob)
+        // must also fail closed under checked DISCARD_ALL.
+        let p3_cicp_fmt = ZenPixelFormat::new(
+            zenpixels::SampleLayout::RGB8,
+            zenpixels::ColorSpace::DISPLAY_P3,
+        )
+        .unwrap();
+        let p3_cicp_view =
+            zenpixels::PixelView::new(&pixels, w, h, w as usize * 3, &p3_cicp_fmt).unwrap();
+        let p3_cicp_err = JpegEncoderConfig::new()
+            .job()
+            .try_with_metadata_policy(Metadata::none(), discard_all)
+            .unwrap()
+            .encoder()
+            .unwrap()
+            .encode(p3_cicp_view)
+            .expect_err("checked DISCARD_ALL must fail closed on Display P3 CICP view");
+        assert_eq!(
+            p3_cicp_err.error().category(),
+            ErrorCategory::Policy(PolicyKind::Encode)
+        );
+
+        // 2. Typed LimitExceeded causes preserved on one-shot decode, push, streaming, and encode.
+        let plain_jpeg = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+            .progressive(false)
+            .encode_bytes(&pixels, w, h, PixelLayout::Rgb8Srgb)
+            .unwrap();
+
+        let assert_limit_cause = |err: &whereat::At<zencodec::CodecError>, expected: LimitKind| {
+            use zencodec::CodecErrorExt as _;
+            assert_eq!(
+                err.error().category(),
+                ErrorCategory::Resource(ResourceError::Limits(expected)),
+                "wrong category for {expected:?}: {:?}",
+                err.error()
+            );
+            let cause = err.limit_exceeded().unwrap_or_else(|| {
+                panic!(
+                    "missing typed LimitExceeded cause for {expected:?}: {:?}",
+                    err.error()
+                )
+            });
+            assert_eq!(cause.kind(), expected);
+        };
+
+        for (limits, expected) in [
+            (ResourceLimits::none().with_max_width(31), LimitKind::Width),
+            (
+                ResourceLimits::none().with_max_height(23),
+                LimitKind::Height,
+            ),
+            (
+                ResourceLimits::none().with_max_pixels(100),
+                LimitKind::Pixels,
+            ),
+            (ResourceLimits::none().with_max_memory(1), LimitKind::Memory),
+            (
+                ResourceLimits::none().with_max_input_bytes(10),
+                LimitKind::InputSize,
+            ),
+        ] {
+            let dec_err = match JpegDecoderConfig::new()
+                .job()
+                .with_limits(limits)
+                .decoder(Cow::Borrowed(&plain_jpeg), &[])
+            {
+                Err(e) => e,
+                Ok(dec) => dec.decode().expect_err("one-shot decode must reject limit"),
+            };
+            assert_limit_cause(&dec_err, expected);
+
+            let mut sink = TestSink {
+                width: 0,
+                stride: 0,
+                buf: Vec::new(),
+            };
+            let push_err = JpegDecoderConfig::new()
+                .job()
+                .with_limits(limits)
+                .push_decoder(Cow::Borrowed(&plain_jpeg), &mut sink, &[])
+                .expect_err("push decode must reject limit");
+            assert_limit_cause(&push_err, expected);
+
+            let stream_err = match JpegDecoderConfig::new()
+                .job()
+                .with_limits(limits)
+                .streaming_decoder(Cow::Borrowed(&plain_jpeg), &[])
+            {
+                Err(e) => e,
+                Ok(mut s) => s
+                    .next_batch()
+                    .expect_err("streaming decode must reject limit"),
+            };
+            assert_limit_cause(&stream_err, expected);
+        }
+
+        // Encoder width, height, pixel, memory, and output limits must preserve typed LimitExceeded.
+        let srgb_fmt = ZenPixelFormat::RGB8_SRGB;
+        let view = zenpixels::PixelView::new(&pixels, w, h, w as usize * 3, &srgb_fmt).unwrap();
+        for (limits, expected) in [
+            (ResourceLimits::none().with_max_width(31), LimitKind::Width),
+            (
+                ResourceLimits::none().with_max_height(23),
+                LimitKind::Height,
+            ),
+            (
+                ResourceLimits::none().with_max_pixels(100),
+                LimitKind::Pixels,
+            ),
+            (ResourceLimits::none().with_max_memory(1), LimitKind::Memory),
+            (
+                ResourceLimits::none().with_max_output(10),
+                LimitKind::OutputSize,
+            ),
+        ] {
+            let enc_err = JpegEncoderConfig::new()
+                .job()
+                .with_limits(limits)
+                .encoder()
+                .unwrap()
+                .encode(view.clone())
+                .expect_err("encoder must reject exceeded limit");
+            assert_limit_cause(&enc_err, expected);
+        }
+
+        // 3. Discovery-first probe() and probe_full():
+        //    - Honor Stop before input-size checks.
+        //    - Enforce max_input_bytes with typed LimitExceeded::InputSize.
+        //    - Allow discovery over max_width/max_height/max_pixels/max_memory_bytes.
+        struct AlwaysStop;
+        impl enough::Stop for AlwaysStop {
+            fn check(&self) -> core::result::Result<(), enough::StopReason> {
+                Err(enough::StopReason::Cancelled)
+            }
+        }
+        let stopped_pulse =
+            zencodec::how_far::SharedPulse::new(zencodec::how_far::StopOnly::new(AlwaysStop));
+        let stopped_job = JpegDecoderConfig::new()
+            .job()
+            .with_pulse(stopped_pulse)
+            .with_limits(ResourceLimits::none().with_max_input_bytes(1));
+        assert_eq!(
+            stopped_job
+                .probe(&plain_jpeg)
+                .unwrap_err()
+                .error()
+                .category(),
+            ErrorCategory::Stopped(enough::StopReason::Cancelled)
+        );
+        assert_eq!(
+            stopped_job
+                .probe_full(&plain_jpeg)
+                .unwrap_err()
+                .error()
+                .category(),
+            ErrorCategory::Stopped(enough::StopReason::Cancelled)
+        );
+
+        let tiny_input_job = JpegDecoderConfig::new()
+            .job()
+            .with_limits(ResourceLimits::none().with_max_input_bytes(10));
+        assert_limit_cause(
+            &tiny_input_job.probe(&plain_jpeg).unwrap_err(),
+            LimitKind::InputSize,
+        );
+        assert_limit_cause(
+            &tiny_input_job.probe_full(&plain_jpeg).unwrap_err(),
+            LimitKind::InputSize,
+        );
+        assert_limit_cause(
+            &tiny_input_job.output_info(&plain_jpeg).unwrap_err(),
+            LimitKind::InputSize,
+        );
+
+        let restrictive_decode_limits = ResourceLimits::none()
+            .with_max_width(1)
+            .with_max_height(1)
+            .with_max_pixels(1)
+            .with_max_memory(1);
+        let probe_info = JpegDecoderConfig::new()
+            .job()
+            .with_limits(restrictive_decode_limits)
+            .probe(&plain_jpeg)
+            .expect("discovery-first probe must succeed over decode-stage caps");
+        assert_eq!((probe_info.width, probe_info.height), (w, h));
+        let probe_full_info = JpegDecoderConfig::new()
+            .job()
+            .with_limits(restrictive_decode_limits)
+            .probe_full(&plain_jpeg)
+            .expect("discovery-first probe_full must succeed over decode-stage caps");
+        assert_eq!((probe_full_info.width, probe_full_info.height), (w, h));
+
+        // 4. allow_exif = false preserves orientation while suppressing the raw EXIF blob.
+        let mut orient_exif = zenmeta::exif::Exif::new(zenmeta::exif::TextEncoding::Ascii);
+        orient_exif.set_orientation(Orientation::Rotate90);
+        let rotated_jpeg = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
+            .progressive(false)
+            .request()
+            .exif(crate::encode::Exif::raw(zenmeta::exif::serialize(
+                &orient_exif,
+            )))
+            .encode_bytes(&pixels, w, h, PixelLayout::Rgb8Srgb)
+            .unwrap();
+
+        let no_exif = DecodePolicy::none().with_allow_exif(false);
+        let preserve_job = || {
+            JpegDecoderConfig::new()
+                .job()
+                .with_orientation(OrientationHint::Preserve)
+                .try_with_policy(no_exif)
+                .unwrap()
+        };
+        let p_info = preserve_job().probe(&rotated_jpeg).unwrap();
+        assert!(p_info.embedded_metadata.exif.is_none());
+        assert_eq!(p_info.orientation, Orientation::Rotate90);
+
+        let pf_info = preserve_job().probe_full(&rotated_jpeg).unwrap();
+        assert!(pf_info.embedded_metadata.exif.is_none());
+        assert_eq!(pf_info.orientation, Orientation::Rotate90);
+
+        let dec_preserve = preserve_job()
+            .decoder(Cow::Borrowed(&rotated_jpeg), &[])
+            .unwrap()
+            .decode()
+            .unwrap();
+        assert!(dec_preserve.info().embedded_metadata.exif.is_none());
+        assert_eq!(dec_preserve.info().orientation, Orientation::Rotate90);
+        assert_eq!((dec_preserve.width(), dec_preserve.height()), (w, h));
+
+        let stream_preserve = preserve_job()
+            .streaming_decoder(Cow::Borrowed(&rotated_jpeg), &[])
+            .unwrap();
+        assert!(stream_preserve.info().embedded_metadata.exif.is_none());
+        assert_eq!(stream_preserve.info().orientation, Orientation::Rotate90);
+
+        let mut inc = preserve_job().into_incremental_decoder(&[]).unwrap();
+        let mut inc_sink = TestSink {
+            width: 0,
+            stride: 0,
+            buf: Vec::new(),
+        };
+        // Feed in small chunks so both the incremental header-discovery phase
+        // and final Done completion phase exercise allow_exif=false orientation.
+        let mut off = 0;
+        while off <= rotated_jpeg.len() {
+            let end = (off + 64).min(rotated_jpeg.len());
+            let mut inp = Input::new(off as u64, &rotated_jpeg[off..end]);
+            inp.total_len = Some(rotated_jpeg.len() as u64);
+            let prog = inc.step(inp, &mut inc_sink, None).unwrap();
+            off += prog.consumed;
+            if matches!(prog.event, Event::Done(_)) {
+                break;
+            }
+            if prog.consumed == 0 && end < rotated_jpeg.len() {
+                let mut inp_all = Input::new(off as u64, &rotated_jpeg[off..]);
+                inp_all.total_len = Some(rotated_jpeg.len() as u64);
+                let prog_all = inc.step(inp_all, &mut inc_sink, None).unwrap();
+                off += prog_all.consumed;
+                if matches!(prog_all.event, Event::Done(_)) {
+                    break;
+                }
+            }
+        }
+        let inc_info = inc.info().expect("incremental info");
+        assert!(inc_info.embedded_metadata.exif.is_none());
+        assert_eq!(inc_info.orientation, Orientation::Rotate90);
+
+        // Non-JPEG input returns None from find_header_exif_orientation.
+        assert_eq!(
+            crate::decode::find_header_exif_orientation(b"not-jpeg"),
+            None
+        );
+
+        // Under OrientationHint::Correct + allow_exif = false, pixels rotate upright and
+        // resulting info.orientation is Identity with an empty EXIF blob.
+        let dec_correct = JpegDecoderConfig::new()
+            .job()
+            .with_orientation(OrientationHint::Correct)
+            .try_with_policy(no_exif)
+            .unwrap()
+            .decoder(Cow::Borrowed(&rotated_jpeg), &[])
+            .unwrap()
+            .decode()
+            .unwrap();
+        assert!(dec_correct.info().embedded_metadata.exif.is_none());
+        assert_eq!(dec_correct.info().orientation, Orientation::Identity);
+        assert_eq!((dec_correct.width(), dec_correct.height()), (h, w));
+        let _ = Metadata::none();
+    }
 }
