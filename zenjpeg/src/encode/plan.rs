@@ -539,9 +539,15 @@ impl EncoderConfig {
                     (false, true, q, Subsampling::S444, rs)
                 }
                 ColorMode::Grayscale => (false, false, false, Subsampling::S444, Subsampling::S444),
-                ColorMode::Rgb => (false, false, false, Subsampling::S444, Subsampling::S444),
+                ColorMode::Rgb | ColorMode::Cmyk => {
+                    (false, false, false, Subsampling::S444, Subsampling::S444)
+                }
+                ColorMode::Ycck { subsampling } => {
+                    let s: Subsampling = subsampling.into();
+                    (false, false, false, s, s)
+                }
             };
-        let use_rgb = matches!(self.color_mode, ColorMode::Rgb);
+        let use_rgb = matches!(self.color_mode, ColorMode::Rgb | ColorMode::Cmyk);
         let is_420 = subsampling == Subsampling::S420;
 
         let resolved = resolve_quant_tables(TableResolveInputs {

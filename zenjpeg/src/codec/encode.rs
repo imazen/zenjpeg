@@ -115,6 +115,36 @@ impl JpegEncoderConfig {
         }
     }
 
+    /// Create a 4-component CMYK passthrough config (Adobe `APP14` transform `0`).
+    ///
+    /// Accepts `zenpixels::SampleLayout::CMYK8_INVERTED` with
+    /// `ColorSpace::Cmyk { inverted: true, alpha: AlphaMode::None, .. }` and
+    /// refuses RGB, grayscale, and non-inverted CMYK inputs.
+    pub fn cmyk(quality: f32) -> Self {
+        Self {
+            inner: EncoderConfig::cmyk(quality),
+            quality,
+            effort: 1,
+            selection: Selection::default(),
+            overrides: Overrides::default(),
+        }
+    }
+
+    /// Create a 4-component YCCK config (Adobe `APP14` transform `2`).
+    ///
+    /// Accepts `zenpixels::SampleLayout::CMYK8_INVERTED` with
+    /// `ColorSpace::Cmyk { inverted: true, alpha: AlphaMode::None, .. }` and
+    /// refuses RGB, grayscale, and non-inverted CMYK inputs.
+    pub fn ycck(quality: f32, subsampling: ChromaSubsampling) -> Self {
+        Self {
+            inner: EncoderConfig::ycck(quality, subsampling),
+            quality,
+            effort: 1,
+            selection: Selection::default(),
+            overrides: Overrides::default(),
+        }
+    }
+
     /// Create from a named optimization preset.
     ///
     /// Available presets: `"zen_baseline"`, `"zen_progressive"`,
@@ -1282,6 +1312,9 @@ fn working_icc(
 fn profile_of(spec: &PixelFormat) -> Option<&Arc<[u8]>> {
     match spec.color() {
         ColorSpace::Icc { profile, .. } => Some(profile),
+        ColorSpace::Cmyk {
+            icc: Some(profile), ..
+        } => Some(profile),
         _ => None,
     }
 }
@@ -1666,6 +1699,29 @@ impl JpegEncoder {
     fn pixel_layout(&self, desc: &PixelFormat) -> Result<PixelLayout, Error> {
         use zenpixels::{AlphaMode, ChannelOrder, Primaries, SampleType, SignalRange, Transfer};
         desc.validate().map_err(cms_error)?;
+        let is_four_comp_mode = matches!(
+            self.effective_config.color_mode,
+            crate::encode::encoder_types::ColorMode::Cmyk
+                | crate::encode::encoder_types::ColorMode::Ycck { .. }
+        );
+        if is_four_comp_mode {
+            return if desc.layout() == zenpixels::SampleLayout::CMYK8_INVERTED
+                && matches!(
+                    desc.color(),
+                    ColorSpace::Cmyk {
+                        inverted: true,
+                        alpha: AlphaMode::None,
+                        ..
+                    }
+                ) {
+                Ok(PixelLayout::Cmyk8)
+            } else {
+                Err(zencodec::UnsupportedOperation::PixelFormat.into())
+            };
+        }
+        if matches!(desc.color(), ColorSpace::Cmyk { .. }) {
+            return Err(zencodec::UnsupportedOperation::PixelFormat.into());
+        }
         if !desc.layout().packing().is_full()
             || desc.color().alpha() == AlphaMode::Premultiplied
             || matches!(
@@ -1787,6 +1843,13 @@ impl JpegEncoder {
         descriptor: &PixelFormat,
         layout: PixelLayout,
     ) -> Result<StoredColor, Error> {
+        if layout.is_cmyk() {
+            // `desc.validate()` already verifies any ICC on `ColorSpace::Cmyk` has CMYK color space.
+            return Ok(match profile_of(descriptor) {
+                Some(icc) => StoredColor::Icc(Arc::clone(icc)),
+                None => StoredColor::Default,
+            });
+        }
         let gray = layout.is_grayscale();
         let linear = transfer_changes(layout, descriptor);
         // BT.709 is what every untagged buffer is labelled with, so only other
@@ -1841,6 +1904,32 @@ impl JpegEncoder {
         descriptor: &PixelFormat,
         layout: PixelLayout,
     ) -> Result<ColorBinding, Error> {
+        if layout.is_cmyk() {
+            let stored = self.stored_color(descriptor, layout)?;
+            let metadata = self
+                .metadata
+                .as_ref()
+                .filter(|m| m.icc_profile.is_some() || m.cicp.is_some())
+                .map(|m| (m.icc_profile.as_deref(), m.cicp));
+            let Some(metadata) = metadata else {
+                return Ok(ColorBinding::Stored(stored));
+            };
+            if metadata.1.is_some() && metadata.0.is_none() {
+                return Err(Error::icc_error(
+                    "CMYK JPEG cannot synthesize an ICC profile from CICP; supply a CMYK ICC profile".into(),
+                ));
+            }
+            if profile_of(descriptor).is_none() {
+                return Ok(ColorBinding::Metadata);
+            }
+            return if same_meaning(metadata, stored.parts(), false) {
+                Ok(ColorBinding::Metadata)
+            } else {
+                Err(Error::icc_error(
+                    "the colour metadata contradicts the pixels' current colour".into(),
+                ))
+            };
+        }
         if is_profile_tagged(descriptor) && profile_of(descriptor).is_none() {
             return Ok(ColorBinding::Metadata);
         }
@@ -1928,6 +2017,7 @@ impl JpegEncoder {
         let mut req = config.request();
         let policy = self.policy.unwrap_or_default();
         let gray = layout.is_grayscale();
+        let cmyk = layout.is_cmyk();
         let (icc, cicp) = match binding {
             ColorBinding::Metadata => self
                 .metadata
@@ -2010,6 +2100,8 @@ impl JpegEncoder {
             let color = if let Some(icc) = icc {
                 let expected = if gray {
                     IccColorSpace::Gray
+                } else if cmyk {
+                    IccColorSpace::Cmyk
                 } else {
                     IccColorSpace::Rgb
                 };
@@ -2018,7 +2110,11 @@ impl JpegEncoder {
                         "the ICC carrier does not describe the stored JPEG channels".into(),
                     ));
                 }
-                icc_carrier(icc, gray)
+                if cmyk {
+                    ColorSpace::cmyk(true, zenpixels::AlphaMode::None, Some(Arc::clone(icc)))
+                } else {
+                    icc_carrier(icc, gray)
+                }
             } else {
                 let c = cicp.ok_or_else(|| Error::internal("JPEG colour carrier missing CICP"))?;
                 if c.matrix_coefficients != 0 || !c.full_range {

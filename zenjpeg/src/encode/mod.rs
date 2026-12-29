@@ -32,6 +32,7 @@
 // Internal implementation modules (pub for internal crate re-exports)
 pub(crate) mod aq_controller;
 mod blocks;
+mod cmyk;
 
 #[doc(hidden)]
 pub mod chroma;

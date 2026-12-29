@@ -580,3 +580,286 @@ fn converted_four_component_jpeg_cannot_relabel_cmyk_icc_as_rgb() {
     let config = JpegDecoderConfig::new().with_cmyk_handling(CmykHandling::BadRgb);
     assert!(config.job().output_info(&tagged).is_err());
 }
+
+// ── Four-component CMYK/YCCK zencodec encode contract tests (issue #365) ───
+
+fn make_cmyk_test_image(w: u32, h: u32) -> Vec<u8> {
+    let mut buf = vec![255u8; w as usize * h as usize * 4];
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let i = (y * w as usize + x) * 4;
+            buf[i] = ((x * 255) / w.max(1) as usize) as u8;
+            buf[i + 1] = ((y * 255) / h.max(1) as usize) as u8;
+            buf[i + 2] = 255u8.saturating_sub(buf[i]);
+            buf[i + 3] = 255u8.saturating_sub(buf[i + 1] / 2);
+        }
+    }
+    buf
+}
+
+fn cmyk_icc_fmt(icc: Arc<[u8]>) -> P {
+    P::new(
+        SampleLayout::CMYK8_INVERTED,
+        ColorSpace::cmyk(true, AlphaMode::None, Some(icc)),
+    )
+    .unwrap()
+}
+
+#[test]
+fn zencodec_cmyk_and_ycck_encode_roundtrip_untagged_and_icc_tagged() {
+    use zencodec::encode::{EncodeDeclaration, EncodeJob, EncoderConfig as _, RowEncoder};
+    use zenjpeg::JpegEncoderConfig;
+    use zenjpeg::encoder::ChromaSubsampling;
+    use zenpixels::PixelView;
+
+    let (w, h) = (32u32, 24u32);
+    let bytes = make_cmyk_test_image(w, h);
+    let icc: Arc<[u8]> = Arc::from(minimal_cmyk_icc());
+
+    for (label, cfg) in [
+        ("cmyk", JpegEncoderConfig::cmyk(95.0)),
+        (
+            "ycck-444",
+            JpegEncoderConfig::ycck(95.0, ChromaSubsampling::None),
+        ),
+        (
+            "ycck-420",
+            JpegEncoderConfig::ycck(95.0, ChromaSubsampling::Quarter),
+        ),
+    ] {
+        for (tag_label, fmt, expected_icc) in [
+            ("untagged", cmyk_fmt(SampleLayout::CMYK8_INVERTED), None),
+            (
+                "icc-tagged",
+                cmyk_icc_fmt(Arc::clone(&icc)),
+                Some(icc.as_ref()),
+            ),
+        ] {
+            let view = PixelView::new(&bytes, w, h, w as usize * 4, fmt.clone()).unwrap();
+            let encoded = cfg.clone().encode(view).expect(label);
+            let decoded = check_paths(
+                &format!("{label}/{tag_label}/oneshot"),
+                encoded.data(),
+                &[],
+                (SampleLayout::CMYK8_INVERTED, expected_icc, true),
+                job,
+            );
+            let out = flatten(&decoded);
+            let mad: f64 = bytes
+                .iter()
+                .zip(&out)
+                .map(|(&a, &b)| f64::from(a.abs_diff(b)))
+                .sum::<f64>()
+                / bytes.len() as f64;
+            assert!(mad < 3.0, "{label}/{tag_label}: MAD too high: {mad}");
+
+            // Row-encoder path must produce identical bytes to one-shot encode.
+            let decl = EncodeDeclaration::new(w, h, fmt);
+            let mut row_enc = cfg.clone().job().row_encoder(&decl).expect(label);
+            for y in (0..h).step_by(8) {
+                let rows = 8.min(h - y);
+                let start = y as usize * w as usize * 4;
+                let end = (y + rows) as usize * w as usize * 4;
+                let strip = PixelView::new(
+                    &bytes[start..end],
+                    w,
+                    rows,
+                    w as usize * 4,
+                    decl.pixel_format.clone(),
+                )
+                .unwrap();
+                row_enc.push_rows(strip).unwrap();
+            }
+            let row_encoded = row_enc.finish().unwrap();
+            assert_eq!(
+                row_encoded.data(),
+                encoded.data(),
+                "{label}/{tag_label}: row_encoder must match one-shot encode byte-for-byte"
+            );
+        }
+    }
+}
+
+#[test]
+fn zencodec_cmyk_encode_refuses_mismatched_formats_polarity_icc_and_drop_policy() {
+    use zencodec::color::{CicpEmission, ColorEmitFields};
+    use zencodec::encode::{EncodeJob, EncodePolicy, Encoder, EncoderConfig as _};
+    use zencodec::errors::RequestError;
+    use zencodec::{ColorEmitPolicy, IccRetention};
+    use zenjpeg::JpegEncoderConfig;
+    use zenjpeg::encoder::ChromaSubsampling;
+    use zenpixels::PixelView;
+
+    let (w, h) = (16u32, 16u32);
+    let cmyk_bytes = make_cmyk_test_image(w, h);
+    let rgb_bytes = vec![128u8; (w * h * 3) as usize];
+
+    let cmyk_inv = cmyk_fmt(SampleLayout::CMYK8_INVERTED);
+    let cmyk_non_inv = P::new(
+        SampleLayout::CMYK8,
+        ColorSpace::cmyk(false, AlphaMode::None, None),
+    )
+    .unwrap();
+
+    // Default YCbCr config must refuse CMYK8_INVERTED with UnsupportedOperation::PixelFormat.
+    let err = JpegEncoderConfig::new()
+        .encode(PixelView::new(&cmyk_bytes, w, h, w as usize * 4, cmyk_inv.clone()).unwrap())
+        .unwrap_err();
+    assert_eq!(
+        err.error().category(),
+        ErrorCategory::Request(RequestError::Unsupported(
+            zencodec::UnsupportedOperation::PixelFormat
+        ))
+    );
+
+    // CMYK/YCCK configs must refuse RGB8_SRGB and non-inverted CMYK8.
+    for cfg in [
+        JpegEncoderConfig::cmyk(90.0),
+        JpegEncoderConfig::ycck(90.0, ChromaSubsampling::Quarter),
+    ] {
+        let err_rgb = cfg
+            .clone()
+            .encode(PixelView::new(&rgb_bytes, w, h, w as usize * 3, P::RGB8_SRGB).unwrap())
+            .unwrap_err();
+        assert_eq!(
+            err_rgb.error().category(),
+            ErrorCategory::Request(RequestError::Unsupported(
+                zencodec::UnsupportedOperation::PixelFormat
+            ))
+        );
+
+        let err_non_inv = cfg
+            .encode(
+                PixelView::new(&cmyk_bytes, w, h, w as usize * 4, cmyk_non_inv.clone()).unwrap(),
+            )
+            .unwrap_err();
+        assert_eq!(
+            err_non_inv.error().category(),
+            ErrorCategory::Request(RequestError::Unsupported(
+                zencodec::UnsupportedOperation::PixelFormat
+            ))
+        );
+    }
+
+    // IccRetention::Drop must fail closed when a CMYK ICC profile is present.
+    let icc: Arc<[u8]> = Arc::from(minimal_cmyk_icc());
+    let tagged_fmt = cmyk_icc_fmt(Arc::clone(&icc));
+    let mut job = JpegEncoderConfig::cmyk(90.0).job();
+    let drop_policy = EncodePolicy::none().with_color(ColorEmitPolicy::Custom(
+        ColorEmitFields::new(IccRetention::Drop, CicpEmission::WhereValidCarrier),
+    ));
+    job.try_set_policy(drop_policy).unwrap();
+    let err_drop = job
+        .encoder()
+        .unwrap()
+        .encode(PixelView::new(&cmyk_bytes, w, h, w as usize * 4, tagged_fmt).unwrap())
+        .unwrap_err();
+    assert!(
+        !matches!(err_drop.error().category(), ErrorCategory::Internal(_)),
+        "expected policy refusal, got {:?}",
+        err_drop.error().category()
+    );
+
+    // RGB ICC attached via job metadata onto untagged CMYK8_INVERTED must be rejected.
+    let mut fake_rgb_icc = minimal_cmyk_icc();
+    fake_rgb_icc[16..20].copy_from_slice(b"RGB ");
+    let mut meta = zencodec::Metadata::default();
+    meta.icc_profile = Some(Arc::from(fake_rgb_icc));
+    let err_wrong_icc = JpegEncoderConfig::cmyk(90.0)
+        .job()
+        .with_unfiltered_metadata(meta)
+        .encoder()
+        .unwrap()
+        .encode(PixelView::new(&cmyk_bytes, w, h, w as usize * 4, cmyk_inv.clone()).unwrap())
+        .unwrap_err();
+    assert!(!matches!(
+        err_wrong_icc.error().category(),
+        ErrorCategory::Internal(_)
+    ));
+
+    // Cancellation and output size limits must be enforced on CMYK/YCCK encode.
+    let flag = Arc::new(AtomicBool::new(true));
+    let err_cancel = JpegEncoderConfig::ycck(90.0, ChromaSubsampling::Quarter)
+        .job()
+        .with_pulse(pulse_for(&flag))
+        .encoder()
+        .unwrap()
+        .encode(PixelView::new(&cmyk_bytes, w, h, w as usize * 4, cmyk_inv.clone()).unwrap())
+        .unwrap_err();
+    assert_eq!(
+        err_cancel.error().category(),
+        ErrorCategory::Stopped(enough::StopReason::Cancelled)
+    );
+
+    let err_limit = JpegEncoderConfig::ycck(90.0, ChromaSubsampling::Quarter)
+        .job()
+        .with_limits(ResourceLimits::none().with_max_output(16))
+        .encoder()
+        .unwrap()
+        .encode(PixelView::new(&cmyk_bytes, w, h, w as usize * 4, cmyk_inv.clone()).unwrap())
+        .unwrap_err();
+    assert_eq!(
+        err_limit.error().category(),
+        ErrorCategory::Resource(ResourceError::Limits(LimitKind::OutputSize))
+    );
+
+    // CICP-only metadata on CMYK pixels must be refused (CICP cannot describe CMYK).
+    let mut cicp_meta = zencodec::Metadata::default();
+    cicp_meta.cicp = Some(zenpixels::Cicp::new(1, 13, 0, true));
+    assert!(
+        JpegEncoderConfig::cmyk(90.0)
+            .job()
+            .with_unfiltered_metadata(cicp_meta)
+            .encoder()
+            .unwrap()
+            .encode(PixelView::new(&cmyk_bytes, w, h, w as usize * 4, cmyk_inv.clone()).unwrap())
+            .is_err()
+    );
+
+    // Matching CMYK ICC in both descriptor and job metadata succeeds; conflicting ICC fails.
+    let icc_a: Arc<[u8]> = Arc::from(minimal_cmyk_icc());
+    let mut icc_b_bytes = minimal_cmyk_icc();
+    icc_b_bytes[131] = 1;
+    let icc_b: Arc<[u8]> = Arc::from(icc_b_bytes);
+    let tagged_a = cmyk_icc_fmt(Arc::clone(&icc_a));
+
+    let mut match_meta = zencodec::Metadata::default();
+    match_meta.icc_profile = Some(Arc::clone(&icc_a));
+    // Also carry an ignored CICP hint alongside the matching CMYK ICC to prove
+    // metadata with an ICC takes the ICC path rather than the CICP-only refusal.
+    match_meta.cicp = Some(zenpixels::Cicp::new(1, 13, 0, true));
+    assert!(
+        JpegEncoderConfig::cmyk(90.0)
+            .job()
+            .with_unfiltered_metadata(match_meta)
+            .encoder()
+            .unwrap()
+            .encode(PixelView::new(&cmyk_bytes, w, h, w as usize * 4, tagged_a.clone()).unwrap())
+            .is_ok()
+    );
+
+    let mut conflict_meta = zencodec::Metadata::default();
+    conflict_meta.icc_profile = Some(icc_b);
+    assert!(
+        JpegEncoderConfig::cmyk(90.0)
+            .job()
+            .with_unfiltered_metadata(conflict_meta)
+            .encoder()
+            .unwrap()
+            .encode(PixelView::new(&cmyk_bytes, w, h, w as usize * 4, tagged_a).unwrap())
+            .is_err()
+    );
+
+    // Operating-point resolution covers decode_cost for CMYK and all 4 YCCK subsamplings.
+    let img = zencodec::estimate::ImageCharacteristics::new(w, h, cmyk_inv);
+    for cfg in [
+        JpegEncoderConfig::cmyk(90.0),
+        JpegEncoderConfig::ycck(90.0, ChromaSubsampling::None),
+        JpegEncoderConfig::ycck(90.0, ChromaSubsampling::HalfHorizontal),
+        JpegEncoderConfig::ycck(90.0, ChromaSubsampling::HalfVertical),
+        JpegEncoderConfig::ycck(90.0, ChromaSubsampling::Quarter),
+    ] {
+        let point = cfg.try_resolve_operating_point(&img).unwrap();
+        assert!(!format!("{point:?}").is_empty());
+    }
+}

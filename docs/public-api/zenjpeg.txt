@@ -6,18 +6,18 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjpeg.txt 2226 lines (supported surface) | zenjpeg.features.txt 618 added (features: controlled-decode,extended-jpeg,extended-metadata,fast-restoration,inventory,layout,metadata,metadata-rewrite,parallel,recompress,smart-restoration,ultrahdr,zencodec) | zenjpeg.internal.txt 4059 lines (1068 hidden + 8331 excluded-feature)
+# files: zenjpeg.txt 2236 lines (supported surface) | zenjpeg.features.txt 620 added (features: controlled-decode,extended-jpeg,extended-metadata,fast-restoration,inventory,layout,metadata,metadata-rewrite,parallel,recompress,smart-restoration,ultrahdr,zencodec) | zenjpeg.internal.txt 4076 lines (1072 hidden + 8351 excluded-feature)
 
 ## summary
 #
 #   pub modules                                24
 #   pub types (struct/enum/trait/alias)       200
-#   pub consts/statics                        176
+#   pub consts/statics                        178
 #   pub macros                                  2
 #   free functions                             70
-#   inherent methods                          664
-#   struct fields                             440
-#   enum variants                             509
+#   inherent methods                          666
+#   struct fields                             441
+#   enum variants                             515
 #   re-exports                                  2
 #   trait roster entries (type × trait)       696
 #   conditional trait impls (verbatim)          8
@@ -25,20 +25,20 @@
 #   auto-trait exceptions                      18
 #
 # per-module pub lines:
-#   (root)                          140
+#   (root)                          142
 #   blur                              1
 #   container                       297
 #   deblock                          16
-#   decoder                         632
-#   detect                          146
-#   encoder                         755
+#   decoder                         633
+#   detect                          148
+#   encoder                         761
 #   heuristics                       24
 #   lossless                         43
 #   profile                           7
 #   streaming                         7
 #   target_quality                   19
 
-## items (2029 lines)
+## items (2039 lines)
 
 pub mod zenjpeg
 pub mod blur
@@ -575,6 +575,7 @@ pub const fn decoder::PixelFormat::num_channels(self) -> usize
 pub decoder::PixelLayout::Bgr8Srgb
 pub decoder::PixelLayout::Bgra8Srgb
 pub decoder::PixelLayout::Bgrx8Srgb
+pub decoder::PixelLayout::Cmyk8
 pub decoder::PixelLayout::Gray16Linear
 pub decoder::PixelLayout::Gray8Srgb
 pub decoder::PixelLayout::GrayF32Linear
@@ -593,6 +594,7 @@ pub const fn encoder::PixelLayout::bytes_per_pixel(&self) -> usize [also: (root)
 pub const fn encoder::PixelLayout::channels(&self) -> usize [also: (root)]
 pub const fn encoder::PixelLayout::is_16bit(&self) -> bool [also: (root)]
 pub const fn encoder::PixelLayout::is_bgr(&self) -> bool [also: (root)]
+pub const fn encoder::PixelLayout::is_cmyk(&self) -> bool [also: (root)]
 pub const fn encoder::PixelLayout::is_float(&self) -> bool [also: (root)]
 pub const fn encoder::PixelLayout::is_grayscale(&self) -> bool [also: (root)]
 pub const fn encoder::PixelLayout::is_ycbcr(&self) -> bool [also: (root)]
@@ -1025,12 +1027,14 @@ pub type decoder::Result<T> = core::result::Result<T, encoder::Error> [also: enc
 pub mod detect
 pub mod detect::record
 #[non_exhaustive] pub enum detect::record::ColorFront
+pub detect::record::ColorFront::Cmyk
 pub detect::record::ColorFront::Grayscale
 pub detect::record::ColorFront::QYbr
 pub detect::record::ColorFront::Rgb
 pub detect::record::ColorFront::Unknown(u8)
 pub detect::record::ColorFront::Xyb
 pub detect::record::ColorFront::YCbCr
+pub detect::record::ColorFront::Ycck
 #[non_exhaustive] pub enum detect::record::DialScale
 pub detect::record::DialScale::Butteraugli
 pub detect::record::DialScale::Jpegli
@@ -1322,6 +1326,7 @@ pub const fn encoder::ChromaSubsampling::mcu_size(self) -> usize
 pub const fn encoder::ChromaSubsampling::v_factor(&self) -> u8
 pub const fn encoder::ChromaSubsampling::v_samp_factor_luma(self) -> u8
 #[non_exhaustive] pub enum encoder::ColorMode
+pub encoder::ColorMode::Cmyk
 pub encoder::ColorMode::Grayscale
 pub encoder::ColorMode::QYbr
 pub encoder::ColorMode::QYbr::subsampling: encoder::QYbrSubsampling
@@ -1330,6 +1335,8 @@ pub encoder::ColorMode::Xyb
 pub encoder::ColorMode::Xyb::subsampling: encoder::XybSubsampling
 pub encoder::ColorMode::YCbCr
 pub encoder::ColorMode::YCbCr::subsampling: encoder::ChromaSubsampling
+pub encoder::ColorMode::Ycck
+pub encoder::ColorMode::Ycck::subsampling: encoder::ChromaSubsampling
 #[non_exhaustive] pub enum encoder::DownsamplingMethod
 pub encoder::DownsamplingMethod::Box
 pub encoder::DownsamplingMethod::GammaAware
@@ -1453,6 +1460,7 @@ pub encoder::Orientation::Transverse = 7
 pub encoder::PixelLayout::Bgr8Srgb
 pub encoder::PixelLayout::Bgra8Srgb
 pub encoder::PixelLayout::Bgrx8Srgb
+pub encoder::PixelLayout::Cmyk8
 pub encoder::PixelLayout::Gray16Linear
 pub encoder::PixelLayout::Gray8Srgb
 pub encoder::PixelLayout::GrayF32Linear
@@ -1648,6 +1656,7 @@ pub fn encoder::EncoderConfig::aq_enabled(self, bool) -> Self
 pub fn encoder::EncoderConfig::aq_mode(self, encoder::AqMode) -> Self
 pub fn encoder::EncoderConfig::auto_optimize(self, bool) -> Self
 pub fn encoder::EncoderConfig::auto_pick(self) -> encoder::auto_pick::AutoPick
+pub fn encoder::EncoderConfig::cmyk(impl core::convert::Into<encoder::Quality>) -> Self
 pub fn encoder::EncoderConfig::color_mode(self, encoder::ColorMode) -> Self
 pub fn encoder::EncoderConfig::deringing(self, bool) -> Self
 pub fn encoder::EncoderConfig::downsampling_method(self, encoder::DownsamplingMethod) -> Self
@@ -1700,6 +1709,7 @@ pub fn encoder::EncoderConfig::validate(&self) -> encoder::Result<()>
 pub fn encoder::EncoderConfig::with_segments(self, encoder::EncoderSegments) -> Self
 pub fn encoder::EncoderConfig::xyb(impl core::convert::Into<encoder::Quality>, encoder::XybSubsampling) -> Self
 pub fn encoder::EncoderConfig::ycbcr(impl core::convert::Into<encoder::Quality>, encoder::ChromaSubsampling) -> Self
+pub fn encoder::EncoderConfig::ycck(impl core::convert::Into<encoder::Quality>, encoder::ChromaSubsampling) -> Self
 pub fn encoder::EncoderConfig::resolve_plan(&self, u32, u32) -> encoder::EncodePlan
 pub struct encoder::EncoderSegment
 pub encoder::EncoderSegment::data: alloc::vec::Vec<u8>

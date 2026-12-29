@@ -674,6 +674,73 @@ impl EncoderConfig {
         }
     }
 
+    /// Create a 4-component CMYK passthrough encoder configuration (no color
+    /// transform).
+    ///
+    /// Channels are stored verbatim as 4 JPEG components (`1, 2, 3, 4`) at
+    /// 4:4:4 sampling with an Adobe `APP14` marker (`transform = 0`, no JFIF
+    /// `APP0`) and a single shared ITU-T T.81 Annex-K quantization table,
+    /// matching `libjpeg` `JCS_CMYK`.
+    ///
+    /// Requires [`PixelLayout::Cmyk8`] input in Adobe-inverted polarity
+    /// (`0` = 100% ink, `255` = 0% ink), matching [`PixelFormat::Cmyk`](crate::decoder::PixelFormat::Cmyk).
+    ///
+    /// # Example
+    /// ```ignore
+    /// use zenjpeg::encoder::{EncoderConfig, PixelLayout};
+    ///
+    /// let config = EncoderConfig::cmyk(90);
+    /// let jpeg = config.encode_bytes(&cmyk_bytes, width, height, PixelLayout::Cmyk8)?;
+    /// ```
+    #[must_use]
+    pub fn cmyk(quality: impl Into<Quality>) -> Self {
+        Self {
+            quality: quality.into(),
+            color_mode: ColorMode::Cmyk,
+            quant_table_config: QuantTableConfig::Jpegli {
+                chroma_distance_scales: [1.0, 1.0],
+            },
+            aq_enabled: false,
+            aq_mode: AqMode::Jpegli,
+            trellis: None,
+            trellis_rdo: super::trellis::TrellisRdoMode::Legacy,
+            ..Self::default_internal()
+        }
+    }
+
+    /// Create a 4-component YCCK encoder configuration.
+    ///
+    /// Converts Adobe-inverted `(C, M, Y)` to `(R' = 255 - C, G' = 255 - M,
+    /// B' = 255 - Y)` and applies full-range BT.601 RGB→YCbCr while passing
+    /// `K` verbatim as component 4, emitting an Adobe `APP14` marker
+    /// (`transform = 2`, no JFIF `APP0`), matching `libjpeg` `JCS_YCCK`.
+    ///
+    /// `Y` (component 1) and `K` (component 4) share the configured full
+    /// sampling factors and luma tables; `Cb` (component 2) and `Cr`
+    /// (component 3) use `1×1` sampling and chroma tables.
+    ///
+    /// Requires [`PixelLayout::Cmyk8`] input in Adobe-inverted polarity
+    /// (`0` = 100% ink, `255` = 0% ink).
+    ///
+    /// # Example
+    /// ```ignore
+    /// use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout};
+    ///
+    /// let config = EncoderConfig::ycck(90, ChromaSubsampling::Quarter);
+    /// let jpeg = config.encode_bytes(&cmyk_bytes, width, height, PixelLayout::Cmyk8)?;
+    /// ```
+    #[must_use]
+    pub fn ycck(quality: impl Into<Quality>, subsampling: ChromaSubsampling) -> Self {
+        Self {
+            quality: quality.into(),
+            color_mode: ColorMode::Ycck { subsampling },
+            aq_enabled: false,
+            trellis: None,
+            trellis_rdo: super::trellis::TrellisRdoMode::Legacy,
+            ..Self::default_internal()
+        }
+    }
+
     /// Create a YCbCr encoder with effort-based defaults.
     ///
     /// Combines quality, subsampling, and an [`Effort`] level into a single call.
@@ -1318,7 +1385,10 @@ impl EncoderConfig {
 
         // Empirical progressive trellis RDO (T3b + T4) wins across the full
         // quality range (q10-95) on YCbCr, XYB, and Grayscale.
-        let should_use_trellis = !matches!(self.color_mode, ColorMode::Rgb);
+        let should_use_trellis = !matches!(
+            self.color_mode,
+            ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Ycck { .. }
+        );
         if should_use_trellis {
             self.trellis = Some(TrellisConfig::default());
             self.trellis_rdo = super::trellis::TrellisRdoMode::EmpiricalFast;
@@ -1514,13 +1584,23 @@ impl EncoderConfig {
             ),
             ColorMode::Grayscale => (ColorFront::Grayscale, SubsamplingCode::NotApplicable),
             ColorMode::Rgb => (ColorFront::Rgb, SubsamplingCode::NotApplicable),
+            ColorMode::Cmyk => (ColorFront::Cmyk, SubsamplingCode::NotApplicable),
+            ColorMode::Ycck { subsampling } => (
+                ColorFront::Ycck,
+                match subsampling {
+                    ChromaSubsampling::None => SubsamplingCode::Full,
+                    ChromaSubsampling::Quarter => SubsamplingCode::Quarter,
+                    ChromaSubsampling::HalfHorizontal => SubsamplingCode::HalfHorizontal,
+                    ChromaSubsampling::HalfVertical => SubsamplingCode::HalfVertical,
+                },
+            ),
         };
         let mut flags = 0u8;
         // Record the AQ that reached the coefficients, not the switch:
         // with all-zero zero-bias multipliers (Robidoux presets) the field
         // is computed and never applied, and the output is byte-identical
-        // either way.
-        if self.aq_enabled {
+        // either way. The 4-component CMYK/YCCK encoder does not apply AQ.
+        if self.aq_enabled && !matches!(self.color_mode, ColorMode::Cmyk | ColorMode::Ycck { .. }) {
             let resolved = super::plan::resolve_quant_tables(super::plan::TableResolveInputs {
                 quality: self.quality,
                 table_config: &self.quant_table_config,
@@ -1532,10 +1612,12 @@ impl EncoderConfig {
                         subsampling: QYbrSubsampling::ByQuarter
                     }
                 ),
-                use_rgb: matches!(self.color_mode, ColorMode::Rgb),
+                use_rgb: matches!(self.color_mode, ColorMode::Rgb | ColorMode::Cmyk),
                 is_420: matches!(
                     self.color_mode,
                     ColorMode::YCbCr {
+                        subsampling: ChromaSubsampling::Quarter
+                    } | ColorMode::Ycck {
                         subsampling: ChromaSubsampling::Quarter
                     }
                 ),
@@ -2004,7 +2086,9 @@ impl EncoderConfig {
     #[cfg(feature = "parallel")]
     pub fn encode_bytes_parallel(&self, data: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
         let enc = self.encode_from_bytes(width, height, PixelLayout::Rgb8Srgb)?;
-        let inner = enc.inner();
+        let inner = enc
+            .inner()
+            .expect("Rgb8Srgb layout always constructs Standard streaming encoder");
         let config = inner.config();
         let quant = inner.quant_context();
 
@@ -2078,6 +2162,22 @@ impl EncoderConfig {
         use crate::encode::streaming::StreamingEncoder;
 
         let subsampling = match self.color_mode {
+            ColorMode::Cmyk => {
+                return super::cmyk::FourComponentEncoder::estimate_memory(
+                    width,
+                    height,
+                    false,
+                    crate::types::Subsampling::S444,
+                );
+            }
+            ColorMode::Ycck { subsampling } => {
+                return super::cmyk::FourComponentEncoder::estimate_memory(
+                    width,
+                    height,
+                    true,
+                    subsampling.into(),
+                );
+            }
             ColorMode::YCbCr { subsampling } => subsampling.into(),
             ColorMode::Xyb { .. } | ColorMode::QYbr { .. } => crate::types::Subsampling::S444,
             ColorMode::Grayscale => crate::types::Subsampling::S444,
@@ -2122,6 +2222,22 @@ impl EncoderConfig {
         use crate::encode::streaming::StreamingEncoder;
 
         let subsampling = match self.color_mode {
+            ColorMode::Cmyk => {
+                return super::cmyk::FourComponentEncoder::estimate_memory_ceiling(
+                    width,
+                    height,
+                    false,
+                    crate::types::Subsampling::S444,
+                );
+            }
+            ColorMode::Ycck { subsampling } => {
+                return super::cmyk::FourComponentEncoder::estimate_memory_ceiling(
+                    width,
+                    height,
+                    true,
+                    subsampling.into(),
+                );
+            }
             ColorMode::YCbCr { subsampling } => subsampling.into(),
             ColorMode::Xyb { .. } | ColorMode::QYbr { .. } => crate::types::Subsampling::S444,
             ColorMode::Grayscale => crate::types::Subsampling::S444,

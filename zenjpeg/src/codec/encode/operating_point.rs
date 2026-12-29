@@ -246,6 +246,12 @@ fn decode_cost(config: &EncoderConfig, gray_input: bool) -> f32 {
                 ChromaSubsampling::None => 1.5,
             },
             ColorMode::Rgb => 1.35,
+            ColorMode::Cmyk => 1.8,
+            ColorMode::Ycck { subsampling } => match subsampling {
+                ChromaSubsampling::Quarter => 1.35,
+                ChromaSubsampling::HalfHorizontal | ChromaSubsampling::HalfVertical => 1.55,
+                ChromaSubsampling::None => 1.9,
+            },
             ColorMode::Xyb { subsampling } => match subsampling {
                 XybSubsampling::BQuarter => 1.65,
                 XybSubsampling::Full => 1.9,

@@ -589,10 +589,12 @@ impl ExpertConfig {
             ColorMode::Xyb { subsampling } => EncoderConfig::xyb(self.quality, subsampling),
             ColorMode::QYbr { subsampling } => EncoderConfig::qybr(self.quality, subsampling),
             ColorMode::Grayscale => EncoderConfig::grayscale(self.quality),
-            // RGB passthrough ignores custom quant tables — the table
+            // RGB and CMYK passthrough ignore custom quant tables — the table
             // resolution path always uses the single shared std-luma
             // table (see plan::resolve_quant_tables).
             ColorMode::Rgb => EncoderConfig::rgb(self.quality),
+            ColorMode::Cmyk => EncoderConfig::cmyk(self.quality),
+            ColorMode::Ycck { subsampling } => EncoderConfig::ycck(self.quality, subsampling),
         };
 
         // Package tables as Custom to bypass default table generation.

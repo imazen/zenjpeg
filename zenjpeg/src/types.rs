@@ -316,6 +316,8 @@ impl From<crate::encode::encoder_types::PixelLayout> for PixelFormat {
             // Pre-converted YCbCr is sized like RGB of its sample type.
             PixelLayout::YCbCr8 => Self::Rgb,
             PixelLayout::YCbCrF32 => Self::RgbF32,
+            // Native 4-channel Adobe-inverted CMYK.
+            PixelLayout::Cmyk8 => Self::Cmyk,
         }
     }
 }

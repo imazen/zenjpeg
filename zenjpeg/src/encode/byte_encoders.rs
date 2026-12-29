@@ -20,9 +20,15 @@ pub(crate) struct PreparedBytesRdo {
     pub(crate) state: PreparedRdoState,
 }
 
+/// Internal backend for [`BytesEncoder`].
+enum BytesEncoderInner {
+    Standard(Box<StreamingEncoder>),
+    FourComponent(Box<super::cmyk::FourComponentEncoder>),
+}
 /// Encoder for raw byte input with explicit pixel layout.
 ///
-/// This encoder wraps `StreamingEncoder` and accepts rows incrementally.
+/// This encoder accepts rows incrementally and supports YCbCr, grayscale,
+/// XYB, QYbr, RGB passthrough, and 4-component CMYK/YCCK color modes.
 pub struct BytesEncoder {
     config: EncoderConfig,
     /// Pixel layout
@@ -30,8 +36,8 @@ pub struct BytesEncoder {
     /// Image dimensions
     width: u32,
     height: u32,
-    /// Inner streaming encoder.
-    inner: StreamingEncoder,
+    /// Inner encoder backend.
+    inner: BytesEncoderInner,
     output: OutputPlan,
 }
 
@@ -67,7 +73,12 @@ impl BytesEncoder {
         stop: &dyn Stop,
     ) -> Result<()> {
         stop.check()?;
-        self.inner.push_native_planar(planes)
+        match &mut self.inner {
+            BytesEncoderInner::Standard(s) => s.push_native_planar(planes),
+            BytesEncoderInner::FourComponent(_) => Err(Error::unsupported_feature(
+                "native planar push is not supported for 4-component CMYK/YCCK encoding",
+            )),
+        }
     }
 
     #[cfg(feature = "parallel")]
@@ -79,19 +90,50 @@ impl BytesEncoder {
         stop: &dyn Stop,
     ) -> Result<()> {
         stop.check()?;
-        self.inner.push_native_planar_batch(planes, workers)
+        match &mut self.inner {
+            BytesEncoderInner::Standard(s) => s.push_native_planar_batch(planes, workers),
+            BytesEncoderInner::FourComponent(_) => Err(Error::unsupported_feature(
+                "native planar batch push is not supported for 4-component CMYK/YCCK encoding",
+            )),
+        }
     }
 
     #[cfg(feature = "parallel")]
     #[cfg_attr(not(feature = "zencodec"), allow(dead_code))]
     pub(crate) fn last_stream_workers(&self) -> usize {
-        self.inner.last_stream_workers()
+        match &self.inner {
+            BytesEncoderInner::Standard(s) => s.last_stream_workers(),
+            BytesEncoderInner::FourComponent(_) => 1,
+        }
     }
 
     /// Access inner streaming encoder (for fused parallel encoder).
     #[cfg(feature = "parallel")]
-    pub(crate) fn inner(&self) -> &StreamingEncoder {
-        &self.inner
+    pub(crate) fn inner(&self) -> Option<&StreamingEncoder> {
+        match &self.inner {
+            BytesEncoderInner::Standard(s) => Some(s),
+            BytesEncoderInner::FourComponent(_) => None,
+        }
+    }
+
+    /// Validate that 4-component CMYK/YCCK color modes and `PixelLayout::Cmyk8`
+    /// are paired explicitly and never silently converted.
+    fn validate_cmyk_pairing(config: &EncoderConfig, layout: PixelLayout) -> Result<bool> {
+        let is_four_comp_mode = matches!(
+            config.color_mode,
+            super::encoder_types::ColorMode::Cmyk | super::encoder_types::ColorMode::Ycck { .. }
+        );
+        let is_cmyk_layout = layout.is_cmyk();
+        match (is_four_comp_mode, is_cmyk_layout) {
+            (true, true) => Ok(true),
+            (false, false) => Ok(false),
+            (true, false) => Err(Error::invalid_color_format(
+                "ColorMode::Cmyk and ColorMode::Ycck require PixelLayout::Cmyk8 input",
+            )),
+            (false, true) => Err(Error::invalid_color_format(
+                "PixelLayout::Cmyk8 requires ColorMode::Cmyk or ColorMode::Ycck",
+            )),
+        }
     }
 
     pub(crate) fn new(
@@ -120,8 +162,16 @@ impl BytesEncoder {
             ));
         }
 
-        // Build and start the streaming encoder with config from v2.
-        let inner = Self::build_streaming_encoder(&config, width, height, layout)?;
+        let inner = if Self::validate_cmyk_pairing(&config, layout)? {
+            BytesEncoderInner::FourComponent(Box::new(super::cmyk::FourComponentEncoder::new(
+                &config, width, height,
+            )?))
+        } else {
+            // Build and start the streaming encoder with config from v2.
+            BytesEncoderInner::Standard(Box::new(Self::build_streaming_encoder(
+                &config, width, height, layout,
+            )?))
+        };
         Ok(Self {
             config,
             layout,
@@ -250,6 +300,17 @@ impl BytesEncoder {
                 "dimensions too large",
             ));
         }
+        if Self::validate_cmyk_pairing(config, layout)? {
+            // 4-component CMYK/YCCK encodes buffer quantized blocks and emit at finish.
+            if width == 0 || height == 0 || width > u16::MAX as u32 || height > u16::MAX as u32 {
+                return Err(Error::invalid_dimensions(
+                    width,
+                    height,
+                    "JPEG dimensions must be in 1..=65535",
+                ));
+            }
+            return Ok(None);
+        }
         let lag = Self::streaming_builder(config, width, height, layout)?.planned_output_lag()?;
         // An MPF index records the primary image's length, so it is written
         // once that length is known: no bytes before `finish`.
@@ -281,12 +342,10 @@ impl BytesEncoder {
         // Pre-converted YCbCr is sized like RGB of its sample type; the
         // processor copies it instead of converting (`ycbcr_input`).
         let pixel_format: PixelFormat = layout.into();
+        // `validate_cmyk_pairing` routes CMYK/YCCK to `FourComponentEncoder`.
         let subsampling = match config.color_mode {
             super::encoder_types::ColorMode::YCbCr { subsampling } => subsampling.into(),
-            super::encoder_types::ColorMode::Xyb { .. }
-            | super::encoder_types::ColorMode::QYbr { .. } => crate::types::Subsampling::S444,
-            super::encoder_types::ColorMode::Grayscale => crate::types::Subsampling::S444,
-            super::encoder_types::ColorMode::Rgb => crate::types::Subsampling::S444,
+            _ => crate::types::Subsampling::S444,
         };
 
         let mut builder = SE::new(width, height)
@@ -362,7 +421,7 @@ impl BytesEncoder {
             return Err(Error::stride_too_small(self.width, stride_bytes));
         }
 
-        let current_rows = self.inner.rows_pushed() as u32;
+        let current_rows = self.rows_pushed();
         let new_total = current_rows + rows as u32;
         if new_total > self.height {
             return Err(Error::too_many_rows(self.height, new_total));
@@ -378,19 +437,33 @@ impl BytesEncoder {
             return Err(Error::invalid_buffer_size(expected_size, data.len()));
         }
 
-        if stride_bytes == min_stride {
-            // Streaming path, packed data — direct push.
-            self.inner
-                .push_rows_with_stop(&data[..rows * min_stride], rows, &stop)?;
-        } else {
-            // Streaming path, strided data — row by row.
-            for row in 0..rows {
-                stop.check()?;
+        match &mut self.inner {
+            BytesEncoderInner::Standard(s) => {
+                if stride_bytes == min_stride {
+                    // Streaming path, packed data — direct push.
+                    s.push_rows_with_stop(&data[..rows * min_stride], rows, &stop)?;
+                } else {
+                    // Streaming path, strided data — row by row.
+                    for row in 0..rows {
+                        stop.check()?;
 
-                let src_start = row * stride_bytes;
-                let src_end = src_start + min_stride;
-                self.inner
-                    .push_row_with_stop(&data[src_start..src_end], &stop)?;
+                        let src_start = row * stride_bytes;
+                        let src_end = src_start + min_stride;
+                        s.push_row_with_stop(&data[src_start..src_end], &stop)?;
+                    }
+                }
+            }
+            BytesEncoderInner::FourComponent(c) => {
+                if stride_bytes == min_stride {
+                    c.push_rows(&data[..rows * min_stride], rows, &stop)?;
+                } else {
+                    for row in 0..rows {
+                        stop.check()?;
+                        let src_start = row * stride_bytes;
+                        let src_end = src_start + min_stride;
+                        c.push_rows(&data[src_start..src_end], 1, &stop)?;
+                    }
+                }
             }
         }
 
@@ -448,7 +521,10 @@ impl BytesEncoder {
     /// Get number of rows pushed so far.
     #[must_use]
     pub fn rows_pushed(&self) -> u32 {
-        self.inner.rows_pushed() as u32
+        match &self.inner {
+            BytesEncoderInner::Standard(s) => s.rows_pushed() as u32,
+            BytesEncoderInner::FourComponent(c) => c.rows_pushed() as u32,
+        }
     }
 
     /// Get number of rows remaining.
@@ -462,7 +538,10 @@ impl BytesEncoder {
     /// This tracks all major allocations made during encoding setup.
     #[must_use]
     pub fn encode_stats(&self) -> &crate::foundation::alloc::EncodeStats {
-        self.inner.encode_stats()
+        match &self.inner {
+            BytesEncoderInner::Standard(s) => s.encode_stats(),
+            BytesEncoderInner::FourComponent(c) => c.encode_stats(),
+        }
     }
 
     /// Get the pixel layout.
@@ -477,7 +556,9 @@ impl BytesEncoder {
         &mut self,
         ctrl: Option<Box<dyn super::aq_controller::AqController>>,
     ) {
-        self.inner.set_aq_controller(ctrl);
+        if let BytesEncoderInner::Standard(s) = &mut self.inner {
+            s.set_aq_controller(ctrl);
+        }
     }
 
     /// Start an unstable per-block capture before pushing any rows.
@@ -489,25 +570,42 @@ impl BytesEncoder {
                 "diagnostics must be enabled before the first row",
             ));
         }
-        self.inner.capture_diagnostics()
+        match &mut self.inner {
+            BytesEncoderInner::Standard(s) => s.capture_diagnostics(),
+            BytesEncoderInner::FourComponent(_) => Err(Error::unsupported_feature(
+                "per-block diagnostics are not supported for 4-component CMYK/YCCK encoding",
+            )),
+        }
     }
 
     // === Finish ===
 
     /// Enable raw DCT retention on the inner strip processor for patch RDO.
     pub(crate) fn enable_raw_dct_retention(&mut self) -> Result<()> {
-        self.inner.enable_raw_dct_retention()
+        match &mut self.inner {
+            BytesEncoderInner::Standard(s) => s.enable_raw_dct_retention(),
+            BytesEncoderInner::FourComponent(_) => Err(Error::unsupported_feature(
+                "patch RDO is not supported for 4-component CMYK/YCCK encoding",
+            )),
+        }
     }
 
     /// Finalize pushed strips into an editable block-level RDO state.
     pub(crate) fn finalize_for_patch_rdo(self, stop: impl Stop) -> Result<PreparedBytesRdo> {
-        debug_assert_eq!(self.inner.rows_pushed() as u32, self.height);
-        let state = self.inner.finalize_for_patch_rdo(stop)?;
-        Ok(PreparedBytesRdo {
-            config: self.config,
-            output: self.output,
-            state,
-        })
+        match self.inner {
+            BytesEncoderInner::Standard(s) => {
+                debug_assert_eq!(s.rows_pushed() as u32, self.height);
+                let state = s.finalize_for_patch_rdo(stop)?;
+                Ok(PreparedBytesRdo {
+                    config: self.config,
+                    output: self.output,
+                    state,
+                })
+            }
+            BytesEncoderInner::FourComponent(_) => Err(Error::unsupported_feature(
+                "patch RDO is not supported for 4-component CMYK/YCCK encoding",
+            )),
+        }
     }
 
     /// Serialize an edited [`PreparedBytesRdo`] state into a complete JPEG bitstream
@@ -591,12 +689,17 @@ impl BytesEncoder {
     /// // output now contains the JPEG data
     /// ```
     pub fn finish_into(self, output: &mut Vec<u8>) -> Result<()> {
-        let rows_pushed = self.inner.rows_pushed() as u32;
+        let rows_pushed = self.rows_pushed();
         if rows_pushed != self.height {
             return Err(Error::incomplete_image(self.height, rows_pushed));
         }
 
-        self.output.finish(self.inner, self.config, output)
+        match self.inner {
+            BytesEncoderInner::Standard(s) => self.output.finish(*s, self.config, output),
+            BytesEncoderInner::FourComponent(c) => {
+                self.output.finish_four_component(*c, self.config, output)
+            }
+        }
     }
 
     /// Whether this encode can hand out bytes before `finish`: stream-through
@@ -605,7 +708,11 @@ impl BytesEncoder {
     /// image's length).
     #[cfg(feature = "zencodec")]
     pub(crate) fn can_stream_output(&self) -> bool {
-        self.inner.is_streaming()
+        let is_streaming = match &self.inner {
+            BytesEncoderInner::Standard(s) => s.is_streaming(),
+            BytesEncoderInner::FourComponent(_) => false,
+        };
+        is_streaming
             && self.output.max_output.is_none()
             && !self
                 .config
@@ -621,42 +728,58 @@ impl BytesEncoder {
     /// plus `finish`'s return equal what `finish` alone would return.
     #[cfg(feature = "zencodec")]
     pub(crate) fn start_output(&mut self) -> Result<()> {
-        if !self.can_stream_output() {
+        let can_stream = self.can_stream_output();
+        let BytesEncoderInner::Standard(s) = &mut self.inner else {
+            return Err(Error::invalid_state(
+                "this configuration cannot stream its output",
+            ));
+        };
+        if !can_stream {
             return Err(Error::invalid_state(
                 "this configuration cannot stream its output",
             ));
         }
-        let mut header = self.inner.take_header()?;
+        let mut header = s.take_header()?;
         self.output.apply(&mut self.config, &mut header)?;
         // The record is in the streamed header now; `finish_into` must not add a second.
         self.config.encode_record = false;
-        self.inner.start_output(header)
+        s.start_output(header)
     }
 
     /// Bytes ready to send after [`start_output`](Self::start_output).
     #[cfg(feature = "zencodec")]
     pub(crate) fn pending_output(&self) -> &[u8] {
-        self.inner.pending_output()
+        match &self.inner {
+            BytesEncoderInner::Standard(s) => s.pending_output(),
+            BytesEncoderInner::FourComponent(_) => &[],
+        }
     }
 
     /// Mark the first `n` pending bytes as sent.
     #[cfg(feature = "zencodec")]
     pub(crate) fn consume_output(&mut self, n: usize) {
-        self.inner.consume_output(n);
+        if let BytesEncoderInner::Standard(s) = &mut self.inner {
+            s.consume_output(n);
+        }
     }
 
     /// Hand the pending bytes to `into`; see the streaming encoder's
     /// `take_output`.
     #[cfg(feature = "zencodec")]
     pub(crate) fn take_output(&mut self, into: &mut Vec<u8>) {
-        self.inner.take_output(into);
+        if let BytesEncoderInner::Standard(s) = &mut self.inner {
+            s.take_output(into);
+        }
     }
 
     /// The most pushed rows whose bytes are not yet pending, once output
     /// streams.
     #[cfg(all(test, feature = "zencodec"))]
     pub(crate) fn output_lag_rows(&self) -> u32 {
-        self.inner.output_lag_rows()
+        match &self.inner {
+            BytesEncoderInner::Standard(s) => s.output_lag_rows(),
+            BytesEncoderInner::FourComponent(_) => 0,
+        }
     }
 
     /// Finish encoding and return both JPEG bytes and Huffman frequency counts.
@@ -674,11 +797,18 @@ impl BytesEncoder {
         Vec<u8>,
         Option<Box<super::blocks::HuffmanSymbolFrequencies>>,
     )> {
-        let rows_pushed = self.inner.rows_pushed() as u32;
+        let rows_pushed = self.rows_pushed();
         if rows_pushed != self.height {
             return Err(Error::incomplete_image(self.height, rows_pushed));
         }
-        let (mut data, frequencies) = self.inner.finish_with_huffman_frequencies()?;
+        let (mut data, frequencies) = match self.inner {
+            BytesEncoderInner::Standard(s) => s.finish_with_huffman_frequencies()?,
+            BytesEncoderInner::FourComponent(c) => {
+                let mut data = Vec::new();
+                c.finish_into(&mut data, &enough::Unstoppable)?;
+                (data, None)
+            }
+        };
         self.output.apply(&mut self.config, &mut data)?;
         Ok((data, frequencies))
     }
@@ -949,6 +1079,26 @@ impl OutputPlan {
             &mut *output
         };
         inner.finish_into(dest)?;
+        self.apply(&mut config, dest)?;
+        if self.max_output.is_some() {
+            *output = staged;
+        }
+        Ok(())
+    }
+
+    fn finish_four_component(
+        mut self,
+        inner: super::cmyk::FourComponentEncoder,
+        mut config: EncoderConfig,
+        output: &mut Vec<u8>,
+    ) -> Result<()> {
+        let mut staged = Vec::new();
+        let dest = if self.max_output.is_some() {
+            &mut staged
+        } else {
+            &mut *output
+        };
+        inner.finish_into(dest, &enough::Unstoppable)?;
         self.apply(&mut config, dest)?;
         if self.max_output.is_some() {
             *output = staged;
@@ -2961,5 +3111,154 @@ mod audit_dri_tests {
     #[test]
     fn audit_exact_dri_oversized_width_u32_product_refuses_without_pixels() {
         rejects_exact(524304);
+    }
+
+    #[test]
+    fn cmyk_bytes_encoder_wrapper_surface_and_plans() {
+        use crate::encode::encoder_types::{ColorMode, OptimizationPreset};
+        use crate::encode::expert::ExpertConfig;
+
+        let cmyk_cfg = EncoderConfig::cmyk(85);
+        let ycck_cfg = EncoderConfig::ycck(85, ChromaSubsampling::Quarter);
+
+        // resolve_plan + ExpertConfig::to_encoder_config for Cmyk and Ycck
+        let _ = cmyk_cfg.resolve_plan(16, 16);
+        let _ = ycck_cfg.resolve_plan(16, 16);
+        let exp = ExpertConfig::from_preset(OptimizationPreset::JpegliBaseline, 85.0);
+        let _ = exp.to_encoder_config(ColorMode::Cmyk);
+        let _ = exp.to_encoder_config(ColorMode::Ycck {
+            subsampling: ChromaSubsampling::Quarter,
+        });
+
+        let mut enc = cmyk_cfg
+            .encode_from_bytes(8, 8, PixelLayout::Cmyk8)
+            .unwrap();
+        assert!(!format!("{:?}", enc.encode_stats()).is_empty());
+        enc.set_aq_controller(None);
+        assert!(enc.enable_raw_dct_retention().is_err());
+
+        let rdo_refused = cmyk_cfg
+            .encode_from_bytes(8, 8, PixelLayout::Cmyk8)
+            .unwrap();
+        assert!(
+            rdo_refused
+                .finalize_for_patch_rdo(enough::Unstoppable)
+                .is_err()
+        );
+
+        #[cfg(feature = "parallel")]
+        {
+            assert_eq!(enc.last_stream_workers(), 1);
+            assert!(enc.inner().is_none());
+        }
+
+        #[cfg(feature = "zencodec")]
+        {
+            assert!(!enc.can_stream_output());
+            assert!(enc.start_output().is_err());
+            assert!(enc.pending_output().is_empty());
+            enc.consume_output(0);
+            let mut sink = Vec::new();
+            enc.take_output(&mut sink);
+            assert!(sink.is_empty());
+            assert_eq!(enc.output_lag_rows(), 0);
+            assert!(
+                super::BytesEncoder::plan_output(&cmyk_cfg, 0, 8, PixelLayout::Cmyk8, None)
+                    .is_err()
+            );
+            assert!(
+                super::BytesEncoder::plan_output(&cmyk_cfg, 8, 0, PixelLayout::Cmyk8, None)
+                    .is_err()
+            );
+            assert!(
+                super::BytesEncoder::plan_output(&cmyk_cfg, 70_000, 8, PixelLayout::Cmyk8, None)
+                    .is_err()
+            );
+            assert!(
+                super::BytesEncoder::plan_output(&cmyk_cfg, 8, 70_000, PixelLayout::Cmyk8, None)
+                    .is_err()
+            );
+
+            let formats = [zenpixels::PlaneFormat::new(
+                zenpixels::PlaneRole::Y,
+                zenpixels::SampleType::U8,
+            )];
+            let planar =
+                zenpixels::PlanarBuf::new_zeroed(8, 8, &formats, zenpixels::RowAlign::Samples(8))
+                    .unwrap();
+            assert!(
+                enc.push_native_planar(&planar.as_view(), &enough::Unstoppable)
+                    .is_err()
+            );
+            #[cfg(feature = "parallel")]
+            assert!(
+                enc.push_native_planar_batch(&[planar.as_view()], 1, &enough::Unstoppable)
+                    .is_err()
+            );
+        }
+
+        let px = vec![200u8; 8 * 8 * 4];
+        enc.push_packed(&px, enough::Unstoppable).unwrap();
+        let (jpeg, freqs) = enc.finish_with_huffman_frequencies().unwrap();
+        assert!(jpeg.starts_with(&[0xFF, 0xD8]));
+        assert!(freqs.is_none());
+
+        // Succeeding max_output exercises the staged OutputPlan::finish_four_component path.
+        let mut out = Vec::new();
+        let mut bounded = ycck_cfg
+            .request()
+            .limits(crate::encoder::Limits::default().max_output(1024 * 1024))
+            .encode_from_bytes(8, 8, PixelLayout::Cmyk8)
+            .unwrap();
+        bounded.push_packed(&px, enough::Unstoppable).unwrap();
+        bounded.finish_into(&mut out).unwrap();
+        assert!(out.starts_with(&[0xFF, 0xD8]));
+
+        // Strided push on standard RGB8 encoder (covers Standard strided + stats/aq paths).
+        let mut rgb_enc = EncoderConfig::ycbcr(85, ChromaSubsampling::None)
+            .encode_from_bytes(8, 8, PixelLayout::Rgb8Srgb)
+            .unwrap();
+        assert!(!format!("{:?}", rgb_enc.encode_stats()).is_empty());
+        rgb_enc.set_aq_controller(None);
+        #[cfg(feature = "parallel")]
+        assert!(rgb_enc.inner().is_some());
+        #[cfg(feature = "zencodec")]
+        {
+            let _ = crate::codec::JpegEncoderConfig::cmyk(std::hint::black_box(85.0));
+            let _ = crate::codec::JpegEncoderConfig::ycck(
+                std::hint::black_box(85.0),
+                std::hint::black_box(ChromaSubsampling::Quarter),
+            );
+            let _ = rgb_enc.output_lag_rows();
+        }
+        #[cfg(feature = "__diagnostics")]
+        {
+            let mut diag_cmyk = cmyk_cfg
+                .encode_from_bytes(8, 8, PixelLayout::Cmyk8)
+                .unwrap();
+            assert!(diag_cmyk.capture_diagnostics().is_err());
+            let mut diag_rgb = EncoderConfig::ycbcr(85, ChromaSubsampling::None)
+                .encode_from_bytes(8, 8, PixelLayout::Rgb8Srgb)
+                .unwrap();
+            assert!(diag_rgb.capture_diagnostics().is_ok());
+            let diag_px = vec![128u8; 8 * 8 * 3];
+            diag_rgb.push_packed(&diag_px, enough::Unstoppable).unwrap();
+            assert!(diag_rgb.capture_diagnostics().is_err());
+        }
+        let stride = 8 * 3 + 4;
+        let strided_rgb = vec![128u8; stride * 8];
+        rgb_enc
+            .push(&strided_rgb, 8, stride, enough::Unstoppable)
+            .unwrap();
+        assert!(rgb_enc.finish().unwrap().starts_with(&[0xFF, 0xD8]));
+
+        #[cfg(feature = "parallel")]
+        {
+            let par_rgb = vec![128u8; 64 * 64 * 3];
+            let par_jpeg = EncoderConfig::ycbcr(85, ChromaSubsampling::None)
+                .encode_bytes_parallel(&par_rgb, 64, 64)
+                .unwrap();
+            assert!(par_jpeg.starts_with(&[0xFF, 0xD8]));
+        }
     }
 }

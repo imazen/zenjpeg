@@ -263,6 +263,22 @@ pub enum ColorMode {
     /// stains) where cross-channel bleed from a color transform is
     /// unacceptable.
     Rgb,
+
+    /// 4-component CMYK passthrough (no color transform, always 4:4:4).
+    ///
+    /// Channels are stored verbatim as 4 components (IDs `1..=4`) with an
+    /// Adobe `APP14` marker (`transform = 0`, no JFIF `APP0`), matching
+    /// libjpeg's `JCS_CMYK`. Requires [`PixelLayout::Cmyk8`] in
+    /// Adobe-inverted polarity (`0` = 100% ink, `255` = 0% ink).
+    Cmyk,
+
+    /// 4-component YCCK with configurable chroma subsampling.
+    ///
+    /// Converts Adobe-inverted `(C, M, Y)` to `(R' = 255 - C, G' = 255 - M,
+    /// B' = 255 - Y)` → full-range BT.601 `(Y, Cb, Cr)` while passing `K`
+    /// verbatim as component 4, with Adobe `APP14` (`transform = 2`, no JFIF
+    /// `APP0`), matching libjpeg's `JCS_YCCK`. Requires [`PixelLayout::Cmyk8`].
+    Ycck { subsampling: ChromaSubsampling },
 }
 
 impl Default for ColorMode {
@@ -282,7 +298,11 @@ impl ColorMode {
     pub(crate) fn allows_jfif(self) -> bool {
         match self {
             ColorMode::YCbCr { .. } | ColorMode::Grayscale => true,
-            ColorMode::Rgb | ColorMode::Xyb { .. } | ColorMode::QYbr { .. } => false,
+            ColorMode::Rgb
+            | ColorMode::Cmyk
+            | ColorMode::Ycck { .. }
+            | ColorMode::Xyb { .. }
+            | ColorMode::QYbr { .. } => false,
         }
     }
 }
@@ -498,6 +518,13 @@ pub enum PixelLayout {
     /// `YCbCr8`. Samples are clamped to 0..=255.5 (Cb and Cr of 8-bit RGB
     /// reach 255.5), and NaN reads as 0.
     YCbCrF32,
+
+    // === 4-channel CMYK (Adobe-inverted: 0 = full ink, 255 = no ink) ===
+    /// CMYK interleaved, 4 bytes/pixel, u8 in Adobe-inverted polarity
+    /// (`0` = 100% ink, `255` = 0% ink), matching `PixelFormat::Cmyk` and
+    /// `zenpixels::SampleLayout::CMYK8_INVERTED`. Requires [`ColorMode::Cmyk`]
+    /// or [`ColorMode::Ycck`].
+    Cmyk8,
 }
 
 impl PixelLayout {
@@ -512,7 +539,8 @@ impl PixelLayout {
             | Self::Rgba8Srgb
             | Self::Bgrx8Srgb
             | Self::Bgra8Srgb
-            | Self::GrayF32Linear => 4,
+            | Self::GrayF32Linear
+            | Self::Cmyk8 => 4,
             Self::Rgb16Linear => 6,
             Self::Rgbx16Linear | Self::Rgba16Linear => 8,
             Self::RgbF32Linear | Self::YCbCrF32 => 12,
@@ -538,8 +566,15 @@ impl PixelLayout {
             | Self::Rgbx16Linear
             | Self::Rgba16Linear
             | Self::RgbxF32Linear
-            | Self::RgbaF32Linear => 4,
+            | Self::RgbaF32Linear
+            | Self::Cmyk8 => 4,
         }
+    }
+
+    /// Whether this is a 4-channel Adobe-inverted CMYK format.
+    #[must_use]
+    pub const fn is_cmyk(&self) -> bool {
+        matches!(self, Self::Cmyk8)
     }
 
     /// Whether this is a grayscale format.
@@ -1495,8 +1530,8 @@ impl From<crate::types::PixelFormat> for PixelLayout {
             PixelFormat::RgbF32 => Self::RgbF32Linear,
             PixelFormat::RgbaF32 => Self::RgbaF32Linear,
 
-            // CMYK → treat as RGB (best effort, will be converted)
-            PixelFormat::Cmyk => Self::Rgba8Srgb,
+            // CMYK → native 4-channel inverted CMYK layout
+            PixelFormat::Cmyk => Self::Cmyk8,
         }
     }
 }
@@ -1714,6 +1749,10 @@ mod tests {
             PixelLayout::from(PixelFormat::GrayF32),
             PixelLayout::GrayF32Linear
         );
+        assert_eq!(
+            PixelLayout::from(std::hint::black_box(PixelFormat::Cmyk)),
+            PixelLayout::Cmyk8
+        );
     }
 
     #[test]
@@ -1750,6 +1789,10 @@ mod tests {
         assert_eq!(
             PixelFormat::from(PixelLayout::RgbaF32Linear),
             PixelFormat::RgbaF32
+        );
+        assert_eq!(
+            PixelFormat::from(std::hint::black_box(PixelLayout::Cmyk8)),
+            PixelFormat::Cmyk
         );
     }
 

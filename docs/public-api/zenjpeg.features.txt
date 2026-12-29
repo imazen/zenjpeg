@@ -13,7 +13,7 @@
 #   pub types (struct/enum/trait/alias)        72
 #   pub consts/statics                         30
 #   free functions                             19
-#   inherent methods                          138
+#   inherent methods                          140
 #   struct fields                             125
 #   enum variants                             124
 #   re-exports                                 29
@@ -22,7 +22,7 @@
 #   auto-trait exceptions                      11
 #
 # per-module pub lines:
-#   (root)                           88
+#   (root)                           90
 #   container                       211
 #   decoder                          10
 #   encoder                          14
@@ -32,7 +32,7 @@
 #   restoration                      15
 #   ultrahdr                         83
 
-## items (537 lines)
+## items (539 lines)
 
 #[non_exhaustive] pub enum container::metadata::ItemKind<'a>
 pub container::metadata::ItemKind::Adobe(container::metadata::Adobe)
@@ -539,6 +539,7 @@ pub struct JpegEncodeJob
 pub fn JpegEncodeJob::native_row_encoder_header_bound(self, &zencodec::encode_plan::EncodeDeclaration, &zencodec::info::ImageInfo, zencodec::metadata::MetadataPolicy, usize) -> core::result::Result<JpegHeaderBoundNativeEncoder, whereat::at::At<zencodec::error::CodecError>>
 pub struct JpegEncoder
 pub struct JpegEncoderConfig
+pub fn JpegEncoderConfig::cmyk(f32) -> Self
 pub fn JpegEncoderConfig::encode(&self, zenpixels::pixel::view::PixelView<'_>) -> core::result::Result<zencodec::output::EncodeOutput, whereat::at::At<zencodec::error::CodecError>>
 pub fn JpegEncoderConfig::from_preset(&str, f32) -> core::option::Option<Self>
 pub fn JpegEncoderConfig::grayscale(f32) -> Self
@@ -551,6 +552,7 @@ pub fn JpegEncoderConfig::with_huffman(self, impl core::convert::Into<encoder::H
 pub fn JpegEncoderConfig::with_progressive(self, impl core::convert::Into<encoder::ProgressiveScanMode>) -> Self
 pub fn JpegEncoderConfig::with_subsampling(self, encoder::ChromaSubsampling) -> Self
 pub fn JpegEncoderConfig::ycbcr(f32, encoder::ChromaSubsampling) -> Self
+pub fn JpegEncoderConfig::ycck(f32, encoder::ChromaSubsampling) -> Self
 pub struct JpegHeaderBoundNativeEncoder
 pub fn JpegHeaderBoundNativeEncoder::consume_output(&mut self, usize)
 pub fn JpegHeaderBoundNativeEncoder::finish_verified(self, &zencodec::output_info::OutputInfo, &zencodec::info::ImageInfo) -> core::result::Result<zencodec::output::EncodeOutput, whereat::at::At<zencodec::error::CodecError>>
