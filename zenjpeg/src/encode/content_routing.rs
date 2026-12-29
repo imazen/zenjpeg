@@ -269,6 +269,75 @@ mod tests {
     }
 
     #[test]
+    fn subsampling_request_matches_features_and_offer_satisfaction() {
+        let req = subsampling_request();
+        match req.select() {
+            Select::Names(names) => assert_eq!(names, SUBSAMPLING_FEATURES),
+            other => panic!("expected Select::Names, got {other:?}"),
+        }
+
+        let complete_owned = make_owned(&complete_pairs(&base_photo()));
+        let complete_cells: Vec<FeatureResult<'_>> = complete_owned
+            .features()
+            .iter()
+            .map(OwnedFeatureResult::as_ref)
+            .collect();
+        let complete_offer = Offer::new(&complete_cells, Provenance::new("test"));
+        assert!(complete_offer.satisfies(&req));
+
+        let empty_offer = Offer::new(&[], Provenance::new("empty"));
+        assert!(!empty_offer.satisfies(&req));
+    }
+
+    #[test]
+    fn float_coercion_handles_valid_range_overflow_and_bool_fallbacks() {
+        assert_eq!(u32_of(None), None);
+        assert_eq!(u32_of(Some(Value::U32(42))), Some(42));
+        assert_eq!(u32_of(Some(Value::F32(1200.0))), Some(1200));
+        assert_eq!(u32_of(Some(Value::F32(-1.0))), None);
+        assert_eq!(u32_of(Some(Value::F32(1e20))), None);
+        assert_eq!(u32_of(Some(Value::F32(f32::NAN))), None);
+
+        assert_eq!(bool_of(None), None);
+        assert_eq!(bool_of(Some(Value::Bool(true))), Some(true));
+        assert_eq!(bool_of(Some(Value::Bool(false))), Some(false));
+        assert_eq!(bool_of(Some(Value::F32(1.0))), Some(true));
+        assert_eq!(bool_of(Some(Value::F32(0.0))), Some(false));
+        assert_eq!(bool_of(Some(Value::F32(f32::NAN))), None);
+
+        // Verify float-encoded count/bool features round-trip through Offer routing.
+        let mut pairs = complete_pairs(&ChromaRoutingSignals {
+            flat_color_block_ratio: 0.55,
+            distinct_color_bins: 1200,
+            uniformity: 0.85,
+            edge_slope_stdev: 44.0,
+            skin_tone_fraction: 0.0,
+            palette_fits_in_256: false,
+            is_grayscale: false,
+            cb_peak_sharpness: 18.0,
+            cr_peak_sharpness: 6.0,
+        });
+        for (name, val) in &mut pairs {
+            match *name {
+                "distinct_color_bins" => *val = Value::F32(1200.0),
+                "palette_fits_in_256" => *val = Value::F32(1.0),
+                "is_grayscale" => *val = Value::F32(0.0),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            recommend_subsampling_owned(&make_owned(&pairs)),
+            Some(ChromaSubsampling::None)
+        );
+        for (name, val) in &mut pairs {
+            if *name == "distinct_color_bins" {
+                *val = Value::F32(1e20);
+            }
+        }
+        assert_eq!(recommend_subsampling_owned(&make_owned(&pairs)), None);
+    }
+
+    #[test]
     fn missing_or_non_finite_feature_returns_none_never_silently_disabling_vetoes() {
         let empty = OwnedOffer::new(Vec::new(), Provenance::new("empty"));
         assert_eq!(recommend_subsampling_owned(&empty), None);
