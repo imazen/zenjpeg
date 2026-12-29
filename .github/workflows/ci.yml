@@ -120,12 +120,14 @@ jobs:
 
       - name: Test (all user features)
         if: matrix.suite == 'platform'
-        run: cargo nextest run -p zenjpeg --cargo-profile ci --no-fail-fast --features "parallel,ultrahdr,zencodec,controlled-decode,inventory,extended-metadata,metadata-rewrite,layout,fast-restoration,smart-restoration" --lib --tests
+        run: cargo nextest run -p zenjpeg --cargo-profile ci --no-fail-fast --features "analyzer-offer,parallel,ultrahdr,zencodec,controlled-decode,inventory,extended-metadata,metadata-rewrite,layout,fast-restoration,smart-restoration" --lib --tests
 
       # nextest does not run doctests.
       - name: Doctests
         if: matrix.os == 'ubuntu-latest' && matrix.suite == 'platform'
-        run: cargo test -p zenjpeg --profile ci --doc
+        run: |
+          cargo test -p zenjpeg --profile ci --doc
+          cargo test -p zenjpeg --profile ci --doc --features analyzer-offer
 
       - name: Build pinned native-precision JPEG oracle
         if: matrix.suite == 'references'
@@ -594,6 +596,9 @@ jobs:
         run: |
           cargo clippy -p zenjpeg --lib --test restoration --no-default-features --features fast-restoration -- -D warnings
           cargo clippy -p zenjpeg --lib --test restoration --features smart-restoration -- -D warnings
+
+      - name: Clippy (analyzer-offer)
+        run: cargo clippy -p zenjpeg --lib --tests --features analyzer-offer -- -D warnings
 
 
   fmt:

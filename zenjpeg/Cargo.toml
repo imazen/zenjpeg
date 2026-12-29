@@ -300,6 +300,10 @@ fast-restoration = ["dep:zensr", "zensr/fast-jpeg-restoration", "metadata"]
 # two-way `zenanalyze-api` offer reuse on top of `fast-restoration`. Strictly
 # additive: never alters `Restoration::fast()` or `Routing::Auto`.
 smart-restoration = ["fast-restoration", "zensr/smart-jpeg-restoration", "dep:zenanalyze-api"]
+# Opt-in YCbCr chroma-subsampling routing (`encoder::content_routing`) consuming
+# a caller-supplied `zenanalyze-api` offer. Depends only on the lightweight
+# `zenanalyze-api` contract crate, never on an analyzer implementation.
+analyzer-offer = ["dep:zenanalyze-api"]
 # Self-documenting pipeline node definitions (EncodeJpeg, DecodeJpeg)
 # zennode = ["dep:zennode", "zencodec"]
 

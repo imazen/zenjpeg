@@ -95,6 +95,8 @@ mod symbol_stream;
 // v2 types moved to encode root (v2/mod.rs re-exports these for compatibility)
 pub mod auto_pick;
 pub mod byte_encoders;
+#[cfg(feature = "analyzer-offer")]
+pub mod content_routing;
 #[cfg(feature = "__diagnostics")]
 #[doc(hidden)]
 pub mod diagnostics;

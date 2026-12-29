@@ -152,6 +152,7 @@
 //! | `controlled-decode` | no | `zencodec` controlled decoding within a storage budget |
 //! | `fast-restoration` | no | Realtime ×1 neural JPEG artifact removal with DCT consistency projection |
 //! | `smart-restoration` | no | Learned pixel+coefficient smart routing and `zenanalyze-api` offer reuse |
+//! | `analyzer-offer` | no | YCbCr chroma-subsampling routing from a shared `zenanalyze-api` offer (`encoder::content_routing`) |
 //!
 //! Features whose names start with `__` are internal and unstable: tests,
 //! benchmarks, research and diagnostics. They are not covered by semver.

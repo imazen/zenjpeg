@@ -1,5 +1,5 @@
 # zenjpeg public API — additions from non-default features
-# features: controlled-decode,extended-jpeg,extended-metadata,fast-restoration,inventory,layout,metadata,metadata-rewrite,parallel,recompress,smart-restoration,ultrahdr,zencodec
+# features: analyzer-offer,controlled-decode,extended-jpeg,extended-metadata,fast-restoration,inventory,layout,metadata,metadata-rewrite,parallel,recompress,smart-restoration,ultrahdr,zencodec
 # (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
 # Encodings: crate-name prefix stripped; auto traits collapse to a
 # count + exceptions; trait impls collapse to one roster line per
@@ -9,10 +9,10 @@
 
 ## summary
 #
-#   pub modules                                 5
+#   pub modules                                 6
 #   pub types (struct/enum/trait/alias)        72
-#   pub consts/statics                         30
-#   free functions                             19
+#   pub consts/statics                         31
+#   free functions                             22
 #   inherent methods                          140
 #   struct fields                             125
 #   enum variants                             124
@@ -25,14 +25,14 @@
 #   (root)                           90
 #   container                       211
 #   decoder                          10
-#   encoder                          14
+#   encoder                          19
 #   layout                           67
 #   metadata                          1
 #   recompress                       53
 #   restoration                      15
 #   ultrahdr                         83
 
-## items (539 lines)
+## items (544 lines)
 
 #[non_exhaustive] pub enum container::metadata::ItemKind<'a>
 pub container::metadata::ItemKind::Adobe(container::metadata::Adobe)
@@ -260,6 +260,11 @@ pub const fn restoration::Restoration::require_projection(self, bool) -> Self [a
 pub const fn restoration::Restoration::smart() -> Self [also: (root)]
 pub fn decoder::ScanlineReader<'a>::gain_map_jpeg(&self) -> core::option::Option<&[u8]>
 pub fn encoder::auto_pick::AutoPick::parallel_candidates(self, bool) -> Self
+pub mod encoder::content_routing
+pub const encoder::content_routing::SUBSAMPLING_FEATURES: &[&str]
+pub fn encoder::content_routing::recommend_subsampling(&zenanalyze_api::Offer<'_>) -> core::option::Option<encoder::ChromaSubsampling>
+pub fn encoder::content_routing::recommend_subsampling_owned(&zenanalyze_api::OwnedOffer) -> core::option::Option<encoder::ChromaSubsampling>
+pub fn encoder::content_routing::subsampling_request() -> zenanalyze_api::Request<'static>
 #[non_exhaustive] pub enum encoder::ParallelEncoding
 pub encoder::ParallelEncoding::Auto
 pub fn encoder::EncoderConfig::encode_bytes_parallel(&self, &[u8], u32, u32) -> encoder::Result<alloc::vec::Vec<u8>>
