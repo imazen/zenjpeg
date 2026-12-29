@@ -9,10 +9,10 @@
 
 ## summary
 #
-#   pub modules                                90
+#   pub modules                                91
 #   pub types (struct/enum/trait/alias)       352
-#   pub consts/statics                        416
-#   free functions                            386
+#   pub consts/statics                        417
+#   free functions                            391
 #   inherent methods                         1334
 #   struct fields                             816
 #   enum variants                             606
@@ -29,8 +29,8 @@
 #   decode                          427
 #   decoder                          50
 #   detect                           46
-#   encode                         1654
-#   encoder                         190
+#   encode                         1659
+#   encoder                         192
 #   entropy                         100
 #   foundation                      360
 #   heuristics                        3
@@ -46,7 +46,7 @@
 #   types                           139
 #   ultrahdr                         11
 
-## items (3820 lines)
+## items (3825 lines)
 
 #[non_exhaustive] #[repr(u8)] pub enum types::ColorSpace [also: decode]
 #[non_exhaustive] pub enum decode::ChromaUpsampling
@@ -287,6 +287,7 @@ pub const color::xyb::SCALED_XYB_OFFSET: [f32; 3]
 pub const color::xyb::SCALED_XYB_SCALE: [f32; 3]
 pub const encode::Pixel::LAYOUT: encode::encoder_types::PixelLayout
 pub const encode::byte_encoders::Pixel::LAYOUT: encode::encoder_types::PixelLayout
+pub const encode::content_routing::SUBSAMPLING_FEATURES: &[&str]
 pub const encode::tables::BASE_QUANT_STD: [f32; 128] [also: encoder::tables]
 pub const encode::tables::BASE_QUANT_XYB: [f32; 192] [also: encoder::tables]
 pub const encode::tables::BASE_QUANT_YCBCR: [f32; 192] [also: encoder::tables]
@@ -862,6 +863,9 @@ pub fn encode::chroma::gamma_aware_strip_440(&[u8], &mut [f32], &mut [f32], &mut
 pub fn encode::config::ComputedConfig::clone(&self) -> encode::config::ComputedConfig
 pub fn encode::config::ComputedConfig::default() -> Self
 pub fn encode::config::ComputedConfig::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn encode::content_routing::recommend_subsampling(&zenanalyze_api::Offer<'_>) -> core::option::Option<encode::encoder_types::ChromaSubsampling> [also: encoder::content_routing]
+pub fn encode::content_routing::recommend_subsampling_owned(&zenanalyze_api::OwnedOffer) -> core::option::Option<encode::encoder_types::ChromaSubsampling> [also: encoder::content_routing]
+pub fn encode::content_routing::subsampling_request() -> zenanalyze_api::Request<'static>
 pub fn encode::dct::aan_forward_dct_8x8(&[f32; 64]) -> [f32; 64]
 pub fn encode::dct::forward_dct_8x8(&[f32; 64]) -> [f32; 64]
 pub fn encode::dct::forward_dct_8x8_scalar(&[f32; 64]) -> [f32; 64]
@@ -2226,6 +2230,7 @@ pub mod encode::bdrd_trace
 pub mod encode::byte_encoders
 pub mod encode::chroma
 pub mod encode::config
+pub mod encode::content_routing
 pub mod encode::dct
 pub mod encode::deringing
 pub mod encode::diagnostics

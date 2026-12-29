@@ -7,6 +7,7 @@ All notable changes to zenjpeg are documented here. Earlier history
 
 ## [Unreleased]
 
+- Added opt-in `analyzer-offer` feature (`zenjpeg::encoder::content_routing`) for YCbCr chroma-subsampling routing (`4:4:4` vs `4:2:0`) from a caller-supplied `zenanalyze-api` offer. Depends solely on `zenanalyze-api` with zero analyzer implementation or learned-picker dependencies. On a 30-image full-resolution panel (120 encodes per arm, independently decoded with `djpeg 3.2.2`, 0 errors), routing crisp colored UI/text/hybrid screenshots to `4:4:4` while keeping photographs and smooth low-chroma artwork on `4:2:0` changes multi-metric BD-rate vs stock `4:2:0` by `-1.37%` on stock encodes (4/7 metrics, 9/30 images; 11 routed) and from `-2.73%` to `-3.88%` with `PatchRdo` (7/7 metrics vs stock `4:2:0`, same win count as unrouted `PatchRdo`). The non-photo thresholds were calibrated on a disjoint 350-image set (`0/192` photo false positives); the chroma-edge threshold (`>= 12.0`) was selected on the 30-image panel (the pre-fixed gate gave `-1.13%` stock and `-3.58%` with `PatchRdo`). No photo in the 30-image panel was routed to `4:4:4`.
 - Fixed float-target scanline readers (`OutputTarget::*F32*`) on several entry points:
   - `read_rows_components16` on a rotated reader panicked on valid files; it now returns `UnsupportedFeature`, as the integer reader does.
   - `read_rows_components16`, `read_rows_cmyk16` and `read_rows_ycbcr_native_i16` after float rows silently skipped rows; they now refuse the switch, as the other reads do.

@@ -160,6 +160,8 @@ pub use crate::encode::HuffmanSymbolFrequencies;
 pub use crate::encode::Stop;
 pub use crate::encode::auto_pick;
 pub use crate::encode::byte_encoders::{BytesEncoder, Pixel, RgbEncoder, YCbCrPlanarEncoder};
+#[cfg(feature = "analyzer-offer")]
+pub use crate::encode::content_routing;
 pub use crate::encode::encoder_config::EncoderConfig;
 #[cfg(feature = "__boundary-rd")]
 pub use crate::encode::encoder_config::{

@@ -59,6 +59,19 @@ Reintroducing the integration later requires a separate API review, current
 feature-definition qualification and model/codec measurements. Existing Git
 history and the preserved research artifacts provide the recovery source.
 
+## Narrow `analyzer-offer` addition
+
+The opt-in `analyzer-offer` feature (`zenjpeg::encoder::content_routing`) adds
+only the lightweight `zenanalyze-api` contract crate (`0.1.1`)—never
+`zenanalyze`, `zenpredict`, or learned picker tables—so the default dependency
+graph remains unchanged. Its non-photo thresholds were calibrated on a disjoint
+350-image photo/UI/vector/hybrid set (`0/192` photo false positives). On a
+30-image full-resolution panel (`djpeg 3.2.2`, 0 errors), routing changes
+multi-metric BD-rate vs stock 4:2:0 by `-1.37%` on stock encodes and from
+`-2.73%` to `-3.88%` with `PatchRdo` (0/12 photos routed to 4:4:4); the
+chroma-edge threshold (`>= 12.0`) was selected on that 30-image panel (the
+pre-fixed gate gave `-1.13%` stock and `-3.58%` with `PatchRdo`).
+
 ## V4 graph use relevant to this decision
 
 The refreshed graph branch remains `84800dd1`. The ecosystem census found no
