@@ -16,8 +16,8 @@ use alloc::vec::Vec;
 use enough::Stop;
 use zenpixels::PixelRect;
 use zenpsy_api::{
-    Direction, EvalOpts, InputFormatPreference, MapView, PrepareReference, PreparedReference,
-    WarmReference,
+    Direction, ErrorKind as MetricErrorKind, EvalOpts, InputFormatPreference, MapView, MetricError,
+    PrepareReference, PreparedReference, ScoreScale, WarmReference,
 };
 
 use crate::encode::byte_encoders::{BytesEncoder, PreparedBytesRdo};
@@ -87,8 +87,10 @@ impl Default for MapAqConfig {
 
 impl MapAqConfig {
     /// Balanced default tuned across photographic and UI content: `strength = 0.6`,
-    /// `iterations = 2`, `MapBlockPool::Rms`, `MapCenterMode::ActiveGeomMean` with
-    /// `preserve_geom_mean = true` to avoid bitrate drift on sparse images.
+    /// `iterations = 2`, `MapBlockPool::Rms`, `MapCenterMode::ActiveGeomMean`,
+    /// `mult_bounds = [2/3, 1.5]` (verified `1.5×` OOD safety clamp preventing worst-case
+    /// block-ratio spikes while preserving BD-rate gain), and `preserve_geom_mean = true`
+    /// to avoid bitrate drift on sparse images.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -100,8 +102,8 @@ impl MapAqConfig {
             error_floor: 0.15,
             max_log_down: 1.0,
             max_log_up: 1.4,
-            min_mult: 0.25,
-            max_mult: 4.0,
+            min_mult: 2.0 / 3.0,
+            max_mult: 1.5,
             lambda_bias: 1.0,
             chroma_strength: 1.0,
             preserve_geom_mean: true,
@@ -667,6 +669,30 @@ fn pool_map_to_luma_blocks(
     pool: MapBlockPool,
     out: &mut [f64],
 ) -> zenpsy_api::MetricResult<()> {
+    // Normalize spatial error maps onto a common degree-1 amplitude scale before pooling:
+    // - `PerceptualDistance` / `Unspecified`: already degree-1 amplitude (`d ∝ amp`).
+    // - `LinearEnergy`: quadratic distortion energy (`d ∝ amp²`), normalized via `sqrt(d)` so
+    //   `Mean`/`Rms`/`P4` and log-domain updates are dimensionally identical across scale kinds.
+    // - `Psychophysical` or unrecognized scales: fail closed instead of silently mis-steering on
+    //   a concave/saturating curve.
+    let sqrt_energy = match map.spec.scale() {
+        ScoreScale::PerceptualDistance | ScoreScale::Unspecified => false,
+        ScoreScale::LinearEnergy => true,
+        ScoreScale::Psychophysical => {
+            return zenpsy_api::fail(
+                MetricError::new(MetricErrorKind::InvalidConfig).with_message(
+                    "map_aq requires a PerceptualDistance or LinearEnergy spatial map, not Psychophysical",
+                ),
+            );
+        }
+        _ => {
+            return zenpsy_api::fail(
+                MetricError::new(MetricErrorKind::InvalidConfig)
+                    .with_message("map_aq encountered unsupported spatial map ScoreScale"),
+            );
+        }
+    };
+
     for by in 0..y_bh {
         let py = (by * 8) as u32;
         if py >= height {
@@ -683,7 +709,8 @@ fn pool_map_to_luma_blocks(
             let mut acc = 0.0f64;
             let covered = map.visit_rect_densities(rect, |area, d| {
                 let a = area as f64;
-                let v = d.max(0.0);
+                let raw = d.max(0.0);
+                let v = if sqrt_energy { raw.sqrt() } else { raw };
                 match pool {
                     MapBlockPool::Mean => acc += v * a,
                     MapBlockPool::Rms => acc += v * v * a,
@@ -1743,5 +1770,71 @@ mod tests {
             photo_col_mean < 0.25 && ui_col_mean > 0.75,
             "expected clean hybrid tile separation, got photo={photo_col_mean:.3} ui={ui_col_mean:.3}"
         );
+    }
+
+    #[test]
+    fn map_aq_score_scale_parity_and_fail_closed_psychophysical() {
+        let (w, h) = (16u32, 16u32);
+        let (bw, bh) = (2usize, 2usize);
+        let mut amp_vals = vec![0.0f32; (w * h) as usize];
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                amp_vals[y * (w as usize) + x] = 0.25 + ((x * 3 + y * 5) % 17) as f32 * 0.15;
+            }
+        }
+        let energy_vals: Vec<f32> = amp_vals.iter().map(|&a| a * a).collect();
+
+        let pd_spec = ScoreSpec::new("pd.map", Direction::Lower)
+            .with_perfect(0.0)
+            .with_scale(ScoreScale::PerceptualDistance);
+        let en_spec = ScoreSpec::new("en.map", Direction::Lower)
+            .with_perfect(0.0)
+            .with_scale(ScoreScale::LinearEnergy);
+        let psy_spec = ScoreSpec::new("psy.map", Direction::Higher)
+            .with_perfect(100.0)
+            .with_scale(ScoreScale::Psychophysical);
+
+        let pd_map = MapView::from_f32(&pd_spec, &amp_vals, w, h).unwrap();
+        let en_map = MapView::from_f32(&en_spec, &energy_vals, w, h).unwrap();
+        let psy_map = MapView::from_f32(&psy_spec, &amp_vals, w, h).unwrap();
+
+        for pool in [MapBlockPool::Mean, MapBlockPool::Rms, MapBlockPool::P4] {
+            let mut out_pd = vec![0.0f64; bw * bh];
+            let mut out_en = vec![0.0f64; bw * bh];
+            pool_map_to_luma_blocks(&pd_map, w, h, bw, bh, pool, &mut out_pd).unwrap();
+            pool_map_to_luma_blocks(&en_map, w, h, bw, bh, pool, &mut out_en).unwrap();
+            for i in 0..out_pd.len() {
+                assert!(
+                    (out_pd[i] - out_en[i]).abs() < 1e-5,
+                    "LinearEnergy sqrt normalization must match PerceptualDistance for {pool:?} block {i}: pd={} vs en={}",
+                    out_pd[i],
+                    out_en[i]
+                );
+            }
+        }
+
+        // Psychophysical maps must fail closed instead of silently steering on a concave curve.
+        let mut out_psy = vec![0.0f64; bw * bh];
+        let err = pool_map_to_luma_blocks(&psy_map, w, h, bw, bh, MapBlockPool::Rms, &mut out_psy)
+            .expect_err("Psychophysical map must fail closed");
+        assert_eq!(err.error().kind(), MetricErrorKind::InvalidConfig);
+    }
+
+    #[test]
+    fn map_aq_default_clamps_within_1p5x_bounds() {
+        let cfg = MapAqConfig::default();
+        assert!((cfg.min_mult - (2.0 / 3.0)).abs() < 1e-6);
+        assert!((cfg.max_mult - 1.5).abs() < 1e-6);
+
+        // Extreme 1000:1 distortion ratio must stay strictly clamped inside [2/3, 1.5].
+        let mut lams = vec![1.0f32; 4];
+        let errs = [0.001, 0.001, 1.0, 100.0];
+        apply_scale_invariant_update(&mut lams, &errs, None, &cfg, 2.5);
+        for &v in &lams {
+            assert!(
+                v >= cfg.min_mult - 1e-6 && v <= cfg.max_mult + 1e-6,
+                "default MapAqConfig multiplier {v} escaped [2/3, 1.5]"
+            );
+        }
     }
 }
