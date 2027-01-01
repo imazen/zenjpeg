@@ -13,7 +13,7 @@
 #   pub types (struct/enum/trait/alias)        72
 #   pub consts/statics                         31
 #   free functions                             22
-#   inherent methods                          140
+#   inherent methods                          142
 #   struct fields                             125
 #   enum variants                             124
 #   re-exports                                 29
@@ -25,14 +25,14 @@
 #   (root)                           90
 #   container                       211
 #   decoder                          10
-#   encoder                          19
+#   encoder                          21
 #   layout                           67
 #   metadata                          1
 #   recompress                       53
 #   restoration                      15
 #   ultrahdr                         83
 
-## items (544 lines)
+## items (546 lines)
 
 #[non_exhaustive] pub enum container::metadata::ItemKind<'a>
 pub container::metadata::ItemKind::Adobe(container::metadata::Adobe)
@@ -265,6 +265,8 @@ pub const encoder::content_routing::SUBSAMPLING_FEATURES: &[&str]
 pub fn encoder::content_routing::recommend_subsampling(&zenanalyze_api::Offer<'_>) -> core::option::Option<encoder::ChromaSubsampling>
 pub fn encoder::content_routing::recommend_subsampling_owned(&zenanalyze_api::OwnedOffer) -> core::option::Option<encoder::ChromaSubsampling>
 pub fn encoder::content_routing::subsampling_request() -> zenanalyze_api::Request<'static>
+pub fn encoder::ChromaSubsampling::from_offer(&zenanalyze_api::Offer<'_>, impl core::convert::Into<encoder::Quality>) -> core::option::Option<Self>
+pub fn encoder::ChromaSubsampling::from_owned_offer(&zenanalyze_api::OwnedOffer, impl core::convert::Into<encoder::Quality>) -> core::option::Option<Self>
 #[non_exhaustive] pub enum encoder::ParallelEncoding
 pub encoder::ParallelEncoding::Auto
 pub fn encoder::EncoderConfig::encode_bytes_parallel(&self, &[u8], u32, u32) -> encoder::Result<alloc::vec::Vec<u8>>
