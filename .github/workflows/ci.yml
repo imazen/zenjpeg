@@ -55,7 +55,7 @@ jobs:
             suite: features
             label: Linux extended and internal features
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@nextest
 
@@ -90,7 +90,7 @@ jobs:
 
       - name: Restore test corpora
         id: corpus
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           path: .corpus-cache
           key: corpus-${{ runner.os }}-${{ hashFiles('zenjpeg/examples/metadata_corpus_prefetch.rs') }}
@@ -109,7 +109,7 @@ jobs:
       # Saved before the tests so a failing test run still keeps the corpora.
       - name: Save test corpora
         if: steps.corpus.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@v6
         with:
           path: .corpus-cache
           key: corpus-${{ runner.os }}-${{ hashFiles('zenjpeg/examples/metadata_corpus_prefetch.rs') }}
@@ -224,7 +224,7 @@ jobs:
     env:
       CROSS_CONTAINER_OPTS: --security-opt seccomp=unconfined
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@cross
 
@@ -263,7 +263,7 @@ jobs:
       # target dir, so the host build gets its own.
       - name: Restore test corpora
         id: corpus
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           path: .corpus-cache
           key: corpus-${{ runner.os }}-${{ hashFiles('zenjpeg/examples/metadata_corpus_prefetch.rs') }}
@@ -284,7 +284,7 @@ jobs:
       # Saved before the tests so a failing test run still keeps the corpora.
       - name: Save test corpora
         if: steps.corpus.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@v6
         with:
           path: .corpus-cache
           key: corpus-${{ runner.os }}-${{ hashFiles('zenjpeg/examples/metadata_corpus_prefetch.rs') }}
@@ -304,7 +304,7 @@ jobs:
     name: Build (wasm32-wasip1)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-wasip1
@@ -410,7 +410,7 @@ jobs:
           - macos-latest
           - windows-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Clone required submodules (skip skcms — not needed, hosted on unreliable skia.googlesource.com)
         shell: bash
         timeout-minutes: 10
@@ -524,7 +524,7 @@ jobs:
     name: Clippy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -605,7 +605,7 @@ jobs:
     name: Format
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -641,7 +641,7 @@ jobs:
     name: Public API surface
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Clone sibling repos
@@ -675,7 +675,7 @@ jobs:
     name: MSRV
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@cargo-hack
 
@@ -714,7 +714,7 @@ jobs:
     name: Coverage
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@cargo-llvm-cov
 
@@ -750,7 +750,7 @@ jobs:
         run: cargo llvm-cov -p zenjpeg --lcov --output-path lcov.info
 
       - name: Upload coverage
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@v7
         with:
           files: lcov.info
           fail_ci_if_error: false
