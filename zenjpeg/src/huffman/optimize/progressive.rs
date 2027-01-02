@@ -236,6 +236,7 @@ impl ProgressiveTokenBuffer {
     /// Starts a new scan.
     pub fn start_scan(&mut self, context: u8, ss: u8, se: u8, ah: u8, al: u8) {
         let mut info = ScanTokenInfo::new(context, ss, se, ah, al);
+        info.count_only = self.count_only;
         info.token_offset = self.tokens.len();
         self.scan_info.push(info);
     }
@@ -258,6 +259,7 @@ impl ProgressiveTokenBuffer {
         } else {
             ScanTokenInfo::with_capacity_refinement(context, ss, se, ah, al, num_blocks)?
         };
+        info.count_only = self.count_only;
         info.token_offset = self.tokens.len();
         self.scan_info.push(info);
         Ok(())
@@ -866,7 +868,6 @@ impl ProgressiveTokenBuffer {
         // directly instead of re-acquiring `scan_info.last_mut()` per call.
         // The entry is pushed back before `end_scan`. All fallible setup above
         // is complete, so nothing between the pop and the push-back can bail.
-        let count_only = self.count_only;
         let mut info = self
             .scan_info
             .pop()
@@ -881,18 +882,13 @@ impl ProgressiveTokenBuffer {
                         &mut info,
                         eob_run,
                         &pending_refbits,
-                        count_only,
                     );
                     pending_refbits.clear();
                     eob_run = 0;
                 }
-                // mark_restart() inlined for the hoisted info
-                if !count_only {
-                    info.restarts.push(if info.is_refinement() {
-                        info.ref_tokens.len()
-                    } else {
-                        self.tokens.len() - info.token_offset
-                    });
+                // mark_restart() inlined for the hoisted AC refinement info
+                if !info.count_only {
+                    info.restarts.push(info.ref_tokens.len());
                 }
                 self.reset_dc_pred();
             }
@@ -922,7 +918,6 @@ impl ProgressiveTokenBuffer {
                         &mut info,
                         eob_run,
                         &pending_refbits,
-                        count_only,
                     );
                     pending_refbits.clear();
                     eob_run = 0;
@@ -937,7 +932,6 @@ impl ProgressiveTokenBuffer {
                     &mut info,
                     eob_run,
                     &pending_refbits,
-                    count_only,
                 );
                 pending_refbits.clear();
                 eob_run = 0;
@@ -982,9 +976,9 @@ impl ProgressiveTokenBuffer {
                 let may_emit_zrl = last_newly_nonzero_pos.is_some_and(|last_pos| pos <= last_pos);
                 while run >= 16 && may_emit_zrl {
                     let ref_token = RefToken::new(0xF0, block_refbits.len() as u8);
-                    Self::push_ref_into(&mut self.counters, &mut info, ref_token, count_only);
+                    Self::push_ref_into(&mut self.counters, &mut info, ref_token);
                     info.refbit_count += block_refbits.len();
-                    if !count_only {
+                    if !info.count_only {
                         info.refbits.extend_from_slice(block_refbits.as_slice());
                     }
                     block_refbits.clear();
@@ -1008,9 +1002,9 @@ impl ProgressiveTokenBuffer {
                     (run << 4) | 3 // 0x?3 for positive
                 };
                 let ref_token = RefToken::new(symbol, block_refbits.len() as u8);
-                Self::push_ref_into(&mut self.counters, &mut info, ref_token, count_only);
+                Self::push_ref_into(&mut self.counters, &mut info, ref_token);
                 info.refbit_count += block_refbits.len();
-                if !count_only {
+                if !info.count_only {
                     info.refbits.extend_from_slice(block_refbits.as_slice());
                 }
                 block_refbits.clear();
@@ -1035,7 +1029,6 @@ impl ProgressiveTokenBuffer {
                             &mut info,
                             eob_run,
                             &pending_refbits,
-                            count_only,
                         );
                         pending_refbits.clear();
                         eob_run = 0;
@@ -1051,7 +1044,6 @@ impl ProgressiveTokenBuffer {
                         &mut info,
                         eob_run,
                         &pending_refbits,
-                        count_only,
                     );
                     pending_refbits.clear();
                     eob_run = 0;
@@ -1066,11 +1058,10 @@ impl ProgressiveTokenBuffer {
                 &mut info,
                 eob_run,
                 &pending_refbits,
-                count_only,
             );
         }
 
-        debug_assert!(count_only || info.refbit_count == info.refbits.len());
+        debug_assert!(info.count_only || info.refbit_count == info.refbits.len());
 
         // Restore the hoisted scan entry before end_scan records num_tokens.
         self.scan_info.push(info);
@@ -1085,42 +1076,38 @@ impl ProgressiveTokenBuffer {
                 ss, se, ah, al
             );
             eprintln!(
-                "num_blocks={} count_only={} num_tokens={} num_refbits={} stored_refbits={} num_eobruns={}",
+                "num_blocks={} num_tokens={} num_refbits={} num_eobruns={}",
                 blocks.len(),
-                count_only,
                 info.ref_tokens.len(),
-                info.refbit_count(),
                 info.refbits.len(),
                 info.eobruns.len()
             );
-            if !count_only {
-                eprintln!("TOKENS:");
-                for (i, t) in info.ref_tokens.iter().enumerate().take(100) {
-                    eprintln!("  [{}] symbol=0x{:02x} refbits={}", i, t.symbol, t.refbits);
-                }
-                if info.ref_tokens.len() > 100 {
-                    eprintln!("  ... ({} more tokens)", info.ref_tokens.len() - 100);
-                }
-                eprintln!("REFBITS:");
-                eprint!("  ");
-                for (i, &b) in info.refbits.iter().enumerate().take(200) {
-                    eprint!("{}", b);
-                    if (i + 1) % 64 == 0 {
-                        eprintln!();
-                        eprint!("  ");
-                    }
-                }
-                eprintln!();
-                if info.refbits.len() > 200 {
-                    eprintln!("  ... ({} more refbits)", info.refbits.len() - 200);
-                }
-                eprintln!("EOBRUNS:");
-                eprint!("  ");
-                for &r in info.eobruns.iter().take(50) {
-                    eprint!("{} ", r);
-                }
-                eprintln!();
+            eprintln!("TOKENS:");
+            for (i, t) in info.ref_tokens.iter().enumerate().take(100) {
+                eprintln!("  [{}] symbol=0x{:02x} refbits={}", i, t.symbol, t.refbits);
             }
+            if info.ref_tokens.len() > 100 {
+                eprintln!("  ... ({} more tokens)", info.ref_tokens.len() - 100);
+            }
+            eprintln!("REFBITS:");
+            eprint!("  ");
+            for (i, &b) in info.refbits.iter().enumerate().take(200) {
+                eprint!("{}", b);
+                if (i + 1) % 64 == 0 {
+                    eprintln!();
+                    eprint!("  ");
+                }
+            }
+            eprintln!();
+            if info.refbits.len() > 200 {
+                eprintln!("  ... ({} more refbits)", info.refbits.len() - 200);
+            }
+            eprintln!("EOBRUNS:");
+            eprint!("  ");
+            for &r in info.eobruns.iter().take(50) {
+                eprint!("{} ", r);
+            }
+            eprintln!();
             eprintln!("=== End Rust AC Refinement Scan ===\n");
         }
 
@@ -1133,12 +1120,7 @@ impl ProgressiveTokenBuffer {
     /// has hoisted the entry out of `scan_info` does not re-acquire
     /// `scan_info.last_mut()` per token.
     #[inline]
-    fn push_ref_into(
-        counters: &mut [FrequencyCounter],
-        info: &mut ScanTokenInfo,
-        token: RefToken,
-        count_only: bool,
-    ) {
+    fn push_ref_into(counters: &mut [FrequencyCounter], info: &mut ScanTokenInfo, token: RefToken) {
         // Same counting/masking contract as push_ref: EOB and ZRL symbols pass
         // through; newly-nonzero category-1 symbols mask the sign bit.
         let context = info.context as usize;
@@ -1151,7 +1133,7 @@ impl ProgressiveTokenBuffer {
             };
             counters[context].count(masked_symbol);
         }
-        if !count_only {
+        if !info.count_only {
             info.ref_tokens.push(token);
         }
     }
@@ -1166,7 +1148,6 @@ impl ProgressiveTokenBuffer {
         info: &mut ScanTokenInfo,
         run: u16,
         refbits: &[u8],
-        count_only: bool,
     ) {
         let symbol = if run <= 1 {
             0x00
@@ -1176,10 +1157,10 @@ impl ProgressiveTokenBuffer {
         };
 
         let ref_token = RefToken::new(symbol, refbits.len() as u8);
-        Self::push_ref_into(counters, info, ref_token, count_only);
+        Self::push_ref_into(counters, info, ref_token);
 
         info.refbit_count += refbits.len();
-        if !count_only {
+        if !info.count_only {
             // Store the EOB run value if > 1
             if run > 1 {
                 info.eobruns.push(run);
@@ -1615,5 +1596,19 @@ mod tests {
         assert_eq!(counting.scan_info[0].refbits.capacity(), 0);
         assert_eq!(counting.scan_info[0].eobruns.capacity(), 0);
         assert_eq!(counting.scan_info[0].restarts.capacity(), 0);
+
+        // Exercise direct push_ref / push_refbit / mark_restart in counting mode
+        // and scan_tokens on the full buffer.
+        assert!(full.scan_tokens(0).is_empty());
+        let mut manual = ProgressiveTokenBuffer::counting(1, 2);
+        manual.start_scan_for_refinement(1, 1, 63, 2, 1, 4).unwrap();
+        manual.push_ref(RefToken::new(0x01, 1));
+        manual.push_refbit(1);
+        manual.mark_restart();
+        assert_eq!(manual.counter(1).unwrap().get_count(0x01), 1);
+        assert_eq!(manual.scan_info[0].refbit_count(), 1);
+        assert_eq!(manual.scan_info[0].ref_tokens.capacity(), 0);
+        assert_eq!(manual.scan_info[0].refbits.capacity(), 0);
+        assert_eq!(manual.scan_info[0].restarts.capacity(), 0);
     }
 }

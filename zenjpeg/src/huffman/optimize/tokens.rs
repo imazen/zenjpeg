@@ -143,6 +143,8 @@ pub struct ScanTokenInfo {
     /// Total number of refinement bits in this scan (maintained even in
     /// `count_only` mode where `refbits` storage is skipped).
     pub(crate) refbit_count: usize,
+    /// When true, skip storing tokens, refinement bits, EOB runs, and restarts.
+    pub(crate) count_only: bool,
     /// EOB run lengths for refinement scans
     pub eobruns: Vec<u16>,
     /// Restart marker positions (byte offsets into token stream)
@@ -168,6 +170,7 @@ impl ScanTokenInfo {
             ref_tokens: Vec::new(),
             refbits: Vec::new(),
             refbit_count: 0,
+            count_only: false,
             eobruns: Vec::new(),
             restarts: Vec::new(),
             context,
