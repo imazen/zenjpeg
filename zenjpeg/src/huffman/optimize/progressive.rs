@@ -96,7 +96,8 @@ pub struct ProgressiveTokenBuffer {
     pub num_contexts: usize,
     /// DC predictors per component (for tokenization)
     dc_pred: Vec<i16>,
-    /// Count DC and first-scan AC symbols without storing their tokens.
+    /// Count symbols and refinement bits across all scans without storing
+    /// tokens, refinement bits, EOB runs, or restart positions.
     count_only: bool,
 }
 
@@ -124,8 +125,9 @@ impl ProgressiveTokenBuffer {
         }
     }
 
-    /// A buffer that counts DC and first-scan AC symbols without storing
-    /// their tokens, for pricing a scan script that will not be emitted.
+    /// A buffer that counts symbols and refinement bits across all scans
+    /// without storing their tokens, for pricing a scan script that will not
+    /// be emitted.
     pub(crate) fn counting(num_components: usize, num_scans: usize) -> Self {
         Self {
             count_only: true,
@@ -214,7 +216,9 @@ impl ProgressiveTokenBuffer {
                 };
                 self.counters[context].count(masked_symbol);
             }
-            info.ref_tokens.push(token);
+            if !self.count_only {
+                info.ref_tokens.push(token);
+            }
         }
     }
 
@@ -222,7 +226,10 @@ impl ProgressiveTokenBuffer {
     #[inline]
     pub fn push_refbit(&mut self, bit: u8) {
         if let Some(info) = self.scan_info.last_mut() {
-            info.refbits.push(bit & 1);
+            info.refbit_count += 1;
+            if !self.count_only {
+                info.refbits.push(bit & 1);
+            }
         }
     }
 
@@ -236,6 +243,7 @@ impl ProgressiveTokenBuffer {
     /// Starts a new AC refinement scan with pre-allocated capacity.
     ///
     /// Uses fallible allocation for the internal vectors based on block count.
+    /// In `count_only` mode, skips pre-allocating token/refbit/eobrun storage.
     pub fn start_scan_for_refinement(
         &mut self,
         context: u8,
@@ -245,8 +253,11 @@ impl ProgressiveTokenBuffer {
         al: u8,
         num_blocks: usize,
     ) -> Result<()> {
-        let mut info =
-            ScanTokenInfo::with_capacity_refinement(context, ss, se, ah, al, num_blocks)?;
+        let mut info = if self.count_only {
+            ScanTokenInfo::new(context, ss, se, ah, al)
+        } else {
+            ScanTokenInfo::with_capacity_refinement(context, ss, se, ah, al, num_blocks)?
+        };
         info.token_offset = self.tokens.len();
         self.scan_info.push(info);
         Ok(())
@@ -261,7 +272,9 @@ impl ProgressiveTokenBuffer {
 
     /// Marks a restart position in the current scan.
     pub fn mark_restart(&mut self) {
-        if let Some(info) = self.scan_info.last_mut() {
+        if !self.count_only
+            && let Some(info) = self.scan_info.last_mut()
+        {
             let pos = if info.is_refinement() {
                 info.ref_tokens.len()
             } else {
@@ -274,6 +287,7 @@ impl ProgressiveTokenBuffer {
 
     /// Returns the tokens for a specific scan.
     pub fn scan_tokens(&self, scan_index: usize) -> &[Token] {
+        debug_assert!(!self.count_only, "scan_tokens called on count_only buffer");
         if let Some(info) = self.scan_info.get(scan_index) {
             let start = info.token_offset;
             let end = start + info.num_tokens;
@@ -852,6 +866,7 @@ impl ProgressiveTokenBuffer {
         // directly instead of re-acquiring `scan_info.last_mut()` per call.
         // The entry is pushed back before `end_scan`. All fallible setup above
         // is complete, so nothing between the pop and the push-back can bail.
+        let count_only = self.count_only;
         let mut info = self
             .scan_info
             .pop()
@@ -866,16 +881,19 @@ impl ProgressiveTokenBuffer {
                         &mut info,
                         eob_run,
                         &pending_refbits,
+                        count_only,
                     );
                     pending_refbits.clear();
                     eob_run = 0;
                 }
                 // mark_restart() inlined for the hoisted info
-                info.restarts.push(if info.is_refinement() {
-                    info.ref_tokens.len()
-                } else {
-                    self.tokens.len() - info.token_offset
-                });
+                if !count_only {
+                    info.restarts.push(if info.is_refinement() {
+                        info.ref_tokens.len()
+                    } else {
+                        self.tokens.len() - info.token_offset
+                    });
+                }
                 self.reset_dc_pred();
             }
 
@@ -904,6 +922,7 @@ impl ProgressiveTokenBuffer {
                         &mut info,
                         eob_run,
                         &pending_refbits,
+                        count_only,
                     );
                     pending_refbits.clear();
                     eob_run = 0;
@@ -918,6 +937,7 @@ impl ProgressiveTokenBuffer {
                     &mut info,
                     eob_run,
                     &pending_refbits,
+                    count_only,
                 );
                 pending_refbits.clear();
                 eob_run = 0;
@@ -962,8 +982,11 @@ impl ProgressiveTokenBuffer {
                 let may_emit_zrl = last_newly_nonzero_pos.is_some_and(|last_pos| pos <= last_pos);
                 while run >= 16 && may_emit_zrl {
                     let ref_token = RefToken::new(0xF0, block_refbits.len() as u8);
-                    Self::push_ref_into(&mut self.counters, &mut info, ref_token);
-                    info.refbits.extend_from_slice(block_refbits.as_slice());
+                    Self::push_ref_into(&mut self.counters, &mut info, ref_token, count_only);
+                    info.refbit_count += block_refbits.len();
+                    if !count_only {
+                        info.refbits.extend_from_slice(block_refbits.as_slice());
+                    }
                     block_refbits.clear();
                     run -= 16;
                 }
@@ -985,8 +1008,11 @@ impl ProgressiveTokenBuffer {
                     (run << 4) | 3 // 0x?3 for positive
                 };
                 let ref_token = RefToken::new(symbol, block_refbits.len() as u8);
-                Self::push_ref_into(&mut self.counters, &mut info, ref_token);
-                info.refbits.extend_from_slice(block_refbits.as_slice());
+                Self::push_ref_into(&mut self.counters, &mut info, ref_token, count_only);
+                info.refbit_count += block_refbits.len();
+                if !count_only {
+                    info.refbits.extend_from_slice(block_refbits.as_slice());
+                }
                 block_refbits.clear();
                 run = 0;
             }
@@ -1009,6 +1035,7 @@ impl ProgressiveTokenBuffer {
                             &mut info,
                             eob_run,
                             &pending_refbits,
+                            count_only,
                         );
                         pending_refbits.clear();
                         eob_run = 0;
@@ -1024,6 +1051,7 @@ impl ProgressiveTokenBuffer {
                         &mut info,
                         eob_run,
                         &pending_refbits,
+                        count_only,
                     );
                     pending_refbits.clear();
                     eob_run = 0;
@@ -1038,8 +1066,11 @@ impl ProgressiveTokenBuffer {
                 &mut info,
                 eob_run,
                 &pending_refbits,
+                count_only,
             );
         }
+
+        debug_assert!(count_only || info.refbit_count == info.refbits.len());
 
         // Restore the hoisted scan entry before end_scan records num_tokens.
         self.scan_info.push(info);
@@ -1098,7 +1129,12 @@ impl ProgressiveTokenBuffer {
     /// has hoisted the entry out of `scan_info` does not re-acquire
     /// `scan_info.last_mut()` per token.
     #[inline]
-    fn push_ref_into(counters: &mut [FrequencyCounter], info: &mut ScanTokenInfo, token: RefToken) {
+    fn push_ref_into(
+        counters: &mut [FrequencyCounter],
+        info: &mut ScanTokenInfo,
+        token: RefToken,
+        count_only: bool,
+    ) {
         // Same counting/masking contract as push_ref: EOB and ZRL symbols pass
         // through; newly-nonzero category-1 symbols mask the sign bit.
         let context = info.context as usize;
@@ -1111,7 +1147,9 @@ impl ProgressiveTokenBuffer {
             };
             counters[context].count(masked_symbol);
         }
-        info.ref_tokens.push(token);
+        if !count_only {
+            info.ref_tokens.push(token);
+        }
     }
 
     /// Emits an EOB run token with associated refinement bits into `info`.
@@ -1124,6 +1162,7 @@ impl ProgressiveTokenBuffer {
         info: &mut ScanTokenInfo,
         run: u16,
         refbits: &[u8],
+        count_only: bool,
     ) {
         let symbol = if run <= 1 {
             0x00
@@ -1133,14 +1172,16 @@ impl ProgressiveTokenBuffer {
         };
 
         let ref_token = RefToken::new(symbol, refbits.len() as u8);
-        Self::push_ref_into(counters, info, ref_token);
+        Self::push_ref_into(counters, info, ref_token, count_only);
 
-        // Store the EOB run value if > 1
-        if run > 1 {
-            info.eobruns.push(run);
+        info.refbit_count += refbits.len();
+        if !count_only {
+            // Store the EOB run value if > 1
+            if run > 1 {
+                info.eobruns.push(run);
+            }
+            info.refbits.extend_from_slice(refbits);
         }
-
-        info.refbits.extend_from_slice(refbits);
     }
 }
 
@@ -1463,5 +1504,80 @@ mod tests {
 
         // Second token: run=3, category=3
         assert_eq!(buf.tokens[1].symbol, (3 << 4) | 3);
+    }
+
+    #[test]
+    fn test_counting_buffer_ac_refinement_matches_full_without_allocating_storage() {
+        // Construct blocks exercising established nonzero coeffs, newly nonzero
+        // +/- coeffs, ZRL (0xF0), EOB runs, >255 pending refbit flushes, and restarts.
+        let mut blocks = Vec::new();
+        // 1. Mixed newly-nonzero (+/-) + ZRL + established nonzero
+        let mut b_zrl = [0i16; 64];
+        b_zrl[1] = 6; // established (ah=1 -> 6>>1=3)
+        b_zrl[20] = 2; // newly nonzero + (al=0 -> 2>>0=2, wait: ah=2, al=1 -> 2>>1=1)
+        b_zrl[40] = -2; // newly nonzero -
+        b_zrl[45] = 10; // established trailing
+        blocks.push(b_zrl);
+
+        // 2. Many blocks with only established nonzero coeffs (forces pending_refbits > 255 flush)
+        let mut b_est = [0i16; 64];
+        for k in 1..=32 {
+            b_est[k] = if k % 2 == 0 { 6 } else { -4 };
+        }
+        for _ in 0..16 {
+            blocks.push(b_est);
+        }
+
+        // 3. Empty blocks for EOB run
+        for _ in 0..12 {
+            blocks.push([0i16; 64]);
+        }
+
+        // 4. Another newly-nonzero block after EOB run and restart boundary
+        let mut b_tail = [0i16; 64];
+        b_tail[3] = -2;
+        b_tail[25] = 2;
+        b_tail[63] = 8;
+        blocks.push(b_tail);
+
+        for restart_interval in [0u16, 7u16] {
+            let mut full = ProgressiveTokenBuffer::new(1, 2);
+            let mut counting = ProgressiveTokenBuffer::counting(1, 2);
+
+            full.tokenize_ac_refinement_scan(&blocks, 1, 1, 63, 2, 1, restart_interval)
+                .unwrap();
+            counting
+                .tokenize_ac_refinement_scan(&blocks, 1, 1, 63, 2, 1, restart_interval)
+                .unwrap();
+
+            let full_counter = full.counter(1).unwrap();
+            let count_counter = counting.counter(1).unwrap();
+            for sym in 0..=255u8 {
+                assert_eq!(
+                    count_counter.get_count(sym),
+                    full_counter.get_count(sym),
+                    "symbol {sym:#04x} mismatch (ri={restart_interval})"
+                );
+            }
+
+            let full_info = &full.scan_info[0];
+            let count_info = &counting.scan_info[0];
+            assert!(
+                full_info.refbits.len() > 255,
+                "test should exercise >255 refbits"
+            );
+            assert_eq!(full_info.refbit_count(), full_info.refbits.len());
+            assert_eq!(count_info.refbit_count(), full_info.refbits.len());
+
+            // Counting buffer must leave all refinement storage unallocated
+            assert!(count_info.ref_tokens.is_empty());
+            assert_eq!(count_info.ref_tokens.capacity(), 0);
+            assert!(count_info.refbits.is_empty());
+            assert_eq!(count_info.refbits.capacity(), 0);
+            assert!(count_info.eobruns.is_empty());
+            assert_eq!(count_info.eobruns.capacity(), 0);
+            assert!(count_info.restarts.is_empty());
+            assert_eq!(count_info.restarts.capacity(), 0);
+        }
     }
 }

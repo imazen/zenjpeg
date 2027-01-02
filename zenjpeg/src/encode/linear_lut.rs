@@ -575,15 +575,18 @@ fn rgb_to_ycbcr_x8_scalar(
 // Reference implementation (accurate, slow)
 // ============================================================================
 
-/// Reference sRGB conversion using standard formula with powf.
+/// Reference sRGB conversion using standard formula with powf, clamping to
+/// `[0, 1]` via [`clamp_unit`] to match [`linear_to_srgb_255`].
 #[inline]
 #[allow(dead_code)]
 pub fn linear_to_srgb_reference(x: f32) -> f32 {
+    let x = clamp_unit(x);
     if x <= 0.0 {
         return 0.0;
     }
-
-    let x = if x > 1.0 { x / (1.0 + x) } else { x };
+    if x >= 1.0 {
+        return 1.0;
+    }
 
     if x <= 0.003_130_8 {
         x * 12.92
@@ -822,6 +825,35 @@ mod tests {
             ref_ns / fast_time.as_nanos() as f64,
             ref_ns / u16_time.as_nanos() as f64
         );
+    }
+
+    #[test]
+    fn test_linear_to_srgb_reference_matches_fast_including_clamps_and_nonfinite() {
+        let exact_cases = [
+            (-1.0f32, 0.0f32),
+            (-0.0, 0.0),
+            (0.0, 0.0),
+            (1.0, 255.0),
+            (2.0, 255.0),
+            (f32::INFINITY, 255.0),
+            (f32::NEG_INFINITY, 0.0),
+            (f32::NAN, 0.0),
+        ];
+        for (input, expected) in exact_cases {
+            let fast = linear_to_srgb_255(input);
+            let reference = linear_f32_to_srgb_255_reference(input);
+            assert_eq!(fast, expected, "fast mismatch for {input:?}");
+            assert_eq!(reference, expected, "reference mismatch for {input:?}");
+        }
+
+        for input in [0.001f32, 0.003_130_8, 0.01, 0.2, 0.5, 0.9] {
+            let fast = linear_to_srgb_255(input);
+            let reference = linear_f32_to_srgb_255_reference(input);
+            assert!(
+                (fast - reference).abs() < 0.05,
+                "mismatch at {input}: fast={fast}, ref={reference}"
+            );
+        }
     }
 }
 

@@ -1883,7 +1883,7 @@ fn tokenize_and_price_scans(
         }
     }
     for info in &token_buffer.scan_info {
-        total_bits += info.refbits.len() as u64;
+        total_bits += info.refbit_count() as u64;
     }
 
     Ok((

@@ -63,9 +63,9 @@ jobs:
         shell: bash
         run: |
           cd ..
-          git clone --depth 1 https://github.com/imazen/zencodec.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zencodec.git; }
-          git clone --depth 1 https://github.com/imazen/zenpng.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenpng.git; }
-          git clone --depth 1 https://github.com/imazen/zenflate.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenflate.git; }
+          git clone --depth 1 https://github.com/imazen/zencodec.git || { sleep 15; rm -rf zencodec && git clone --depth 1 https://github.com/imazen/zencodec.git; }
+          git clone --depth 1 https://github.com/imazen/zenpng.git || { sleep 15; rm -rf zenpng && git clone --depth 1 https://github.com/imazen/zenpng.git; }
+          git clone --depth 1 https://github.com/imazen/zenflate.git || { sleep 15; rm -rf zenflate && git clone --depth 1 https://github.com/imazen/zenflate.git; }
 
       - name: Strip non-CI workspace members and deps
         shell: bash
@@ -232,9 +232,9 @@ jobs:
         shell: bash
         run: |
           cd ..
-          git clone --depth 1 https://github.com/imazen/zencodec.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zencodec.git; }
-          git clone --depth 1 https://github.com/imazen/zenpng.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenpng.git; }
-          git clone --depth 1 https://github.com/imazen/zenflate.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenflate.git; }
+          git clone --depth 1 https://github.com/imazen/zencodec.git || { sleep 15; rm -rf zencodec && git clone --depth 1 https://github.com/imazen/zencodec.git; }
+          git clone --depth 1 https://github.com/imazen/zenpng.git || { sleep 15; rm -rf zenpng && git clone --depth 1 https://github.com/imazen/zenpng.git; }
+          git clone --depth 1 https://github.com/imazen/zenflate.git || { sleep 15; rm -rf zenflate && git clone --depth 1 https://github.com/imazen/zenflate.git; }
 
       - name: Strip non-CI workspace members and deps
         shell: bash
@@ -313,9 +313,9 @@ jobs:
         shell: bash
         run: |
           cd ..
-          git clone --depth 1 https://github.com/imazen/zencodec.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zencodec.git; }
-          git clone --depth 1 https://github.com/imazen/zenpng.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenpng.git; }
-          git clone --depth 1 https://github.com/imazen/zenflate.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenflate.git; }
+          git clone --depth 1 https://github.com/imazen/zencodec.git || { sleep 15; rm -rf zencodec && git clone --depth 1 https://github.com/imazen/zencodec.git; }
+          git clone --depth 1 https://github.com/imazen/zenpng.git || { sleep 15; rm -rf zenpng && git clone --depth 1 https://github.com/imazen/zenpng.git; }
+          git clone --depth 1 https://github.com/imazen/zenflate.git || { sleep 15; rm -rf zenflate && git clone --depth 1 https://github.com/imazen/zenflate.git; }
 
       - name: Strip non-CI workspace members and deps
         shell: bash
@@ -449,9 +449,9 @@ jobs:
         shell: bash
         run: |
           cd ..
-          git clone --depth 1 https://github.com/imazen/zencodec.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zencodec.git; }
-          git clone --depth 1 https://github.com/imazen/zenpng.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenpng.git; }
-          git clone --depth 1 https://github.com/imazen/zenflate.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenflate.git; }
+          git clone --depth 1 https://github.com/imazen/zencodec.git || { sleep 15; rm -rf zencodec && git clone --depth 1 https://github.com/imazen/zencodec.git; }
+          git clone --depth 1 https://github.com/imazen/zenpng.git || { sleep 15; rm -rf zenpng && git clone --depth 1 https://github.com/imazen/zenpng.git; }
+          git clone --depth 1 https://github.com/imazen/zenflate.git || { sleep 15; rm -rf zenflate && git clone --depth 1 https://github.com/imazen/zenflate.git; }
 
       - name: Strip non-CI workspace members and deps (keep jpegli-internals-sys)
         shell: bash
@@ -533,9 +533,9 @@ jobs:
         shell: bash
         run: |
           cd ..
-          git clone --depth 1 https://github.com/imazen/zencodec.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zencodec.git; }
-          git clone --depth 1 https://github.com/imazen/zenpng.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenpng.git; }
-          git clone --depth 1 https://github.com/imazen/zenflate.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenflate.git; }
+          git clone --depth 1 https://github.com/imazen/zencodec.git || { sleep 15; rm -rf zencodec && git clone --depth 1 https://github.com/imazen/zencodec.git; }
+          git clone --depth 1 https://github.com/imazen/zenpng.git || { sleep 15; rm -rf zenpng && git clone --depth 1 https://github.com/imazen/zenpng.git; }
+          git clone --depth 1 https://github.com/imazen/zenflate.git || { sleep 15; rm -rf zenflate && git clone --depth 1 https://github.com/imazen/zenflate.git; }
 
       - name: Strip non-CI workspace members and deps
         shell: bash
@@ -614,9 +614,9 @@ jobs:
         shell: bash
         run: |
           cd ..
-          git clone --depth 1 https://github.com/imazen/zencodec.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zencodec.git; }
-          git clone --depth 1 https://github.com/imazen/zenpng.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenpng.git; }
-          git clone --depth 1 https://github.com/imazen/zenflate.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenflate.git; }
+          git clone --depth 1 https://github.com/imazen/zencodec.git || { sleep 15; rm -rf zencodec && git clone --depth 1 https://github.com/imazen/zencodec.git; }
+          git clone --depth 1 https://github.com/imazen/zenpng.git || { sleep 15; rm -rf zenpng && git clone --depth 1 https://github.com/imazen/zenpng.git; }
+          git clone --depth 1 https://github.com/imazen/zenflate.git || { sleep 15; rm -rf zenflate && git clone --depth 1 https://github.com/imazen/zenflate.git; }
 
       - name: Strip non-CI workspace members and deps
         shell: bash
@@ -648,9 +648,9 @@ jobs:
         shell: bash
         run: |
           cd ..
-          git clone --depth 1 https://github.com/imazen/zencodec.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zencodec.git; }
-          git clone --depth 1 https://github.com/imazen/zenpng.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenpng.git; }
-          git clone --depth 1 https://github.com/imazen/zenflate.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenflate.git; }
+          git clone --depth 1 https://github.com/imazen/zencodec.git || { sleep 15; rm -rf zencodec && git clone --depth 1 https://github.com/imazen/zencodec.git; }
+          git clone --depth 1 https://github.com/imazen/zenpng.git || { sleep 15; rm -rf zenpng && git clone --depth 1 https://github.com/imazen/zenpng.git; }
+          git clone --depth 1 https://github.com/imazen/zenflate.git || { sleep 15; rm -rf zenflate && git clone --depth 1 https://github.com/imazen/zenflate.git; }
 
       # No manifest stripping here: apidoc/ is its own standalone workspace
       # that builds zenjpeg as a path dependency with its REAL manifest —
@@ -683,9 +683,9 @@ jobs:
         shell: bash
         run: |
           cd ..
-          git clone --depth 1 https://github.com/imazen/zencodec.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zencodec.git; }
-          git clone --depth 1 https://github.com/imazen/zenpng.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenpng.git; }
-          git clone --depth 1 https://github.com/imazen/zenflate.git || { sleep 15; git clone --depth 1 https://github.com/imazen/zenflate.git; }
+          git clone --depth 1 https://github.com/imazen/zencodec.git || { sleep 15; rm -rf zencodec && git clone --depth 1 https://github.com/imazen/zencodec.git; }
+          git clone --depth 1 https://github.com/imazen/zenpng.git || { sleep 15; rm -rf zenpng && git clone --depth 1 https://github.com/imazen/zenpng.git; }
+          git clone --depth 1 https://github.com/imazen/zenflate.git || { sleep 15; rm -rf zenflate && git clone --depth 1 https://github.com/imazen/zenflate.git; }
 
       - name: Strip non-CI workspace members and deps
         shell: bash
@@ -722,9 +722,9 @@ jobs:
         shell: bash
         run: |
           cd ..
-          git clone --depth 1 https://github.com/imazen/zencodec.git
-          git clone --depth 1 https://github.com/imazen/zenpng.git
-          git clone --depth 1 https://github.com/imazen/zenflate.git
+          git clone --depth 1 https://github.com/imazen/zencodec.git || { sleep 15; rm -rf zencodec && git clone --depth 1 https://github.com/imazen/zencodec.git; }
+          git clone --depth 1 https://github.com/imazen/zenpng.git || { sleep 15; rm -rf zenpng && git clone --depth 1 https://github.com/imazen/zenpng.git; }
+          git clone --depth 1 https://github.com/imazen/zenflate.git || { sleep 15; rm -rf zenflate && git clone --depth 1 https://github.com/imazen/zenflate.git; }
 
       - name: Strip non-CI workspace members and deps
         shell: bash

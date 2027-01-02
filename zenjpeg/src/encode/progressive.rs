@@ -135,7 +135,14 @@ pub(crate) fn tokenize_progressive_scans(
             })
             .collect::<Result<Vec<_>>>()?;
         let total_tokens: usize = per_scan.iter().map(|b| b.tokens.len()).sum();
-        token_buffer.tokens.reserve(total_tokens);
+        if total_tokens > 0 {
+            token_buffer.tokens.try_reserve(total_tokens).map_err(|_| {
+                Error::allocation_failed(
+                    total_tokens * core::mem::size_of::<crate::huffman::optimize::Token>(),
+                    "merged progressive tokens",
+                )
+            })?;
+        }
         for local in per_scan {
             token_buffer.merge_scan(local);
         }
