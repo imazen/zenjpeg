@@ -403,15 +403,13 @@ fn ycbcr_planes_f32_to_rgb_u8_impl(
 
         let y_off = y + offset;
 
-        use crate::foundation::simd_types::MulAddTier;
-
-        // YCbCr to RGB with FMA (single rounding on FMA tiers, relaxed on non-FMA)
-        let r = cr_to_r.mul_add_tier(cr, y_off).max(zero).min(max_val);
+        // YCbCr to RGB with FMA
+        let r = cr_to_r.mul_add_fused(cr, y_off).max(zero).min(max_val);
         let g = cb_to_g
-            .mul_add_tier(cb, cr_to_g.mul_add_tier(cr, y_off))
+            .mul_add_fused(cb, cr_to_g.mul_add_fused(cr, y_off))
             .max(zero)
             .min(max_val);
-        let b = cb_to_b.mul_add_tier(cb, y_off).max(zero).min(max_val);
+        let b = cb_to_b.mul_add_fused(cb, y_off).max(zero).min(max_val);
 
         // Extract to arrays for interleaved store
         let r_arr = r.to_array();
@@ -507,12 +505,10 @@ fn ycbcr_planes_f32_to_rgb_f32_impl(
 
         let y_off = y + offset;
 
-        use crate::foundation::simd_types::MulAddTier;
-
-        // YCbCr to RGB with FMA (tier-dispatched), level shift, normalize — no clamping
-        let r = cr_to_r.mul_add_tier(cr, y_off) * scale;
-        let g = cb_to_g.mul_add_tier(cb, cr_to_g.mul_add_tier(cr, y_off)) * scale;
-        let b = cb_to_b.mul_add_tier(cb, y_off) * scale;
+        // YCbCr to RGB with FMA, level shift, normalize — no clamping
+        let r = cr_to_r.mul_add_fused(cr, y_off) * scale;
+        let g = cb_to_g.mul_add_fused(cb, cr_to_g.mul_add_fused(cr, y_off)) * scale;
+        let b = cb_to_b.mul_add_fused(cb, y_off) * scale;
 
         let r_arr = r.to_array();
         let g_arr = g.to_array();
