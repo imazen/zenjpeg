@@ -52,7 +52,7 @@ rayon = "1.10"
 
 # Color conversion (for benchmarking/comparison - faster than libyuv)
 yuv = { version = "0.8", features = ["professional_mode"] }
-zenyuv = { version = "0.2.0", path = "zenyuv" }
+zenyuv = { version = "0.2.1", path = "zenyuv" }
 # Testing
 approx = "0.5"
 proptest = "1.4"

@@ -1,4 +1,17 @@
-# zenyuv ![CI](https://img.shields.io/github/actions/workflow/status/imazen/zenjpeg/ci.yml?style=flat-square&label=CI) ![crates.io](https://img.shields.io/crates/v/zenyuv?style=flat-square) [![lib.rs](https://img.shields.io/crates/v/zenyuv?style=flat-square&label=lib.rs&color=blue)](https://lib.rs/crates/zenyuv) ![docs.rs](https://img.shields.io/docsrs/zenyuv?style=flat-square) ![license](https://img.shields.io/crates/l/zenyuv?style=flat-square)
+# zenyuv
+
+<!-- crates.io:skip-start -->
+[![CI](https://img.shields.io/github/actions/workflow/status/imazen/zenjpeg/zenyuv-ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/imazen/zenjpeg/actions/workflows/zenyuv-ci.yml)
+[![crates.io](https://img.shields.io/crates/v/zenyuv?style=flat-square)](https://crates.io/crates/zenyuv)
+[![docs.rs](https://img.shields.io/docsrs/zenyuv/latest?style=flat-square)](https://docs.rs/zenyuv/latest/zenyuv/)
+[![MSRV](https://img.shields.io/badge/MSRV-1.85-52525b?style=flat-square)](https://github.com/imazen/zenjpeg/blob/main/zenyuv/Cargo.toml)
+<!-- crates.io:skip-end -->
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://www.imazen.io/badges/zenyuv-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="https://www.imazen.io/badges/zenyuv-light.svg">
+  <img alt="Imazen-Supported zenyuv spec plate" src="https://www.imazen.io/badges/zenyuv.svg">
+</picture>
 
 Fast YUV and YCbCr color matrix conversion for BT.601, BT.709, and BT.2020, including 4:4:4, 4:2:0, and Sharp YUV encoding in Pure safe-Rust.
 
@@ -145,7 +158,7 @@ use imgref::{ImgRef, ImgRefMut};
 use zenyuv::{Matrix, Range, SharpYuvConfig, YuvContext};
 
 let mut ctx = YuvContext::new(Range::Full, Matrix::Bt601);
-let config = SharpYuvConfig::new(); // 2 Newton iterations, Y refinement on
+let config = SharpYuvConfig::new(); // 2 Newton iterations
 
 let (w, h) = (640, 480);
 let (cw, ch) = (w / 2, h / 2);
@@ -211,7 +224,7 @@ Pure safe-Rust (`#![forbid(unsafe_code)]`, `no_std + alloc`). Production depende
 
 Licensed under either of
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or <http://www.apache.org/licenses/LICENSE-2.0>)
-- MIT License ([LICENSE-MIT](LICENSE-MIT) or <http://opensource.org/licenses/MIT>)
+- Apache License, Version 2.0 ([LICENSE-APACHE](https://github.com/imazen/zenjpeg/blob/main/zenyuv/LICENSE-APACHE) or <http://www.apache.org/licenses/LICENSE-2.0>)
+- MIT License ([LICENSE-MIT](https://github.com/imazen/zenjpeg/blob/main/zenyuv/LICENSE-MIT) or <http://opensource.org/licenses/MIT>)
 
 at your option.

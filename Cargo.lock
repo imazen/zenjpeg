@@ -3758,11 +3758,10 @@ dependencies = [
 
 [[package]]
 name = "zenyuv"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "archmage 0.9.33",
  "imgref",
- "libm",
  "magetypes",
  "png",
  "safe_unaligned_simd",
