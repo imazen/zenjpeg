@@ -136,9 +136,9 @@ pub(crate) fn rgb_to_yuv420_generic(
         let y_off = run * strides.y;
         let rgb_run = &rgb[rgb_off..rgb_off + n * 3];
         let y_run = &mut y[y_off..y_off + n];
-        let mut rgb_chunks = rgb_run.chunks_exact(24);
-        let mut y_chunks = y_run.chunks_exact_mut(8);
-        for (src, out) in (&mut rgb_chunks).zip(&mut y_chunks) {
+        let (rgb_chunks, rgb_rem) = rgb_run.as_chunks::<24>();
+        let (y_chunks, y_rem) = y_run.as_chunks_mut::<8>();
+        for (src, out) in rgb_chunks.iter().zip(y_chunks.iter_mut()) {
             let mut ra = [0i32; 8];
             let mut ga = [0i32; 8];
             let mut ba = [0i32; 8];
@@ -158,11 +158,7 @@ pub(crate) fn rgb_to_yuv420_generic(
                 out[i] = y_i[i] as u8;
             }
         }
-        for (src, out) in rgb_chunks
-            .remainder()
-            .chunks_exact(3)
-            .zip(y_chunks.into_remainder())
-        {
+        for (src, out) in rgb_rem.as_chunks::<3>().0.iter().zip(y_rem.iter_mut()) {
             let r = src[0] as i32;
             let g = src[1] as i32;
             let b = src[2] as i32;
