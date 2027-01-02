@@ -1,18 +1,33 @@
 //! Content-based YCbCr chroma-subsampling routing from a shared
 //! [`zenanalyze_api::Offer`].
 //!
-//! Natural photographs and smooth low-chroma illustrations generally achieve
-//! better rate-distortion efficiency with 4:2:0 ([`ChromaSubsampling::Quarter`]),
-//! whereas crisp colored UI, text, and hybrid web screenshots suffer visible
-//! chroma blur under 2×2 subsampling and benefit from 4:4:4
-//! ([`ChromaSubsampling::None`]).
+//! Natural photographs and low-chroma images generally achieve better
+//! rate-distortion efficiency with 4:2:0 ([`ChromaSubsampling::Quarter`]),
+//! whereas sharp chromatic edges (colored UI, text, plots, illustrations, and
+//! high-quality colorful detail) benefit from 4:4:4 ([`ChromaSubsampling::None`]).
+//! Across `zenjpeg`'s 4D `imazen-26` sweep (`n=344` renditions across photo,
+//! screen/UI, text/mixed, and line-art, `64²..4096²`, `q5..q95`, progressive/
+//! baseline/auto-optimize), 4:2:2 and 4:4:0 are Pareto-dominated on Zensim-A,
+//! Zensim-B, and SSIMULACRA2 by the binary `{4:2:0, 4:4:4}` choice, and
+//! scaling chroma quant tables coarser on 4:4:4 degrades rate-distortion
+//! relative to `zenjpeg`'s default 3-table matrices.
 //!
 //! Rather than running a pixel scanner inside `zenjpeg`, this module consumes
 //! a borrowed [`zenanalyze_api::Offer`] (or [`zenanalyze_api::OwnedOffer`])
-//! produced by an orchestrator's shared analysis pass. Call
-//! [`subsampling_request`] to unionize this module's required feature names
-//! with other codecs before running one analysis pass; callers can also check
+//! produced by an orchestrator's shared analysis pass. Only five lightweight
+//! features are required (Tier-2 chroma sharpness + strict grayscale — measured
+//! `2.87 ms` median at 1 MP and `2.15 ms` at 4K via `zenanalyze::offer_for_request_view`
+//! on an Intel Core Ultra 7 host). Call [`subsampling_request`] to unionize this
+//! module's required feature names with other codecs before running one
+//! analysis pass; callers can also check
 //! `offer.satisfies(&subsampling_request())` before routing.
+//!
+//! Prefer [`ChromaSubsampling::from_offer`] /
+//! [`ChromaSubsampling::from_owned_offer`] when the target [`Quality`] is
+//! known: switching to 4:4:4 at a quality-dependent chroma-sharpness threshold
+//! avoids low-quality bitrate blowups while capturing high-quality chromatic
+//! fidelity. Use [`recommend_subsampling`] / [`recommend_subsampling_owned`]
+//! when quality is unknown (conservative low-Q-safe threshold).
 //!
 //! Thresholds and routing heuristics may be refined in minor releases as codec
 //! and analyzer calibrations evolve.
@@ -26,20 +41,17 @@
 //! // Build (or obtain from an orchestrator) an offer satisfying `subsampling_request()`.
 //! let offer = OwnedOffer::new(
 //!     vec![
-//!         OwnedFeatureResult::new(&NamedFeature::qualified_for("flat_color_block_ratio", 1), Value::F32(0.45)),
-//!         OwnedFeatureResult::new(&NamedFeature::qualified_for("distinct_color_bins", 1), Value::U32(1200)),
-//!         OwnedFeatureResult::new(&NamedFeature::qualified_for("uniformity", 1), Value::F32(0.85)),
-//!         OwnedFeatureResult::new(&NamedFeature::qualified_for("edge_slope_stdev", 1), Value::F32(44.0)),
-//!         OwnedFeatureResult::new(&NamedFeature::qualified_for("skin_tone_fraction", 1), Value::F32(0.01)),
-//!         OwnedFeatureResult::new(&NamedFeature::qualified_for("palette_fits_in_256", 1), Value::Bool(false)),
 //!         OwnedFeatureResult::new(&NamedFeature::qualified_for("is_grayscale", 1), Value::Bool(false)),
-//!         OwnedFeatureResult::new(&NamedFeature::qualified_for("cb_peak_sharpness", 1), Value::F32(18.0)),
-//!         OwnedFeatureResult::new(&NamedFeature::qualified_for("cr_peak_sharpness", 1), Value::F32(8.0)),
+//!         OwnedFeatureResult::new(&NamedFeature::qualified_for("cb_horiz_sharpness", 1), Value::F32(0.06)),
+//!         OwnedFeatureResult::new(&NamedFeature::qualified_for("cb_vert_sharpness", 1), Value::F32(0.05)),
+//!         OwnedFeatureResult::new(&NamedFeature::qualified_for("cr_horiz_sharpness", 1), Value::F32(0.07)),
+//!         OwnedFeatureResult::new(&NamedFeature::qualified_for("cr_vert_sharpness", 1), Value::F32(0.04)),
 //!     ],
 //!     Provenance::new("example"),
 //! );
 //!
-//! let subsampling = content_routing::recommend_subsampling_owned(&offer)
+//! // Quality-aware routing (recommended when target quality is known):
+//! let subsampling = ChromaSubsampling::from_owned_offer(&offer, 85.0)
 //!     .unwrap_or(ChromaSubsampling::Quarter);
 //! assert_eq!(subsampling, ChromaSubsampling::None);
 //! let _config = EncoderConfig::ycbcr(85.0, subsampling);
@@ -47,24 +59,37 @@
 
 use zenanalyze_api::{Offer, OwnedOffer, Request, Select, Value};
 
-use crate::encode::encoder_types::ChromaSubsampling;
+use crate::encode::encoder_types::{ChromaSubsampling, Quality};
 
-/// Bare `zenanalyze-api` feature names required by [`recommend_subsampling`]
-/// and [`recommend_subsampling_owned`].
+/// Bare `zenanalyze-api` feature names required by [`recommend_subsampling`],
+/// [`recommend_subsampling_owned`], [`ChromaSubsampling::from_offer`], and
+/// [`ChromaSubsampling::from_owned_offer`].
 ///
 /// Requested via [`Select::Names`] so callers can satisfy the ask from any
 /// compatible analyzer version without naming a concrete analyzer crate here.
+/// Only Tier-2 chroma sharpness and strict grayscale are requested.
 pub const SUBSAMPLING_FEATURES: &[&str] = &[
-    "flat_color_block_ratio",
-    "distinct_color_bins",
-    "uniformity",
-    "edge_slope_stdev",
-    "skin_tone_fraction",
-    "palette_fits_in_256",
     "is_grayscale",
-    "cb_peak_sharpness",
-    "cr_peak_sharpness",
+    "cb_horiz_sharpness",
+    "cb_vert_sharpness",
+    "cr_horiz_sharpness",
+    "cr_vert_sharpness",
 ];
+
+/// Minimum internal quality at which 4:4:4 can be recommended.
+/// Below `q = 20`, heavy chroma quantization makes 4:2:0 dominate even on
+/// sharp chromatic UI.
+const MIN_QUALITY_FOR_444: f32 = 20.0;
+
+/// Minimum mean Tier-2 chroma sharpness required to consider 4:4:4.
+/// Protects near-achromatic images (e.g., grayscale with minor sensor noise)
+/// from paying 4:4:4 overhead at very high quality.
+const MIN_CHROMA_SHARPNESS: f32 = 5e-4;
+
+/// Conservative quality-independent threshold on mean Tier-2 chroma sharpness
+/// (approximately matches the `q = 20` crossover of `0.03953` on the
+/// quality-dependent curve).
+const QUALITY_INDEPENDENT_THRESHOLD: f32 = 0.04;
 
 /// Feature ask for an orchestrator unionizing requests across multiple codecs
 /// before running one shared analysis pass.
@@ -75,30 +100,26 @@ pub fn subsampling_request() -> Request<'static> {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct ChromaRoutingSignals {
-    flat_color_block_ratio: f32,
-    distinct_color_bins: u32,
-    uniformity: f32,
-    edge_slope_stdev: f32,
-    skin_tone_fraction: f32,
-    palette_fits_in_256: bool,
     is_grayscale: bool,
-    cb_peak_sharpness: f32,
-    cr_peak_sharpness: f32,
+    cb_horiz_sharpness: f32,
+    cb_vert_sharpness: f32,
+    cr_horiz_sharpness: f32,
+    cr_vert_sharpness: f32,
 }
 
-fn finite_f32(v: Option<Value>) -> Option<f32> {
-    let x = v?.to_f32();
-    x.is_finite().then_some(x)
-}
-
-fn u32_of(v: Option<Value>) -> Option<u32> {
-    match v? {
-        Value::U32(x) => Some(x),
-        other => {
-            let x = other.to_f32();
-            (x.is_finite() && x >= 0.0 && x <= u32::MAX as f32).then_some(x as u32)
-        }
+impl ChromaRoutingSignals {
+    #[inline]
+    fn mean_chroma_sharpness(self) -> f32 {
+        0.25 * (self.cb_horiz_sharpness
+            + self.cb_vert_sharpness
+            + self.cr_horiz_sharpness
+            + self.cr_vert_sharpness)
     }
+}
+
+fn non_negative_f32(v: Option<Value>) -> Option<f32> {
+    let x = v?.to_f32();
+    (x.is_finite() && x >= 0.0).then_some(x)
 }
 
 fn bool_of(v: Option<Value>) -> Option<bool> {
@@ -106,22 +127,32 @@ fn bool_of(v: Option<Value>) -> Option<bool> {
         Value::Bool(b) => Some(b),
         other => {
             let x = other.to_f32();
-            x.is_finite().then_some(x > 0.5)
+            (x.is_finite() && (0.0..=1.0).contains(&x)).then_some(x > 0.5)
         }
     }
 }
 
+fn validated_internal_quality(quality: Quality) -> Option<f32> {
+    let raw_finite = match quality {
+        Quality::ApproxJpegli(q) => q.is_finite(),
+        Quality::ApproxMozjpeg(_) => true,
+        Quality::ApproxSsim2(s) => s.is_finite(),
+        Quality::ApproxButteraugli(d) => d.is_finite(),
+    };
+    if !raw_finite {
+        return None;
+    }
+    let internal = quality.to_internal();
+    internal.is_finite().then_some(internal)
+}
+
 fn signals_from_lookup(mut get: impl FnMut(&str) -> Option<Value>) -> Option<ChromaRoutingSignals> {
     Some(ChromaRoutingSignals {
-        flat_color_block_ratio: finite_f32(get("flat_color_block_ratio"))?,
-        distinct_color_bins: u32_of(get("distinct_color_bins"))?,
-        uniformity: finite_f32(get("uniformity"))?,
-        edge_slope_stdev: finite_f32(get("edge_slope_stdev"))?,
-        skin_tone_fraction: finite_f32(get("skin_tone_fraction"))?,
-        palette_fits_in_256: bool_of(get("palette_fits_in_256"))?,
         is_grayscale: bool_of(get("is_grayscale"))?,
-        cb_peak_sharpness: finite_f32(get("cb_peak_sharpness"))?,
-        cr_peak_sharpness: finite_f32(get("cr_peak_sharpness"))?,
+        cb_horiz_sharpness: non_negative_f32(get("cb_horiz_sharpness"))?,
+        cb_vert_sharpness: non_negative_f32(get("cb_vert_sharpness"))?,
+        cr_horiz_sharpness: non_negative_f32(get("cr_horiz_sharpness"))?,
+        cr_vert_sharpness: non_negative_f32(get("cr_vert_sharpness"))?,
     })
 }
 
@@ -137,66 +168,101 @@ fn signals_from_owned_offer(offer: &OwnedOffer) -> Option<ChromaRoutingSignals> 
     })
 }
 
-fn recommend_chroma_subsampling(signals: &ChromaRoutingSignals) -> ChromaSubsampling {
+fn recommend_chroma_subsampling_qi(signals: &ChromaRoutingSignals) -> ChromaSubsampling {
     if signals.is_grayscale {
         return ChromaSubsampling::Quarter;
     }
-
-    // 1. Non-photo gate:
-    //    - Portrait/skin rescue keeps photographic skin + lens-MTF edges on 4:2:0.
-    //    - Three complementary cues identify UI, web hybrids, documents, charts,
-    //      and indexed graphics.
-    if signals.skin_tone_fraction >= 0.15 && signals.edge_slope_stdev < 35.0 {
-        return ChromaSubsampling::Quarter;
-    }
-    let sharp_synthetic =
-        signals.edge_slope_stdev >= 38.0 && signals.flat_color_block_ratio >= 0.35;
-    let flat_limited_palette = signals.flat_color_block_ratio >= 0.50
-        && signals.distinct_color_bins < 4096
-        && (signals.flat_color_block_ratio >= 0.70
-            || (signals.uniformity >= 0.80 && signals.edge_slope_stdev >= 15.0));
-    let indexed_graphics = signals.palette_fits_in_256
-        && (signals.edge_slope_stdev >= 35.0 || signals.flat_color_block_ratio >= 0.35);
-    if !(sharp_synthetic || flat_limited_palette || indexed_graphics) {
-        return ChromaSubsampling::Quarter;
-    }
-
-    // 2. Chroma-edge gate: route to 4:4:4 only when strong chroma edges drive
-    //    high peak Cb/Cr gradient magnitude; smooth/low-chroma flat artwork
-    //    regresses under 4:4:4 and stays on 4:2:0.
-    let peak = signals.cb_peak_sharpness.max(signals.cr_peak_sharpness);
-    if peak >= 12.0 {
+    if signals.mean_chroma_sharpness() >= QUALITY_INDEPENDENT_THRESHOLD {
         ChromaSubsampling::None
     } else {
         ChromaSubsampling::Quarter
     }
 }
 
-/// Recommend YCbCr [`ChromaSubsampling`] from a borrowed [`Offer`].
-///
-/// Returns `None` if any feature in [`SUBSAMPLING_FEATURES`] is absent from
-/// `offer`, carries a non-finite value, or supplies a negative
-/// `distinct_color_bins` count (callers can also pre-check with
-/// `offer.satisfies(&subsampling_request())` and fall back via
-/// `.unwrap_or(ChromaSubsampling::Quarter)`).
-///
-/// When all required features are present and finite:
-/// - Returns `Some(ChromaSubsampling::None)` (4:4:4) for non-photographic,
-///   non-grayscale content with strong chroma edges (colored UI, text, and
-///   hybrid web screenshots).
-/// - Returns `Some(ChromaSubsampling::Quarter)` (4:2:0) for natural
-///   photographs, grayscale images, and smooth low-chroma illustrations.
-#[must_use]
-pub fn recommend_subsampling(offer: &Offer<'_>) -> Option<ChromaSubsampling> {
-    signals_from_offer(offer).map(|s| recommend_chroma_subsampling(&s))
+fn recommend_chroma_subsampling_for_quality(
+    signals: &ChromaRoutingSignals,
+    quality_internal: f32,
+) -> ChromaSubsampling {
+    if signals.is_grayscale {
+        return ChromaSubsampling::Quarter;
+    }
+    let mean = signals.mean_chroma_sharpness();
+    if mean < MIN_CHROMA_SHARPNESS {
+        return ChromaSubsampling::Quarter;
+    }
+    let q = quality_internal.clamp(0.0, 100.0);
+    if q < MIN_QUALITY_FOR_444 {
+        return ChromaSubsampling::Quarter;
+    }
+    // Calibrated on imazen-26 train (220 renditions, 64²..4096², q5..q95):
+    //   threshold(q) = max(0.05, 0.50 - 0.50 * (q - 75) / 25)
+    // Lower quality demands much sharper chroma detail to justify 4:4:4;
+    // high quality switches to 4:4:4 even on moderate chroma detail.
+    let threshold = (0.50 - 0.50 * (q - 75.0) / 25.0).max(0.05);
+    if (mean * 100.0).ln_1p() >= threshold {
+        ChromaSubsampling::None
+    } else {
+        ChromaSubsampling::Quarter
+    }
 }
 
-/// Recommend YCbCr [`ChromaSubsampling`] from an [`OwnedOffer`].
+/// Recommend YCbCr [`ChromaSubsampling`] from a borrowed [`Offer`] without
+/// knowing the target encode quality.
+///
+/// Returns `None` if any feature in [`SUBSAMPLING_FEATURES`] is absent from
+/// `offer`, carries a non-finite value, or supplies a negative sharpness value
+/// (callers can also pre-check with `offer.satisfies(&subsampling_request())`
+/// and fall back via `.unwrap_or(ChromaSubsampling::Quarter)`).
+///
+/// Uses a conservative low-quality-safe threshold (`mean_t2 >= 0.04`). When
+/// the target encode quality is known, prefer
+/// [`ChromaSubsampling::from_offer`], which unlocks additional rate-distortion
+/// gains across mid and high qualities.
+#[must_use]
+pub fn recommend_subsampling(offer: &Offer<'_>) -> Option<ChromaSubsampling> {
+    signals_from_offer(offer).map(|s| recommend_chroma_subsampling_qi(&s))
+}
+
+/// Recommend YCbCr [`ChromaSubsampling`] from an [`OwnedOffer`] without
+/// knowing the target encode quality.
 ///
 /// Same decision rule and `None` contract as [`recommend_subsampling`].
 #[must_use]
 pub fn recommend_subsampling_owned(offer: &OwnedOffer) -> Option<ChromaSubsampling> {
-    signals_from_owned_offer(offer).map(|s| recommend_chroma_subsampling(&s))
+    signals_from_owned_offer(offer).map(|s| recommend_chroma_subsampling_qi(&s))
+}
+
+impl ChromaSubsampling {
+    /// Recommend YCbCr [`ChromaSubsampling`] for `quality` from a borrowed
+    /// [`zenanalyze_api::Offer`].
+    ///
+    /// Returns `None` if `quality` maps to a non-finite internal quality or if
+    /// any feature in [`SUBSAMPLING_FEATURES`] is missing, non-finite, or
+    /// negative.
+    ///
+    /// Uses a quality-dependent threshold on Tier-2 mean chroma sharpness
+    /// (`cb/cr` horizontal and vertical):
+    /// - Below `q = 20`, grayscale, or near-achromatic (`mean < 5e-4`):
+    ///   returns `Some(ChromaSubsampling::Quarter)` (4:2:0).
+    /// - Otherwise returns `Some(ChromaSubsampling::None)` (4:4:4) when
+    ///   `ln(1 + 100 * mean) >= max(0.05, 0.50 - 0.50 * (q - 75) / 25)`.
+    #[must_use]
+    pub fn from_offer(offer: &Offer<'_>, quality: impl Into<Quality>) -> Option<Self> {
+        let q = validated_internal_quality(quality.into())?;
+        let signals = signals_from_offer(offer)?;
+        Some(recommend_chroma_subsampling_for_quality(&signals, q))
+    }
+
+    /// Recommend YCbCr [`ChromaSubsampling`] for `quality` from an
+    /// [`zenanalyze_api::OwnedOffer`].
+    ///
+    /// Same decision rule and `None` contract as [`Self::from_offer`].
+    #[must_use]
+    pub fn from_owned_offer(offer: &OwnedOffer, quality: impl Into<Quality>) -> Option<Self> {
+        let q = validated_internal_quality(quality.into())?;
+        let signals = signals_from_owned_offer(offer)?;
+        Some(recommend_chroma_subsampling_for_quality(&signals, q))
+    }
 }
 
 #[cfg(test)]
@@ -216,41 +282,30 @@ mod tests {
         OwnedOffer::new(cells, Provenance::new("test"))
     }
 
-    fn complete_pairs(s: &ChromaRoutingSignals) -> [(&'static str, Value); 9] {
+    fn complete_pairs(s: &ChromaRoutingSignals) -> [(&'static str, Value); 5] {
         [
-            (
-                "flat_color_block_ratio",
-                Value::F32(s.flat_color_block_ratio),
-            ),
-            ("distinct_color_bins", Value::U32(s.distinct_color_bins)),
-            ("uniformity", Value::F32(s.uniformity)),
-            ("edge_slope_stdev", Value::F32(s.edge_slope_stdev)),
-            ("skin_tone_fraction", Value::F32(s.skin_tone_fraction)),
-            ("palette_fits_in_256", Value::Bool(s.palette_fits_in_256)),
             ("is_grayscale", Value::Bool(s.is_grayscale)),
-            ("cb_peak_sharpness", Value::F32(s.cb_peak_sharpness)),
-            ("cr_peak_sharpness", Value::F32(s.cr_peak_sharpness)),
+            ("cb_horiz_sharpness", Value::F32(s.cb_horiz_sharpness)),
+            ("cb_vert_sharpness", Value::F32(s.cb_vert_sharpness)),
+            ("cr_horiz_sharpness", Value::F32(s.cr_horiz_sharpness)),
+            ("cr_vert_sharpness", Value::F32(s.cr_vert_sharpness)),
         ]
     }
 
-    fn base_photo() -> ChromaRoutingSignals {
+    fn make_signals(is_grayscale: bool, mean: f32) -> ChromaRoutingSignals {
         ChromaRoutingSignals {
-            flat_color_block_ratio: 0.05,
-            distinct_color_bins: 15000,
-            uniformity: 0.20,
-            edge_slope_stdev: 24.0,
-            skin_tone_fraction: 0.0,
-            palette_fits_in_256: false,
-            is_grayscale: false,
-            cb_peak_sharpness: 18.0,
-            cr_peak_sharpness: 5.0,
+            is_grayscale,
+            cb_horiz_sharpness: mean,
+            cb_vert_sharpness: mean,
+            cr_horiz_sharpness: mean,
+            cr_vert_sharpness: mean,
         }
     }
 
     #[test]
     fn looked_up_feature_names_match_subsampling_features_bidirectionally() {
         let mut looked_up = BTreeSet::new();
-        let all = complete_pairs(&base_photo());
+        let all = complete_pairs(&make_signals(false, 0.01));
         let lookup = |name: &str| {
             looked_up.insert(name.to_string());
             all.iter().find(|(n, _)| *n == name).map(|(_, v)| *v)
@@ -276,7 +331,7 @@ mod tests {
             other => panic!("expected Select::Names, got {other:?}"),
         }
 
-        let complete_owned = make_owned(&complete_pairs(&base_photo()));
+        let complete_owned = make_owned(&complete_pairs(&make_signals(false, 0.01)));
         let complete_cells: Vec<FeatureResult<'_>> = complete_owned
             .features()
             .iter()
@@ -290,89 +345,94 @@ mod tests {
     }
 
     #[test]
-    fn float_coercion_handles_valid_range_overflow_and_bool_fallbacks() {
-        assert_eq!(u32_of(None), None);
-        assert_eq!(u32_of(Some(Value::U32(42))), Some(42));
-        assert_eq!(u32_of(Some(Value::F32(1200.0))), Some(1200));
-        assert_eq!(u32_of(Some(Value::F32(-1.0))), None);
-        assert_eq!(u32_of(Some(Value::F32(1e20))), None);
-        assert_eq!(u32_of(Some(Value::F32(f32::NAN))), None);
+    fn coercion_rejects_negative_or_non_finite_values_and_accepts_float_bools() {
+        assert_eq!(non_negative_f32(None), None);
+        assert_eq!(non_negative_f32(Some(Value::F32(0.0))), Some(0.0));
+        assert_eq!(non_negative_f32(Some(Value::F32(-0.001))), None);
+        assert_eq!(non_negative_f32(Some(Value::F32(f32::NAN))), None);
+        assert_eq!(non_negative_f32(Some(Value::F32(f32::INFINITY))), None);
 
         assert_eq!(bool_of(None), None);
         assert_eq!(bool_of(Some(Value::Bool(true))), Some(true));
         assert_eq!(bool_of(Some(Value::Bool(false))), Some(false));
         assert_eq!(bool_of(Some(Value::F32(1.0))), Some(true));
         assert_eq!(bool_of(Some(Value::F32(0.0))), Some(false));
+        assert_eq!(bool_of(Some(Value::F32(-1.0))), None);
+        assert_eq!(bool_of(Some(Value::F32(1.5))), None);
         assert_eq!(bool_of(Some(Value::F32(f32::NAN))), None);
 
-        // Verify float-encoded count/bool features round-trip through Offer routing.
-        let mut pairs = complete_pairs(&ChromaRoutingSignals {
-            flat_color_block_ratio: 0.55,
-            distinct_color_bins: 1200,
-            uniformity: 0.85,
-            edge_slope_stdev: 44.0,
-            skin_tone_fraction: 0.0,
-            palette_fits_in_256: false,
-            is_grayscale: false,
-            cb_peak_sharpness: 18.0,
-            cr_peak_sharpness: 6.0,
-        });
-        for (name, val) in &mut pairs {
-            match *name {
-                "distinct_color_bins" => *val = Value::F32(1200.0),
-                "palette_fits_in_256" => *val = Value::F32(1.0),
-                "is_grayscale" => *val = Value::F32(0.0),
-                _ => {}
-            }
-        }
+        // Float-encoded is_grayscale works identically through both QI and QD paths.
+        let mut pairs = complete_pairs(&make_signals(false, 0.06));
+        pairs[0] = ("is_grayscale", Value::F32(0.0));
+        let owned = make_owned(&pairs);
         assert_eq!(
-            recommend_subsampling_owned(&make_owned(&pairs)),
+            recommend_subsampling_owned(&owned),
             Some(ChromaSubsampling::None)
         );
-        for (name, val) in &mut pairs {
-            if *name == "distinct_color_bins" {
-                *val = Value::F32(1e20);
-            }
-        }
-        assert_eq!(recommend_subsampling_owned(&make_owned(&pairs)), None);
+        assert_eq!(
+            ChromaSubsampling::from_owned_offer(&owned, 85.0),
+            Some(ChromaSubsampling::None)
+        );
+        pairs[0] = ("is_grayscale", Value::F32(1.0));
+        let owned_gray = make_owned(&pairs);
+        assert_eq!(
+            recommend_subsampling_owned(&owned_gray),
+            Some(ChromaSubsampling::Quarter)
+        );
+        assert_eq!(
+            ChromaSubsampling::from_owned_offer(&owned_gray, 95.0),
+            Some(ChromaSubsampling::Quarter)
+        );
     }
 
     #[test]
-    fn missing_or_non_finite_feature_returns_none_never_silently_disabling_vetoes() {
+    fn missing_non_finite_or_negative_inputs_return_none() {
         let empty = OwnedOffer::new(Vec::new(), Provenance::new("empty"));
         assert_eq!(recommend_subsampling_owned(&empty), None);
+        assert_eq!(ChromaSubsampling::from_owned_offer(&empty, 85.0), None);
 
-        // Portrait with all 9 features returns Some(Quarter).
-        let portrait = ChromaRoutingSignals {
-            flat_color_block_ratio: 0.60,
-            distinct_color_bins: 2000,
-            uniformity: 0.90,
-            edge_slope_stdev: 22.0,
-            skin_tone_fraction: 0.25,
-            palette_fits_in_256: false,
-            is_grayscale: false,
-            cb_peak_sharpness: 20.0,
-            cr_peak_sharpness: 18.0,
-        };
-        let all = complete_pairs(&portrait);
+        let all = complete_pairs(&make_signals(false, 0.05));
         let full_owned = make_owned(&all);
-        let full_borrowed_cells: Vec<FeatureResult<'_>> = full_owned
+        let full_cells: Vec<FeatureResult<'_>> = full_owned
             .features()
             .iter()
             .map(OwnedFeatureResult::as_ref)
             .collect();
-        let full_offer = Offer::new(&full_borrowed_cells, Provenance::new("test"));
+        let full_offer = Offer::new(&full_cells, Provenance::new("test"));
+
         assert_eq!(
             recommend_subsampling(&full_offer),
-            Some(ChromaSubsampling::Quarter)
+            Some(ChromaSubsampling::None)
         );
         assert_eq!(
-            recommend_subsampling_owned(&full_owned),
-            Some(ChromaSubsampling::Quarter)
+            ChromaSubsampling::from_offer(&full_offer, 85.0),
+            Some(ChromaSubsampling::None)
         );
+        // Non-finite quality returns None across all floating-point Quality variants.
+        for bad_q in [
+            Quality::ApproxJpegli(f32::NAN),
+            Quality::ApproxJpegli(f32::INFINITY),
+            Quality::ApproxJpegli(f32::NEG_INFINITY),
+            Quality::ApproxSsim2(f32::NAN),
+            Quality::ApproxSsim2(f32::INFINITY),
+            Quality::ApproxSsim2(f32::NEG_INFINITY),
+            Quality::ApproxButteraugli(f32::NAN),
+            Quality::ApproxButteraugli(f32::INFINITY),
+            Quality::ApproxButteraugli(f32::NEG_INFINITY),
+        ] {
+            assert_eq!(
+                ChromaSubsampling::from_offer(&full_offer, bad_q),
+                None,
+                "non-finite {bad_q:?} must return None"
+            );
+            assert_eq!(
+                ChromaSubsampling::from_owned_offer(&full_owned, bad_q),
+                None,
+                "non-finite {bad_q:?} must return None (owned)"
+            );
+        }
 
-        // Dropping ANY single feature must yield None (including vetoes like
-        // skin_tone_fraction or is_grayscale).
+        // Dropping any single feature returns None across all 4 entry points.
         for drop_idx in 0..all.len() {
             let partial: Vec<(&str, Value)> = all
                 .iter()
@@ -381,263 +441,126 @@ mod tests {
                 .map(|(_, kv)| *kv)
                 .collect();
             let owned = make_owned(&partial);
-            let borrowed_cells: Vec<FeatureResult<'_>> = owned
+            let cells: Vec<FeatureResult<'_>> = owned
                 .features()
                 .iter()
                 .map(OwnedFeatureResult::as_ref)
                 .collect();
-            let offer = Offer::new(&borrowed_cells, Provenance::new("test"));
-            assert_eq!(
-                recommend_subsampling(&offer),
-                None,
-                "dropping {} must return None",
-                all[drop_idx].0
-            );
-            assert_eq!(
-                recommend_subsampling_owned(&owned),
-                None,
-                "dropping {} must return None (owned)",
-                all[drop_idx].0
-            );
+            let offer = Offer::new(&cells, Provenance::new("test"));
+            assert_eq!(recommend_subsampling(&offer), None);
+            assert_eq!(recommend_subsampling_owned(&owned), None);
+            assert_eq!(ChromaSubsampling::from_offer(&offer, 85.0), None);
+            assert_eq!(ChromaSubsampling::from_owned_offer(&owned, 85.0), None);
         }
 
-        // Non-finite values on ANY float feature (and non-finite/negative values
-        // sent as F32 for bool/count features) must yield None.
-        let float_features = [
-            "flat_color_block_ratio",
-            "uniformity",
-            "edge_slope_stdev",
-            "skin_tone_fraction",
-            "cb_peak_sharpness",
-            "cr_peak_sharpness",
-            "is_grayscale",
-            "palette_fits_in_256",
-            "distinct_color_bins",
-        ];
-        for feat in float_features {
-            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        // Non-finite or negative values on any feature return None.
+        for feat in SUBSAMPLING_FEATURES {
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.01, -1.0] {
                 let mut mutated = all;
                 for (name, val) in &mut mutated {
-                    if *name == feat {
+                    if *name == *feat {
                         *val = Value::F32(bad);
                     }
                 }
                 let owned = make_owned(&mutated);
-                assert_eq!(
-                    recommend_subsampling_owned(&owned),
-                    None,
-                    "non-finite {bad} on {feat} must return None"
-                );
+                assert_eq!(recommend_subsampling_owned(&owned), None);
+                assert_eq!(ChromaSubsampling::from_owned_offer(&owned, 85.0), None);
             }
         }
-        // Negative `distinct_color_bins` supplied as F32 must yield None.
-        let mut neg_bins = all;
-        for (name, val) in &mut neg_bins {
-            if *name == "distinct_color_bins" {
-                *val = Value::F32(-1.0);
-            }
-        }
-        assert_eq!(recommend_subsampling_owned(&make_owned(&neg_bins)), None);
     }
 
     #[test]
-    fn each_branch_threshold_and_veto_is_individually_verified() {
-        // Baseline photo stays Quarter even with strong chroma edges.
+    fn qi_and_qd_thresholds_vetoes_and_monotonicity_are_verified() {
+        // Grayscale always stays Quarter regardless of sharpness or quality.
+        let gray_sharp = make_signals(true, 1.0);
         assert_eq!(
-            recommend_chroma_subsampling(&base_photo()),
+            recommend_chroma_subsampling_qi(&gray_sharp),
+            ChromaSubsampling::Quarter
+        );
+        assert_eq!(
+            recommend_chroma_subsampling_for_quality(&gray_sharp, 100.0),
             ChromaSubsampling::Quarter
         );
 
-        // Branch 1 (sharp_synthetic): isolated (bins >= 4096, pal256 = false).
-        let sharp_only = ChromaRoutingSignals {
-            flat_color_block_ratio: 0.35,
-            distinct_color_bins: 6000,
-            uniformity: 0.50,
-            edge_slope_stdev: 38.0,
-            skin_tone_fraction: 0.0,
-            palette_fits_in_256: false,
+        // Near-achromatic (< 5e-4) stays Quarter even at q=100.
+        let near_gray = make_signals(false, 4e-4);
+        assert_eq!(
+            recommend_chroma_subsampling_for_quality(&near_gray, 100.0),
+            ChromaSubsampling::Quarter
+        );
+
+        // QI boundary at mean = 0.04.
+        assert_eq!(
+            recommend_chroma_subsampling_qi(&make_signals(false, 0.0399)),
+            ChromaSubsampling::Quarter
+        );
+        assert_eq!(
+            recommend_chroma_subsampling_qi(&make_signals(false, 0.04)),
+            ChromaSubsampling::None
+        );
+
+        // QD floor below q=20 stays Quarter even for high chroma sharpness.
+        let very_sharp = make_signals(false, 0.20);
+        assert_eq!(
+            recommend_chroma_subsampling_for_quality(&very_sharp, 19.9),
+            ChromaSubsampling::Quarter
+        );
+        assert_eq!(
+            recommend_chroma_subsampling_for_quality(&very_sharp, 20.0),
+            ChromaSubsampling::None
+        );
+
+        // QD quality-dependent crossover: moderate chroma (mean = 0.010,
+        // ln(1 + 1.0) ≈ 0.693) stays 4:2:0 at q=60 (thr=0.80) and upgrades to
+        // 4:4:4 at q=75 (thr=0.50).
+        let moderate = make_signals(false, 0.010);
+        assert_eq!(
+            recommend_chroma_subsampling_for_quality(&moderate, 60.0),
+            ChromaSubsampling::Quarter
+        );
+        assert_eq!(
+            recommend_chroma_subsampling_for_quality(&moderate, 75.0),
+            ChromaSubsampling::None
+        );
+
+        // QD high-quality threshold floor (0.05 at q=100): mean=0.0006
+        // (ln(1+0.06)=0.0583 >= 0.05) -> None, while mean=0.0005
+        // (ln(1+0.05)=0.0488 < 0.05) -> Quarter.
+        assert_eq!(
+            recommend_chroma_subsampling_for_quality(&make_signals(false, 0.0005), 100.0),
+            ChromaSubsampling::Quarter
+        );
+        assert_eq!(
+            recommend_chroma_subsampling_for_quality(&make_signals(false, 0.0006), 100.0),
+            ChromaSubsampling::None
+        );
+
+        // Verify all 4 sharpness components contribute equally to mean_chroma_sharpness.
+        let single_axis = ChromaRoutingSignals {
             is_grayscale: false,
-            cb_peak_sharpness: 12.0,
-            cr_peak_sharpness: 0.0,
+            cb_horiz_sharpness: 0.16,
+            cb_vert_sharpness: 0.0,
+            cr_horiz_sharpness: 0.0,
+            cr_vert_sharpness: 0.0,
         };
         assert_eq!(
-            recommend_chroma_subsampling(&sharp_only),
-            ChromaSubsampling::None
-        );
-        // Below edge_slope_stdev threshold (37.9 < 38.0) -> Quarter.
-        assert_eq!(
-            recommend_chroma_subsampling(&ChromaRoutingSignals {
-                edge_slope_stdev: 37.9,
-                ..sharp_only
-            }),
-            ChromaSubsampling::Quarter
-        );
-        // Below flat_color_block_ratio threshold (0.34 < 0.35) -> Quarter.
-        assert_eq!(
-            recommend_chroma_subsampling(&ChromaRoutingSignals {
-                flat_color_block_ratio: 0.34,
-                ..sharp_only
-            }),
-            ChromaSubsampling::Quarter
-        );
-
-        // Branch 2a (flat_limited_palette via uniformity + slope): isolated
-        // (edge_slope_stdev < 38, pal256 = false, flat in [0.50, 0.70)).
-        let flat_unif = ChromaRoutingSignals {
-            flat_color_block_ratio: 0.50,
-            distinct_color_bins: 4095,
-            uniformity: 0.80,
-            edge_slope_stdev: 15.0,
-            skin_tone_fraction: 0.0,
-            palette_fits_in_256: false,
-            is_grayscale: false,
-            cb_peak_sharpness: 0.0,
-            cr_peak_sharpness: 12.0, // Cr-only peak!
-        };
-        assert_eq!(
-            recommend_chroma_subsampling(&flat_unif),
-            ChromaSubsampling::None
-        );
-        assert_eq!(
-            recommend_chroma_subsampling(&ChromaRoutingSignals {
-                flat_color_block_ratio: 0.49,
-                ..flat_unif
-            }),
-            ChromaSubsampling::Quarter
-        );
-        assert_eq!(
-            recommend_chroma_subsampling(&ChromaRoutingSignals {
-                distinct_color_bins: 4096,
-                ..flat_unif
-            }),
-            ChromaSubsampling::Quarter
-        );
-        assert_eq!(
-            recommend_chroma_subsampling(&ChromaRoutingSignals {
-                uniformity: 0.79,
-                ..flat_unif
-            }),
-            ChromaSubsampling::Quarter
-        );
-        assert_eq!(
-            recommend_chroma_subsampling(&ChromaRoutingSignals {
-                edge_slope_stdev: 14.9,
-                ..flat_unif
-            }),
-            ChromaSubsampling::Quarter
-        );
-        // 32-bin colored UI must NOT be misrouted to 4:2:0 when !is_grayscale and peak >= 12.
-        assert_eq!(
-            recommend_chroma_subsampling(&ChromaRoutingSignals {
-                distinct_color_bins: 32,
-                ..flat_unif
-            }),
+            recommend_chroma_subsampling_qi(&single_axis),
             ChromaSubsampling::None
         );
 
-        // Branch 2b (flat_limited_palette via flat >= 0.70 even with low uniformity/slope).
-        let very_flat = ChromaRoutingSignals {
-            flat_color_block_ratio: 0.70,
-            uniformity: 0.50,
-            edge_slope_stdev: 10.0,
-            ..flat_unif
-        };
+        // Quality::ApproxSsim2 / ApproxMozjpeg / ApproxButteraugli all route through to_internal().
+        let mod_owned = make_owned(&complete_pairs(&moderate));
         assert_eq!(
-            recommend_chroma_subsampling(&very_flat),
-            ChromaSubsampling::None
+            ChromaSubsampling::from_owned_offer(&mod_owned, Quality::ApproxSsim2(85.0)),
+            Some(ChromaSubsampling::None)
         );
         assert_eq!(
-            recommend_chroma_subsampling(&ChromaRoutingSignals {
-                flat_color_block_ratio: 0.69,
-                ..very_flat
-            }),
-            ChromaSubsampling::Quarter
-        );
-
-        // Branch 3 (indexed_graphics): isolated (flat < 0.50, slope < 38).
-        let indexed_by_slope = ChromaRoutingSignals {
-            flat_color_block_ratio: 0.20,
-            distinct_color_bins: 120,
-            uniformity: 0.40,
-            edge_slope_stdev: 35.0,
-            skin_tone_fraction: 0.0,
-            palette_fits_in_256: true,
-            is_grayscale: false,
-            cb_peak_sharpness: 14.0,
-            cr_peak_sharpness: 2.0,
-        };
-        assert_eq!(
-            recommend_chroma_subsampling(&indexed_by_slope),
-            ChromaSubsampling::None
+            ChromaSubsampling::from_owned_offer(&mod_owned, Quality::ApproxMozjpeg(35)),
+            Some(ChromaSubsampling::Quarter)
         );
         assert_eq!(
-            recommend_chroma_subsampling(&ChromaRoutingSignals {
-                edge_slope_stdev: 34.9,
-                ..indexed_by_slope
-            }),
-            ChromaSubsampling::Quarter
-        );
-        let indexed_by_flat = ChromaRoutingSignals {
-            flat_color_block_ratio: 0.35,
-            edge_slope_stdev: 10.0,
-            ..indexed_by_slope
-        };
-        assert_eq!(
-            recommend_chroma_subsampling(&indexed_by_flat),
-            ChromaSubsampling::None
-        );
-        assert_eq!(
-            recommend_chroma_subsampling(&ChromaRoutingSignals {
-                flat_color_block_ratio: 0.34,
-                ..indexed_by_flat
-            }),
-            ChromaSubsampling::Quarter
-        );
-
-        // Skin-tone portrait rescue threshold (0.15) and edge-slope cap (< 35.0).
-        assert_eq!(
-            recommend_chroma_subsampling(&ChromaRoutingSignals {
-                skin_tone_fraction: 0.15,
-                edge_slope_stdev: 34.9,
-                ..flat_unif
-            }),
-            ChromaSubsampling::Quarter
-        );
-        // Below skin threshold (0.14) does not rescue.
-        assert_eq!(
-            recommend_chroma_subsampling(&ChromaRoutingSignals {
-                skin_tone_fraction: 0.14,
-                edge_slope_stdev: 20.0,
-                ..flat_unif
-            }),
-            ChromaSubsampling::None
-        );
-        // At edge_slope_stdev == 35.0, skin rescue does NOT suppress non-photo content.
-        assert_eq!(
-            recommend_chroma_subsampling(&ChromaRoutingSignals {
-                skin_tone_fraction: 0.20,
-                edge_slope_stdev: 35.0,
-                ..flat_unif
-            }),
-            ChromaSubsampling::None
-        );
-
-        // Chroma peak threshold (both Cb and Cr below 12.0 -> Quarter).
-        assert_eq!(
-            recommend_chroma_subsampling(&ChromaRoutingSignals {
-                cb_peak_sharpness: 11.9,
-                cr_peak_sharpness: 11.9,
-                ..sharp_only
-            }),
-            ChromaSubsampling::Quarter
-        );
-        // Grayscale veto -> Quarter.
-        assert_eq!(
-            recommend_chroma_subsampling(&ChromaRoutingSignals {
-                is_grayscale: true,
-                ..sharp_only
-            }),
-            ChromaSubsampling::Quarter
+            ChromaSubsampling::from_owned_offer(&mod_owned, Quality::ApproxButteraugli(1.0)),
+            Some(ChromaSubsampling::None)
         );
     }
 
@@ -655,21 +578,14 @@ mod tests {
                 rgb[idx + 2] = 128;
             }
         }
-        let ui_offer = make_owned(&complete_pairs(&ChromaRoutingSignals {
-            flat_color_block_ratio: 0.55,
-            distinct_color_bins: 64,
-            uniformity: 0.85,
-            edge_slope_stdev: 48.0,
-            skin_tone_fraction: 0.0,
-            palette_fits_in_256: false,
-            is_grayscale: false,
-            cb_peak_sharpness: 25.0,
-            cr_peak_sharpness: 4.0,
-        }));
-        let photo_offer = make_owned(&complete_pairs(&base_photo()));
+        let ui_offer = make_owned(&complete_pairs(&make_signals(false, 0.06)));
+        let photo_offer = make_owned(&complete_pairs(&make_signals(false, 0.002)));
 
-        let sub_ui = recommend_subsampling_owned(&ui_offer).expect("complete ui offer");
-        let sub_photo = recommend_subsampling_owned(&photo_offer).expect("complete photo offer");
+        // Matching-quality routing & encoding at Q85 (UI -> 4:4:4, smooth photo -> 4:2:0).
+        let sub_ui =
+            ChromaSubsampling::from_owned_offer(&ui_offer, 85.0).expect("complete ui offer");
+        let sub_photo =
+            ChromaSubsampling::from_owned_offer(&photo_offer, 85.0).expect("complete photo offer");
         assert_eq!(sub_ui, ChromaSubsampling::None);
         assert_eq!(sub_photo, ChromaSubsampling::Quarter);
 
