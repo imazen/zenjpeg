@@ -1,9 +1,11 @@
 //! SIMD-optimized RGB->YCbCr color matrix conversion.
 //!
-//! Supports BT.601, BT.709, BT.2020, and libwebp's `WebpEncoder` matrices in
-//! both full and limited (studio) range. Public encode API covers 4:4:4,
-//! 4:2:0 (box-average and Sharp YUV), and Y-only 4:2:0. Decode kernels are
-//! currently crate-internal.
+//! Supports BT.601, BT.709, and BT.2020 matrices in both full and limited
+//! (studio) range, plus libwebp's `WebpEncoder` matrix for limited range
+//! (`Range::Full` falls back to canonical BT.601). Public encode API covers
+//! 4:4:4, 4:2:0 (box-average and Sharp YUV), and Y-only 4:2:0. Decode kernels
+//! exist in the crate under `cfg(test)` only and are not yet part of the
+//! public API.
 //!
 //! # Dispatch tiers
 //!

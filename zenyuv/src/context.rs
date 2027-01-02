@@ -28,7 +28,8 @@ pub const DEFAULT_MAX_PIXELS: u64 = 120_000_000;
 ///
 /// - u8 box-average: zero alloc (writes directly to caller's buffers)
 /// - f32 box-average: lazy u8 temp buffers (for u8→f32 conversion)
-/// - u8/f32 sharp: lazy u8 temps + lazy sharp workspace (18 f32 arrays)
+/// - u8/f32 sharp: lazy sharp workspace (18 f32 arrays + 2-row u8 luma strip,
+///   76 bytes per chroma column)
 pub struct YuvContext {
     pub(crate) range: Range,
     pub(crate) matrix: Matrix,
@@ -227,8 +228,8 @@ impl YuvContext {
 
     /// Sharp 4:2:0 encode. u8 output.
     ///
-    /// Reuses the context's fallibly reserved [`SharpYuvWorkspace`] with zero
-    /// per-call heap allocation.
+    /// Allocates the [`SharpYuvWorkspace`] on first use and when chroma width
+    /// grows; calls within the reserved width reuse it without heap allocation.
     pub fn encode_sharp_420_u8(
         &mut self,
         rgb: imgref::ImgRef<'_, u8>,
@@ -255,8 +256,8 @@ impl YuvContext {
     /// Sharp 4:2:0 encode. f32 output: Y computed in 2-row strips via the u8
     /// kernel and widened, Cb/Cr written directly from the iteration workspace.
     ///
-    /// Reuses the context's fallibly reserved [`SharpYuvWorkspace`] with zero
-    /// per-call heap allocation.
+    /// Allocates the [`SharpYuvWorkspace`] on first use and when chroma width
+    /// grows; calls within the reserved width reuse it without heap allocation.
     pub fn encode_sharp_420_f32(
         &mut self,
         rgb: imgref::ImgRef<'_, u8>,

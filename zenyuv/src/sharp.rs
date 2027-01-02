@@ -596,7 +596,8 @@ pub fn refine_chroma_420_u8(
 }
 
 /// Pre-allocated workspace for sharp YUV iteration. Reuse across calls to
-/// avoid per-strip allocation overhead (~36KB per call for 1024px width).
+/// avoid per-strip allocation overhead (76 bytes per chroma column: 18 `f32`
+/// arrays + 2-row `u8` luma strip, ~38 KiB vector payload at 1024px width).
 pub struct SharpYuvWorkspace {
     y0s: alloc::vec::Vec<f32>,
     y1s: alloc::vec::Vec<f32>,

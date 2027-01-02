@@ -106,7 +106,7 @@ JPEG always uses `Matrix::Bt601`; WebP's VP8 uses `Range::Limited`. Pick the pai
 
 ## Decode (YCbCr -> RGB)
 
-Decode kernels (4:4:4, 4:2:0 nearest + bilinear, 4:2:2, and 4:0:0/grayscale) exist in the source and write packed **R, G, B** output (same byte order as the encode input). **They are not part of the public API yet** -- the inverse path is on the Phase 3 roadmap and the functions are currently crate-internal. If you need YCbCr -> RGB today, use the `yuv` crate; this section will list the public decode entry points once they land. The relevant internal names (for tracking) are `yuv444_to_rgb`, `yuv420_to_rgb`, `yuv420_to_rgb_bilinear`, `yuv422_to_rgb`, and `yuv400_to_rgb` (each with a `_with(range, matrix)` variant).
+Decode kernels (4:4:4, 4:2:0 nearest + bilinear, 4:2:2, and 4:0:0/grayscale) exist in the source under `cfg(test)` only and write packed **R, G, B** output (same byte order as the encode input). **They are not part of the public API yet** -- the inverse path is on the Phase 3 roadmap. If you need YCbCr -> RGB today, use the `yuv` crate; this section will list the public decode entry points once they land. The internal test-only functions are `yuv444_to_rgb` (with `yuv444_to_rgb_with`), `yuv420_to_rgb`, `yuv420_to_rgb_bilinear`, `yuv422_to_rgb`, and `yuv400_to_rgb`.
 
 ## Performance
 
@@ -163,7 +163,7 @@ ctx.encode_sharp_420_u8(
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-After the chroma iteration, a Y refinement pass (`SharpYuvConfig::refine_y`, on by default) adjusts Y to compensate for the luma error introduced by 4:2:0 chroma subsampling, matching libwebp's `SharpYuvUpdateY`. For callers that produce initial Cb/Cr with a different averaging model (e.g., gamma-corrected downsampling), `sharp::refine_chroma_420_u8` runs the Newton iteration on pre-seeded chroma without recomputing Y.
+An optional post-chroma Y refinement pass (`sharp::refine_y_420_u8`) adjusts Y to compensate for the luma error introduced by 4:2:0 chroma subsampling, matching libwebp's `SharpYuvUpdateY` (note that `encode_sharp_420_u8` / `sharp::rgb_to_yuv420_sharp` run chroma refinement only; call `sharp::refine_y_420_u8` explicitly when Y refinement is desired). For callers that produce initial Cb/Cr with a different averaging model (e.g., gamma-corrected downsampling), `sharp::refine_chroma_420_u8` runs the Newton iteration on pre-seeded chroma without recomputing Y.
 
 ## Feature Matrix
 
@@ -187,8 +187,8 @@ Per-cell: `u8` output is available for 4:4:4, 4:2:0, and 4:2:0 Sharp. `f32` outp
 |----------|-----|--------|-------------|
 | x86-64 | AVX2+FMA | `#[arcane]` pmaddwd + pshufb deinterleave | 32 |
 | aarch64 | NEON | `#[arcane]` vld3q_u8 deinterleave + vmulq | 16 |
-| wasm32 | SIMD128 | `#[arcane]` i32x4_dot_i16x8 | 16 |
-| All others | Scalar | magetypes `f32x8` auto-vectorized | 8 |
+| wasm32 | SIMD128 | `#[arcane]` i32x4_dot_i16x8 | 8 |
+| All others | Scalar | magetypes `i32x8` fixed-point | 8 |
 
 SIMD tier is selected at runtime via archmage token dispatch (`X64V3Token::summon()` etc.). No compile-time target features required.
 
@@ -205,7 +205,7 @@ Core encode with u8 buffers requires zero heap allocation. The f32 output paths 
 
 ## Production Supply Chain
 
-Pure safe-Rust (`#![forbid(unsafe_code)]`, `no_std + alloc`). Production dependencies are limited to `archmage` + `magetypes` (safe token-based SIMD), `imgref` (strided plane views), `whereat` (error location tracking), and `libm` (pure-Rust math for `no_std`). Zero C/FFI dependencies.
+Pure safe-Rust (`#![forbid(unsafe_code)]`, `no_std + alloc`). Production dependencies are limited to `archmage` + `magetypes` + `safe_unaligned_simd` (safe token-based SIMD), `imgref` (strided plane views), `whereat` (error location tracking), and `libm`. Zero C/FFI dependencies.
 
 ## License
 

@@ -138,7 +138,8 @@ pub(crate) fn tokenize_progressive_scans(
         if total_tokens > 0 {
             token_buffer.tokens.try_reserve(total_tokens).map_err(|_| {
                 Error::allocation_failed(
-                    total_tokens * core::mem::size_of::<crate::huffman::optimize::Token>(),
+                    total_tokens
+                        .saturating_mul(core::mem::size_of::<crate::huffman::optimize::Token>()),
                     "merged progressive tokens",
                 )
             })?;

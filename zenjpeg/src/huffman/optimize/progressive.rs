@@ -1085,38 +1085,42 @@ impl ProgressiveTokenBuffer {
                 ss, se, ah, al
             );
             eprintln!(
-                "num_blocks={} num_tokens={} num_refbits={} num_eobruns={}",
+                "num_blocks={} count_only={} num_tokens={} num_refbits={} stored_refbits={} num_eobruns={}",
                 blocks.len(),
+                count_only,
                 info.ref_tokens.len(),
+                info.refbit_count(),
                 info.refbits.len(),
                 info.eobruns.len()
             );
-            eprintln!("TOKENS:");
-            for (i, t) in info.ref_tokens.iter().enumerate().take(100) {
-                eprintln!("  [{}] symbol=0x{:02x} refbits={}", i, t.symbol, t.refbits);
-            }
-            if info.ref_tokens.len() > 100 {
-                eprintln!("  ... ({} more tokens)", info.ref_tokens.len() - 100);
-            }
-            eprintln!("REFBITS:");
-            eprint!("  ");
-            for (i, &b) in info.refbits.iter().enumerate().take(200) {
-                eprint!("{}", b);
-                if (i + 1) % 64 == 0 {
-                    eprintln!();
-                    eprint!("  ");
+            if !count_only {
+                eprintln!("TOKENS:");
+                for (i, t) in info.ref_tokens.iter().enumerate().take(100) {
+                    eprintln!("  [{}] symbol=0x{:02x} refbits={}", i, t.symbol, t.refbits);
                 }
+                if info.ref_tokens.len() > 100 {
+                    eprintln!("  ... ({} more tokens)", info.ref_tokens.len() - 100);
+                }
+                eprintln!("REFBITS:");
+                eprint!("  ");
+                for (i, &b) in info.refbits.iter().enumerate().take(200) {
+                    eprint!("{}", b);
+                    if (i + 1) % 64 == 0 {
+                        eprintln!();
+                        eprint!("  ");
+                    }
+                }
+                eprintln!();
+                if info.refbits.len() > 200 {
+                    eprintln!("  ... ({} more refbits)", info.refbits.len() - 200);
+                }
+                eprintln!("EOBRUNS:");
+                eprint!("  ");
+                for &r in info.eobruns.iter().take(50) {
+                    eprint!("{} ", r);
+                }
+                eprintln!();
             }
-            eprintln!();
-            if info.refbits.len() > 200 {
-                eprintln!("  ... ({} more refbits)", info.refbits.len() - 200);
-            }
-            eprintln!("EOBRUNS:");
-            eprint!("  ");
-            for &r in info.eobruns.iter().take(50) {
-                eprint!("{} ", r);
-            }
-            eprintln!();
             eprintln!("=== End Rust AC Refinement Scan ===\n");
         }
 
@@ -1509,17 +1513,18 @@ mod tests {
     #[test]
     fn test_counting_buffer_ac_refinement_matches_full_without_allocating_storage() {
         // Construct blocks exercising established nonzero coeffs, newly nonzero
-        // +/- coeffs, ZRL (0xF0), EOB runs, >255 pending refbit flushes, and restarts.
+        // +/- coeffs, ZRL (0xF0), EOB runs, and restart boundaries at Ah=2, Al=1
+        // (total 515 refinement bits across the scan).
         let mut blocks = Vec::new();
-        // 1. Mixed newly-nonzero (+/-) + ZRL + established nonzero
+        // 1. Mixed newly-nonzero (+/-) + ZRL + established nonzero (2 refbits)
         let mut b_zrl = [0i16; 64];
-        b_zrl[1] = 6; // established (ah=1 -> 6>>1=3)
-        b_zrl[20] = 2; // newly nonzero + (al=0 -> 2>>0=2, wait: ah=2, al=1 -> 2>>1=1)
+        b_zrl[1] = 6; // established (6 >> 2 != 0)
+        b_zrl[20] = 2; // newly nonzero + (2 >> 1 == 1, 2 >> 2 == 0)
         b_zrl[40] = -2; // newly nonzero -
         b_zrl[45] = 10; // established trailing
         blocks.push(b_zrl);
 
-        // 2. Many blocks with only established nonzero coeffs (forces pending_refbits > 255 flush)
+        // 2. Sixteen blocks with 32 established nonzero coeffs each (512 refbits)
         let mut b_est = [0i16; 64];
         for k in 1..=32 {
             b_est[k] = if k % 2 == 0 { 6 } else { -4 };
@@ -1533,7 +1538,7 @@ mod tests {
             blocks.push([0i16; 64]);
         }
 
-        // 4. Another newly-nonzero block after EOB run and restart boundary
+        // 4. Another newly-nonzero block after EOB run and restart boundary (1 refbit)
         let mut b_tail = [0i16; 64];
         b_tail[3] = -2;
         b_tail[25] = 2;
@@ -1562,12 +1567,9 @@ mod tests {
 
             let full_info = &full.scan_info[0];
             let count_info = &counting.scan_info[0];
-            assert!(
-                full_info.refbits.len() > 255,
-                "test should exercise >255 refbits"
-            );
-            assert_eq!(full_info.refbit_count(), full_info.refbits.len());
-            assert_eq!(count_info.refbit_count(), full_info.refbits.len());
+            assert_eq!(full_info.refbits.len(), 515);
+            assert_eq!(full_info.refbit_count(), 515);
+            assert_eq!(count_info.refbit_count(), 515);
 
             // Counting buffer must leave all refinement storage unallocated
             assert!(count_info.ref_tokens.is_empty());
@@ -1579,5 +1581,39 @@ mod tests {
             assert!(count_info.restarts.is_empty());
             assert_eq!(count_info.restarts.capacity(), 0);
         }
+
+        // Max EOB run boundary (0x7FFF = 32,767 blocks): first block has 63
+        // established nonzero AC coeffs, followed by 32,767 zero blocks ->
+        // one 32,767-block EOB run (symbol 0xE0) carrying 63 refbits, then a
+        // 1-block EOB (symbol 0x00).
+        let mut max_run_blocks = vec![[0i16; 64]; 32_768];
+        for k in 1..64 {
+            max_run_blocks[0][k] = 6;
+        }
+        let mut full = ProgressiveTokenBuffer::new(1, 2);
+        let mut counting = ProgressiveTokenBuffer::counting(1, 2);
+        full.tokenize_ac_refinement_scan(&max_run_blocks, 1, 1, 63, 2, 1, 0)
+            .unwrap();
+        counting
+            .tokenize_ac_refinement_scan(&max_run_blocks, 1, 1, 63, 2, 1, 0)
+            .unwrap();
+
+        let full_counter = full.counter(1).unwrap();
+        let count_counter = counting.counter(1).unwrap();
+        assert_eq!(full_counter.get_count(0xE0), 1);
+        assert_eq!(full_counter.get_count(0x00), 1);
+        for sym in 0..=255u8 {
+            assert_eq!(
+                count_counter.get_count(sym),
+                full_counter.get_count(sym),
+                "max EOB run symbol {sym:#04x} mismatch"
+            );
+        }
+        assert_eq!(full.scan_info[0].refbits.len(), 63);
+        assert_eq!(counting.scan_info[0].refbit_count(), 63);
+        assert_eq!(counting.scan_info[0].ref_tokens.capacity(), 0);
+        assert_eq!(counting.scan_info[0].refbits.capacity(), 0);
+        assert_eq!(counting.scan_info[0].eobruns.capacity(), 0);
+        assert_eq!(counting.scan_info[0].restarts.capacity(), 0);
     }
 }
