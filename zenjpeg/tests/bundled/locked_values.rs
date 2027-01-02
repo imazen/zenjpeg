@@ -104,7 +104,11 @@ fn hash_content(content: &str) -> String {
     let normalized = normalize_csv(content);
     let mut hasher = Sha256::new();
     hasher.update(normalized.as_bytes());
-    format!("{:x}", hasher.finalize())
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn parse_csv(content: &str) -> HashMap<ValueKey, ExpectedValue> {
@@ -209,7 +213,11 @@ fn encode_config(
 fn hash_jpeg(data: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(data);
-    format!("{:x}", hasher.finalize())
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Every stream this file hashes must also DECODE. A hash lock alone blesses

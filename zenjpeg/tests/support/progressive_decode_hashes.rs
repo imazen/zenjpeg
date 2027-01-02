@@ -61,7 +61,10 @@ fn check_decode(jpeg: &[u8], width: u32, height: u32, expected: &str) {
     let pixels = decoded.pixels_u8().unwrap();
     assert_eq!(pixels.len(), width as usize * height as usize * 3);
     assert_eq!(
-        format!("{:x}", Sha256::digest(pixels)),
+        Sha256::digest(pixels)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>(),
         expected,
         "progressive RGB identity changed; validate with the pinned native oracle before updating"
     );
@@ -93,7 +96,10 @@ pub fn check_gradient_decode(jpeg: &[u8]) {
 
 fn check_jpeg(jpeg: &[u8], expected: &str) {
     assert_eq!(
-        format!("{:x}", Sha256::digest(jpeg)),
+        Sha256::digest(jpeg)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>(),
         expected,
         "encoded progressive witness changed; validate the native oracle before updating"
     );

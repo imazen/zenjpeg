@@ -259,18 +259,15 @@ pub fn decode_to_srgb8(jpeg_bytes: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
     Ok(pixels.to_vec())
 }
 
-/// Repack a packed RGB8 byte buffer as `ImgVec<[u8; 3]>` for the metric crates.
-fn pack_rgb8(pixels: &[u8], w: u32, h: u32) -> imgref::ImgVec<[u8; 3]> {
-    let triples: Vec<[u8; 3]> = pixels.as_chunks::<3>().0.to_vec();
-    imgref::ImgVec::new(triples, w as usize, h as usize)
-}
-
-/// Compute SSIMULACRA2 between two RGB8 planar buffers.
+/// Compute SSIMULACRA2 between two RGB8 packed buffers.
 fn compute_ssim2(a: &[u8], b: &[u8], w: u32, h: u32) -> Result<f32> {
-    let a_owned = pack_rgb8(a, w, h);
-    let b_owned = pack_rgb8(b, w, h);
-    // `compute_ssimulacra2` requires `ImgRef<[u8; 3]>`, not `ImgVec`.
-    let score = fast_ssim2::compute_ssimulacra2(a_owned.as_ref(), b_owned.as_ref())
+    use fast_ssim2::{PixelFormat, PixelView};
+    let stride = w as usize * 3;
+    let a_view = PixelView::new(a, w, h, stride, PixelFormat::RGB8_SRGB)
+        .map_err(|e| anyhow::anyhow!("ssim2 source view failed: {e:?}"))?;
+    let b_view = PixelView::new(b, w, h, stride, PixelFormat::RGB8_SRGB)
+        .map_err(|e| anyhow::anyhow!("ssim2 candidate view failed: {e:?}"))?;
+    let score = fast_ssim2::compute_ssimulacra2(&a_view, &b_view)
         .map_err(|e| anyhow::anyhow!("ssim2 compute failed: {e:?}"))?;
     Ok(score as f32)
 }

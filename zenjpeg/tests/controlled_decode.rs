@@ -759,7 +759,10 @@ fn controlled_grayscale_fixtures_match_reference_raster_hashes() {
             }
         }
         assert_eq!(
-            format!("{:x}", hash.finalize()),
+            hash.finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>(),
             entry["samples_sha256"].as_str().unwrap(),
             "{name}"
         );

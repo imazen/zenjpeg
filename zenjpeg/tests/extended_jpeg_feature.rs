@@ -42,7 +42,10 @@ fn capability_matches_measured_rasters_and_refusals() {
             hash.update(decoded.height().to_le_bytes());
             hash.update(decoded.pixels_u8().unwrap());
             assert_eq!(
-                format!("{:x}", hash.finalize()),
+                hash.finalize()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>(),
                 row["raster_sha256"].as_str().unwrap(),
                 "{name}"
             );

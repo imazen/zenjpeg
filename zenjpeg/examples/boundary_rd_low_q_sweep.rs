@@ -336,11 +336,25 @@ fn decode_jpeg_rgb(data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
 }
 
 fn metrics(orig: &[u8], recon: &[u8], w: usize, h: usize) -> (f64, f64) {
-    let orig_arr: Vec<[u8; 3]> = orig.as_chunks::<3>().0.to_vec();
-    let recon_arr: Vec<[u8; 3]> = recon.as_chunks::<3>().0.to_vec();
-    let o = ImgVec::new(orig_arr, w, h);
-    let r = ImgVec::new(recon_arr, w, h);
-    let ssim2 = fast_ssim2::compute_ssimulacra2(o.as_ref(), r.as_ref()).unwrap_or(0.0);
+    let ssim2 = match (
+        fast_ssim2::PixelView::new(
+            orig,
+            w as u32,
+            h as u32,
+            w * 3,
+            fast_ssim2::PixelFormat::RGB8_SRGB,
+        ),
+        fast_ssim2::PixelView::new(
+            recon,
+            w as u32,
+            h as u32,
+            w * 3,
+            fast_ssim2::PixelFormat::RGB8_SRGB,
+        ),
+    ) {
+        (Ok(o), Ok(r)) => fast_ssim2::compute_ssimulacra2(&o, &r).unwrap_or(0.0),
+        _ => 0.0,
+    };
 
     let orig_rgb: Vec<RGB<u8>> = orig
         .as_chunks::<3>()

@@ -91,7 +91,7 @@ fn aan_dct_1d_simd(input: f32x8) -> f32x8 {
     let out3 = tmp6_s + z2_s + z3_final;
     let out1 = tmp7_s + z1_s + z4_final;
 
-    f32x8::new([out0, out1, out2, out3, out4, out5, out6, out7])
+    f32x8::from_array([out0, out1, out2, out3, out4, out5, out6, out7])
 }
 
 /// Full 8x8 DCT using wide crate
@@ -149,7 +149,7 @@ fn bench_dct_1d(iterations: usize) -> std::time::Duration {
 fn bench_dct_8x8(iterations: usize) -> std::time::Duration {
     let mut block = Block8x8f::default();
     for i in 0..8 {
-        block.rows[i] = f32x8::new([
+        block.rows[i] = f32x8::from_array([
             (i * 8) as f32,
             (i * 8 + 1) as f32,
             (i * 8 + 2) as f32,

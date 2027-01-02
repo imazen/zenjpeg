@@ -334,12 +334,10 @@ pub fn oracle(bytes: &[u8], w: u32, h: u32) -> Result<Vec<u8>, Error> {
     Ok(rgb)
 }
 pub fn score(a: &[u8], b: &[u8], w: u32, h: u32) -> Result<f64, Error> {
-    let a: &[[u8; 3]] = bytemuck::cast_slice(a);
-    let b: &[[u8; 3]] = bytemuck::cast_slice(b);
-    Ok(fast_ssim2::compute_ssimulacra2(
-        imgref::Img::new(a, w as usize, h as usize),
-        imgref::Img::new(b, w as usize, h as usize),
-    )?)
+    let stride = w as usize * 3;
+    let a_view = fast_ssim2::PixelView::new(a, w, h, stride, fast_ssim2::PixelFormat::RGB8_SRGB)?;
+    let b_view = fast_ssim2::PixelView::new(b, w, h, stride, fast_ssim2::PixelFormat::RGB8_SRGB)?;
+    Ok(fast_ssim2::compute_ssimulacra2(&a_view, &b_view)?)
 }
 
 #[cfg(test)]
