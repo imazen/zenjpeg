@@ -49,7 +49,8 @@ Every encode method takes strided `imgref::ImgRef` / `imgref::ImgRefMut` planes 
 | `encode_420_f32` | 4:2:0 | `f32` | u8 values widened to `f32` (0.0..=255.0); for zenjpeg's DCT pipeline |
 | `encode_420_y_only_u8` | 4:2:0 | `u8` | Y plane only; caller supplies chroma elsewhere |
 | `encode_sharp_420_u8` | 4:2:0 | `u8` | Sharp YUV (see below); takes `&SharpYuvConfig` |
-| `encode_sharp_420_f32` | 4:2:0 | `f32` | Sharp YUV, `f32` output; takes `&SharpYuvConfig` |
+| `encode_sharp_420_f32` | 4:2:0 | `f32` | Sharp YUV from `u8` RGB, `f32` output; takes `&SharpYuvConfig` |
+| `encode_sharp_420_f32_from_f32` | 4:2:0 | `f32` | Sharp YUV from gamma-encoded `[f32; 3]` RGB, `f32` output; takes `&SharpYuvConfig` |
 
 There is currently **no 4:2:2 encode** and **no 4:4:4 `f32` encode** -- only the rows above exist. (4:2:2 and 4:0:0 exist on the decode side; see "Decode".)
 
@@ -57,12 +58,14 @@ The `sharp` module additionally exposes the underlying Sharp YUV free functions 
 
 ### Strided float input
 
-`sharp::rgb_f32_to_yuv420_sharp` accepts an `imgref::ImgRef<[f32; 3]>` of
+`YuvContext::encode_sharp_420_f32_from_f32` (fallible, reusing the context's
+workspace) and `sharp::rgb_f32_to_yuv420_sharp` (panicking, caller-owned
+`SharpYuvWorkspace`) accept an `imgref::ImgRef<[f32; 3]>` of
 **gamma-encoded R, G, B in 0.0..=255.0**, plus three `ImgRefMut<f32>` output
-planes and a reusable `SharpYuvWorkspace`. Apply the output transfer function
+planes. Apply the output transfer function
 (e.g. sRGB) to linear RGB before calling. Samples must be finite and in range.
-This preserves fractional RGB and Y values; the existing `*_f32` methods above
-accept byte input and describe their output type.
+This preserves fractional RGB and Y values; the `encode_sharp_420_f32` method
+above accepts byte input and describes its output type.
 
 Every plane has its own stride in pixels. Output dimensions must match the
 full-resolution Y and half-resolution Cb/Cr sizes below. The function allocates
@@ -99,7 +102,7 @@ A solid gray RGB input encodes to a flat Cb = Cr = 128 in both ranges; only the 
 
 `YuvContext::new(range, matrix)` takes both as **required enum arguments** -- there is no "default colorspace." This is deliberate: silently guessing the matrix (BT.601 vs 709 vs 2020) or the range (full vs limited) is exactly how YUV pipelines produce washed-out or color-shifted output. You choose explicitly:
 
-- `Matrix` -- `Bt601` (SD video, JFIF JPEG), `Bt709` (HD), `Bt2020` (UHD/HDR), plus `WebpEncoder` (libwebp's empirical `kWebpMatrix`, limited-range only; pair it with `Range::Limited` for byte-identical WebP Y). `Matrix` is `#[non_exhaustive]`.
+- `Matrix` -- `Bt601` (SD video, JFIF JPEG), `Bt709` (HD), `Bt2020` (UHD/HDR). `Matrix` is `#[non_exhaustive]`.
 - `Range` -- `Full` or `Limited`, as above.
 
 JPEG always uses `Matrix::Bt601`; WebP's VP8 uses `Range::Limited`. Pick the pair your container demands.
@@ -145,7 +148,7 @@ use imgref::{ImgRef, ImgRefMut};
 use zenyuv::{Matrix, Range, SharpYuvConfig, YuvContext};
 
 let mut ctx = YuvContext::new(Range::Full, Matrix::Bt601);
-let config = SharpYuvConfig::new(); // 2 Newton iterations, Y refinement on
+let config = SharpYuvConfig::new(); // 2 Newton iterations
 
 let (w, h) = (640, 480);
 let (cw, ch) = (w / 2, h / 2);
@@ -198,14 +201,14 @@ zenyuv is `#![no_std]` with `alloc`. The `std` feature (enabled by default) adds
 
 ```toml
 [dependencies]
-zenyuv = { version = "0.2", default-features = false }
+zenyuv = { version = "0.3", default-features = false }
 ```
 
 Core encode with u8 buffers requires zero heap allocation. The f32 output paths and Sharp YUV lazy-allocate internal workspace on first use.
 
 ## Production Supply Chain
 
-Pure safe-Rust (`#![forbid(unsafe_code)]`, `no_std + alloc`). Production dependencies are limited to `archmage` + `magetypes` + `safe_unaligned_simd` (safe token-based SIMD), `imgref` (strided plane views), `whereat` (error location tracking), and `libm`. Zero C/FFI dependencies.
+Pure safe-Rust (`#![forbid(unsafe_code)]`, `no_std + alloc`). Production dependencies are limited to `archmage` + `magetypes` + `safe_unaligned_simd` (safe token-based SIMD), `imgref` (strided plane views), and `whereat` (error location tracking). Zero C/FFI dependencies.
 
 ## License
 

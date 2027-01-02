@@ -1,13 +1,21 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.0] - Unreleased
 
 ### Breaking
 
-- The internal `_dev` feature is renamed `__dev`, so crates.io and docs.rs no longer list it. It only turns on archmage tier forcing for the `kernel_tiers` bench and the wasm SIMD128 dispatch tests, and is not covered by semver.
+- Remove `Matrix::WebpEncoder` (no active consumer; `zenwebp` no longer depends on `zenyuv`).
+- Remove unused `SharpYuvConfig::refine_y` field and `SharpYuvConfig::with_refine_y()` builder method (it was never consulted by Sharp YUV entry points; callers wanting post-chroma luma refinement continue to call `sharp::refine_y_420_u8` explicitly).
+- Rename the internal `_dev` feature to `__dev`, so crates.io and docs.rs no longer list it. It only enables archmage tier forcing for the `kernel_tiers` bench and the wasm SIMD128 dispatch tests, and is not covered by semver.
+
+### Added
+
+- `YuvContext::encode_sharp_420_f32_from_f32`: fallible strided gamma-encoded `[f32; 3]` RGB to `f32` Y/Cb/Cr Sharp YUV entry point reusing the context's `SharpYuvWorkspace` and enforcing `max_pixels` and plane bounds.
 
 ### Changed
 
+- Zero-allocation Sharp YUV (`rgb_to_yuv420_sharp_f32` streams 2-row luma strips in `SharpYuvWorkspace`, and `rgb_to_yuv444_y_only` uses a fixed 4096-pixel stack scratch buffer).
+- Remove unused `libm` dependency and dead `gamma.rs` module.
 - Faster wasm SIMD128 RGB to YCbCr encode (4:4:4 and 4:2:0): vector deinterleave, chroma averaging and narrowing instead of per-pixel scalar loads, lane extracts and stores. Output is unchanged.
 
 ## [0.2.0] - 2026-12-10
