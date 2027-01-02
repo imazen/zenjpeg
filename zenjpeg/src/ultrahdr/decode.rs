@@ -589,7 +589,6 @@ pub(crate) fn prepare_base_pixels_with_stop(
     {
         return Ok(pixels);
     }
-    use zenpixels_convert::CmsBackend as _;
     let target = pixels.format();
     // The JPEG gain-map path converts packed RGB(A) base rows. Keep format
     // admission here so the CMS backend cannot widen that contract.
@@ -608,9 +607,7 @@ pub(crate) fn prepare_base_pixels_with_stop(
         ),
     )
     .map_err(|error| Error::icc_error(alloc::format!("{error}")))?;
-    let transform = zenpixels_convert::Lcms
-        .build_transform(&source_spec, target, None)
-        .map_err(ultrahdr_to_zenjpeg_error)?;
+    let transform = crate::color::icc::build_cms_transform(&source_spec, target)?;
     let mut output = PixelBuf::new(pixels.width(), pixels.height(), target.clone()).map_err(
         crate::color::icc::pixel_buffer_error(
             (pixels.width() as usize)
@@ -809,6 +806,7 @@ mod tests {
         decoded.extras().unwrap().icc_profile().unwrap().to_vec()
     }
 
+    #[cfg(any(feature = "cms-lcms", feature = "cms-moxcms"))]
     #[test]
     fn base_icc_cms_preserves_strided_rows_and_alpha() {
         use zenpixels::PixelFormat as ZenPixelFormat;
@@ -886,6 +884,20 @@ mod tests {
         )
         .unwrap();
         assert!(prepare_base_pixels(unsupported, Some(&icc)).is_err());
+    }
+
+    #[cfg(not(any(feature = "cms-lcms", feature = "cms-moxcms")))]
+    #[test]
+    fn base_icc_requires_cms_feature_for_non_substitutable_profile() {
+        use zenpixels::PixelFormat as ZenPixelFormat;
+        let icc = p3_fixture_icc();
+        let desc = ZenPixelFormat::RGBA8_DISPLAY_P3;
+        let pixels = PixelBuf::from_bytes(vec![10, 20, 30, 255], 1, 1, desc).unwrap();
+        let err = prepare_base_pixels(pixels, Some(&icc)).unwrap_err();
+        assert!(
+            err.to_string().contains("cms-lcms"),
+            "unexpected error: {err}"
+        );
     }
 
     fn make_test_extras_with_xmp(xmp: &str) -> DecodedExtras {

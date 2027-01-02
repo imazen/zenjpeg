@@ -1411,10 +1411,7 @@ impl LinearCms {
             ),
         )
         .map_err(|error| Error::icc_error(alloc::format!("{error}")))?;
-        use zenpixels_convert::CmsBackend as _;
-        let transform = zenpixels_convert::Lcms
-            .build_transform(descriptor, &target, None)
-            .map_err(cms_error)?;
+        let transform = crate::color::icc::build_cms_transform(descriptor, &target)?;
         let row_bytes = (width as usize).saturating_mul(target.layout().bytes_per_pixel());
         let row = zenpixels::PixelBuf::new(width, 1, target).map_err(
             crate::color::icc::pixel_buffer_error(row_bytes, "linear ICC row"),

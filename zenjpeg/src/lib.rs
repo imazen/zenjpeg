@@ -142,8 +142,10 @@
 //! | `extended-jpeg` | yes | Arithmetic coding, 12-bit DCT and lossless (SOF3) decoding |
 //! | `metadata` | yes | XMP parsing: `container::xmp`, gain-map extraction, GContainer directories |
 //! | `parallel` | no | Multi-threaded encoding and decoding via rayon |
-//! | `zencodec` | no | `zencodec` trait adapters |
-//! | `ultrahdr` | no | Ultra HDR gain-map encoding and decoding |
+//! | `zencodec` | no | `zencodec` trait adapters (pair with `cms-lcms` or `cms-moxcms` for non-substitutable ICC profiles) |
+//! | `ultrahdr` | no | Ultra HDR gain-map encoding and decoding (pair with `cms-lcms` or `cms-moxcms` for non-substitutable ICC profiles) |
+//! | `cms-lcms` | no | Pure safe-Rust ICC color management backend (`lcms` via `zenpixels-convert`; preferred when both CMS features are enabled) |
+//! | `cms-moxcms` | no | Alternative ICC color management backend (`moxcms` via `zenpixels-convert`; uses unsafe SIMD) |
 //! | `layout` | no | Lossless transforms and decode→resize→encode via zenresize |
 //! | `recompress` | no | JPEG→JPEG recompression |
 //! | `metadata-rewrite` | no | Lossless metadata rewriting |
