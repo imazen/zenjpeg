@@ -678,18 +678,12 @@ fn pool_map_to_luma_blocks(
     let sqrt_energy = match map.spec.scale() {
         ScoreScale::PerceptualDistance | ScoreScale::Unspecified => false,
         ScoreScale::LinearEnergy => true,
-        ScoreScale::Psychophysical => {
-            return zenpsy_api::fail(
-                MetricError::new(MetricErrorKind::InvalidConfig).with_message(
-                    "map_aq requires a PerceptualDistance or LinearEnergy spatial map, not Psychophysical",
+        other => {
+            return zenpsy_api::fail(MetricError::new(MetricErrorKind::InvalidConfig).with_message(
+                alloc::format!(
+                    "map_aq requires a PerceptualDistance or LinearEnergy spatial map, got {other:?}"
                 ),
-            );
-        }
-        _ => {
-            return zenpsy_api::fail(
-                MetricError::new(MetricErrorKind::InvalidConfig)
-                    .with_message("map_aq encountered unsupported spatial map ScoreScale"),
-            );
+            ));
         }
     };
 
