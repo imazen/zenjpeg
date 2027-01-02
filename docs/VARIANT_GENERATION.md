@@ -52,8 +52,8 @@ Classify every decision by what it changes:
   the time; no threshold heuristic can beat it. Compute the expensive
   shared state once, serialize candidates, ship the smallest.
   (zenjpeg: `ProgressiveScanMode::Smallest{,Search}` over
-  sequential/tiny/progressive; `TinyFileMode::Auto`'s shared-table
-  trial; lossless recompress over `OutputMode`s.)
+  sequential/tiny/progressive; automatic tiny-file shared-table
+  trial on baseline sequential; lossless recompress over `OutputMode`s.)
 - **Metric** — the decision changes pixels (tables, λ, subsampling,
   color space). Exactness requires *measuring* a perceptual metric per
   candidate (the closed-loop / `Quality::Zq` direction) or accepting a
@@ -91,8 +91,7 @@ including the actual quantization tables — through the **same code** the
 encoder runs at construction (`resolve_quant_tables`). The plan cannot
 drift from reality because there is no second implementation. Static
 plans report only what is statically knowable: content-dependent trial
-outcomes are documented as such (`tiny_file_active` reports the
-structural `Force` case only), never guessed.
+outcomes are omitted from `EncodePlan` rather than guessed.
 
 ### 4. Byte-identity fingerprints over RESOLVED state
 

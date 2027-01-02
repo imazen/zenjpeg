@@ -5,7 +5,7 @@ use zenjpeg::color::icc::is_qybr_profile;
 use zenjpeg::decoder::{ChromaUpsampling, Decoder, Output, OutputTarget, PixelFormat};
 use zenjpeg::encoder::{
     EncoderConfig, HuffmanStrategy, PixelLayout, ProgressiveScanMode, QYbrIccProfile,
-    QYbrSubsampling, TinyFileMode,
+    QYbrSubsampling,
 };
 use zenjpeg::types::ColorSpace;
 
@@ -311,7 +311,7 @@ fn qybr_huffman_strategies_and_pixel_layouts() {
         assert_eq!(base_rgb, base_bgr, "RGB vs BGR mismatch for {sub:?}");
         assert_eq!(base_rgb, base_bgra, "RGB vs BGRA mismatch for {sub:?}");
 
-        // Fixed Huffman & TinyFileMode::Force
+        // Fixed Huffman & small-image automatic shared-table QYbr
         for huff in [HuffmanStrategy::Fixed, HuffmanStrategy::FixedAnnexK] {
             let j = EncoderConfig::qybr(85.0, sub)
                 .progressive(false)
@@ -324,7 +324,6 @@ fn qybr_huffman_strategies_and_pixel_layouts() {
         }
         let j_tiny = EncoderConfig::qybr(85.0, sub)
             .progressive(false)
-            .tiny_file_mode(TinyFileMode::Force)
             .encode_bytes(&rgb, w as u32, h as u32, PixelLayout::Rgb8Srgb)
             .expect("tiny qybr");
         let dec = Decoder::new().decode(&j_tiny, enough::Unstoppable).unwrap();
@@ -770,7 +769,6 @@ fn qybr_coverage_matrix() {
     let mut enc_freq = EncoderConfig::qybr(85.0, QYbrSubsampling::ByQuarter)
         .progressive(false)
         .restart_mcu_rows(0)
-        .tiny_file_mode(zenjpeg::encoder::TinyFileMode::Off)
         .encode_from_bytes(w as u32, h as u32, PixelLayout::Rgb8Srgb)
         .expect("enc freq");
     enc_freq.push_packed(&src, enough::Unstoppable).unwrap();
@@ -784,7 +782,6 @@ fn qybr_coverage_matrix() {
     let j_custom_huff = EncoderConfig::qybr(85.0, QYbrSubsampling::ByQuarter)
         .progressive(false)
         .restart_mcu_rows(0)
-        .tiny_file_mode(zenjpeg::encoder::TinyFileMode::Off)
         .huffman(HuffmanStrategy::Custom(Box::new(custom_huff.clone())))
         .encode_bytes(&src, w as u32, h as u32, PixelLayout::Rgb8Srgb)
         .expect("custom huff no-dri");
@@ -801,7 +798,6 @@ fn qybr_coverage_matrix() {
     let j_custom_huff_dri = EncoderConfig::qybr(85.0, QYbrSubsampling::ByQuarter)
         .progressive(false)
         .restart_mcu_rows(2)
-        .tiny_file_mode(zenjpeg::encoder::TinyFileMode::Off)
         .huffman(HuffmanStrategy::Custom(Box::new(custom_huff)))
         .encode_bytes(&src, w as u32, h as u32, PixelLayout::Rgb8Srgb)
         .expect("custom huff dri");

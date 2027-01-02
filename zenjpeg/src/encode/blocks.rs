@@ -43,9 +43,9 @@ impl HuffmanSymbolFrequencies {
     }
 
     /// Returns a pair of (merged DC, merged AC) optimized tables that collapse
-    /// luma and chroma frequencies into a single DC/AC pair. Used by
-    /// [`TinyFileMode`] to emit a two-table DHT that all components in SOS
-    /// reference via `Td=0, Ta=0`.
+    /// luma and chroma frequencies into a single DC/AC pair. Used by automatic
+    /// tiny-file shared-table emission to emit a two-table DHT that all
+    /// components in SOS reference via `Td=0, Ta=0`.
     pub(crate) fn generate_shared_tables(&self) -> Result<(OptimizedTable, OptimizedTable)> {
         use crate::types::HuffmanMethod;
         let mut merged_dc = self.dc_luma.clone();
@@ -614,10 +614,10 @@ impl ComputedConfig {
     }
 
     /// Build a [`HuffmanTableSet`] whose luma and chroma slots point at the
-    /// **same** merged DC and AC tables. Used when [`TinyFileMode`] is active
-    /// so that the emitted bitstream is identical regardless of which JPEG
-    /// slot (`0` or `1`) the entropy encoder consults — only the DHT and SOS
-    /// markers need to change to reflect the single-pair layout.
+    /// **same** merged DC and AC tables. Used during shared-table tiny-file
+    /// emission so that the emitted bitstream is identical regardless of which
+    /// JPEG slot (`0` or `1`) the entropy encoder consults — only the DHT and
+    /// SOS markers need to change to reflect the single-pair layout.
     pub(crate) fn build_shared_tables(
         &self,
         y_blocks: &[[i16; DCT_BLOCK_SIZE]],
@@ -1163,11 +1163,8 @@ impl ComputedConfig {
     /// - 1 shared table (`X+Y+B` -> `[0, 0, 0]`)
     /// - 2 tables (`Y` luma at slot 0, `X+B` chroma at slot 1 -> `[1, 0, 1]`)
     /// - 3 tables (`X` slot 0, `Y` slot 1, `B` slot 2 -> `[0, 1, 2]`, valid in SOF1)
-    ///
-    /// When `force_single` is true (`TinyFileMode::Force`), always emits the single shared table.
     pub(crate) fn select_xyb_sequential_tables(
         freqs: &[FrequencyCounter; 3],
-        force_single: bool,
     ) -> Result<(Vec<crate::huffman::optimize::OptimizedTable>, [u8; 3])> {
         let method = crate::types::HuffmanMethod::JpegliCreateTree;
         let cost_bits =
@@ -1189,10 +1186,6 @@ impl ComputedConfig {
         f_all.add(&freqs[2]);
         let t_all = f_all.generate_table_with_method(method)?;
         let c1 = cost_bits(&f_all, &t_all);
-
-        if force_single {
-            return Ok((vec![t_all], [0, 0, 0]));
-        }
 
         // Candidate 2: 2 tables — slot 0 = Y (luma), slot 1 = X + B (chroma)
         let mut f_xb = freqs[0].clone();

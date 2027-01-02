@@ -31,7 +31,7 @@ use super::encoder_config::{BoundaryRd, BoundaryRdConfig};
 use super::encoder_types::{
     ChromaSubsampling, DownsamplingMethod, HuffmanStrategy, OptimizationPreset,
     ProgressiveScanMode, QYbrSubsampling, Quality, QuantTableConfig, QuantTableSource,
-    ScanStrategy, TinyFileMode, XybSubsampling,
+    ScanStrategy, XybSubsampling,
 };
 use super::trellis::TrellisConfig;
 
@@ -200,9 +200,6 @@ pub struct InternalParams {
     /// Pre-encode Gaussian blur sigma (0.0 = disabled).
     pub pre_blur: Option<f32>,
 
-    /// Tiny-file optimization mode.
-    pub tiny_file_mode: Option<TinyFileMode>,
-
     /// Restart marker interval in MCU rows (0 = disabled).
     pub restart_mcu_rows: Option<u16>,
 
@@ -244,7 +241,7 @@ impl EncoderConfig {
     /// 9. `trellis`
     /// 10. `boundary_rd` (__boundary-rd feature)
     /// 11. `chroma_distance_scale`, `chroma_quality`
-    /// 12. `deringing`, `aq_enabled`, `pre_blur`, `tiny_file_mode`,
+    /// 12. `deringing`, `aq_enabled`, `pre_blur`,
     ///     `restart_mcu_rows`, `force_restart_markers`,
     ///     `downsampling_method`
     #[must_use]
@@ -366,9 +363,6 @@ impl EncoderConfig {
         }
         if let Some(sigma) = params.pre_blur {
             self = self.pre_blur(sigma);
-        }
-        if let Some(mode) = params.tiny_file_mode {
-            self = self.tiny_file_mode(mode);
         }
         if let Some(rows) = params.restart_mcu_rows {
             self = self.restart_mcu_rows(rows);
@@ -680,14 +674,6 @@ mod tests {
     }
 
     #[test]
-    fn tiny_file_mode_applies() {
-        let cfg = baseline().with_internal_params(InternalParams {
-            tiny_file_mode: Some(TinyFileMode::Off),
-            ..Default::default()
-        });
-        assert!(matches!(cfg.get_tiny_file_mode(), TinyFileMode::Off));
-    }
-    #[test]
     fn auto_optimize_applies() {
         // auto_optimize(true) only takes effect within the q≥50 band
         // for YCbCr; baseline q=85 is in-band, so it should turn on
@@ -733,7 +719,6 @@ mod tests {
             deringing: Some(false),
             aq_enabled: Some(false),
             pre_blur: Some(0.3),
-            tiny_file_mode: Some(TinyFileMode::Off),
             restart_mcu_rows: Some(2),
             force_restart_markers: Some(true),
             downsampling_method: Some(DownsamplingMethod::GammaAware),

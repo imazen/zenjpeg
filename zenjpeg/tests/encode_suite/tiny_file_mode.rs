@@ -1,22 +1,18 @@
-//! Integration tests for `TinyFileMode`.
+//! Integration tests for automatic tiny-file shared Huffman tables.
 //!
-//! These tests cover:
-//!
-//! - `Off` vs pre-change behavior: `Off` produces the same bytes as the
-//!   unqualified baseline-sequential encode (regression test).
-//! - `Force` strictly shrinks small images relative to `Off`.
-//! - `Auto` follows `Force` below the heuristic threshold and `Off` above.
-//! - All three modes decode cleanly through zenjpeg's own decoder.
-//! - `Force` + 4:2:0 + q=85 round-trips through the `image` crate.
-//! - `TinyFileMode::Auto` + XYB leaves XYB's canonical output unchanged.
+//! Baseline-sequential YCbCr and grayscale encodes automatically emit a
+//! two-table shared DHT (`Td=0, Ta=0`) when it strictly beats the four-table
+//! layout:
+//! - Grayscale always uses two tables (~208 B pure header saving).
+//! - Color baseline-sequential runs an exact byte-gated trial (<= 32 KiB)
+//!   and emits whichever of 4-table vs 2-table is smaller.
+//! - All outputs decode cleanly through zenjpeg's own decoder.
 
 #[path = "../../src/test_utils.rs"]
 mod test_utils;
 
 use test_utils::{TestImage, generate_gradient_d};
-use zenjpeg::encoder::{
-    ChromaSubsampling, EncoderConfig, PixelLayout, TinyFileMode, XybSubsampling,
-};
+use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout, XybSubsampling};
 
 // ---------- helpers ---------------------------------------------------------
 
@@ -43,8 +39,7 @@ fn encode_gray(
 }
 
 fn solid_gray_image(width: u32, height: u32) -> Vec<u8> {
-    let img = generate_gradient_d(width, height, 1);
-    img.pixels
+    generate_gradient_d(width, height, 1).pixels
 }
 
 fn solid_rgb_image(width: u32, height: u32) -> TestImage {
@@ -63,12 +58,53 @@ fn baseline_grayscale(q: u8) -> EncoderConfig {
     EncoderConfig::grayscale(q).progressive(false)
 }
 
+/// Count the total number of Huffman tables declared across all `DHT` (`0xFFC4`)
+/// markers before `SOS` (`0xFFDA`).
+fn count_dht_tables(jpeg: &[u8]) -> usize {
+    assert!(jpeg.starts_with(&[0xFF, 0xD8]), "missing SOI");
+    let mut i = 2;
+    let mut count = 0usize;
+    while i + 1 < jpeg.len() {
+        assert_eq!(jpeg[i], 0xFF, "expected marker at offset {i}");
+        while i < jpeg.len() && jpeg[i] == 0xFF {
+            i += 1;
+        }
+        if i >= jpeg.len() {
+            break;
+        }
+        let marker = jpeg[i];
+        i += 1;
+        if marker == 0xDA || marker == 0xD9 {
+            break;
+        }
+        if (0xD0..=0xD8).contains(&marker) || marker == 0x01 {
+            continue;
+        }
+        let len = u16::from_be_bytes([jpeg[i], jpeg[i + 1]]) as usize;
+        let payload_start = i + 2;
+        let payload_end = i + len;
+        if marker == 0xC4 {
+            let mut pos = payload_start;
+            while pos < payload_end {
+                let _tc_th = jpeg[pos];
+                pos += 1;
+                let num_syms: usize = jpeg[pos..pos + 16].iter().map(|&b| b as usize).sum();
+                pos += 16 + num_syms;
+                count += 1;
+            }
+            assert_eq!(pos, payload_end, "malformed DHT segment");
+        }
+        i = payload_end;
+    }
+    count
+}
+
 fn decode_zenjpeg(jpeg: &[u8]) {
     use zenjpeg::decoder::Decoder;
     let decoder = Decoder::new();
     let decoded = decoder
         .decode(jpeg, enough::Unstoppable)
-        .expect("zenjpeg decoder rejected shared-table JPEG");
+        .expect("zenjpeg decoder rejected baseline JPEG");
     assert!(decoded.width() > 0 && decoded.height() > 0);
     let pixels = decoded
         .pixels_u8()
@@ -79,202 +115,81 @@ fn decode_zenjpeg(jpeg: &[u8]) {
     );
 }
 
-// ---------- regression: Off is byte-identical to default-before-field -------
+// ---------- automatic tiny-table selection ----------------------------------
 
-/// The `TinyFileMode::Auto` spec: an exact trial — the tiny variant ships
-/// iff the plain stream is at or below the 16 KiB entropy-trial gate AND
-/// the tiny stream is strictly smaller. No pixel-count heuristics.
-fn expected_auto(off: &[u8], force: &[u8]) -> Vec<u8> {
-    if off.len() <= 16 * 1024 && force.len() < off.len() {
-        force.to_vec()
-    } else {
-        off.to_vec()
+#[test]
+fn small_color_images_activate_shared_two_table_dht() {
+    for (w, h) in [(64, 64), (128, 128), (144, 144)] {
+        let img = solid_rgb_image(w, h);
+        let cfg = baseline_ycbcr(85);
+        let jpeg = encode_rgb(w, h, &img.pixels, &cfg).unwrap();
+        assert_eq!(
+            count_dht_tables(&jpeg),
+            2,
+            "expected shared 2-table DHT for {w}x{h} 4:2:0 gradient (len={})",
+            jpeg.len()
+        );
+        // Encoding twice must be deterministic.
+        let again = encode_rgb(w, h, &img.pixels, &cfg).unwrap();
+        assert_eq!(jpeg, again, "baseline encode must be deterministic");
+        decode_zenjpeg(&jpeg);
     }
+
+    // Large flat image (768x768): huge pixel count, tiny byte count (<32 KiB) ->
+    // exact byte-gated trial still activates 2-table shared DHT.
+    let flat = vec![128u8; 768 * 768 * 3];
+    let jpeg_flat = encode_rgb(768, 768, &flat, &baseline_ycbcr(85)).unwrap();
+    assert_eq!(
+        count_dht_tables(&jpeg_flat),
+        2,
+        "expected shared 2-table DHT for 768x768 flat image (len={})",
+        jpeg_flat.len()
+    );
+    decode_zenjpeg(&jpeg_flat);
 }
 
 #[test]
-fn off_matches_pre_change_baseline() {
-    // Pre-change behavior == default HuffmanStrategy::Optimize with the
-    // four-table DHT. Building two configs, one with TinyFileMode::Off and
-    // one (implicitly) with the same setting via construction without the
-    // builder method, must yield identical bytes.
+fn four_table_dht_kept_when_standard_wins_or_exceeds_byte_gate() {
+    // 128x128 4:4:4 gradient: 4-table beats shared 2-table.
     let img = solid_rgb_image(128, 128);
-    let c_default_off = baseline_ycbcr(85).tiny_file_mode(TinyFileMode::Off);
-    let jpeg_off = encode_rgb(128, 128, &img.pixels, &c_default_off).unwrap();
-
-    // Encoding twice with Off must be deterministic.
-    let jpeg_off_again = encode_rgb(128, 128, &img.pixels, &c_default_off).unwrap();
+    let jpeg_444 = encode_rgb(128, 128, &img.pixels, &baseline_ycbcr_444(85)).unwrap();
     assert_eq!(
-        jpeg_off, jpeg_off_again,
-        "TinyFileMode::Off must be deterministic"
+        count_dht_tables(&jpeg_444),
+        4,
+        "expected 4-table DHT for 128x128 4:4:4 (len={})",
+        jpeg_444.len()
     );
+    decode_zenjpeg(&jpeg_444);
 
-    // 256×256 is above the heuristic's grayscale threshold but below the
-    // YCbCr mid-zone, so Auto matches Force for a 128² color image. Check
-    // that Off does NOT match Force for a small image (proves the flag
-    // actually changes output when active).
-    let c_force = baseline_ycbcr(85).tiny_file_mode(TinyFileMode::Force);
-    let jpeg_force = encode_rgb(128, 128, &img.pixels, &c_force).unwrap();
-    assert_ne!(
-        jpeg_off, jpeg_force,
-        "Force should produce different bytes than Off at 128×128"
-    );
-}
-
-// ---------- Force shrinks small images --------------------------------------
-
-#[test]
-fn force_is_strictly_smaller_at_64x64() {
-    let img = solid_rgb_image(64, 64);
-
-    let c_off = baseline_ycbcr(85).tiny_file_mode(TinyFileMode::Off);
-    let c_force = baseline_ycbcr(85).tiny_file_mode(TinyFileMode::Force);
-
-    let jpeg_off = encode_rgb(64, 64, &img.pixels, &c_off).unwrap();
-    let jpeg_force = encode_rgb(64, 64, &img.pixels, &c_force).unwrap();
-
-    assert!(
-        jpeg_force.len() < jpeg_off.len(),
-        "Force must shrink output at 64×64; off={} force={}",
-        jpeg_off.len(),
-        jpeg_force.len()
-    );
+    // 256x256 noisy RGB: far above the 32 KiB trial gate -> emits 4-table DHT.
+    let mut noisy = Vec::with_capacity(256 * 256 * 3);
+    let mut state = 0x51A7_9E37_79B9_7F4Au64;
+    for _ in 0..256 * 256 * 3 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        noisy.push((state >> 32) as u8);
+    }
+    let jpeg_noisy = encode_rgb(256, 256, &noisy, &baseline_ycbcr(85)).unwrap();
+    assert!(jpeg_noisy.len() > 32 * 1024);
+    assert_eq!(count_dht_tables(&jpeg_noisy), 4);
+    decode_zenjpeg(&jpeg_noisy);
 }
 
 #[test]
-fn force_is_strictly_smaller_for_gray_32x32() {
-    let pixels = solid_gray_image(32, 32);
+fn grayscale_always_uses_two_table_dht_even_for_large_noisy_images() {
+    for (w, h) in [(32, 32), (512, 512)] {
+        let pixels = solid_gray_image(w, h);
+        let jpeg = encode_gray(w, h, &pixels, &baseline_grayscale(85)).unwrap();
+        assert_eq!(
+            count_dht_tables(&jpeg),
+            2,
+            "grayscale {w}x{h} must emit 2 DHT tables"
+        );
+        decode_zenjpeg(&jpeg);
+    }
 
-    let c_off = baseline_grayscale(85).tiny_file_mode(TinyFileMode::Off);
-    let c_force = baseline_grayscale(85).tiny_file_mode(TinyFileMode::Force);
-
-    let jpeg_off = encode_gray(32, 32, &pixels, &c_off).unwrap();
-    let jpeg_force = encode_gray(32, 32, &pixels, &c_force).unwrap();
-
-    assert!(
-        jpeg_force.len() < jpeg_off.len(),
-        "Force should shrink grayscale 32×32 output; off={} force={}",
-        jpeg_off.len(),
-        jpeg_force.len()
-    );
-}
-
-// ---------- Auto heuristic --------------------------------------------------
-
-#[test]
-fn auto_picks_tiny_where_it_wins() {
-    // 64×64 solid color: the tiny variant is strictly smaller (see
-    // force_is_strictly_smaller_at_64x64), so the exact trial picks it.
-    let img = solid_rgb_image(64, 64);
-    let c_auto = baseline_ycbcr(85).tiny_file_mode(TinyFileMode::Auto);
-    let c_force = baseline_ycbcr(85).tiny_file_mode(TinyFileMode::Force);
-
-    let jpeg_auto = encode_rgb(64, 64, &img.pixels, &c_auto).unwrap();
-    let jpeg_force = encode_rgb(64, 64, &img.pixels, &c_force).unwrap();
-
-    assert_eq!(
-        jpeg_auto, jpeg_force,
-        "Auto must match Force at 64×64 (tiny strictly smaller, trial picks it)"
-    );
-}
-
-#[test]
-fn auto_is_exact_on_large_flat_image() {
-    // 768×768 solid color: huge pixel count, tiny byte count — exactly
-    // the degenerate case where a pixel heuristic is a broken proxy.
-    // Auto must equal the exact-trial spec, byte for byte.
-    let img = solid_rgb_image(768, 768);
-    let c_force = baseline_ycbcr(85).tiny_file_mode(TinyFileMode::Force);
-    let jpeg_force = encode_rgb(768, 768, &img.pixels, &c_force).unwrap();
-    let c_auto = baseline_ycbcr(85).tiny_file_mode(TinyFileMode::Auto);
-    let c_off = baseline_ycbcr(85).tiny_file_mode(TinyFileMode::Off);
-
-    let jpeg_auto = encode_rgb(768, 768, &img.pixels, &c_auto).unwrap();
-    let jpeg_off = encode_rgb(768, 768, &img.pixels, &c_off).unwrap();
-
-    assert_eq!(
-        jpeg_auto,
-        expected_auto(&jpeg_off, &jpeg_force),
-        "Auto must equal the exact-trial spec (off={}, force={})",
-        jpeg_off.len(),
-        jpeg_force.len(),
-    );
-}
-
-#[test]
-fn auto_is_exact_at_legacy_thresholds() {
-    // 128×128 was the legacy heuristic boundary (4:2:0 activated, 4:4:4
-    // did not). The exact trial replaces both rules with min(bytes); at
-    // these fixtures the trial happens to agree with the old rules, and
-    // the asserts below now FOLLOW from the exact spec.
-    let img = solid_rgb_image(128, 128);
-
-    let c_auto_420 = baseline_ycbcr(85).tiny_file_mode(TinyFileMode::Auto);
-    let c_force_420 = baseline_ycbcr(85).tiny_file_mode(TinyFileMode::Force);
-    let c_off_420 = baseline_ycbcr(85).tiny_file_mode(TinyFileMode::Off);
-
-    let c_auto_444 = baseline_ycbcr_444(85).tiny_file_mode(TinyFileMode::Auto);
-    let c_off_444 = baseline_ycbcr_444(85).tiny_file_mode(TinyFileMode::Off);
-
-    let j_auto_420 = encode_rgb(128, 128, &img.pixels, &c_auto_420).unwrap();
-    let j_force_420 = encode_rgb(128, 128, &img.pixels, &c_force_420).unwrap();
-    let j_off_420 = encode_rgb(128, 128, &img.pixels, &c_off_420).unwrap();
-    assert_eq!(
-        j_auto_420, j_force_420,
-        "4:2:0 Auto must activate at exactly 128×128 (threshold inclusive)"
-    );
-    assert_ne!(j_auto_420, j_off_420);
-
-    let j_auto_444 = encode_rgb(128, 128, &img.pixels, &c_auto_444).unwrap();
-    let j_off_444 = encode_rgb(128, 128, &img.pixels, &c_off_444).unwrap();
-    assert_eq!(
-        j_auto_444, j_off_444,
-        "4:4:4 Auto must NOT activate at 128×128 (above 64² threshold)"
-    );
-}
-
-#[test]
-fn auto_trial_beats_legacy_heuristic_above_its_threshold() {
-    // 144×144 solid 4:2:0: the legacy rule said NO tiny (>128²), but the
-    // exact trial picks whatever is smaller. This pins that Auto follows
-    // the trial, not the old pixel rule — and documents the spec with
-    // measured sizes if the relationship ever changes.
-    let img = solid_rgb_image(144, 144);
-    let c_auto = baseline_ycbcr(85).tiny_file_mode(TinyFileMode::Auto);
-    let c_off = baseline_ycbcr(85).tiny_file_mode(TinyFileMode::Off);
-    let c_force = baseline_ycbcr(85).tiny_file_mode(TinyFileMode::Force);
-
-    let j_auto = encode_rgb(144, 144, &img.pixels, &c_auto).unwrap();
-    let j_off = encode_rgb(144, 144, &img.pixels, &c_off).unwrap();
-    let j_force = encode_rgb(144, 144, &img.pixels, &c_force).unwrap();
-
-    assert_eq!(
-        j_auto,
-        expected_auto(&j_off, &j_force),
-        "Auto must follow the exact trial (off={}, force={})",
-        j_off.len(),
-        j_force.len(),
-    );
-    // The interesting premise: tiny wins here even though the legacy
-    // heuristic forbade it. If this stops holding, the assert above
-    // still defines Auto; this one documents the disagreement point.
-    assert!(
-        j_force.len() < j_off.len(),
-        "premise: tiny tables should win on 144×144 solid (off={}, force={})",
-        j_off.len(),
-        j_force.len(),
-    );
-    assert_eq!(j_auto, j_force);
-}
-
-#[test]
-fn auto_grayscale_dominance_holds_on_large_noisy_image() {
-    // Grayscale tiny is structural (header pruning only), so Auto must
-    // take it even when the output is far above the color-trial byte
-    // gate. Noise guarantees a large stream; the test pins both the
-    // dominance premise (force < off) and that Auto follows it.
-    // Deterministic noise (banned: smooth gradients) — guarantees a
-    // stream far above the 16 KiB color-trial gate.
+    // Large noisy grayscale (>32 KiB): structural dominance still uses 2 tables.
     let mut pixels = Vec::with_capacity(640 * 640);
     let mut state = 0xA076_1D64_78BD_642Fu64;
     for _ in 0..640 * 640 {
@@ -283,118 +198,34 @@ fn auto_grayscale_dominance_holds_on_large_noisy_image() {
         state ^= state << 17;
         pixels.push((state >> 32) as u8);
     }
-    let c_auto = baseline_grayscale(85).tiny_file_mode(TinyFileMode::Auto);
-    let c_force = baseline_grayscale(85).tiny_file_mode(TinyFileMode::Force);
-    let c_off = baseline_grayscale(85).tiny_file_mode(TinyFileMode::Off);
-
-    let j_auto = encode_gray(640, 640, &pixels, &c_auto).unwrap();
-    let j_force = encode_gray(640, 640, &pixels, &c_force).unwrap();
-    let j_off = encode_gray(640, 640, &pixels, &c_off).unwrap();
-
-    assert!(
-        j_force.len() < j_off.len(),
-        "dominance premise: grayscale tiny must be smaller (force={}, off={})",
-        j_force.len(),
-        j_off.len(),
-    );
+    let jpeg = encode_gray(640, 640, &pixels, &baseline_grayscale(85)).unwrap();
+    assert!(jpeg.len() > 32 * 1024);
     assert_eq!(
-        j_auto, j_force,
-        "grayscale Auto must take the structural win at any size"
+        count_dht_tables(&jpeg),
+        2,
+        "large noisy grayscale must still emit 2 DHT tables"
     );
+    decode_zenjpeg(&jpeg);
 }
 
 #[test]
-fn auto_activates_for_grayscale_at_any_size() {
-    // Grayscale: Force always wins (fixed ~208 B saving), so Auto always
-    // activates regardless of pixel count.
-    let pixels_512 = solid_gray_image(512, 512);
-    let c_auto = baseline_grayscale(85).tiny_file_mode(TinyFileMode::Auto);
-    let c_force = baseline_grayscale(85).tiny_file_mode(TinyFileMode::Force);
-    let c_off = baseline_grayscale(85).tiny_file_mode(TinyFileMode::Off);
+fn xyb_and_rgb_sequential_and_smallest_roundtrip_cleanly() {
+    use zenjpeg::encoder::ProgressiveScanMode;
 
-    let j_auto = encode_gray(512, 512, &pixels_512, &c_auto).unwrap();
-    let j_force = encode_gray(512, 512, &pixels_512, &c_force).unwrap();
-    let j_off = encode_gray(512, 512, &pixels_512, &c_off).unwrap();
+    let img = solid_rgb_image(64, 64);
+    let cfg = EncoderConfig::xyb(85, XybSubsampling::Full).progressive(false);
+    let a = encode_rgb(64, 64, &img.pixels, &cfg).unwrap();
+    let b = encode_rgb(64, 64, &img.pixels, &cfg).unwrap();
+    assert_eq!(a, b);
+    decode_zenjpeg(&a);
 
-    assert_eq!(j_auto, j_force, "grayscale Auto must activate at 512×512");
-    assert!(
-        j_auto.len() < j_off.len(),
-        "grayscale shared Huffman should shrink output at 512×512: auto={} off={}",
-        j_auto.len(),
-        j_off.len()
-    );
-}
-
-// ---------- round-trip through zenjpeg's own decoder ------------------------
-
-#[test]
-fn roundtrip_all_modes_through_zenjpeg_decoder() {
-    let img = solid_rgb_image(128, 128);
-
-    for mode in [TinyFileMode::Off, TinyFileMode::Auto, TinyFileMode::Force] {
-        let cfg = baseline_ycbcr(85).tiny_file_mode(mode);
-        let jpeg = encode_rgb(128, 128, &img.pixels, &cfg)
-            .unwrap_or_else(|e| panic!("encode failed for {mode:?}: {e:?}"));
+    // Exercise Smallest with XYB and RGB passthrough (both skip the YCbCr tiny candidate).
+    let small = solid_rgb_image(16, 16);
+    for cfg in [
+        EncoderConfig::xyb(85, XybSubsampling::Full).progressive(ProgressiveScanMode::Smallest),
+        EncoderConfig::rgb(85).progressive(ProgressiveScanMode::Smallest),
+    ] {
+        let jpeg = encode_rgb(16, 16, &small.pixels, &cfg).unwrap();
         decode_zenjpeg(&jpeg);
     }
-}
-
-#[test]
-fn roundtrip_gray_force_through_zenjpeg_decoder() {
-    let pixels = solid_gray_image(64, 64);
-    let cfg = baseline_grayscale(85).tiny_file_mode(TinyFileMode::Force);
-    let jpeg = encode_gray(64, 64, &pixels, &cfg).unwrap();
-    decode_zenjpeg(&jpeg);
-}
-
-#[test]
-fn roundtrip_force_444_q85_through_image_crate() {
-    // image crate wraps libjpeg (via the zune-jpeg backend by default in
-    // the workspace). We ensure the shared-table baseline JPEG loads cleanly
-    // through a third-party decoder as a cross-check. 4:4:4 here
-    // deliberately — 4:2:0 exercises identical markers but pads differently
-    // at edges; covered by zenjpeg's own round-trip above.
-    let img = solid_rgb_image(64, 64);
-    let cfg = baseline_ycbcr_444(85).tiny_file_mode(TinyFileMode::Force);
-    let jpeg = encode_rgb(64, 64, &img.pixels, &cfg).unwrap();
-    decode_zenjpeg(&jpeg);
-
-    // Parse via zune-jpeg if available — this is the same decoder used by
-    // the `image` crate's default features. Skip gracefully if the crate
-    // isn't in the dev-deps.
-    // (zenjpeg's own tests already exercise zune-jpeg as a cross-check:
-    // `tests/multi_decoder_compatibility.rs`. We keep it informal here.)
-    let _ = jpeg;
-}
-
-// ---------- XYB is orthogonal to TinyFileMode -------------------------------
-
-#[test]
-fn xyb_output_unchanged_by_tiny_file_mode() {
-    // XYB already uses a single DC/AC Huffman pair and its own SOS layout,
-    // so TinyFileMode must not disturb the XYB bitstream.
-    let img = solid_rgb_image(64, 64);
-
-    let c_auto = EncoderConfig::xyb(85, XybSubsampling::Full)
-        .progressive(false)
-        .tiny_file_mode(TinyFileMode::Auto);
-    let c_force = EncoderConfig::xyb(85, XybSubsampling::Full)
-        .progressive(false)
-        .tiny_file_mode(TinyFileMode::Force);
-    let c_off = EncoderConfig::xyb(85, XybSubsampling::Full)
-        .progressive(false)
-        .tiny_file_mode(TinyFileMode::Off);
-
-    let a = encode_rgb(64, 64, &img.pixels, &c_auto).unwrap();
-    let b = encode_rgb(64, 64, &img.pixels, &c_force).unwrap();
-    let c = encode_rgb(64, 64, &img.pixels, &c_off).unwrap();
-
-    assert_eq!(
-        a, b,
-        "XYB output must be identical across TinyFileMode variants"
-    );
-    assert_eq!(
-        a, c,
-        "XYB output must be identical across TinyFileMode variants"
-    );
 }

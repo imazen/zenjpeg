@@ -55,7 +55,6 @@ pub(crate) fn resolved_fingerprint(config: &EncoderConfig, layout: PixelLayout) 
         encode_record,
         #[cfg(feature = "metadata")]
         record_history,
-        tiny_file_mode,
         qybr_icc_profile,
         explicit_huffman: _,
         #[cfg(feature = "__boundary-rd")]
@@ -137,7 +136,7 @@ pub(crate) fn resolved_fingerprint(config: &EncoderConfig, layout: PixelLayout) 
     write!(
         hash,
         "{layout:?} {color_mode:?} {scan_mode:?} {huffman:?} {downsampling_method:?} \
-         {edge_padding:?} {aq_enabled:?} {aq_mode:?} {deringing:?} {tiny_file_mode:?} \
+         {edge_padding:?} {aq_enabled:?} {aq_mode:?} {deringing:?} \
          {qybr_icc_profile:?} {trellis:?} {trellis_rdo:?}"
     )
     .expect("hashing native JPEG settings");

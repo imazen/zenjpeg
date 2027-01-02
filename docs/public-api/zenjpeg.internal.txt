@@ -10,15 +10,15 @@
 ## summary
 #
 #   pub modules                                91
-#   pub types (struct/enum/trait/alias)       352
+#   pub types (struct/enum/trait/alias)       351
 #   pub consts/statics                        417
-#   free functions                            391
-#   inherent methods                         1336
-#   struct fields                             816
-#   enum variants                             606
+#   free functions                            388
+#   inherent methods                         1329
+#   struct fields                             810
+#   enum variants                             603
 #   re-exports                                 14
-#   trait roster entries (type × trait)       752
-#   auto-trait-complete types                 149
+#   trait roster entries (type × trait)       745
+#   auto-trait-complete types                 148
 #   auto-trait exceptions                       9
 #
 # per-module pub lines:
@@ -29,8 +29,8 @@
 #   decode                          427
 #   decoder                          50
 #   detect                           46
-#   encode                         1661
-#   encoder                         192
+#   encode                         1643
+#   encoder                         190
 #   entropy                         100
 #   foundation                      360
 #   heuristics                        3
@@ -46,7 +46,7 @@
 #   types                           139
 #   ultrahdr                         11
 
-## items (3827 lines)
+## items (3808 lines)
 
 #[non_exhaustive] #[repr(u8)] pub enum types::ColorSpace [also: decode]
 #[non_exhaustive] pub enum decode::ChromaUpsampling
@@ -92,7 +92,6 @@
 #[non_exhaustive] pub enum encode::XybSubsampling [also: encode::encoder_types, encode::v2]
 #[non_exhaustive] pub enum encode::auto_pick::PickObjective
 #[non_exhaustive] pub enum encode::encoder_types::AqMode
-#[non_exhaustive] pub enum encode::encoder_types::TinyFileMode
 #[non_exhaustive] pub enum encode::map_aq::MapBlockPool
 #[non_exhaustive] pub enum encode::map_aq::MapCenterMode
 #[non_exhaustive] pub enum quant::Quality [also: encode, encode::encoder_types, encode::v2]
@@ -938,7 +937,6 @@ pub fn encode::encoder_config::EncoderConfig::get_quant_table_config(&self) -> &
 pub fn encode::encoder_config::EncoderConfig::get_qybr_icc_profile(&self) -> encode::encoder_types::QYbrIccProfile
 pub fn encode::encoder_config::EncoderConfig::get_scan_mode(&self) -> encode::encoder_types::ProgressiveScanMode
 pub fn encode::encoder_config::EncoderConfig::get_segments(&self) -> core::option::Option<&encode::extras::EncoderSegments>
-pub fn encode::encoder_config::EncoderConfig::get_tiny_file_mode(&self) -> encode::encoder_types::TinyFileMode
 pub fn encode::encoder_config::EncoderConfig::get_trellis(&self) -> core::option::Option<&encode::trellis::compat::TrellisConfig>
 pub fn encode::encoder_config::EncoderConfig::grayscale(impl core::convert::Into<encode::encoder_types::Quality>) -> Self
 pub fn encode::encoder_config::EncoderConfig::grayscale_effort(impl core::convert::Into<encode::encoder_types::Quality>, encode::encoder_types::Effort) -> Self
@@ -967,7 +965,6 @@ pub fn encode::encoder_config::EncoderConfig::restart_mcu_rows_exact(self, u16) 
 pub fn encode::encoder_config::EncoderConfig::rgb(impl core::convert::Into<encode::encoder_types::Quality>) -> Self
 pub fn encode::encoder_config::EncoderConfig::separate_chroma_tables(self, bool) -> Self
 pub fn encode::encoder_config::EncoderConfig::tables(self, alloc::boxed::Box<encode::tuning::EncodingTables>) -> Self
-pub fn encode::encoder_config::EncoderConfig::tiny_file_mode(self, encode::encoder_types::TinyFileMode) -> Self
 pub fn encode::encoder_config::EncoderConfig::trellis(self, encode::trellis::compat::TrellisConfig) -> Self
 pub fn encode::encoder_config::EncoderConfig::validate(&self) -> encoder::Result<()>
 pub fn encode::encoder_config::EncoderConfig::with_internal_params(self, encode::internal_params::InternalParams) -> Self
@@ -1097,11 +1094,6 @@ pub fn encode::encoder_types::ScanStrategy::clone(&self) -> encode::encoder_type
 pub fn encode::encoder_types::ScanStrategy::default() -> encode::encoder_types::ScanStrategy
 pub fn encode::encoder_types::ScanStrategy::eq(&self, &encode::encoder_types::ScanStrategy) -> bool
 pub fn encode::encoder_types::ScanStrategy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn encode::encoder_types::TinyFileMode::assert_fields_are_eq(&self)
-pub fn encode::encoder_types::TinyFileMode::clone(&self) -> encode::encoder_types::TinyFileMode
-pub fn encode::encoder_types::TinyFileMode::default() -> encode::encoder_types::TinyFileMode
-pub fn encode::encoder_types::TinyFileMode::eq(&self, &encode::encoder_types::TinyFileMode) -> bool
-pub fn encode::encoder_types::TinyFileMode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn encode::encoder_types::XybSubsampling::assert_fields_are_eq(&self)
 pub fn encode::encoder_types::XybSubsampling::clone(&self) -> encode::encoder_types::XybSubsampling
 pub fn encode::encoder_types::XybSubsampling::default() -> encode::encoder_types::XybSubsampling
@@ -1109,7 +1101,6 @@ pub fn encode::encoder_types::XybSubsampling::eq(&self, &encode::encoder_types::
 pub fn encode::encoder_types::XybSubsampling::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn encode::encoder_types::YCbCrPlanes<'a>::clone(&self) -> encode::encoder_types::YCbCrPlanes<'a>
 pub fn encode::encoder_types::YCbCrPlanes<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn encode::encoder_types::should_activate_tiny_file_mode(u32, u32, bool) -> bool
 pub fn encode::exif::Exif::build() -> encode::exif::ExifFields
 pub fn encode::exif::Exif::clone(&self) -> encode::exif::Exif
 pub fn encode::exif::Exif::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -1493,7 +1484,6 @@ pub fn encoder::JpegCustomParams::assert_fields_are_eq(&self)
 pub fn encoder::JpegCustomParams::with_color_mode(self, encode::encoder_types::ColorMode) -> Self
 pub fn encoder::JpegCustomParams::with_preset(self, encode::encoder_types::OptimizationPreset) -> Self
 pub fn encoder::JpegCustomParams::with_scan_mode(self, encode::encoder_types::ProgressiveScanMode) -> Self
-pub fn encoder::should_activate_tiny_file_mode_for_subsampling(u32, u32, bool, types::Subsampling) -> bool [also: encode::encoder_types]
 pub fn entropy::StreamingEntropyState::clone(&self) -> entropy::StreamingEntropyState
 pub fn entropy::StreamingEntropyState::default() -> Self
 pub fn entropy::StreamingEntropyState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -2826,7 +2816,6 @@ pub encode::EncodePlan::scan_mode: encode::encoder_types::ProgressiveScanMode
 pub encode::EncodePlan::separate_chroma_tables: bool
 pub encode::EncodePlan::sof: encode::plan::SofMarker
 pub encode::EncodePlan::table_family: encode::encoder_types::QuantTableConfig
-pub encode::EncodePlan::tiny_file_active: bool
 pub encode::EncodePlan::trellis: core::option::Option<encode::trellis::compat::TrellisConfig>
 pub encode::EncoderSegment::data: alloc::vec::Vec<u8>
 pub encode::EncoderSegment::marker: u8
@@ -2885,7 +2874,6 @@ pub encode::InternalParams::quant_source: core::option::Option<encode::encoder_t
 pub encode::InternalParams::quant_table_config: core::option::Option<encode::encoder_types::QuantTableConfig>
 pub encode::InternalParams::restart_mcu_rows: core::option::Option<u16>
 pub encode::InternalParams::scan_strategy: core::option::Option<encode::encoder_types::ScanStrategy>
-pub encode::InternalParams::tiny_file_mode: core::option::Option<encode::encoder_types::TinyFileMode>
 pub encode::InternalParams::trellis: core::option::Option<encode::trellis::compat::TrellisConfig>
 pub encode::MpfImage::data: alloc::vec::Vec<u8>
 pub encode::MpfImage::image_type: container::types::MpImageType
@@ -3018,7 +3006,6 @@ pub encode::config::ComputedConfig::separate_chroma_tables: bool
 pub encode::config::ComputedConfig::smallest_scan: bool
 pub encode::config::ComputedConfig::smallest_seq_restart_interval: u16
 pub encode::config::ComputedConfig::subsampling: types::Subsampling
-pub encode::config::ComputedConfig::tiny_file_mode: encode::encoder_types::TinyFileMode
 pub encode::config::ComputedConfig::trellis: core::option::Option<encode::trellis::compat::TrellisConfig>
 pub encode::config::ComputedConfig::use_qybr: bool
 pub encode::config::ComputedConfig::use_rgb: bool
@@ -3141,9 +3128,6 @@ pub encode::encoder_types::QuantTableSource::MozjpegDefault
 pub encode::encoder_types::ScanStrategy::Default
 pub encode::encoder_types::ScanStrategy::Mozjpeg
 pub encode::encoder_types::ScanStrategy::Search
-pub encode::encoder_types::TinyFileMode::Auto
-pub encode::encoder_types::TinyFileMode::Force
-pub encode::encoder_types::TinyFileMode::Off
 pub encode::encoder_types::XybSubsampling::BQuarter
 pub encode::encoder_types::XybSubsampling::Full
 pub encode::encoder_types::YCbCrPlanes::cb: &'a [f32]
@@ -3250,7 +3234,6 @@ pub encode::internal_params::InternalParams::quant_source: core::option::Option<
 pub encode::internal_params::InternalParams::quant_table_config: core::option::Option<encode::encoder_types::QuantTableConfig>
 pub encode::internal_params::InternalParams::restart_mcu_rows: core::option::Option<u16>
 pub encode::internal_params::InternalParams::scan_strategy: core::option::Option<encode::encoder_types::ScanStrategy>
-pub encode::internal_params::InternalParams::tiny_file_mode: core::option::Option<encode::encoder_types::TinyFileMode>
 pub encode::internal_params::InternalParams::trellis: core::option::Option<encode::trellis::compat::TrellisConfig>
 pub encode::map_aq::MapBlockPool::Mean
 pub encode::map_aq::MapBlockPool::P4
@@ -3278,7 +3261,6 @@ pub encode::plan::EncodePlan::scan_mode: encode::encoder_types::ProgressiveScanM
 pub encode::plan::EncodePlan::separate_chroma_tables: bool
 pub encode::plan::EncodePlan::sof: encode::plan::SofMarker
 pub encode::plan::EncodePlan::table_family: encode::encoder_types::QuantTableConfig
-pub encode::plan::EncodePlan::tiny_file_active: bool
 pub encode::plan::EncodePlan::trellis: core::option::Option<encode::trellis::compat::TrellisConfig>
 pub encode::plan::SofMarker::Baseline
 pub encode::plan::SofMarker::Extended
@@ -3524,7 +3506,6 @@ pub encoder::InternalParams::quant_source: core::option::Option<encode::encoder_
 pub encoder::InternalParams::quant_table_config: core::option::Option<encode::encoder_types::QuantTableConfig>
 pub encoder::InternalParams::restart_mcu_rows: core::option::Option<u16>
 pub encoder::InternalParams::scan_strategy: core::option::Option<encode::encoder_types::ScanStrategy>
-pub encoder::InternalParams::tiny_file_mode: core::option::Option<encode::encoder_types::TinyFileMode>
 pub encoder::InternalParams::trellis: core::option::Option<encode::trellis::compat::TrellisConfig>
 pub encoder::NeighborScope::LeftAndAbove
 pub encoder::NeighborScope::LeftOnly
@@ -3876,7 +3857,7 @@ pub types::Subsampling::S422
 pub types::Subsampling::S440
 pub types::Subsampling::S444
 
-## trait impls (246 types)
+## trait impls (245 types)
 
 CmykHandling: TrivialClone
 alloc::vec::Vec<T>: From<foundation::instrumented_vec::InstrumentedVec<T>>
@@ -3976,7 +3957,6 @@ encode::encoder_types::Quality: Clone, Copy, Debug, Default, From<f32>, From<i32
 encode::encoder_types::QuantTableConfig: Clone, Debug, Default, PartialEq
 encode::encoder_types::QuantTableSource: Clone, Copy, Debug, Default, Eq, PartialEq, TrivialClone
 encode::encoder_types::ScanStrategy: Clone, Copy, Debug, Default, Eq, PartialEq, TrivialClone
-encode::encoder_types::TinyFileMode: Clone, Copy, Debug, Default, Eq, PartialEq, TrivialClone
 encode::encoder_types::XybSubsampling: Clone, Copy, Debug, Default, Eq, PartialEq, TrivialClone
 encode::encoder_types::YCbCrPlanes<'a>: Clone, Copy, Debug, TrivialClone
 encode::exif::Exif: Clone, Debug, From<encode::exif::ExifFields>
@@ -4127,7 +4107,7 @@ ultrahdr::UltraHdrMode: TrivialClone
 
 ## auto traits
 
-149 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+148 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 encode::auto_pick::AutoPick: !RefUnwindSafe !UnwindSafe
 encode::byte_encoders::BytesEncoder: !RefUnwindSafe !Sync !UnwindSafe
 encode::byte_encoders::RgbEncoder<P>: !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe

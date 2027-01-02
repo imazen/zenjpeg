@@ -513,9 +513,9 @@ impl ComputedConfig {
         Ok(())
     }
 
-    /// Writes a single DC+AC Huffman table pair (both at slot 0), for use
-    /// when [`TinyFileMode`](crate::encode::encoder_types::TinyFileMode) is
-    /// active. Saves ~210 bytes vs the default four-table layout.
+    /// Writes a single DC+AC Huffman table pair (both at slot 0) for
+    /// shared-table tiny-file emission. Saves ~210 bytes vs the default
+    /// four-table layout.
     ///
     /// The caller is expected to emit SOS with `Td=0, Ta=0` for every
     /// component (see [`write_scan_header_shared`](Self::write_scan_header_shared)).
@@ -547,8 +547,7 @@ impl ComputedConfig {
     }
 
     /// Writes a baseline SOS header where every component points at
-    /// `Td=0, Ta=0` — the shared-table SOS used by
-    /// [`TinyFileMode`](crate::encode::encoder_types::TinyFileMode).
+    /// `Td=0, Ta=0` — the shared-table SOS used for tiny-file emission.
     pub(crate) fn write_scan_header_shared(&self, output: &mut Vec<u8>) -> Result<()> {
         output.push(0xFF);
         output.push(MARKER_SOS);

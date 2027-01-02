@@ -40,11 +40,10 @@ use crate::types::{JpegMode, Subsampling};
 use enough::{Stop, Unstoppable};
 
 /// Output size at or below which entropy-stage trials run (the
-/// `Smallest` sequential candidates; `TinyFileMode::Auto`'s exact
-/// tiny-table trial). For `Smallest`: progressive output at or
-/// below which the
-/// sequential candidates. Above it, the progressive stream is
-/// emitted directly (one serialization).
+/// `Smallest` sequential candidates and automatic tiny-table trials
+/// on baseline-sequential color encodes). For `Smallest`: progressive
+/// output at or below which the sequential candidates are trialed.
+/// Above it, the progressive stream is emitted directly (one serialization).
 ///
 /// The gate lives in the BYTE domain, not pixels: the crossover is
 /// driven by progressive's per-scan overhead versus how much
@@ -427,10 +426,8 @@ impl StreamingEncoder {
         //   off there for now.
         // - Optimized Huffman tables must be requested; the shared-table
         //   path builds tables from symbol frequencies.
-        // Tiny-file participation is resolved at EMISSION time now:
-        // `TinyFileMode::Auto` runs an exact byte-gated trial (see
-        // `build_sequential_with_tiny_trial`), `Force` activates when
-        // structurally possible, `Off` never. Nothing to resolve here.
+        // Tiny-file participation is resolved automatically at emission time
+        // (see `build_sequential_with_tiny_trial`). Nothing to resolve here.
         let tiny_file_active = false;
 
         // Create config for final JPEG output
@@ -463,7 +460,6 @@ impl StreamingEncoder {
             scan_strategy: builder.scan_strategy,
             smallest_scan: builder.smallest_scan,
             smallest_seq_restart_interval: builder.smallest_seq_restart_interval,
-            tiny_file_mode: builder.tiny_file_mode,
             tiny_file_active,
             qybr_icc_profile: builder.qybr_icc_profile,
         };
@@ -1799,15 +1795,13 @@ impl StreamingEncoder {
         Ok(output)
     }
 
-    /// Sequential emission with exact tiny-file resolution.
+    /// Sequential emission with automatic exact tiny-file resolution.
     ///
-    /// `TinyFileMode::Auto` no longer uses pixel-count crossover
-    /// heuristics: the plain sequential stream is emitted, and when it
-    /// lands at or below [`ENTROPY_TRIAL_MAX_BYTES`]
-    /// the tiny-file shared-table variant is also serialized and the
-    /// smaller wins — identical pixels, exact `min(bytes)`. `Force`
-    /// activates tiny tables whenever structurally possible; `Off`
-    /// never does.
+    /// Grayscale always uses the two-table shared DHT (pure ~208 B header
+    /// win, zero scan-bit cost). Color sequential emits the standard
+    /// four-table stream, and when it lands at or below
+    /// [`ENTROPY_TRIAL_MAX_BYTES`] also serializes the two-table shared
+    /// variant and keeps the smaller — identical pixels, exact `min(bytes)`.
     fn build_sequential_with_tiny_trial(
         config: &ComputedConfig,
         y_quant: &QuantTable,
@@ -1817,10 +1811,9 @@ impl StreamingEncoder {
         output: &mut Vec<u8>,
         collect_frequencies: bool,
     ) -> Result<Option<Box<super::blocks::HuffmanSymbolFrequencies>>> {
-        use super::encoder_types::TinyFileMode;
         // Tiny shared tables need optimized Huffman and are not defined
-        // for the XYB/RGB serialization paths (both already use a single
-        // shared table pair, so there is nothing for tiny mode to merge).
+        // for the XYB/RGB serialization paths (both already use their own
+        // optimal table selection).
         let tiny_possible = !config.use_xyb
             && !config.use_rgb
             && matches!(config.huffman, HuffmanStrategy::Optimize);
@@ -1830,12 +1823,8 @@ impl StreamingEncoder {
         // size. Color tiny mode trades shared-table scan bits against
         // header savings, so it gets the exact byte-gated trial.
         let is_grayscale = config.writes_gray();
-        let (plain_active, trial) = match config.tiny_file_mode {
-            TinyFileMode::Off => (false, false),
-            TinyFileMode::Force => (tiny_possible, false),
-            TinyFileMode::Auto if is_grayscale => (tiny_possible, false),
-            TinyFileMode::Auto => (false, tiny_possible),
-        };
+        let plain_active = tiny_possible && is_grayscale;
+        let trial = tiny_possible && !is_grayscale;
 
         let mut plain_cfg = config.clone();
         plain_cfg.tiny_file_active = plain_active;
@@ -1959,15 +1948,9 @@ impl StreamingEncoder {
 
         let mut best = if seq.len() < prog.len() { seq } else { prog };
 
-        // Candidate 3: sequential with tiny-file shared tables. Replaces the
-        // pixel-count activation heuristic with the exact answer; skipped
-        // only when structurally ineligible (XYB) or explicitly Off.
-        let tiny_eligible = !config.use_xyb
-            && !config.use_rgb
-            && !matches!(
-                config.tiny_file_mode,
-                super::encoder_types::TinyFileMode::Off
-            );
+        // Candidate 3: sequential with tiny-file shared tables. Skipped
+        // only when structurally ineligible (XYB or RGB passthrough).
+        let tiny_eligible = !config.use_xyb && !config.use_rgb;
         if tiny_eligible {
             let mut tiny_cfg = config.clone();
             tiny_cfg.smallest_scan = false;
@@ -2102,17 +2085,10 @@ impl StreamingEncoder {
                 &strip_output.cr_blocks,
                 xyb_full,
             );
-            // Force a single shared table pair only when TinyFileMode::Force explicitly
-            // requests it; otherwise pick the exact minimum-byte clustering across
-            // 1, 2 (Y vs X+B), and 3 (X, Y, B — SOF1 supports up to 4 DC/AC slots) tables.
-            let force_single = matches!(
-                config.tiny_file_mode,
-                super::encoder_types::TinyFileMode::Force
-            );
-            let (dc_tables, dc_sel) =
-                ComputedConfig::select_xyb_sequential_tables(&dc_freqs, force_single)?;
-            let (ac_tables, ac_sel) =
-                ComputedConfig::select_xyb_sequential_tables(&ac_freqs, force_single)?;
+            // Pick the exact minimum-byte clustering across 1, 2 (Y vs X+B),
+            // and 3 (X, Y, B — SOF1 supports up to 4 DC/AC slots) tables.
+            let (dc_tables, dc_sel) = ComputedConfig::select_xyb_sequential_tables(&dc_freqs)?;
+            let (ac_tables, ac_sel) = ComputedConfig::select_xyb_sequential_tables(&ac_freqs)?;
 
             let dc_opt_refs: Vec<&crate::huffman::optimize::OptimizedTable> =
                 dc_tables.iter().collect();
@@ -3467,5 +3443,106 @@ mod restart_geometry_tests {
         assert_eq!(parallel_segment_rows(1, 4), 0);
         assert_eq!(parallel_segment_rows(6, 4), 0);
         assert_eq!(parallel_segment_rows(8, 4), 2);
+    }
+
+    #[test]
+    fn tiny_trial_emits_exact_min_bytes_and_grayscale_dominance() {
+        use crate::encode::encoder_types::Quality;
+        use crate::types::PixelFormat;
+
+        let run_case = |w: u32, h: u32, subsampling: Subsampling, pixels: &[u8], gray: bool| {
+            let mut enc = StreamingEncoder::new(w, h)
+                .quality(Quality::ApproxJpegli(85.0))
+                .subsampling(subsampling)
+                .pixel_format(if gray {
+                    PixelFormat::Gray
+                } else {
+                    PixelFormat::Rgb
+                })
+                .huffman(HuffmanStrategy::Optimize)
+                .start()
+                .unwrap();
+            enc.push_rows(pixels, h as usize).unwrap();
+            let config = enc.config;
+            let (yq, cbq, crq) = (enc.y_quant, enc.cb_quant, enc.cr_quant);
+            let strip_output = enc.processor.finalize().unwrap();
+
+            let mut plain_cfg = config.clone();
+            plain_cfg.tiny_file_active = false;
+            let mut plain = Vec::new();
+            StreamingEncoder::build_jpeg_sequential_into(
+                &plain_cfg,
+                &yq,
+                &cbq,
+                &crq,
+                &strip_output,
+                &mut plain,
+                false,
+            )
+            .unwrap();
+
+            let mut tiny_cfg = config.clone();
+            tiny_cfg.tiny_file_active = true;
+            let mut tiny = Vec::new();
+            StreamingEncoder::build_jpeg_sequential_into(
+                &tiny_cfg,
+                &yq,
+                &cbq,
+                &crq,
+                &strip_output,
+                &mut tiny,
+                false,
+            )
+            .unwrap();
+
+            let mut auto = Vec::new();
+            StreamingEncoder::build_sequential_with_tiny_trial(
+                &config,
+                &yq,
+                &cbq,
+                &crq,
+                &strip_output,
+                &mut auto,
+                false,
+            )
+            .unwrap();
+
+            (plain, tiny, auto)
+        };
+
+        // 1. 64x64 4:2:0 color gradient: tiny strictly smaller, auto picks tiny.
+        let grad_rgb = |w: u32, h: u32| -> Vec<u8> {
+            (0..(w * h) as usize)
+                .flat_map(|i| {
+                    let x = (i % w as usize) as u8;
+                    let y = (i / w as usize) as u8;
+                    [x.wrapping_mul(4), y.wrapping_mul(4), x.wrapping_add(y)]
+                })
+                .collect()
+        };
+        let (plain, tiny, auto) = run_case(64, 64, Subsampling::S420, &grad_rgb(64, 64), false);
+        assert!(plain.len() <= ENTROPY_TRIAL_MAX_BYTES);
+        assert!(tiny.len() < plain.len());
+        assert_eq!(auto, tiny);
+
+        // 2. 128x128 4:4:4 color gradient: plain wins, auto picks plain.
+        let (plain, tiny, auto) = run_case(128, 128, Subsampling::S444, &grad_rgb(128, 128), false);
+        assert!(plain.len() <= ENTROPY_TRIAL_MAX_BYTES);
+        assert!(plain.len() <= tiny.len());
+        assert_eq!(auto, plain);
+
+        // 3. 640x640 noisy grayscale (>32 KiB): dominance still picks tiny.
+        let mut noisy = Vec::with_capacity(640 * 640);
+        let mut state = 0xA076_1D64_78BD_642Fu64;
+        for _ in 0..640 * 640 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            noisy.push((state >> 32) as u8);
+        }
+        let (plain, tiny, auto) = run_case(640, 640, Subsampling::S420, &noisy, true);
+        assert!(plain.len() > ENTROPY_TRIAL_MAX_BYTES);
+        assert!(tiny.len() < plain.len());
+        assert_eq!(auto, tiny);
     }
 }
