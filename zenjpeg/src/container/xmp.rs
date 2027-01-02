@@ -496,11 +496,11 @@ mod tests {
 
         fn arb_gainmap_params() -> impl Strategy<Value = GainMapMetadata> {
             let ch_arb = (
-                -100.0f32..100.0, // min
-                -100.0f32..100.0, // max
-                0.05f32..10.0,    // gamma (> 0)
-                0.0f32..1.0,      // base_offset
-                0.0f32..1.0,      // alternate_offset
+                -100.0f32..100.0,                      // min
+                -100.0f32..100.0,                      // max
+                (0.0f32..9.95).prop_map(|x| 0.05 + x), // gamma (> 0); 0.0 lower bound avoids proptest 1.12.0 negative-step debug_assert
+                0.0f32..1.0,                           // base_offset
+                0.0f32..1.0,                           // alternate_offset
             )
                 .prop_filter_map(
                     "valid rational component",
@@ -517,8 +517,8 @@ mod tests {
 
             (
                 [ch_arb.clone(), ch_arb.clone(), ch_arb],
-                0.0f32..5.0,  // base_hdr_headroom
-                0.05f32..5.0, // delta (> 0 so headrooms differ)
+                0.0f32..5.0,                           // base_hdr_headroom
+                (0.0f32..4.95).prop_map(|x| 0.05 + x), // delta (> 0 so headrooms differ); 0.0 lower bound avoids proptest 1.12.0 negative-step debug_assert
                 any::<bool>(),
                 any::<bool>(),
             )
