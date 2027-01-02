@@ -1061,7 +1061,9 @@ impl ProgressiveTokenBuffer {
             );
         }
 
-        debug_assert!(info.count_only || info.refbit_count == info.refbits.len());
+        if !info.count_only {
+            debug_assert_eq!(info.refbit_count, info.refbits.len());
+        }
 
         // Restore the hoisted scan entry before end_scan records num_tokens.
         self.scan_info.push(info);
@@ -1597,9 +1599,12 @@ mod tests {
         assert_eq!(counting.scan_info[0].eobruns.capacity(), 0);
         assert_eq!(counting.scan_info[0].restarts.capacity(), 0);
 
-        // Exercise direct push_ref / push_refbit / mark_restart in counting mode
-        // and scan_tokens on the full buffer.
+        // Exercise direct push_ref / push_refbit / mark_restart in counting mode,
+        // empty full-buffer mark_restart (no active scan), and scan_tokens on the full buffer.
         assert!(full.scan_tokens(0).is_empty());
+        let mut empty = ProgressiveTokenBuffer::new(1, 2);
+        empty.mark_restart();
+        assert!(empty.scan_info.is_empty());
         let mut manual = ProgressiveTokenBuffer::counting(1, 2);
         manual.start_scan_for_refinement(1, 1, 63, 2, 1, 4).unwrap();
         manual.push_ref(RefToken::new(0x01, 1));
