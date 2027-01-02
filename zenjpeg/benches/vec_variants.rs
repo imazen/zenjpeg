@@ -1,13 +1,12 @@
-//! Benchmark comparing Vec vs SmallVec vs ArrayVec for the
+//! Benchmark comparing Vec vs TinyVec vs ArrayVec for the
 //! block_refbits pattern in tokenize_ac_refinement_scan.
 //!
 //! Pattern: small buffer (max 63 elements) reused across many iterations,
 //! cleared between uses, elements pushed one at a time.
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use smallvec::SmallVec;
 use std::hint::black_box;
-use tinyvec::ArrayVec;
+use tinyvec::{ArrayVec, TinyVec};
 
 const NUM_BLOCKS: usize = 10_000;
 const MAX_REFBITS_PER_BLOCK: usize = 64;
@@ -51,11 +50,11 @@ fn bench_vec_inside_loop(c: &mut Criterion) {
         })
     });
 
-    group.bench_function("smallvec_inside_loop", |b| {
+    group.bench_function("tinyvec_inside_loop", |b| {
         b.iter(|| {
             let mut total = 0u64;
             for &count in &refbit_counts {
-                let mut v: SmallVec<[u8; 64]> = SmallVec::new();
+                let mut v: TinyVec<[u8; 64]> = TinyVec::new();
                 for i in 0..count {
                     v.push((i & 0xFF) as u8);
                 }
@@ -65,10 +64,10 @@ fn bench_vec_inside_loop(c: &mut Criterion) {
         })
     });
 
-    group.bench_function("smallvec_outside_loop", |b| {
+    group.bench_function("tinyvec_outside_loop", |b| {
         b.iter(|| {
             let mut total = 0u64;
-            let mut v: SmallVec<[u8; 64]> = SmallVec::new();
+            let mut v: TinyVec<[u8; 64]> = TinyVec::new();
             for &count in &refbit_counts {
                 v.clear();
                 for i in 0..count {

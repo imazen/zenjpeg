@@ -10,12 +10,11 @@ publish = false
 zenjpeg = { path = "../../zenjpeg", features = ["zencodec", "parallel"] }
 zencodec = { version = "0.2.0", features = ["std"] }
 zenpixels = ">=0.6.0, <0.7.0"
-tokio = { version = "1.53.3", features = ["rt-multi-thread", "net", "io-util", "macros", "time", "sync"] }
-zune-jpeg = "0.5.12"
+tokio = { version = "1.55", features = ["rt-multi-thread", "net", "io-util", "macros", "time", "sync"] }
+zune-jpeg = "0.5.19"
 jpeg-decoder = "0.3.2"
-fast-ssim2 = { version = "0.8.0", features = ["imgref"] }
+fast-ssim2 = { version = "0.10.1", features = ["imgref"] }
 imgref = "1.12.3"
-smallvec = "1.15.1"
 bytemuck = "1.25.2"
 sha2 = "0.11.0"
 serde = { version = "1.0", features = ["derive"] }
