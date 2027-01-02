@@ -19,7 +19,6 @@ use crate::types::{ColorSpace, QuantTable, Subsampling};
 use super::encoder_config::EncoderConfig;
 use super::encoder_types::{
     ColorMode, DownsamplingMethod, HuffmanStrategy, ProgressiveScanMode, Quality, QuantTableConfig,
-    TinyFileMode,
 };
 use super::trellis::TrellisConfig;
 
@@ -408,11 +407,6 @@ pub struct EncodePlan {
     pub pre_blur_sigma: f32,
     /// Restart interval in MCUs (0 = no restart markers).
     pub restart_interval_mcus: u16,
-    /// Tiny-file shared tables STRUCTURALLY guaranteed active
-    /// (`Force` on an eligible path). Under `Auto` the decision is an
-    /// exact byte-gated trial at emission time and is reported `false`
-    /// here — the plan is static and cannot know the trial outcome.
-    pub tiny_file_active: bool,
     /// SOF marker that will be emitted.
     pub sof: SofMarker,
 }
@@ -491,11 +485,8 @@ impl core::fmt::Display for EncodePlan {
         )?;
         write!(
             f,
-            "  misc: downsample={:?} pre_blur={:.2} restart={} MCUs tiny_file={}",
-            self.downsampling,
-            self.pre_blur_sigma,
-            self.restart_interval_mcus,
-            self.tiny_file_active,
+            "  misc: downsample={:?} pre_blur={:.2} restart={} MCUs",
+            self.downsampling, self.pre_blur_sigma, self.restart_interval_mcus,
         )
     }
 }
@@ -586,17 +577,6 @@ impl EncoderConfig {
                 )
             };
 
-        // Tiny-file participation under Auto is decided by an exact
-        // byte-gated trial at emission time (content-dependent), so a
-        // static plan reports only the structural cases: Force when
-        // possible (non-XYB explicit-Baseline with optimized Huffman).
-        // Smallest's sequential candidates trial tiny tables at emission.
-        let tiny_possible = !use_xyb
-            && !use_rgb
-            && matches!(self.scan_mode, ProgressiveScanMode::Baseline)
-            && matches!(self.huffman, HuffmanStrategy::Optimize);
-        let tiny_file_active = tiny_possible && matches!(self.tiny_file_mode, TinyFileMode::Force);
-
         // SOF resolution mirrors the serializer: progressive → SOF2; XYB
         // forces SOF1; 16-bit DQT requires SOF1; otherwise SOF0.
         let sof = if self.scan_mode.is_progressive() {
@@ -627,7 +607,6 @@ impl EncoderConfig {
             downsampling: self.downsampling_method,
             pre_blur_sigma: self.pre_blur,
             restart_interval_mcus,
-            tiny_file_active,
             sof,
         }
     }

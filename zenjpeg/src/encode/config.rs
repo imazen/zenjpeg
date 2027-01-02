@@ -177,14 +177,10 @@ pub struct ComputedConfig {
     /// explicit Baseline encode; the progressive candidate stays
     /// suppressed-unless-forced).
     pub smallest_seq_restart_interval: u16,
-    /// Tiny-file mode as configured (the resolved per-image flag is
-    /// `tiny_file_active`). `Smallest` consults this to decide whether
-    /// the tiny candidate participates.
-    pub tiny_file_mode: super::encoder_types::TinyFileMode,
-    /// Whether tiny-file optimizations (shared Huffman tables etc.) are
-    /// active for this image. Resolved from [`TinyFileMode`] plus the image
-    /// size heuristic at `ComputedConfig` construction time. Checked by the
-    /// serializer and entropy paths.
+    /// Internal emission-pass toggle: when `true`, serialize using shared
+    /// two-table Huffman (one merged DC + one merged AC table, `Td=0, Ta=0`).
+    /// Set by `build_sequential_with_tiny_trial` and `Smallest` during
+    /// sequential serialization.
     pub(crate) tiny_file_active: bool,
     /// QYbr ICC profile selection mode (Auto / Compact / Accurate).
     pub qybr_icc_profile: super::encoder_types::QYbrIccProfile,
@@ -343,7 +339,6 @@ impl Default for ComputedConfig {
             trellis_rdo: super::trellis::TrellisRdoMode::Legacy,
             smallest_scan: false,
             smallest_seq_restart_interval: 0,
-            tiny_file_mode: super::encoder_types::TinyFileMode::Auto,
             tiny_file_active: false,
             qybr_icc_profile: super::encoder_types::QYbrIccProfile::Auto,
         }

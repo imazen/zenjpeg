@@ -6,22 +6,22 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjpeg.txt 2236 lines (supported surface) | zenjpeg.features.txt 627 added (features: analyzer-offer,controlled-decode,extended-jpeg,extended-metadata,fast-restoration,inventory,layout,metadata,metadata-rewrite,parallel,recompress,smart-restoration,ultrahdr,zencodec) | zenjpeg.internal.txt 4083 lines (1072 hidden + 8367 excluded-feature)
+# files: zenjpeg.txt 2226 lines (supported surface) | zenjpeg.features.txt 627 added (features: analyzer-offer,controlled-decode,extended-jpeg,extended-metadata,fast-restoration,inventory,layout,metadata,metadata-rewrite,parallel,recompress,smart-restoration,ultrahdr,zencodec) | zenjpeg.internal.txt 4063 lines (1069 hidden + 8313 excluded-feature)
 
 ## summary
 #
 #   pub modules                                24
-#   pub types (struct/enum/trait/alias)       200
+#   pub types (struct/enum/trait/alias)       199
 #   pub consts/statics                        178
 #   pub macros                                  2
-#   free functions                             70
-#   inherent methods                          666
-#   struct fields                             441
-#   enum variants                             515
+#   free functions                             68
+#   inherent methods                          664
+#   struct fields                             440
+#   enum variants                             512
 #   re-exports                                  2
-#   trait roster entries (type × trait)       696
+#   trait roster entries (type × trait)       690
 #   conditional trait impls (verbatim)          8
-#   auto-trait-complete types                 150
+#   auto-trait-complete types                 149
 #   auto-trait exceptions                      18
 #
 # per-module pub lines:
@@ -31,14 +31,14 @@
 #   deblock                          16
 #   decoder                         633
 #   detect                          148
-#   encoder                         761
+#   encoder                         752
 #   heuristics                       24
 #   lossless                         43
 #   profile                           7
 #   streaming                         7
 #   target_quality                   19
 
-## items (2039 lines)
+## items (2030 lines)
 
 pub mod zenjpeg
 pub mod blur
@@ -1551,10 +1551,6 @@ pub encoder::ScanStrategy::Search
 pub encoder::SofMarker::Baseline
 pub encoder::SofMarker::Extended
 pub encoder::SofMarker::Progressive
-#[non_exhaustive] pub enum encoder::TinyFileMode
-pub encoder::TinyFileMode::Auto
-pub encoder::TinyFileMode::Force
-pub encoder::TinyFileMode::Off
 pub enum encoder::TrellisSpeedMode
 pub encoder::TrellisSpeedMode::Adaptive
 pub encoder::TrellisSpeedMode::Custom
@@ -1610,7 +1606,6 @@ pub encoder::EncodePlan::scan_mode: encoder::ProgressiveScanMode
 pub encoder::EncodePlan::separate_chroma_tables: bool
 pub encoder::EncodePlan::sof: encoder::SofMarker
 pub encoder::EncodePlan::table_family: encoder::QuantTableConfig
-pub encoder::EncodePlan::tiny_file_active: bool
 pub encoder::EncodePlan::trellis: core::option::Option<encoder::TrellisConfig>
 pub struct encoder::EncodeRequest<'a>
 pub fn encoder::EncodeRequest<'a>::encode<P: encoder::Pixel>(self, &[P], u32, u32) -> encoder::Result<alloc::vec::Vec<u8>>
@@ -1679,7 +1674,6 @@ pub fn encoder::EncoderConfig::get_quant_table_config(&self) -> &encoder::QuantT
 pub fn encoder::EncoderConfig::get_qybr_icc_profile(&self) -> encoder::QYbrIccProfile
 pub fn encoder::EncoderConfig::get_scan_mode(&self) -> encoder::ProgressiveScanMode
 pub fn encoder::EncoderConfig::get_segments(&self) -> core::option::Option<&encoder::EncoderSegments>
-pub fn encoder::EncoderConfig::get_tiny_file_mode(&self) -> encoder::TinyFileMode
 pub fn encoder::EncoderConfig::get_trellis(&self) -> core::option::Option<&encoder::TrellisConfig>
 pub fn encoder::EncoderConfig::grayscale(impl core::convert::Into<encoder::Quality>) -> Self
 pub fn encoder::EncoderConfig::huffman(self, impl core::convert::Into<encoder::HuffmanStrategy>) -> Self
@@ -1703,7 +1697,6 @@ pub fn encoder::EncoderConfig::restart_mcu_rows_exact(self, u16) -> Self
 pub fn encoder::EncoderConfig::rgb(impl core::convert::Into<encoder::Quality>) -> Self
 pub fn encoder::EncoderConfig::separate_chroma_tables(self, bool) -> Self
 pub fn encoder::EncoderConfig::tables(self, alloc::boxed::Box<encoder::EncodingTables>) -> Self
-pub fn encoder::EncoderConfig::tiny_file_mode(self, encoder::TinyFileMode) -> Self
 pub fn encoder::EncoderConfig::trellis(self, encoder::TrellisConfig) -> Self
 pub fn encoder::EncoderConfig::validate(&self) -> encoder::Result<()>
 pub fn encoder::EncoderConfig::with_segments(self, encoder::EncoderSegments) -> Self
@@ -1962,8 +1955,6 @@ pub encoder::YCbCrPlanes::y: &'a [f32]
 pub encoder::YCbCrPlanes::y_stride: usize
 pub trait encoder::Pixel: core::marker::Copy + 'static + bytemuck::pod::Pod
 pub const encoder::Pixel::LAYOUT: encoder::PixelLayout
-pub fn encoder::should_activate_tiny_file_mode(u32, u32, bool) -> bool
-pub fn encoder::should_activate_tiny_file_mode_for_subsampling(u32, u32, bool, decoder::Subsampling) -> bool
 pub type encoder::EncodeError = encoder::Error
 pub type encoder::EncodeResult<T> = core::result::Result<T, encoder::EncodeError>
 pub mod heuristics
@@ -2080,7 +2071,7 @@ pub fn target_quality::search_target<E, Err>(f64, &target_quality::TargetOptions
 pub macro profile_block!
 pub macro profile_scope!
 
-## trait impls (170 types)
+## trait impls (169 types)
 
 container::marker::MarkerIter<'a>: Iterator
 container::marker::MarkerKind: Clone, Copy, Debug, Eq, PartialEq
@@ -2203,7 +2194,6 @@ encoder::QuantTableSource: Clone, Copy, Debug, Default, Eq, PartialEq
 encoder::ScalingParams: Clone, Debug, PartialEq
 encoder::ScanStrategy: Clone, Copy, Debug, Default, Eq, PartialEq
 encoder::SofMarker: Clone, Copy, Debug, Eq, PartialEq
-encoder::TinyFileMode: Clone, Copy, Debug, Default, Eq, PartialEq
 encoder::TrellisConfig: Clone, Copy, Debug, Default, PartialEq
 encoder::TrellisSpeedMode: Clone, Copy, Debug, Default, PartialEq
 encoder::XybSubsampling: Clone, Copy, Debug, Default, Eq, PartialEq
@@ -2263,7 +2253,7 @@ impl<M> encoder::auto_pick::QualityScorer for encoder::auto_pick::ZenpsyScorer<'
 
 ## auto traits
 
-150 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+149 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 decoder::DecodeConfig: !RefUnwindSafe !UnwindSafe
 decoder::DecodePool: !Freeze
 decoder::DecodeRequest<'a>: !RefUnwindSafe !UnwindSafe

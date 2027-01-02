@@ -322,7 +322,6 @@ impl BytesEncoder {
             super::encoder_types::ColorMode::Xyb { .. }
         ));
 
-        builder = builder.tiny_file_mode(config.tiny_file_mode);
         builder = builder.qybr_icc_profile(config.qybr_icc_profile);
 
         #[cfg(feature = "parallel")]

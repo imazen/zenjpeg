@@ -170,10 +170,7 @@ pub use crate::encode::encoder_config::{
 pub use crate::encode::encoder_types::{
     AqMode, ChromaSubsampling, ColorMode, DownsamplingMethod, HuffmanStrategy, OptimizationPreset,
     PixelLayout, ProgressiveScanMode, QYbrIccProfile, QYbrSubsampling, Quality, QuantTableConfig,
-    QuantTableSource, ScanStrategy, TinyFileMode, XybSubsampling, YCbCrPlanes,
-};
-pub use crate::encode::encoder_types::{
-    should_activate_tiny_file_mode, should_activate_tiny_file_mode_for_subsampling,
+    QuantTableSource, ScanStrategy, XybSubsampling, YCbCrPlanes,
 };
 pub use crate::encode::exif::{Exif, ExifFields, Orientation};
 pub use crate::encode::extras::{EncoderSegment, EncoderSegments, MpfImage};

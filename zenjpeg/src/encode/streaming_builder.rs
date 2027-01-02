@@ -9,7 +9,6 @@ use super::encoder_types::HuffmanStrategy;
 use super::encoder_types::Quality;
 use super::encoder_types::QuantTableConfig;
 use super::encoder_types::ScanStrategy;
-use super::encoder_types::TinyFileMode;
 use super::layout::LayoutParams;
 use super::streaming::StreamingEncoder;
 use crate::error::Result;
@@ -76,8 +75,6 @@ pub(crate) struct StreamingEncoderBuilder {
     pub(crate) trellis: Option<super::trellis::TrellisConfig>,
     /// Internal empirical/perceptual trellis RDO mode (preset-selected)
     pub(crate) trellis_rdo: super::trellis::TrellisRdoMode,
-    /// Tiny-file optimization mode (default: Auto).
-    pub(crate) tiny_file_mode: TinyFileMode,
     /// QYbr ICC profile selection mode (default: Auto).
     pub(crate) qybr_icc_profile: super::encoder_types::QYbrIccProfile,
     /// Exact smallest-entropy selection (ProgressiveScanMode::Smallest).
@@ -124,7 +121,6 @@ impl StreamingEncoderBuilder {
             parallel: false,
             trellis: None,
             trellis_rdo: super::trellis::TrellisRdoMode::Legacy,
-            tiny_file_mode: TinyFileMode::default(),
             qybr_icc_profile: super::encoder_types::QYbrIccProfile::default(),
             smallest_scan: false,
             smallest_seq_restart_interval: 0,
@@ -376,13 +372,6 @@ impl StreamingEncoderBuilder {
     #[must_use]
     pub(crate) fn quant_table_config(mut self, config: QuantTableConfig) -> Self {
         self.quant_table_config = config;
-        self
-    }
-
-    /// Sets the tiny-file mode (default: [`TinyFileMode::Auto`]).
-    #[must_use]
-    pub(crate) fn tiny_file_mode(mut self, mode: TinyFileMode) -> Self {
-        self.tiny_file_mode = mode;
         self
     }
 

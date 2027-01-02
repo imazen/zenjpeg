@@ -1696,14 +1696,8 @@ fn build_empirical_sequential_tables(
         let xyb_full = config.xyb_subsampling == crate::encode::encoder_types::XybSubsampling::Full;
         let (dc_freqs, ac_freqs) =
             config.count_block_frequencies_xyb_per_comp(y_blocks, cb_blocks, cr_blocks, xyb_full);
-        let force_single = matches!(
-            config.tiny_file_mode,
-            crate::encode::encoder_types::TinyFileMode::Force
-        );
-        let (dc_tables, dc_sel) =
-            ComputedConfig::select_xyb_sequential_tables(&dc_freqs, force_single)?;
-        let (ac_tables, ac_sel) =
-            ComputedConfig::select_xyb_sequential_tables(&ac_freqs, force_single)?;
+        let (dc_tables, dc_sel) = ComputedConfig::select_xyb_sequential_tables(&dc_freqs)?;
+        let (ac_tables, ac_sel) = ComputedConfig::select_xyb_sequential_tables(&ac_freqs)?;
         let dc_rts: [RateTable; 3] = core::array::from_fn(|c| {
             RateTable::from_lengths_with_fallback(
                 &dc_tables[dc_sel[c] as usize].table.lengths,

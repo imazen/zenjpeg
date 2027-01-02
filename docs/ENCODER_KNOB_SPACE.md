@@ -120,7 +120,7 @@ flowchart LR
     F --> G[S5 DCT f32<br/>no knobs]
     G --> H[S6 quantize<br/>Quality ×6 units<br/>QuantTableConfig ×5<br/>chroma_distance_scale<br/>chroma_quality<br/>allow_16bit<br/>zero-bias auto]
     H --> I[S7 coefficient opt<br/>trellis engine:<br/>standalone / hybrid<br/>__boundary-rd feature]
-    I --> J[S8 entropy<br/>scan_mode ×4<br/>huffman ×4<br/>restart_mcu_rows<br/>tiny_file_mode]
+    I --> J[S8 entropy<br/>scan_mode ×4<br/>huffman ×4<br/>restart_mcu_rows]
     J --> K[S9 container<br/>metadata segments<br/>force_sof1 XYB<br/>DQT 8/16-bit]
     L[Closed loop: Quality::Zq<br/>feature target-zq<br/>max_passes ≤ 4] -.re-runs S3..S9.-> E
 ```
@@ -134,7 +134,7 @@ flowchart LR
 | S4 | `deringing: bool` (uses DC quant value; only fires on saturated pixels) | true | encoder_config.rs:470 |
 | S6 | see §2–§4 | — | — |
 | S7 | see §5; plus `boundary_rd_mode` (feature `__boundary-rd`: SeamPenalty{alpha 2.0, threshold 0.02, drift_gain 0, retry_beta 1.0}, RetryPolicy{shrink 0.5, max_retries 2}, NeighborScope) | Off | encoder_config.rs:501 |
-| S8 | `scan_mode: ProgressiveScanMode{Baseline,Progressive,ProgressiveMozjpeg,ProgressiveSearch}`; `huffman: HuffmanStrategy{Optimize,Fixed,FixedAnnexK,Custom}`; `restart_mcu_rows: u16`; `force_restart_markers`; `tiny_file_mode{Auto,Off,Force}` | Progressive; Optimize; 4; false; Auto | encoder_config.rs:438–494 |
+| S8 | `scan_mode: ProgressiveScanMode{Baseline,Progressive,ProgressiveMozjpeg,ProgressiveSearch}`; `huffman: HuffmanStrategy{Optimize,Fixed,FixedAnnexK,Custom}`; `restart_mcu_rows: u16`; `force_restart_markers` (tiny-file shared Huffman tables run automatically) | Progressive; Optimize; 4; false | encoder_config.rs:438–494 |
 | S9 | metadata segments (ICC/EXIF/XMP/MPF — non-RD); `allow_16bit_quant_tables`; `force_sof1` (auto for XYB) | —; false; auto | encoder_config.rs:477,483 |
 
 Non-RD knobs (parallelism, metadata) excluded from the rest of this doc.

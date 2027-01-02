@@ -8,7 +8,6 @@
 use enough::Unstoppable;
 use zenjpeg::encoder::{
     ChromaSubsampling, EncoderConfig, OptimizationPreset, PixelLayout, ProgressiveScanMode,
-    TinyFileMode,
 };
 
 fn photo_ish_rgb(w: u32, h: u32) -> Vec<u8> {
@@ -46,7 +45,8 @@ fn decode(jpeg: &[u8]) -> Vec<u8> {
 fn candidates(base: &EncoderConfig, rgb: &[u8], w: u32, h: u32) -> Vec<(&'static str, Vec<u8>)> {
     // Smallest is a pure rate minimizer: its sequential candidates are
     // restart-free (restart markers are strictly additive bytes), so the
-    // explicit comparison set uses restart_mcu_rows(0).
+    // explicit comparison set uses restart_mcu_rows(0) (which automatically
+    // runs the exact tiny-file shared-table trial below 32 KiB).
     vec![
         (
             "sequential",
@@ -54,21 +54,7 @@ fn candidates(base: &EncoderConfig, rgb: &[u8], w: u32, h: u32) -> Vec<(&'static
                 &base
                     .clone()
                     .progressive(ProgressiveScanMode::Baseline)
-                    .restart_mcu_rows(0)
-                    .tiny_file_mode(TinyFileMode::Off),
-                rgb,
-                w,
-                h,
-            ),
-        ),
-        (
-            "sequential+tiny",
-            encode(
-                &base
-                    .clone()
-                    .progressive(ProgressiveScanMode::Baseline)
-                    .restart_mcu_rows(0)
-                    .tiny_file_mode(TinyFileMode::Force),
+                    .restart_mcu_rows(0),
                 rgb,
                 w,
                 h,
@@ -138,39 +124,6 @@ fn smallest_equals_min_on_tiny_image() {
 }
 
 #[test]
-fn smallest_respects_tiny_off() {
-    // With TinyFileMode::Off the tiny candidate must not participate.
-    let (w, h) = (48u32, 48u32);
-    let rgb = photo_ish_rgb(w, h);
-    let base = EncoderConfig::ycbcr(85.0, ChromaSubsampling::Quarter)
-        .optimization(OptimizationPreset::ZenProgressive)
-        .tiny_file_mode(TinyFileMode::Off);
-
-    let smallest = encode(
-        &base.clone().progressive(ProgressiveScanMode::Smallest),
-        &rgb,
-        w,
-        h,
-    );
-    let seq = encode(
-        &base
-            .clone()
-            .progressive(ProgressiveScanMode::Baseline)
-            .restart_mcu_rows(0),
-        &rgb,
-        w,
-        h,
-    );
-    let prog = encode(
-        &base.clone().progressive(ProgressiveScanMode::Progressive),
-        &rgb,
-        w,
-        h,
-    );
-    assert_eq!(smallest.len(), seq.len().min(prog.len()));
-}
-
-#[test]
 fn smallest_above_trial_gate_is_byte_identical_to_progressive() {
     // Above the 16 KiB progressive-output gate the sequential candidates
     // are skipped (zero observed wins at those sizes in RD sweeps) —
@@ -229,30 +182,18 @@ fn smallest_search_equals_min_with_searched_progressive_below_gate() {
         &base
             .clone()
             .progressive(ProgressiveScanMode::Baseline)
-            .restart_mcu_rows(0)
-            .tiny_file_mode(TinyFileMode::Off),
+            .restart_mcu_rows(0),
         &rgb,
         w,
         h,
     );
-    let tiny = encode(
-        &base
-            .clone()
-            .progressive(ProgressiveScanMode::Baseline)
-            .restart_mcu_rows(0)
-            .tiny_file_mode(TinyFileMode::Force),
-        &rgb,
-        w,
-        h,
-    );
-    let min = psearch.len().min(seq.len()).min(tiny.len());
+    let min = psearch.len().min(seq.len());
     assert_eq!(
         smallest_search.len(),
         min,
-        "SmallestSearch must EQUAL min (psearch={}, seq={}, tiny={})",
+        "SmallestSearch must EQUAL min (psearch={}, seq={})",
         psearch.len(),
         seq.len(),
-        tiny.len(),
     );
     // And it can never lose to plain Smallest (search winner ≤ default script).
     let smallest = encode(

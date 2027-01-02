@@ -3,7 +3,7 @@
 use super::byte_encoders::{BytesEncoder, RgbEncoder, YCbCrPlanarEncoder};
 use super::encoder_types::{
     AqMode, ChromaSubsampling, ColorMode, DownsamplingMethod, HuffmanStrategy, PixelLayout,
-    ProgressiveScanMode, QYbrIccProfile, QYbrSubsampling, Quality, QuantTableConfig, TinyFileMode,
+    ProgressiveScanMode, QYbrIccProfile, QYbrSubsampling, Quality, QuantTableConfig,
     XybSubsampling,
 };
 use super::trellis::TrellisConfig;
@@ -495,12 +495,6 @@ pub struct EncoderConfig {
     /// source's chain through); this encode's entry is appended.
     #[cfg(feature = "metadata")]
     pub(crate) record_history: Vec<crate::detect::record::EncodeEntry>,
-    /// Tiny-file optimizations for small images.
-    ///
-    /// See [`TinyFileMode`] for details. Defaults to [`TinyFileMode::Auto`],
-    /// which activates the optimizations (shared Huffman tables etc.) when
-    /// the image pixel count falls below the heuristic's threshold.
-    pub(crate) tiny_file_mode: TinyFileMode,
     /// Embedded ICC profile selection for QYbr output (default: [`QYbrIccProfile::Auto`]).
     pub(crate) qybr_icc_profile: QYbrIccProfile,
     /// Whether the caller explicitly chose a Huffman strategy via `.huffman(...)`.
@@ -819,7 +813,6 @@ impl EncoderConfig {
             encode_record: true,
             #[cfg(feature = "metadata")]
             record_history: Vec::new(),
-            tiny_file_mode: TinyFileMode::Auto,
             qybr_icc_profile: QYbrIccProfile::Auto,
             explicit_huffman: false,
             #[cfg(feature = "__boundary-rd")]
@@ -1672,39 +1665,6 @@ impl EncoderConfig {
             }
             .to_payload(),
         )
-    }
-
-    /// Control tiny-file optimizations for small images.
-    ///
-    /// Defaults to [`TinyFileMode::Auto`], which activates the optimizations
-    /// (shared Huffman tables etc.) when the image pixel count falls below
-    /// the heuristic's threshold. See [`TinyFileMode`] for details.
-    ///
-    /// # Example
-    /// ```ignore
-    /// use zenjpeg::encoder::{EncoderConfig, ChromaSubsampling, TinyFileMode};
-    ///
-    /// // Default Auto is usually what you want.
-    /// let config = EncoderConfig::ycbcr(85, ChromaSubsampling::Quarter);
-    ///
-    /// // Disable entirely (standard JPEG, full markers, 4 Huffman tables).
-    /// let config = EncoderConfig::ycbcr(85, ChromaSubsampling::Quarter)
-    ///     .tiny_file_mode(TinyFileMode::Off);
-    ///
-    /// // Force-on even for large images.
-    /// let config = EncoderConfig::ycbcr(85, ChromaSubsampling::Quarter)
-    ///     .tiny_file_mode(TinyFileMode::Force);
-    /// ```
-    #[must_use]
-    pub fn tiny_file_mode(mut self, mode: TinyFileMode) -> Self {
-        self.tiny_file_mode = mode;
-        self
-    }
-
-    /// Get the configured tiny-file mode.
-    #[must_use]
-    pub fn get_tiny_file_mode(&self) -> TinyFileMode {
-        self.tiny_file_mode
     }
 
     /// Control which sRGB ICC v4 profile is embedded in QYbr JPEGs.
