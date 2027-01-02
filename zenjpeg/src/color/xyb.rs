@@ -1089,9 +1089,10 @@ where
     // inherit target features on x86_64 and prevent LLVM from inlining SIMD ops.
     let mut yp = GenericF32x8::splat_t(token, p[4]);
     let mut yq = GenericF32x8::splat_t(token, q[4]);
+    use crate::foundation::simd_types::MulAddTier;
     for i in (0..4).rev() {
-        yp = yp.mul_add_fused(x, GenericF32x8::splat_t(token, p[i]));
-        yq = yq.mul_add_fused(x, GenericF32x8::splat_t(token, q[i]));
+        yp = yp.mul_add_tier(x, GenericF32x8::splat_t(token, p[i]));
+        yq = yq.mul_add_tier(x, GenericF32x8::splat_t(token, q[i]));
     }
     let power = yp / yq;
     let toe = a * GenericF32x8::splat_t(token, 12.92);

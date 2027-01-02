@@ -1,12 +1,13 @@
 //! Pre-converted YCbCr samples outside the 8-bit range.
 //!
 //! JPEG stores 8-bit samples. Full-range BT.601 conversion of 8-bit RGB gives
-//! Y from 0 to 255 and Cb, Cr from 0.5 to 255.5, so the encoder clamps
-//! pre-converted samples to [0, 255.5], NaN to 0. An out-of-range sample
-//! encodes exactly like its clamped value and every file stays within
-//! baseline coefficient limits. Covers interleaved `YCbCrF32` and the planar
-//! encoder (samples centred on 0) with full-resolution and pre-downsampled
-//! chroma, in one push and in 7-row pushes, with trellis on and off.
+//! Y from 0 to 255 and Cb, Cr from 0.5 to 255.5, so the encoder clamps finite
+//! pre-converted samples to [0, 255.5] and rejects non-finite samples (`NaN`,
+//! `±infinity`). An out-of-range finite sample encodes exactly like its clamped
+//! value and every file stays within baseline coefficient limits. Covers
+//! interleaved `YCbCrF32` and the planar encoder (samples centred on 0) with
+//! full-resolution and pre-downsampled chroma, in one push and in 7-row pushes,
+//! with trellis on and off.
 
 use enough::Unstoppable;
 use zenjpeg::decoder::Decoder;
@@ -15,19 +16,7 @@ use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout, TrellisCon
 const W: usize = 67;
 const H: usize = 45;
 
-const OUTSIDE: [f32; 11] = [
-    255.6,
-    300.0,
-    1.0e3,
-    1.0e5,
-    1.0e30,
-    f32::MAX,
-    f32::INFINITY,
-    -0.5,
-    -1.0e5,
-    f32::NEG_INFINITY,
-    f32::NAN,
-];
+const OUTSIDE: [f32; 8] = [255.6, 300.0, 1.0e3, 1.0e5, 1.0e30, f32::MAX, -0.5, -1.0e5];
 
 fn clamp_sample(v: f32) -> f32 {
     if v > 0.0 { v.min(255.5) } else { 0.0 }
@@ -211,6 +200,49 @@ fn out_of_range_ycbcr_samples_stay_within_baseline_limits() {
             jpeg_decoder::Decoder::new(std::io::Cursor::new(&jpeg))
                 .decode()
                 .unwrap_or_else(|e| panic!("{name} {value:e}: jpeg-decoder: {e}"));
+        }
+    }
+}
+
+#[test]
+fn non_finite_ycbcr_samples_are_rejected() {
+    let config = EncoderConfig::ycbcr(90, ChromaSubsampling::Quarter);
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        // Interleaved YCbCrF32
+        let mut inter = vec![128.0f32; 8 * 8 * 3];
+        inter[7] = bad;
+        assert!(
+            config
+                .encode_bytes(bytemuck::cast_slice(&inter), 8, 8, PixelLayout::YCbCrF32)
+                .is_err(),
+            "YCbCrF32 must reject {bad:?}"
+        );
+
+        // Planar full-res and subsampled
+        for subsampled in [false, true] {
+            let mut enc = config.encode_from_ycbcr_planar(8, 8).unwrap();
+            let (cw, ch) = if subsampled { (4, 4) } else { (8, 8) };
+            let y = vec![0.0f32; 8 * 8];
+            let mut cb = vec![0.0f32; cw * ch];
+            let cr = vec![0.0f32; cw * ch];
+            cb[3] = bad;
+            let p = YCbCrPlanes {
+                y: &y,
+                y_stride: 8,
+                cb: &cb,
+                cb_stride: cw,
+                cr: &cr,
+                cr_stride: cw,
+            };
+            let res = if subsampled {
+                enc.push_subsampled(&p, 8, Unstoppable)
+            } else {
+                enc.push(&p, 8, Unstoppable)
+            };
+            assert!(
+                res.is_err(),
+                "planar (sub={subsampled}) must reject {bad:?}"
+            );
         }
     }
 }

@@ -1,11 +1,11 @@
 //! Linear float input outside [0, 1].
 //!
-//! `PixelLayout::*F32Linear` describes SDR linear light in [0, 1]. The YCbCr
-//! encoder stores sRGB-encoded samples, so a sample above white is white and a
-//! sample below black (or NaN) is black, on every route: one-shot and row
-//! pushes, every subsampling, box and gamma-aware chroma downsampling, and
-//! every SIMD tier. Each check encodes the raw samples and the same samples
-//! clamped by the test, and requires identical bytes.
+//! `PixelLayout::*F32Linear` describes SDR linear light in [0, 1]. Finite
+//! samples outside `[0, 1]` saturate to white/black on every route: one-shot
+//! and row pushes, every subsampling, box and gamma-aware chroma downsampling,
+//! and every SIMD tier. Non-finite samples (`NaN`, `±infinity`) in active
+//! channels are rejected at the encode boundary (undefined padding in
+//! `RgbxF32Linear` lane 3 and row stride padding are ignored).
 
 use std::sync::{Mutex, PoisonError};
 
@@ -20,19 +20,8 @@ static DISPATCH: Mutex<()> = Mutex::new(());
 const W: usize = 67;
 const H: usize = 45;
 
-/// Values outside the layout's range, placed in patches over noise.
-const OUTSIDE: [f32; 10] = [
-    1.000_000_1,
-    1.5,
-    3.0,
-    1.0e30,
-    f32::MAX,
-    f32::INFINITY,
-    -0.5,
-    f32::NEG_INFINITY,
-    f32::NAN,
-    -0.0,
-];
+/// Finite values outside the layout's range, placed in patches over noise.
+const OUTSIDE: [f32; 7] = [1.000_000_1, 1.5, 3.0, 1.0e30, f32::MAX, -0.5, -0.0];
 
 fn clamp_sample(x: f32) -> f32 {
     // NaN fails the comparison and becomes black.
@@ -194,5 +183,72 @@ fn just_above_white_decodes_as_white() {
         let px = img.pixels_u8().unwrap();
         let min = px.iter().copied().min().unwrap();
         assert!(min >= 254, "linear {value} decoded to {min}");
+    }
+}
+
+/// Non-finite float inputs (`NaN`, `±infinity`) in active channels are rejected
+/// at the encode boundary, while undefined padding (`RgbxF32Linear` lane 3) and
+/// row stride padding are ignored.
+#[test]
+fn non_finite_linear_float_is_rejected_and_padding_is_ignored() {
+    let _guard = DISPATCH.lock().unwrap_or_else(PoisonError::into_inner);
+    let config = EncoderConfig::ycbcr(90, ChromaSubsampling::Quarter);
+    let gray_cfg = EncoderConfig::grayscale(90);
+
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        for (layout, cfg) in [
+            (PixelLayout::RgbF32Linear, &config),
+            (PixelLayout::RgbaF32Linear, &config),
+            (PixelLayout::RgbxF32Linear, &config),
+            (PixelLayout::GrayF32Linear, &gray_cfg),
+        ] {
+            let ch = channels(layout);
+            let mut buf = vec![0.5f32; 8 * 8 * ch];
+            buf[ch * 5] = bad; // channel 0 active
+            assert!(
+                cfg.encode_bytes(bytemuck::cast_slice(&buf), 8, 8, layout)
+                    .is_err(),
+                "{layout:?} must reject active {bad:?}"
+            );
+        }
+
+        // RgbaF32Linear checks alpha channel too
+        let mut rgba = vec![0.5f32; 8 * 8 * 4];
+        rgba[3] = bad;
+        assert!(
+            config
+                .encode_bytes(
+                    bytemuck::cast_slice(&rgba),
+                    8,
+                    8,
+                    PixelLayout::RgbaF32Linear
+                )
+                .is_err(),
+            "RgbaF32Linear must reject alpha {bad:?}"
+        );
+
+        // RgbxF32Linear ignores undefined lane 3 and row stride padding
+        let stride_floats = 8 * 4 + 3;
+        let mut rgbx_strided = vec![bad; stride_floats * 8];
+        for row in 0..8 {
+            for x in 0..8 {
+                let px = row * stride_floats + x * 4;
+                rgbx_strided[px] = 0.5;
+                rgbx_strided[px + 1] = 0.5;
+                rgbx_strided[px + 2] = 0.5;
+                // px + 3 stays `bad` (undefined padding)
+            }
+        }
+        let mut enc = config
+            .encode_from_bytes(8, 8, PixelLayout::RgbxF32Linear)
+            .unwrap();
+        enc.push(
+            bytemuck::cast_slice(&rgbx_strided),
+            8,
+            stride_floats * 4,
+            Unstoppable,
+        )
+        .unwrap();
+        enc.finish().unwrap();
     }
 }

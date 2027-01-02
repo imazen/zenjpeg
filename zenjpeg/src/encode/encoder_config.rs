@@ -1863,6 +1863,15 @@ impl EncoderConfig {
                 _ => {}
             }
         }
+        if matches!(self.color_mode, ColorMode::Xyb { .. })
+            && matches!(self.huffman, HuffmanStrategy::FixedAnnexK)
+        {
+            return Err(crate::error::Error::invalid_config(
+                "XYB color mode uses extended SOF1 coefficient range and cannot use baseline \
+                 Annex K Huffman tables; use HuffmanStrategy::Optimize or HuffmanStrategy::Fixed"
+                    .into(),
+            ));
+        }
         if self.scan_mode.is_progressive() && !matches!(self.huffman, HuffmanStrategy::Optimize) {
             return Err(crate::error::Error::invalid_config(
                 "progressive mode requires optimized Huffman tables".into(),
@@ -2511,6 +2520,16 @@ mod tests {
         config.huffman = HuffmanStrategy::Fixed;
 
         assert!(config.validate().is_err());
+
+        // XYB uses extended SOF1 DC/AC categories that baseline Annex K cannot represent.
+        let xyb_annex_k = EncoderConfig::xyb(85.0, XybSubsampling::BQuarter)
+            .progressive(false)
+            .huffman(HuffmanStrategy::FixedAnnexK);
+        assert!(xyb_annex_k.validate().is_err());
+        let xyb_fixed = EncoderConfig::xyb(85.0, XybSubsampling::BQuarter)
+            .progressive(false)
+            .huffman(HuffmanStrategy::Fixed);
+        assert!(xyb_fixed.validate().is_ok());
     }
 
     #[test]

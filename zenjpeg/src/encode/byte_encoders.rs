@@ -41,6 +41,63 @@ pub struct BytesEncoder {
     output: OutputPlan,
 }
 
+// Reject non-finite (`NaN`, `±infinity`) float samples in active channels at the
+// public encode boundary before transform, quantization, or clamping.
+fn validate_finite_f32_slice(samples: &[f32]) -> Result<()> {
+    if samples.iter().all(|v| v.is_finite()) {
+        Ok(())
+    } else {
+        Err(Error::invalid_config(
+            "non-finite float sample (NaN or infinity) in encode input".into(),
+        ))
+    }
+}
+
+// Validate active float channels per row, ignoring row stride padding and
+// explicitly undefined padding lanes (lane 3 of `RgbxF32Linear`).
+fn validate_finite_f32_bytes(
+    layout: PixelLayout,
+    data: &[u8],
+    width: usize,
+    rows: usize,
+    stride_bytes: usize,
+) -> Result<()> {
+    let (active_ch, total_ch) = match layout {
+        PixelLayout::GrayF32Linear => (1, 1),
+        PixelLayout::RgbF32Linear | PixelLayout::YCbCrF32 => (3, 3),
+        PixelLayout::RgbaF32Linear => (4, 4),
+        PixelLayout::RgbxF32Linear => (3, 4),
+        _ => return Ok(()),
+    };
+    let pixel_bytes = total_ch * 4;
+    let active_bytes = active_ch * 4;
+    let row_bytes = width * pixel_bytes;
+    for row in 0..rows {
+        let row_slice = &data[row * stride_bytes..row * stride_bytes + row_bytes];
+        let all_finite = if active_ch == total_ch {
+            row_slice
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|&b| f32::from_ne_bytes(b).is_finite())
+        } else {
+            row_slice.chunks_exact(pixel_bytes).all(|px| {
+                px[..active_bytes]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|&b| f32::from_ne_bytes(b).is_finite())
+            })
+        };
+        if !all_finite {
+            return Err(Error::invalid_config(
+                "non-finite float sample (NaN or infinity) in encode input".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 // Validate before allocating the pixel encoder or writing any output.
 fn validate_metadata(config: &EncoderConfig, exif: Option<&super::exif::Exif>) -> Result<()> {
     if let Some(segments) = &config.segments {
@@ -436,6 +493,8 @@ impl BytesEncoder {
         if data.len() < expected_size {
             return Err(Error::invalid_buffer_size(expected_size, data.len()));
         }
+
+        validate_finite_f32_bytes(self.layout, data, self.width as usize, rows, stride_bytes)?;
 
         match &mut self.inner {
             BytesEncoderInner::Standard(s) => {
@@ -1567,6 +1626,9 @@ impl YCbCrPlanarEncoder {
             })?;
         if data.len() < required {
             return Err(Error::invalid_buffer_size(required, data.len()));
+        }
+        for row in 0..rows {
+            validate_finite_f32_slice(&data[row * stride..row * stride + width])?;
         }
         Ok(())
     }

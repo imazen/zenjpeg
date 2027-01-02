@@ -17,9 +17,10 @@ use archmage::prelude::*;
 use magetypes::simd::generic::f32x8 as GenericF32x8;
 use magetypes::simd::generic::i32x8 as GenericI32x8;
 
-/// `a * b + c` for encoder kernels: one rounding on tiers with a fused
-/// multiply-add instruction (x86-64-v3 and up, NEON, WASM relaxed-simd), two
-/// on tiers without one (scalar, WASM simd128), which keeps those fast.
+/// `a * b + c` for float SIMD kernels (encoder and decoder): one rounding on
+/// tiers with a fused multiply-add instruction (x86-64-v3 and up, NEON, WASM
+/// relaxed-simd), two on tiers without one (scalar, WASM simd128), which keeps
+/// those fast.
 ///
 /// The test-only `__precise-fma` feature rounds once on every tier, in
 /// software where needed, so the tier tests can require identical bytes.
