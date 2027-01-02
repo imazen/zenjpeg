@@ -100,7 +100,7 @@ jobs:
           cargo llvm-cov clean --workspace
           # Run library and integration tests once. Let the harness handle
           # #[ignore] so ordinary test names containing "ignored" still run.
-          timeout --kill-after=15s 55m cargo llvm-cov --branch --no-report -p zenjpeg --lib --tests --features "analyzer-offer,parallel,ultrahdr,layout,zencodec,controlled-decode,inventory,recompress,fast-restoration,smart-restoration,__test-utils,__boundary-rd,__expert,__diagnostics" 2>&1 | tee "$RUNNER_TEMP/jpeg-coverage-tests.log"
+          timeout --kill-after=15s 55m cargo llvm-cov --branch --no-report -p zenjpeg --lib --tests --features "analyzer-offer,parallel,ultrahdr,layout,zencodec,cms-lcms,controlled-decode,inventory,recompress,fast-restoration,smart-restoration,__test-utils,__boundary-rd,__expert,__diagnostics" 2>&1 | tee "$RUNNER_TEMP/jpeg-coverage-tests.log"
           timeout --kill-after=15s 10m python3 scripts/residual-allocation-coverage.py run "$RUNNER_TEMP/jpeg-coverage-tests.log" "$RUNNER_TEMP/jpeg-residual-coverage.json"
           timeout --kill-after=15s 5m cargo llvm-cov --branch --no-report -p zenjpeg --lib --features inventory -- codec::incremental::native_byte_schedule_tests::native_gray_rows_can_finish_before_split_eoi
           timeout --kill-after=15s 20m cargo llvm-cov --branch --no-report -p zenjpeg --features inventory --test native_precision -- --ignored
@@ -204,7 +204,7 @@ jobs:
           # codec_coverage is now a module inside the `bundled` test binary
           # (see bundle PR #69). Filter by the `codec_coverage::` prefix so
           # only that module's 62 tests run.
-          timeout --kill-after=15s 20m cargo llvm-cov --no-report -p zenjpeg --test bundled --features "parallel,ultrahdr,zencodec,inventory,__test-utils" -- codec_coverage::
+          timeout --kill-after=15s 20m cargo llvm-cov --no-report -p zenjpeg --test bundled --features "parallel,ultrahdr,zencodec,cms-lcms,inventory,__test-utils" -- codec_coverage::
           cargo llvm-cov report --json --output-path codec-coverage.json
 
       - name: Check encode/decode coverage

@@ -740,7 +740,7 @@ and [mozjpeg](https://github.com/mozilla/mozjpeg)
 32 bytes and the decoder’s float scratch storage aligned to 4 bytes.
 `memchr` searches for JPEG markers in scan data and metadata.
 
-Pure Rust with zero C/FFI runtime dependencies. Core dependencies are Imazen's own safe SIMD/codec stack (`archmage`, `magetypes`, `safe_unaligned_simd`, `zenyuv`, `linear-srgb`, `garb`, `zenpixels`, `zencodec`, `zenmeta`, `enough`, `how-far`, `whereat`) plus minimal vetted Rust utilities (`aligned-vec`, `bytemuck`, `imgref`, `memchr`, `rgb`, `thiserror`, `tinyvec`). Optional features add `zenpixels-convert` with `lcms` (`zencodec`/`ultrahdr`), `zentone` (`ultrahdr`), `zenresize` (`layout`), and `rayon` (`parallel`).
+Pure safe-Rust with zero C/FFI runtime dependencies. Core dependencies are Imazen's own safe SIMD/codec stack (`archmage`, `magetypes`, `safe_unaligned_simd`, `zenyuv`, `linear-srgb`, `garb`, `zenpixels`, `zencodec`, `zenmeta`, `enough`, `how-far`, `whereat`) plus minimal vetted Rust utilities (`aligned-vec`, `bytemuck`, `imgref`, `memchr`, `rgb`, `thiserror`, `tinyvec`). Optional features add `zenpixels-convert` (`zencodec`/`ultrahdr`) with selectable ICC CMS backends `cms-lcms` (Pure safe-Rust `lcms`) or `cms-moxcms` (`moxcms`), `zentone` (`ultrahdr`), `zenresize` (`layout`), and `rayon` (`parallel`).
 
 ## AI Disclosure
 

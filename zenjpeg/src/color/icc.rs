@@ -155,6 +155,38 @@ pub fn srgb_to_linear_inplace(pixels: &mut [f32]) {
     linear_srgb::default::srgb_to_linear_slice(pixels);
 }
 
+/// Build an ICC color-management row transform using the enabled CMS backend
+/// (`cms-lcms`, Pure safe-Rust, preferred when both are enabled; otherwise
+/// `cms-moxcms`). Returns an error when neither CMS feature is enabled.
+#[cfg(any(feature = "ultrahdr", feature = "zencodec"))]
+pub(crate) fn build_cms_transform(
+    src: &zenpixels::PixelFormat,
+    dst: &zenpixels::PixelFormat,
+) -> crate::error::Result<alloc::sync::Arc<dyn zenpixels_convert::CmsTransform>> {
+    #[cfg(feature = "cms-lcms")]
+    {
+        use zenpixels_convert::CmsBackend as _;
+        zenpixels_convert::Lcms
+            .build_transform(src, dst, None)
+            .map_err(|e| crate::error::Error::icc_error(alloc::format!("{e}")))
+    }
+    #[cfg(all(not(feature = "cms-lcms"), feature = "cms-moxcms"))]
+    {
+        use zenpixels_convert::CmsBackend as _;
+        zenpixels_convert::MoxCms
+            .build_transform(src, dst, None)
+            .map_err(|e| crate::error::Error::icc_error(alloc::format!("{e}")))
+    }
+    #[cfg(not(any(feature = "cms-lcms", feature = "cms-moxcms")))]
+    {
+        let _ = (src, dst);
+        Err(crate::error::Error::icc_error(
+            "ICC color conversion requires the `cms-lcms` (Pure safe-Rust) or `cms-moxcms` feature"
+                .into(),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,5 +302,28 @@ mod tests {
         // iterates over our crafted input and refuses, which is the
         // intended fix.
         assert!(extract_icc_profile(&buf).is_none());
+    }
+
+    #[cfg(any(feature = "zencodec", feature = "ultrahdr"))]
+    #[test]
+    fn build_cms_transform_surfaces_backend_error() {
+        let mut corrupt = vec![0u8; 132];
+        corrupt[..4].copy_from_slice(&132u32.to_be_bytes());
+        corrupt[12..16].copy_from_slice(b"mntr");
+        corrupt[16..20].copy_from_slice(b"RGB ");
+        corrupt[20..24].copy_from_slice(b"XYZ ");
+        corrupt[36..40].copy_from_slice(b"acsp");
+        let src = zenpixels::PixelFormat::new(
+            zenpixels::SampleLayout::RGB8,
+            zenpixels::ColorSpace::icc(
+                alloc::sync::Arc::from(corrupt.as_slice()),
+                3,
+                zenpixels::AlphaMode::Opaque,
+                zenpixels::RenderingIntent::RelativeColorimetric,
+            ),
+        )
+        .unwrap();
+        let err = build_cms_transform(&src, &zenpixels::PixelFormat::RGB8_SRGB).unwrap_err();
+        assert!(!err.to_string().is_empty());
     }
 }

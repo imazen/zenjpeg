@@ -340,13 +340,17 @@ fn linear_input_writes_the_carrier_of_the_stored_samples() {
     let desc = p3(PixelFormat::RGBF32_LINEAR);
     let linear_p3 = synthesized(Cicp::new(12, 8, 0, true));
     let p3_synth = synthesized(Cicp::DISPLAY_P3);
-    for (what, spec) in [
+    #[cfg(any(feature = "cms-lcms", feature = "cms-moxcms"))]
+    let cases = [
         (
             "active linear ICC",
             with_icc(desc.clone(), linear_p3.clone()),
         ),
         ("active linear P3", desc.clone()),
-    ] {
+    ];
+    #[cfg(not(any(feature = "cms-lcms", feature = "cms-moxcms")))]
+    let cases = [("active linear P3", desc.clone())];
+    for (what, spec) in cases {
         let pixels = raster.slice(spec);
         let jpeg = checked(pixels, None).unwrap_or_else(|e| panic!("{what}: {e}"));
         let (samples, icc) = oracle(&jpeg);
@@ -515,6 +519,7 @@ fn profile_metadata_must_agree_with_explicit_primaries() {
 
 /// The authoritative ICC conversion must precede native transfer encoding on
 /// every row-feeding path. Strided, odd-sized RGB/RGBA inputs keep byte identity.
+#[cfg(any(feature = "cms-lcms", feature = "cms-moxcms"))]
 #[test]
 fn linear_icc_one_shot_matches_every_row_feeding_path() {
     use zencodec::encode::EncodeDeclaration;
@@ -634,6 +639,7 @@ fn linear_icc_one_shot_matches_every_row_feeding_path() {
     assert_eq!(cases, 288);
 }
 
+#[cfg(any(feature = "cms-lcms", feature = "cms-moxcms"))]
 #[test]
 fn linear_icc_rejected_batches_leave_the_row_state_usable() {
     let raster = rgbf32_linear();
