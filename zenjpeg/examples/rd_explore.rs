@@ -180,11 +180,27 @@ fn ssim2(orig: &ImgVec<RGB8>, jpg: &[u8], w: usize, h: usize) -> f64 {
     if dec.width() != w || dec.height() != h {
         return 0.0;
     }
-    let o3: Vec<[u8; 3]> = orig.pixels().map(|p| [p.r, p.g, p.b]).collect();
-    let d3: Vec<[u8; 3]> = dec.pixels().map(|p| [p.r, p.g, p.b]).collect();
-    let oi = ImgVec::new(o3, w, h);
-    let di = ImgVec::new(d3, w, h);
-    fast_ssim2::compute_ssimulacra2(oi.as_ref(), di.as_ref()).unwrap_or(0.0)
+    let o_bytes: Vec<u8> = orig.pixels().flat_map(|p| [p.r, p.g, p.b]).collect();
+    let d_bytes: Vec<u8> = dec.pixels().flat_map(|p| [p.r, p.g, p.b]).collect();
+    match (
+        fast_ssim2::PixelView::new(
+            &o_bytes,
+            w as u32,
+            h as u32,
+            w * 3,
+            fast_ssim2::PixelFormat::RGB8_SRGB,
+        ),
+        fast_ssim2::PixelView::new(
+            &d_bytes,
+            w as u32,
+            h as u32,
+            w * 3,
+            fast_ssim2::PixelFormat::RGB8_SRGB,
+        ),
+    ) {
+        (Ok(oi), Ok(di)) => fast_ssim2::compute_ssimulacra2(&oi, &di).unwrap_or(0.0),
+        _ => 0.0,
+    }
 }
 
 struct Args {

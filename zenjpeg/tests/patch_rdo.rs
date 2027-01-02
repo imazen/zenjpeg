@@ -406,8 +406,14 @@ fn eval_patch_rdo_cid22_training() {
             let mut s2_scores = Vec::new();
             let mut ba_scores = Vec::new();
 
-            let orig_s2 =
-                imgref::Img::new(rgb.as_chunks::<3>().0.to_vec(), *w as usize, *h as usize);
+            let orig_s2 = fast_ssim2::PixelView::new(
+                rgb,
+                *w,
+                *h,
+                *w as usize * 3,
+                fast_ssim2::PixelFormat::RGB8_SRGB,
+            )
+            .unwrap();
             let orig_ba = imgref::Img::new(
                 rgb.as_chunks::<3>()
                     .0
@@ -450,10 +456,15 @@ fn eval_patch_rdo_cid22_training() {
 
                 let bpp = (jpeg.len() as f64 * 8.0) / (*w as f64 * *h as f64);
                 let zs = zs_prep.score(&dec).unwrap();
-                let s2_img =
-                    imgref::Img::new(dec.as_chunks::<3>().0.to_vec(), *w as usize, *h as usize);
-                let s2 =
-                    fast_ssim2::compute_ssimulacra2(orig_s2.as_ref(), s2_img.as_ref()).unwrap();
+                let s2_img = fast_ssim2::PixelView::new(
+                    &dec,
+                    *w,
+                    *h,
+                    *w as usize * 3,
+                    fast_ssim2::PixelFormat::RGB8_SRGB,
+                )
+                .unwrap();
+                let s2 = fast_ssim2::compute_ssimulacra2(&orig_s2, &s2_img).unwrap();
                 let dec_ba = imgref::Img::new(
                     dec.as_chunks::<3>()
                         .0
@@ -581,8 +592,14 @@ fn eval_patch_rdo_cid22_training() {
             let mut zs_scores = Vec::new();
             let mut s2_scores = Vec::new();
             let mut ba_scores = Vec::new();
-            let orig_s2 =
-                imgref::Img::new(rgb.as_chunks::<3>().0.to_vec(), *w as usize, *h as usize);
+            let orig_s2 = fast_ssim2::PixelView::new(
+                rgb,
+                *w,
+                *h,
+                *w as usize * 3,
+                fast_ssim2::PixelFormat::RGB8_SRGB,
+            )
+            .unwrap();
             let orig_ba = imgref::Img::new(
                 rgb.as_chunks::<3>()
                     .0
@@ -624,10 +641,15 @@ fn eval_patch_rdo_cid22_training() {
                     .unwrap();
                 let bpp = (jpeg.len() as f64 * 8.0) / (*w as f64 * *h as f64);
                 let zs = zs_prep.score(&dec).unwrap();
-                let s2_img =
-                    imgref::Img::new(dec.as_chunks::<3>().0.to_vec(), *w as usize, *h as usize);
-                let s2 =
-                    fast_ssim2::compute_ssimulacra2(orig_s2.as_ref(), s2_img.as_ref()).unwrap();
+                let s2_img = fast_ssim2::PixelView::new(
+                    &dec,
+                    *w,
+                    *h,
+                    *w as usize * 3,
+                    fast_ssim2::PixelFormat::RGB8_SRGB,
+                )
+                .unwrap();
+                let s2 = fast_ssim2::compute_ssimulacra2(&orig_s2, &s2_img).unwrap();
                 let dec_ba = imgref::Img::new(
                     dec.as_chunks::<3>()
                         .0

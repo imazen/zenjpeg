@@ -515,10 +515,10 @@ jobs:
           cmake --build build --target cjpegli djpegli --config Release --parallel
 
       - name: Build (includes C++ jpegli compilation)
-        run: cargo build -p zenjpeg --release --tests --features "parallel,ultrahdr,zencodec,controlled-decode,__ffi-tests,__test-utils"
+        run: cargo build -p zenjpeg --release --tests --features "parallel,ultrahdr,zencodec,cms-lcms,controlled-decode,__ffi-tests,__test-utils"
 
       - name: Test (all features + C++ FFI parity)
-        run: cargo test -p zenjpeg --release --lib --tests --features "parallel,ultrahdr,zencodec,controlled-decode,__ffi-tests,__test-utils"
+        run: cargo test -p zenjpeg --release --lib --tests --features "parallel,ultrahdr,zencodec,cms-lcms,controlled-decode,__ffi-tests,__test-utils"
 
       - name: Upload failing JPEGs
         if: failure()

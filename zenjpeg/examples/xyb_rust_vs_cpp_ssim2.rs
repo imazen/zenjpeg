@@ -5,7 +5,6 @@
 
 use enough::Unstoppable;
 use fast_ssim2::compute_ssimulacra2;
-use imgref::ImgVec;
 use std::process::Command;
 use zenjpeg::encoder::{EncoderConfig, PixelLayout, XybSubsampling};
 
@@ -56,9 +55,27 @@ fn decode_jpeg_to_rgb(jpeg: &[u8], label: &str) -> (Vec<u8>, u32, u32) {
 }
 
 fn ssim2_from_rgb(img1: &[u8], img2: &[u8], width: usize, height: usize) -> f64 {
-    let v1 = ImgVec::new(img1.to_vec(), width * 3, height);
-    let v2 = ImgVec::new(img2.to_vec(), width * 3, height);
-    compute_ssimulacra2(v1.as_ref(), v2.as_ref()).unwrap_or(0.0)
+    use fast_ssim2::{PixelFormat, PixelView};
+    let stride = width * 3;
+    match (
+        PixelView::new(
+            img1,
+            width as u32,
+            height as u32,
+            stride,
+            PixelFormat::RGB8_SRGB,
+        ),
+        PixelView::new(
+            img2,
+            width as u32,
+            height as u32,
+            stride,
+            PixelFormat::RGB8_SRGB,
+        ),
+    ) {
+        (Ok(v1), Ok(v2)) => compute_ssimulacra2(&v1, &v2).unwrap_or(0.0),
+        _ => 0.0,
+    }
 }
 
 fn compute_mean_diff(img1: &[u8], img2: &[u8]) -> (f64, f64, f64) {

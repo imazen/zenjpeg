@@ -58,7 +58,13 @@ impl Group {
         self.cases += 1;
     }
     fn finish(self) -> serde_json::Value {
-        serde_json::json!({"cases": self.cases, "rgb_sha256": format!("{:x}", self.hash.finalize()),
+        let hex: String = self
+            .hash
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        serde_json::json!({"cases": self.cases, "rgb_sha256": hex,
             "independent_turbo": self.turbo})
     }
 }

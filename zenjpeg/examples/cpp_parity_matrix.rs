@@ -17,7 +17,6 @@
 //! ```
 
 use enough::Unstoppable;
-use imgref::{Img, ImgVec};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -218,13 +217,26 @@ fn compute_max_pixel_diff(a: &[u8], b: &[u8]) -> u8 {
 }
 
 fn compute_ssim2(orig_rgb: &[u8], decoded_rgb: &[u8], width: usize, height: usize) -> f64 {
-    let orig_pixels: Vec<[u8; 3]> = orig_rgb.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
-    let dec_pixels: Vec<[u8; 3]> = decoded_rgb.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
-
-    let orig_img: ImgVec<[u8; 3]> = Img::new(orig_pixels, width, height);
-    let dec_img: ImgVec<[u8; 3]> = Img::new(dec_pixels, width, height);
-
-    fast_ssim2::compute_ssimulacra2(orig_img.as_ref(), dec_img.as_ref()).unwrap_or(-1.0)
+    use fast_ssim2::{PixelFormat, PixelView};
+    match (
+        PixelView::new(
+            orig_rgb,
+            width as u32,
+            height as u32,
+            width * 3,
+            PixelFormat::RGB8_SRGB,
+        ),
+        PixelView::new(
+            decoded_rgb,
+            width as u32,
+            height as u32,
+            width * 3,
+            PixelFormat::RGB8_SRGB,
+        ),
+    ) {
+        (Ok(o), Ok(d)) => fast_ssim2::compute_ssimulacra2(&o, &d).unwrap_or(-1.0),
+        _ => -1.0,
+    }
 }
 
 // ============================================================================

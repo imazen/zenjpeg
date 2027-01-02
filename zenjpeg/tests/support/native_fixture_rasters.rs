@@ -21,7 +21,10 @@ pub fn check(extended: bool) {
             .find(|m| m["name"] == name)
             .unwrap();
         assert_eq!(
-            format!("{:x}", Sha256::digest(&data)),
+            Sha256::digest(&data)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>(),
             expected["jpeg_sha256"].as_str().unwrap()
         );
         let frame = zenjpeg::container::iter(&data)
@@ -66,7 +69,10 @@ pub fn check(extended: bool) {
                 hash.update(sample.to_be_bytes());
             }
             assert_eq!(
-                format!("{:x}", hash.finalize()),
+                hash.finalize()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>(),
                 expected["converted_samples_sha256"].as_str().unwrap(),
                 "{name}"
             );
@@ -109,7 +115,10 @@ pub fn check(extended: bool) {
                 _ => panic!("unexpected seed component count"),
             };
             assert_eq!(
-                format!("{:x}", Sha256::digest(&actual)),
+                Sha256::digest(&actual)
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>(),
                 expected["samples_sha256"].as_str().unwrap(),
                 "{}",
                 path.display()

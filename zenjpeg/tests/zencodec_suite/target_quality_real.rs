@@ -15,7 +15,7 @@
 
 use std::borrow::Cow;
 
-use fast_ssim2::{LinearRgbImage, compute_ssimulacra2, srgb_u8_to_linear};
+use fast_ssim2::{PixelView as Ssim2PixelView, compute_ssimulacra2};
 use zencodec::decode::{Decode as _, DecodeJob as _, DecoderConfig as _};
 
 use zenpixels::PixelFormat;
@@ -47,20 +47,15 @@ fn textured_rgb8(w: usize, h: usize) -> Vec<u8> {
     px
 }
 
-fn to_linear(bytes: &[u8], w: usize, h: usize) -> LinearRgbImage {
-    let pixels: Vec<[f32; 3]> = bytes
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .map(|c| {
-            [
-                srgb_u8_to_linear(c[0]),
-                srgb_u8_to_linear(c[1]),
-                srgb_u8_to_linear(c[2]),
-            ]
-        })
-        .collect();
-    LinearRgbImage::new(pixels, w, h)
+fn score_rgb8(a: &[u8], b: &[u8], w: usize, h: usize) -> f64 {
+    let stride = w * 3;
+    let Ok(av) = Ssim2PixelView::new(a, w as u32, h as u32, stride, PixelFormat::RGB8_SRGB) else {
+        return -100.0;
+    };
+    let Ok(bv) = Ssim2PixelView::new(b, w as u32, h as u32, stride, PixelFormat::RGB8_SRGB) else {
+        return -100.0;
+    };
+    compute_ssimulacra2(&av, &bv).unwrap_or(-100.0)
 }
 
 fn encode_at(rgb8: &[u8], w: usize, h: usize, q: f32) -> Vec<u8> {
@@ -93,8 +88,7 @@ fn encode_decode_score(ref_bytes: &[u8], w: usize, h: usize, q: f32) -> (Vec<u8>
     let jpeg = encode_at(ref_bytes, w, h, q);
     let (dec_bytes, dw, dh) = decode_rgb8(&jpeg);
     assert_eq!((dw, dh), (w, h), "decode changed dimensions");
-    let score = compute_ssimulacra2(to_linear(ref_bytes, w, h), to_linear(&dec_bytes, w, h))
-        .unwrap_or(-100.0);
+    let score = score_rgb8(ref_bytes, &dec_bytes, w, h);
     (jpeg, score)
 }
 
@@ -135,8 +129,7 @@ fn converges_on_real_jpeg_ssim2() {
     assert!(!out.data.is_empty(), "no bytes returned");
     assert_eq!(&out.data[0..2], &[0xFF, 0xD8], "not a JPEG (no SOI marker)");
     let (redec, _, _) = decode_rgb8(&out.data);
-    let rescore =
-        compute_ssimulacra2(to_linear(&reference, w, h), to_linear(&redec, w, h)).unwrap_or(-100.0);
+    let rescore = score_rgb8(&reference, &redec, w, h);
     assert!(
         (rescore - out.search.score).abs() < 1e-6,
         "returned bytes ({rescore:.4}) are not the reported iterate ({:.4})",

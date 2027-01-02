@@ -26,13 +26,28 @@ fn compute_dssim(original: &[u8], distorted: &[u8], width: usize, height: usize)
 }
 
 fn compute_ssimulacra2(original: &[u8], distorted: &[u8], width: usize, height: usize) -> f64 {
-    let orig_pixels: Vec<[u8; 3]> = original.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
-    let dist_pixels: Vec<[u8; 3]> = distorted.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+    use fast_ssim2::{PixelFormat, PixelView};
 
-    let orig_img: ImgVec<[u8; 3]> = Img::new(orig_pixels, width, height);
-    let dist_img: ImgVec<[u8; 3]> = Img::new(dist_pixels, width, height);
+    let Ok(orig_view) = PixelView::new(
+        original,
+        width as u32,
+        height as u32,
+        width * 3,
+        PixelFormat::RGB8_SRGB,
+    ) else {
+        return -1.0;
+    };
+    let Ok(dist_view) = PixelView::new(
+        distorted,
+        width as u32,
+        height as u32,
+        width * 3,
+        PixelFormat::RGB8_SRGB,
+    ) else {
+        return -1.0;
+    };
 
-    fast_ssim2::compute_ssimulacra2(orig_img.as_ref(), dist_img.as_ref()).unwrap_or(-1.0)
+    fast_ssim2::compute_ssimulacra2(&orig_view, &dist_view).unwrap_or(-1.0)
 }
 
 fn encode_jpegli(rgb: &[u8], width: u32, height: u32, quality: u8) -> Vec<u8> {

@@ -2,7 +2,6 @@
 
 use butteraugli::ButteraugliParams;
 use enough::Unstoppable;
-use imgref::{Img, ImgVec};
 use std::fs;
 use std::io::Write;
 use std::process::Command;
@@ -90,19 +89,34 @@ fn main() {
 
         // Compute quality metrics on the incorrectly-decoded XYB
         // (This is what SSIM2 sees since it doesn't understand XYB)
-        let to_pixels =
-            |data: &[u8]| -> Vec<[u8; 3]> { data.chunks(3).map(|c| [c[0], c[1], c[2]]).collect() };
+        let stride = width * 3;
+        let orig_view = fast_ssim2::PixelView::new(
+            rgb,
+            width as u32,
+            height as u32,
+            stride,
+            fast_ssim2::PixelFormat::RGB8_SRGB,
+        )
+        .unwrap();
+        let rust_view = fast_ssim2::PixelView::new(
+            rust_decoded.pixels_u8().unwrap(),
+            width as u32,
+            height as u32,
+            stride,
+            fast_ssim2::PixelFormat::RGB8_SRGB,
+        )
+        .unwrap();
+        let cpp_view = fast_ssim2::PixelView::new(
+            cpp_decoded.pixels_u8().unwrap(),
+            width as u32,
+            height as u32,
+            stride,
+            fast_ssim2::PixelFormat::RGB8_SRGB,
+        )
+        .unwrap();
 
-        let orig_img: ImgVec<[u8; 3]> = Img::new(to_pixels(rgb), width, height);
-        let rust_img: ImgVec<[u8; 3]> =
-            Img::new(to_pixels(rust_decoded.pixels_u8().unwrap()), width, height);
-        let cpp_img: ImgVec<[u8; 3]> =
-            Img::new(to_pixels(cpp_decoded.pixels_u8().unwrap()), width, height);
-
-        let rust_ssim2 =
-            fast_ssim2::compute_ssimulacra2(orig_img.as_ref(), rust_img.as_ref()).unwrap();
-        let cpp_ssim2 =
-            fast_ssim2::compute_ssimulacra2(orig_img.as_ref(), cpp_img.as_ref()).unwrap();
+        let rust_ssim2 = fast_ssim2::compute_ssimulacra2(&orig_view, &rust_view).unwrap();
+        let cpp_ssim2 = fast_ssim2::compute_ssimulacra2(&orig_view, &cpp_view).unwrap();
 
         println!("\nSSIMULACRA2 (raw XYB treated as sRGB - NOT correct metric for XYB!):");
         println!("  Rust XYB: {:.2}", rust_ssim2);

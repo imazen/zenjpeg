@@ -10,7 +10,7 @@
 //! `jpegli_set_distance()` uses 3 tables matching Rust's behavior.
 
 use enough::Unstoppable;
-use fast_ssim2::{LinearRgbImage, compute_ssimulacra2, srgb_u8_to_linear};
+use fast_ssim2::{PixelFormat, PixelView, compute_ssimulacra2};
 use zenjpeg::encoder::{
     ChromaSubsampling as JpegliSubsampling, EncoderConfig as JpegliEncoderConfig, PixelLayout,
     Quality,
@@ -104,28 +104,16 @@ fn decode_jpeg(data: &[u8]) -> Vec<u8> {
     decoder.decode().expect("JPEG decode failed")
 }
 
-/// Convert sRGB u8 bytes to LinearRgbImage (linear f32)
-fn bytes_to_linear_rgb(bytes: &[u8], width: usize, height: usize) -> LinearRgbImage {
-    let pixels: Vec<[f32; 3]> = bytes
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .map(|c| {
-            [
-                srgb_u8_to_linear(c[0]),
-                srgb_u8_to_linear(c[1]),
-                srgb_u8_to_linear(c[2]),
-            ]
-        })
-        .collect();
-    LinearRgbImage::new(pixels, width, height)
-}
-
 fn compute_ssim2(original: &ImageData, decoded: &[u8]) -> f64 {
-    let orig_linear = bytes_to_linear_rgb(&original.pixels, original.width, original.height);
-    let dec_linear = bytes_to_linear_rgb(decoded, original.width, original.height);
+    let w = original.width as u32;
+    let h = original.height as u32;
+    let stride = original.width * 3;
+    let orig_view = PixelView::new(&original.pixels, w, h, stride, PixelFormat::RGB8_SRGB)
+        .expect("orig PixelView");
+    let dec_view =
+        PixelView::new(decoded, w, h, stride, PixelFormat::RGB8_SRGB).expect("dec PixelView");
 
-    compute_ssimulacra2(orig_linear, dec_linear).expect("SSIMULACRA2 computation failed")
+    compute_ssimulacra2(&orig_view, &dec_view).expect("SSIMULACRA2 computation failed")
 }
 
 fn main() {

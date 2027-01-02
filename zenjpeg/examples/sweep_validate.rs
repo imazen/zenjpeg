@@ -74,29 +74,21 @@ fn encode(cfg: &EncoderConfig, img: &RgbImage) -> Vec<u8> {
 /// that is a HARD failure at any quality, never a NaN to be averaged
 /// away. `Ok(NaN)` = decoded fine but the metric itself misbehaved.
 fn ssim2(orig: &RgbImage, jpeg: &[u8]) -> Result<f64, String> {
-    use fast_ssim2::{LinearRgbImage, compute_ssimulacra2, srgb_u8_to_linear};
+    use fast_ssim2::{PixelFormat, PixelView, compute_ssimulacra2};
     let decoded = Decoder::new()
         .decode(jpeg, enough::Unstoppable)
         .map_err(|e| format!("decode failed: {e}"))?;
     let Some(pixels) = decoded.pixels_u8() else {
         return Err("decoder returned no u8 pixels".to_string());
     };
-    let to_linear = |bytes: &[u8]| {
-        let px: Vec<[f32; 3]> = bytes
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .map(|&[r, g, b]| {
-                [
-                    srgb_u8_to_linear(r),
-                    srgb_u8_to_linear(g),
-                    srgb_u8_to_linear(b),
-                ]
-            })
-            .collect();
-        LinearRgbImage::new(px, orig.width(), orig.height())
-    };
-    Ok(compute_ssimulacra2(to_linear(image_bytes(orig)), to_linear(pixels)).unwrap_or(f64::NAN))
+    let w = orig.width() as u32;
+    let h = orig.height() as u32;
+    let stride = orig.width() * 3;
+    let orig_view = PixelView::new(image_bytes(orig), w, h, stride, PixelFormat::RGB8_SRGB)
+        .map_err(|e| format!("orig view failed: {e:?}"))?;
+    let dec_view = PixelView::new(pixels, w, h, stride, PixelFormat::RGB8_SRGB)
+        .map_err(|e| format!("decoded view failed: {e:?}"))?;
+    Ok(compute_ssimulacra2(&orig_view, &dec_view).unwrap_or(f64::NAN))
 }
 
 /// Strip the `_q…` suffix; return (base_id, q-token).

@@ -1146,19 +1146,28 @@ impl QualityMetrics {
     /// Returns a value where 100 = identical, lower = worse.
     /// Typical values: >90 excellent, >80 good, >70 acceptable.
     pub fn ssimulacra2(original: RgbImageRef<'_>, distorted: RgbImageRef<'_>) -> f64 {
-        use fast_ssim2::compute_ssimulacra2;
+        use fast_ssim2::{PixelFormat, PixelView, compute_ssimulacra2};
 
         assert_eq!(original.width(), distorted.width(), "Width mismatch");
         assert_eq!(original.height(), distorted.height(), "Height mismatch");
 
-        // Convert RGB8 pixels to [u8; 3] arrays for fast-ssim2
-        let orig_pixels: Vec<[u8; 3]> = original.pixels().map(|p| [p.r, p.g, p.b]).collect();
-        let dist_pixels: Vec<[u8; 3]> = distorted.pixels().map(|p| [p.r, p.g, p.b]).collect();
+        let w = original.width() as u32;
+        let h = original.height() as u32;
+        let orig_bytes: Vec<u8> = original.pixels().flat_map(|p| [p.r, p.g, p.b]).collect();
+        let dist_bytes: Vec<u8> = distorted.pixels().flat_map(|p| [p.r, p.g, p.b]).collect();
 
-        let orig_img = ImgVec::new(orig_pixels, original.width(), original.height());
-        let dist_img = ImgVec::new(dist_pixels, distorted.width(), distorted.height());
+        let Ok(orig_view) =
+            PixelView::new(&orig_bytes, w, h, w as usize * 3, PixelFormat::RGB8_SRGB)
+        else {
+            return 0.0;
+        };
+        let Ok(dist_view) =
+            PixelView::new(&dist_bytes, w, h, w as usize * 3, PixelFormat::RGB8_SRGB)
+        else {
+            return 0.0;
+        };
 
-        compute_ssimulacra2(orig_img.as_ref(), dist_img.as_ref()).unwrap_or(0.0)
+        compute_ssimulacra2(&orig_view, &dist_view).unwrap_or(0.0)
     }
 
     /// Compute max pixel difference between two images.

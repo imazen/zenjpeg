@@ -1,7 +1,7 @@
 //! Test XYB mode edge handling with partial MCU dimensions
 
 use enough::Unstoppable;
-use fast_ssim2::{LinearRgbImage, compute_ssimulacra2, srgb_u8_to_linear};
+use fast_ssim2::{PixelFormat, PixelView, compute_ssimulacra2};
 use zenjpeg::encoder::{EncoderConfig, PixelLayout, XybSubsampling};
 
 fn create_test_image(width: usize, height: usize) -> Vec<u8> {
@@ -26,26 +26,27 @@ fn encode_xyb(rgb: &[u8], width: u32, height: u32, quality: f32) -> Vec<u8> {
     enc.finish().expect("XYB encode failed")
 }
 
-fn bytes_to_linear(data: &[u8], width: usize, height: usize) -> LinearRgbImage {
-    let pixels: Vec<[f32; 3]> = data
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .map(|rgb| {
-            [
-                srgb_u8_to_linear(rgb[0]),
-                srgb_u8_to_linear(rgb[1]),
-                srgb_u8_to_linear(rgb[2]),
-            ]
-        })
-        .collect();
-    LinearRgbImage::new(pixels, width, height)
-}
-
 fn compute_ssim2(original: &[u8], decoded: &[u8], width: usize, height: usize) -> f64 {
-    let orig = bytes_to_linear(original, width, height);
-    let dec = bytes_to_linear(decoded, width, height);
-    compute_ssimulacra2(orig, dec).unwrap_or(0.0)
+    let stride = width * 3;
+    match (
+        PixelView::new(
+            original,
+            width as u32,
+            height as u32,
+            stride,
+            PixelFormat::RGB8_SRGB,
+        ),
+        PixelView::new(
+            decoded,
+            width as u32,
+            height as u32,
+            stride,
+            PixelFormat::RGB8_SRGB,
+        ),
+    ) {
+        (Ok(orig), Ok(dec)) => compute_ssimulacra2(&orig, &dec).unwrap_or(0.0),
+        _ => 0.0,
+    }
 }
 
 fn main() {

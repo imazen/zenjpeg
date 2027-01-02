@@ -579,12 +579,29 @@ fn compute_distortions(
     for m in metrics {
         match m {
             MetricKind::Ssim2 => {
-                let orig_arr: Vec<[u8; 3]> = orig_rgb_vec.iter().map(|p| [p.r, p.g, p.b]).collect();
-                let recon_arr: Vec<[u8; 3]> =
-                    recon_rgb_vec.iter().map(|p| [p.r, p.g, p.b]).collect();
-                let o = ImgVec::new(orig_arr, w, h);
-                let r = ImgVec::new(recon_arr, w, h);
-                let score = fast_ssim2::compute_ssimulacra2(o.as_ref(), r.as_ref()).unwrap_or(0.0);
+                let orig_bytes: Vec<u8> =
+                    orig_rgb_vec.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+                let recon_bytes: Vec<u8> =
+                    recon_rgb_vec.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+                let score = match (
+                    fast_ssim2::PixelView::new(
+                        &orig_bytes,
+                        w as u32,
+                        h as u32,
+                        w * 3,
+                        fast_ssim2::PixelFormat::RGB8_SRGB,
+                    ),
+                    fast_ssim2::PixelView::new(
+                        &recon_bytes,
+                        w as u32,
+                        h as u32,
+                        w * 3,
+                        fast_ssim2::PixelFormat::RGB8_SRGB,
+                    ),
+                ) {
+                    (Ok(o), Ok(r)) => fast_ssim2::compute_ssimulacra2(&o, &r).unwrap_or(0.0),
+                    _ => 0.0,
+                };
                 // Distortion convention: smaller is better. SSIM2 is higher-better.
                 out.insert(MetricKind::Ssim2, 100.0 - score);
             }
