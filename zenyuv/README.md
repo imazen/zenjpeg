@@ -1,6 +1,6 @@
 # zenyuv ![CI](https://img.shields.io/github/actions/workflow/status/imazen/zenjpeg/ci.yml?style=flat-square&label=CI) ![crates.io](https://img.shields.io/crates/v/zenyuv?style=flat-square) [![lib.rs](https://img.shields.io/crates/v/zenyuv?style=flat-square&label=lib.rs&color=blue)](https://lib.rs/crates/zenyuv) ![docs.rs](https://img.shields.io/docsrs/zenyuv?style=flat-square) ![license](https://img.shields.io/crates/l/zenyuv?style=flat-square)
 
-Fast YUV and YCbCr color matrix conversion for BT.601, BT.709, and BT.2020, including 4:4:4, 4:2:0, and Sharp YUV encoding in pure Rust.
+Fast YUV and YCbCr color matrix conversion for BT.601, BT.709, and BT.2020, including 4:4:4, 4:2:0, and Sharp YUV encoding in Pure safe-Rust.
 
 `#![forbid(unsafe_code)]`, `no_std + alloc`, with runtime SIMD dispatch on x86-64, aarch64, and WASM SIMD128. Dual-licensed MIT/Apache-2.0.
 
@@ -53,7 +53,7 @@ Every encode method takes strided `imgref::ImgRef` / `imgref::ImgRefMut` planes 
 
 There is currently **no 4:2:2 encode** and **no 4:4:4 `f32` encode** -- only the rows above exist. (4:2:2 and 4:0:0 exist on the decode side; see "Decode".)
 
-The `sharp` module additionally exposes the underlying Sharp YUV free functions for callers that manage their own workspace or pre-seed chroma: `sharp::rgb_to_yuv420_sharp`, `sharp::refine_chroma_420_u8`, `sharp::refine_chroma_420_u8_with_workspace`, `sharp::refine_y_420_u8`, and `sharp::rgb_to_yuv420_sharp_with_workspace` / `sharp::rgb_to_yuv420_sharp_f32`. These take the same packed-RGB input and the same panic-on-undersized-buffer contract.
+The `sharp` module additionally exposes the underlying Sharp YUV free functions for callers that manage their own `SharpYuvWorkspace` or pre-seed chroma: `sharp::rgb_to_yuv420_sharp`, `sharp::rgb_to_yuv420_sharp_f32`, `sharp::refine_chroma_420_u8`, and `sharp::refine_y_420_u8`. These take the same packed-RGB input and use a panic-on-undersized-buffer contract.
 
 ### Strided float input
 
@@ -106,7 +106,7 @@ JPEG always uses `Matrix::Bt601`; WebP's VP8 uses `Range::Limited`. Pick the pai
 
 ## Decode (YCbCr -> RGB)
 
-Decode kernels (4:4:4, 4:2:0 nearest + bilinear, 4:2:2, and 4:0:0/grayscale) exist in the source and write packed **R, G, B** output (same byte order as the encode input). **They are not part of the public 0.2.x API yet** -- the inverse path is on the Phase 3 roadmap and the functions are currently crate-internal. If you need YCbCr -> RGB today, use the `yuv` crate; this section will list the public decode entry points once they land. The relevant internal names (for tracking) are `yuv444_to_rgb`, `yuv420_to_rgb`, `yuv420_to_rgb_bilinear`, `yuv422_to_rgb`, and `yuv400_to_rgb` (each with a `_with(range, matrix)` variant).
+Decode kernels (4:4:4, 4:2:0 nearest + bilinear, 4:2:2, and 4:0:0/grayscale) exist in the source and write packed **R, G, B** output (same byte order as the encode input). **They are not part of the public API yet** -- the inverse path is on the Phase 3 roadmap and the functions are currently crate-internal. If you need YCbCr -> RGB today, use the `yuv` crate; this section will list the public decode entry points once they land. The relevant internal names (for tracking) are `yuv444_to_rgb`, `yuv420_to_rgb`, `yuv420_to_rgb_bilinear`, `yuv422_to_rgb`, and `yuv400_to_rgb` (each with a `_with(range, matrix)` variant).
 
 ## Performance
 
@@ -205,7 +205,7 @@ Core encode with u8 buffers requires zero heap allocation. The f32 output paths 
 
 ## Production Supply Chain
 
-Pure Rust (`#![forbid(unsafe_code)]`, `no_std + alloc`). Production dependencies are limited to `archmage` + `magetypes` (safe token-based SIMD), `imgref` (strided plane views), `whereat` (error location tracking), and `libm` (pure-Rust math for `no_std`). Zero C/FFI dependencies.
+Pure safe-Rust (`#![forbid(unsafe_code)]`, `no_std + alloc`). Production dependencies are limited to `archmage` + `magetypes` (safe token-based SIMD), `imgref` (strided plane views), `whereat` (error location tracking), and `libm` (pure-Rust math for `no_std`). Zero C/FFI dependencies.
 
 ## License
 

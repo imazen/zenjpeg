@@ -10,11 +10,11 @@ test-exhaustive:
 
 # Benchmark against yuv crate (zenbench, interleaved)
 bench:
-    cargo bench --bench rgb_to_yuv_internal
+    cargo bench --bench rgb_to_yuv_bench
 
 # Benchmark specific size
 bench-size SIZE:
-    cargo bench --bench rgb_to_yuv_internal -- --group=rgb_to_yuv_444/{{SIZE}}
+    cargo bench --bench rgb_to_yuv_bench -- --group=rgb_to_yuv_444/{{SIZE}}
 
 # Run brute-force SIMD dispatch parity tests
 test-simd-parity:

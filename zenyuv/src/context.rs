@@ -227,8 +227,8 @@ impl YuvContext {
 
     /// Sharp 4:2:0 encode. u8 output.
     ///
-    /// The sharp kernel still makes a per-call scratch allocation of up to two
-    /// bytes per pixel, for chroma it discards, bounded by the pixel limit.
+    /// Reuses the context's fallibly reserved [`SharpYuvWorkspace`] with zero
+    /// per-call heap allocation.
     pub fn encode_sharp_420_u8(
         &mut self,
         rgb: imgref::ImgRef<'_, u8>,
@@ -252,11 +252,11 @@ impl YuvContext {
         Ok(())
     }
 
-    /// Sharp 4:2:0 encode. f32 output: Y computed via the u8 kernel and widened,
-    /// Cb/Cr written directly from the iteration workspace.
+    /// Sharp 4:2:0 encode. f32 output: Y computed in 2-row strips via the u8
+    /// kernel and widened, Cb/Cr written directly from the iteration workspace.
     ///
-    /// The sharp kernel still makes a per-call scratch allocation of one byte per
-    /// pixel, bounded by the pixel limit.
+    /// Reuses the context's fallibly reserved [`SharpYuvWorkspace`] with zero
+    /// per-call heap allocation.
     pub fn encode_sharp_420_f32(
         &mut self,
         rgb: imgref::ImgRef<'_, u8>,

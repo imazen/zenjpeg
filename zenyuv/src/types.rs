@@ -33,7 +33,8 @@ pub enum Matrix {
     /// **Limited range only.** libwebp itself does not define a
     /// Full-range version of this matrix — for Full range it uses
     /// canonical [`Matrix::Bt601`] / `kRec601FullMatrix`. Pairing this
-    /// variant with [`Range::Full`] panics at lookup time.
+    /// variant with [`Range::Full`] does not panic; it falls back to
+    /// canonical BT.601 Full coefficients, matching libwebp.
     WebpEncoder,
 }
 
@@ -459,42 +460,6 @@ impl Matrix {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bt601_full_coefficients_match_yuv_crate() {
-        let c = ForwardCoeffs::new(Matrix::Bt601, Range::Full);
-        // Verify these match the yuv crate's f32-rounded computation.
-        // yuv crate: (coefficient_f32 * (1 << 15) as f32).round() as i32
-        assert_eq!(c.yr, 9798);
-        assert_eq!(c.yg, 19235);
-        assert_eq!(c.yb, 3736); // 0.114 * 32768 = 3735.55 -> round = 3736
-        assert_eq!(c.cb_r, -5529);
-        assert_eq!(c.cb_g, -10855);
-        assert_eq!(c.cb_b, 16384);
-        assert_eq!(c.cr_r, 16384);
-        assert_eq!(c.cr_g, -13720);
-        assert_eq!(c.cr_b, -2664);
-    }
-
-    #[test]
-    fn inverse_full_bt601_roundtrip() {
-        let inv = InverseCoeffs::new(Matrix::Bt601, Range::Full);
-        // Pure white: Y=255, Cb=128, Cr=128 -> R=255, G=255, B=255
-        let y = 255.0f32;
-        let cb = 128.0f32 + inv.uv_offset;
-        let cr = 128.0f32 + inv.uv_offset;
-        let r = (y * inv.y_coeff + cr * inv.cr_to_r).round();
-        let g = (y * inv.y_coeff + cb * inv.cb_to_g + cr * inv.cr_to_g).round();
-        let b = (y * inv.y_coeff + cb * inv.cb_to_b).round();
-        assert!((r - 255.0).abs() < 1.0, "R={r}");
-        assert!((g - 255.0).abs() < 1.0, "G={g}");
-        assert!((b - 255.0).abs() < 1.0, "B={b}");
-    }
-}
-
 /// Row pitches of one image's planes: `rgb` in bytes, the others in samples.
 #[derive(Clone, Copy)]
 pub(crate) struct Strides {
@@ -589,4 +554,40 @@ pub(crate) fn rgb_pixel_dims(
         });
     }
     Ok((sample_width / 3, height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bt601_full_coefficients_match_yuv_crate() {
+        let c = ForwardCoeffs::new(Matrix::Bt601, Range::Full);
+        // Verify these match the yuv crate's f32-rounded computation.
+        // yuv crate: (coefficient_f32 * (1 << 15) as f32).round() as i32
+        assert_eq!(c.yr, 9798);
+        assert_eq!(c.yg, 19235);
+        assert_eq!(c.yb, 3736); // 0.114 * 32768 = 3735.55 -> round = 3736
+        assert_eq!(c.cb_r, -5529);
+        assert_eq!(c.cb_g, -10855);
+        assert_eq!(c.cb_b, 16384);
+        assert_eq!(c.cr_r, 16384);
+        assert_eq!(c.cr_g, -13720);
+        assert_eq!(c.cr_b, -2664);
+    }
+
+    #[test]
+    fn inverse_full_bt601_roundtrip() {
+        let inv = InverseCoeffs::new(Matrix::Bt601, Range::Full);
+        // Pure white: Y=255, Cb=128, Cr=128 -> R=255, G=255, B=255
+        let y = 255.0f32;
+        let cb = 128.0f32 + inv.uv_offset;
+        let cr = 128.0f32 + inv.uv_offset;
+        let r = (y * inv.y_coeff + cr * inv.cr_to_r).round();
+        let g = (y * inv.y_coeff + cb * inv.cb_to_g + cr * inv.cr_to_g).round();
+        let b = (y * inv.y_coeff + cb * inv.cb_to_b).round();
+        assert!((r - 255.0).abs() < 1.0, "R={r}");
+        assert!((g - 255.0).abs() < 1.0, "G={g}");
+        assert!((b - 255.0).abs() < 1.0, "B={b}");
+    }
 }

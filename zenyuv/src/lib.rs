@@ -1,16 +1,21 @@
-//! SIMD-optimized YUV↔RGB color matrix conversion.
+//! SIMD-optimized RGB->YCbCr color matrix conversion.
 //!
-//! Supports BT.601, BT.709, and BT.2020 matrices in both full and limited
-//! (studio) range. Covers 4:4:4, 4:2:0, 4:2:2, and 4:0:0 (grayscale) for
-//! both encode (RGB->YCbCr) and decode (YCbCr->RGB) directions.
+//! Supports BT.601, BT.709, BT.2020, and libwebp's `WebpEncoder` matrices in
+//! both full and limited (studio) range. Public encode API covers 4:4:4,
+//! 4:2:0 (box-average and Sharp YUV), and Y-only 4:2:0. Decode kernels are
+//! currently crate-internal.
 //!
 //! # Dispatch tiers
 //!
-//! - **x86-64 AVX2** -- `#[arcane]` pmaddwd kernel (32 pixels/iter for 4:4:4,
-//!   2x32 fused Y+chroma for 4:2:0). Entry point selected at runtime via
+//! - **x86-64 AVX2** -- `#[arcane]` `pmaddwd` kernels (32 pixels/iter for 4:4:4,
+//!   2×32 fused Y+chroma for 4:2:0). Entry point selected at runtime via
 //!   `X64V3Token::summon()`.
-//! - **Generic fallback** -- magetypes `f32x8` FMA via `#[magetypes(v3, neon,
-//!   wasm128, scalar)]`. Covers NEON, WASM SIMD128, and scalar.
+//! - **aarch64 NEON** -- `#[arcane]` `vld3q_u8` 4:4:4 kernel (16 pixels/iter).
+//! - **wasm32 SIMD128** -- `#[arcane]` SIMD128 kernels (8 pixels/iter for 4:4:4,
+//!   2×8 fused Y+chroma for 4:2:0).
+//! - **Generic fallback** -- `magetypes` `i32x8` fixed-point via
+//!   `#[magetypes(v3, neon, wasm128, scalar)]`, bit-identical to the native
+//!   kernels across every tier.
 //!
 //! # Example
 //!
@@ -1370,5 +1375,232 @@ mod tests {
         assert_eq!(webp_full.cb_to_g, bt601_full.cb_to_g);
         assert_eq!(webp_full.cb_to_b, bt601_full.cb_to_b);
         assert_eq!(webp_full.y_offset, bt601_full.y_offset);
+    }
+
+    /// Chunked `rgb_to_yuv444_y_only` must match full `rgb_to_yuv444` Y
+    /// bit-for-bit across widths spanning the 4096-pixel stack chunk boundary,
+    /// both tight and padded strides, and every matrix/range combination.
+    #[test]
+    fn rgb_to_yuv444_y_only_matches_full_444_across_chunk_boundary() {
+        let widths = [1usize, 7, 31, 32, 33, 4095, 4096, 4097, 5000];
+        let combos = [
+            (Matrix::Bt601, Range::Full),
+            (Matrix::Bt601, Range::Limited),
+            (Matrix::Bt709, Range::Full),
+            (Matrix::Bt709, Range::Limited),
+            (Matrix::Bt2020, Range::Full),
+            (Matrix::Bt2020, Range::Limited),
+            (Matrix::WebpEncoder, Range::Limited),
+            (Matrix::WebpEncoder, Range::Full),
+        ];
+
+        for &(matrix, range) in &combos {
+            for &w in &widths {
+                let h = if w >= 4095 { 2 } else { 3 };
+                for pad in [0usize, 13] {
+                    let rgb_stride = w * 3 + pad;
+                    let y_stride = w + pad;
+                    let rgb_len = (h - 1) * rgb_stride + w * 3;
+                    let y_len = (h - 1) * y_stride + w;
+
+                    let mut rgb = vec![0xA5u8; rgb_len];
+                    for row in 0..h {
+                        for x in 0..w {
+                            let i = row * rgb_stride + x * 3;
+                            rgb[i] = ((x * 37 + row * 71) & 0xFF) as u8;
+                            rgb[i + 1] = ((x * 53 + row * 19 + 41) & 0xFF) as u8;
+                            rgb[i + 2] = ((x * 97 + row * 11 + 83) & 0xFF) as u8;
+                        }
+                    }
+
+                    let mut y_full = vec![0x5Au8; y_len];
+                    let mut cb_full = vec![0u8; y_len];
+                    let mut cr_full = vec![0u8; y_len];
+                    let strides = crate::types::Strides {
+                        rgb: rgb_stride,
+                        y: y_stride,
+                        cb: y_stride,
+                        cr: y_stride,
+                    };
+                    crate::encode::rgb_to_yuv444(
+                        &rgb,
+                        &mut y_full,
+                        &mut cb_full,
+                        &mut cr_full,
+                        w,
+                        h,
+                        strides,
+                        range,
+                        matrix,
+                    );
+
+                    let mut y_only = vec![0x5Au8; y_len];
+                    crate::encode::rgb_to_yuv444_y_only(
+                        &rgb,
+                        &mut y_only,
+                        w,
+                        h,
+                        rgb_stride,
+                        y_stride,
+                        range,
+                        matrix,
+                    );
+
+                    assert_eq!(
+                        y_only, y_full,
+                        "y_only mismatch for {matrix:?}/{range:?} {w}x{h} pad={pad}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// 2-row-strip `encode_sharp_420_f32` must match full-frame Y widening and
+    /// produce bit-identical Y, Cb, Cr on even, odd, 1-row, strided, and wide
+    /// (>4096) inputs.
+    #[test]
+    fn encode_sharp_420_f32_strip_matches_full_frame_y_and_strided_edges() {
+        let dims = [
+            (1usize, 1usize, 0usize),
+            (1, 5, 0),
+            (5, 1, 0),
+            (7, 5, 0),
+            (7, 5, 11),
+            (32, 18, 0),
+            (33, 19, 7),
+            (4097, 3, 5),
+        ];
+        let cfg = SharpYuvConfig::new().with_refine_y(false);
+
+        for &(w, h, pad) in &dims {
+            let cw = w.div_ceil(2);
+            let ch = h.div_ceil(2);
+            let rgb_stride = w * 3 + pad;
+            let y_stride = w + pad;
+            let c_stride = cw + pad;
+
+            let mut rgb = vec![0x33u8; (h - 1) * rgb_stride + w * 3];
+            for row in 0..h {
+                for x in 0..w {
+                    let i = row * rgb_stride + x * 3;
+                    rgb[i] = ((x * 29 + row * 61 + 7) & 0xFF) as u8;
+                    rgb[i + 1] = ((x * 43 + row * 17 + 123) & 0xFF) as u8;
+                    rgb[i + 2] = ((x * 73 + row * 89 + 211) & 0xFF) as u8;
+                }
+            }
+
+            // Tight reference via YuvContext::encode_sharp_420_f32 on unpadded copy
+            let mut rgb_tight = vec![0u8; w * h * 3];
+            for row in 0..h {
+                rgb_tight[row * w * 3..(row + 1) * w * 3]
+                    .copy_from_slice(&rgb[row * rgb_stride..row * rgb_stride + w * 3]);
+            }
+            let mut y_ref = vec![0.0f32; w * h];
+            let mut cb_ref = vec![0.0f32; cw * ch];
+            let mut cr_ref = vec![0.0f32; cw * ch];
+            let mut ctx = YuvContext::new(Range::Full, Matrix::Bt601);
+            ctx.encode_sharp_420_f32(
+                imgref::ImgRef::new(&rgb_tight, w * 3, h),
+                imgref::ImgRefMut::new(&mut y_ref, w, h),
+                imgref::ImgRefMut::new(&mut cb_ref, cw, ch),
+                imgref::ImgRefMut::new(&mut cr_ref, cw, ch),
+                &cfg,
+            )
+            .unwrap();
+
+            // Check Y matches full 4:4:4 u8 widened to f32
+            let mut y_444 = vec![0u8; w * h];
+            let mut cb_444 = vec![0u8; w * h];
+            let mut cr_444 = vec![0u8; w * h];
+            ctx.encode_444_u8(
+                imgref::ImgRef::new(&rgb_tight, w * 3, h),
+                imgref::ImgRefMut::new(&mut y_444, w, h),
+                imgref::ImgRefMut::new(&mut cb_444, w, h),
+                imgref::ImgRefMut::new(&mut cr_444, w, h),
+            )
+            .unwrap();
+            for i in 0..w * h {
+                assert_eq!(
+                    y_ref[i],
+                    f32::from(y_444[i]),
+                    "Y mismatch at {w}x{h} idx={i}"
+                );
+            }
+
+            // Cross-check Cb/Cr against full-frame encode_sharp_420_u8 (same Newton steps, rounded to u8)
+            let mut y_u8 = vec![0u8; w * h];
+            let mut cb_u8 = vec![0u8; cw * ch];
+            let mut cr_u8 = vec![0u8; cw * ch];
+            ctx.encode_sharp_420_u8(
+                imgref::ImgRef::new(&rgb_tight, w * 3, h),
+                imgref::ImgRefMut::new(&mut y_u8, w, h),
+                imgref::ImgRefMut::new(&mut cb_u8, cw, ch),
+                imgref::ImgRefMut::new(&mut cr_u8, cw, ch),
+                &cfg,
+            )
+            .unwrap();
+            assert_eq!(y_u8, y_444);
+            for i in 0..cw * ch {
+                assert_eq!(
+                    cb_ref[i].round().clamp(0.0, 255.0) as u8,
+                    cb_u8[i],
+                    "Cb u8 parity mismatch at {w}x{h} idx={i}"
+                );
+                assert_eq!(
+                    cr_ref[i].round().clamp(0.0, 255.0) as u8,
+                    cr_u8[i],
+                    "Cr u8 parity mismatch at {w}x{h} idx={i}"
+                );
+            }
+
+            // Strided output must match tight output bit-for-bit, leaving padding untouched
+            let sentinel = -123.5f32;
+            let mut y_strided = vec![sentinel; (h - 1) * y_stride + w];
+            let mut cb_strided = vec![sentinel; (ch - 1) * c_stride + cw];
+            let mut cr_strided = vec![sentinel; (ch - 1) * c_stride + cw];
+            ctx.encode_sharp_420_f32(
+                imgref::ImgRef::new_stride(&rgb, w * 3, h, rgb_stride),
+                imgref::ImgRefMut::new_stride(&mut y_strided, w, h, y_stride),
+                imgref::ImgRefMut::new_stride(&mut cb_strided, cw, ch, c_stride),
+                imgref::ImgRefMut::new_stride(&mut cr_strided, cw, ch, c_stride),
+                &cfg,
+            )
+            .unwrap();
+
+            for row in 0..h {
+                for x in 0..w {
+                    assert_eq!(
+                        y_strided[row * y_stride + x].to_bits(),
+                        y_ref[row * w + x].to_bits(),
+                        "strided Y mismatch at {w}x{h} ({x},{row})"
+                    );
+                }
+                if row + 1 < h {
+                    for p in w..y_stride {
+                        assert_eq!(y_strided[row * y_stride + p], sentinel);
+                    }
+                }
+            }
+            for cy in 0..ch {
+                for cx in 0..cw {
+                    assert_eq!(
+                        cb_strided[cy * c_stride + cx].to_bits(),
+                        cb_ref[cy * cw + cx].to_bits(),
+                        "strided Cb mismatch at {w}x{h} ({cx},{cy})"
+                    );
+                    assert_eq!(
+                        cr_strided[cy * c_stride + cx].to_bits(),
+                        cr_ref[cy * cw + cx].to_bits(),
+                        "strided Cr mismatch at {w}x{h} ({cx},{cy})"
+                    );
+                }
+                if cy + 1 < ch {
+                    for p in cw..c_stride {
+                        assert_eq!(cb_strided[cy * c_stride + p], sentinel);
+                        assert_eq!(cr_strided[cy * c_stride + p], sentinel);
+                    }
+                }
+            }
+        }
     }
 }

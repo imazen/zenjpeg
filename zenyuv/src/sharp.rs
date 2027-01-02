@@ -113,7 +113,8 @@ mod config_tests {
 ///
 /// # Panics
 /// Panics for zero dimensions, mismatched output dimensions, or an undersized
-/// workspace. `Matrix::WebpEncoder` requires `Range::Limited`, as in the byte API.
+/// workspace. Pairing `Matrix::WebpEncoder` with `Range::Full` falls back to
+/// canonical BT.601 Full, as in the byte API.
 /// As in `rgb_to_yuv420_sharp_f32`, this entry point refines chroma only;
 /// `SharpYuvConfig::refine_y` does not add a separate luma-refinement pass.
 pub fn rgb_f32_to_yuv420_sharp(
@@ -496,27 +497,16 @@ pub fn rgb_to_yuv420_sharp_f32(
     assert!(ws.chroma_width() >= cw);
     let strides = Strides {
         rgb: rgb_stride,
-        y: width,
+        y: y.stride(),
         cb: cb.stride(),
         cr: cr.stride(),
     };
-
-    // The same u8 intermediate as the tight form; this one is tight too.
-    let mut y_u8 = alloc::vec![0u8; width * height];
-    crate::encode::rgb_to_yuv444_y_only(
-        rgb, &mut y_u8, width, height, rgb_stride, width, range, matrix,
-    );
-    for (out, row) in y.rows_mut().zip(y_u8.chunks_exact(width)) {
-        for (d, &s) in out.iter_mut().zip(row) {
-            *d = f32::from(s);
-        }
-    }
 
     let fwd = ForwardCoeffs::new(matrix, range);
     let inv = InverseCoeffs::new(matrix, range);
     sharp_iterate_rows_f32_hybrid(
         rgb,
-        &y_u8,
+        y.buf_mut(),
         cb.buf_mut(),
         cr.buf_mut(),
         width,
@@ -524,6 +514,8 @@ pub fn rgb_to_yuv420_sharp_f32(
         cw,
         ch,
         strides,
+        range,
+        matrix,
         &fwd,
         &inv,
         config,
@@ -624,6 +616,9 @@ pub struct SharpYuvWorkspace {
     ob3: alloc::vec::Vec<f32>,
     cb_f: alloc::vec::Vec<f32>,
     cr_f: alloc::vec::Vec<f32>,
+    /// Reusable 2-row u8 luma strip (`4 * chroma_width` bytes) for
+    /// [`rgb_to_yuv420_sharp_f32`], avoiding a full-frame `y_u8` allocation.
+    y_strip: alloc::vec::Vec<u8>,
 }
 
 impl core::fmt::Debug for SharpYuvWorkspace {
@@ -649,6 +644,10 @@ impl SharpYuvWorkspace {
             v.resize(cw, 0.0f32);
             Some(v)
         };
+        let y_strip_len = cw.checked_mul(4)?;
+        let mut y_strip = alloc::vec::Vec::new();
+        y_strip.try_reserve_exact(y_strip_len).ok()?;
+        y_strip.resize(y_strip_len, 0u8);
         Some(Self {
             y0s: z()?,
             y1s: z()?,
@@ -668,11 +667,13 @@ impl SharpYuvWorkspace {
             ob3: z()?,
             cb_f: z()?,
             cr_f: z()?,
+            y_strip,
         })
     }
 
     /// Allocate workspace for chroma width `cw`.
     pub fn new(cw: usize) -> Self {
+        let y_strip_len = cw.checked_mul(4).expect("chroma width overflow");
         Self {
             y0s: alloc::vec![0.0f32; cw],
             y1s: alloc::vec![0.0f32; cw],
@@ -692,6 +693,7 @@ impl SharpYuvWorkspace {
             ob3: alloc::vec![0.0f32; cw],
             cb_f: alloc::vec![0.0f32; cw],
             cr_f: alloc::vec![0.0f32; cw],
+            y_strip: alloc::vec![0u8; y_strip_len],
         }
     }
 }
@@ -861,10 +863,13 @@ fn sharp_iterate_rows_u8(
     }
 }
 
-/// Hybrid f32: Y from u8 SIMD kernel (via SoA), Cb/Cr written as f32 directly.
+/// Hybrid f32: computes Y in 2-row strips via the fast u8 SIMD kernel into
+/// `ws.y_strip` (zero per-call heap allocation), widens Y to f32, and writes
+/// refined Cb/Cr directly as f32.
+#[allow(clippy::too_many_arguments)]
 fn sharp_iterate_rows_f32_hybrid(
     rgb: &[u8],
-    y_u8: &[u8],
+    y_f32: &mut [f32],
     cb_f32: &mut [f32],
     cr_f32: &mut [f32],
     width: usize,
@@ -872,6 +877,8 @@ fn sharp_iterate_rows_f32_hybrid(
     cw: usize,
     ch: usize,
     strides: Strides,
+    range: Range,
+    matrix: Matrix,
     fwd: &ForwardCoeffs,
     inv: &InverseCoeffs,
     config: &SharpYuvConfig,
@@ -879,12 +886,37 @@ fn sharp_iterate_rows_f32_hybrid(
 ) {
     for cy_idx in 0..ch {
         let row_top = cy_idx * 2;
-        let row_bot = (row_top + 1).min(height - 1);
+        let rows_in_pair = (height - row_top).min(2);
+        let rgb_pair = &rgb[row_top * strides.rgb..];
+        let y_strip = &mut ws.y_strip[..rows_in_pair * width];
+
+        crate::encode::rgb_to_yuv444_y_only(
+            rgb_pair,
+            y_strip,
+            width,
+            rows_in_pair,
+            strides.rgb,
+            width,
+            range,
+            matrix,
+        );
+
+        for r in 0..rows_in_pair {
+            let dst_off = (row_top + r) * strides.y;
+            let src_off = r * width;
+            for (d, &s) in y_f32[dst_off..dst_off + width]
+                .iter_mut()
+                .zip(&y_strip[src_off..src_off + width])
+            {
+                *d = f32::from(s);
+            }
+        }
+
         extract_soa_row(
-            rgb,
-            y_u8,
-            row_top,
-            row_bot,
+            rgb_pair,
+            &ws.y_strip[..rows_in_pair * width],
+            0,
+            rows_in_pair - 1,
             width,
             cw,
             strides.rgb,
