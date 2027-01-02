@@ -135,7 +135,12 @@ pub(crate) fn tokenize_progressive_scans(
             })
             .collect::<Result<Vec<_>>>()?;
         let total_tokens: usize = per_scan.iter().map(|b| b.tokens.len()).sum();
-        token_buffer.tokens.reserve(total_tokens);
+        if total_tokens > 0 {
+            token_buffer.tokens = crate::foundation::alloc::try_with_capacity(
+                total_tokens,
+                "merged progressive tokens",
+            )?;
+        }
         for local in per_scan {
             token_buffer.merge_scan(local);
         }

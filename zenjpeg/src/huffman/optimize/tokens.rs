@@ -140,6 +140,11 @@ pub struct ScanTokenInfo {
     pub ref_tokens: Vec<RefToken>,
     /// Refinement bits for AC refinement scans (1 bit per byte for simplicity)
     pub refbits: Vec<u8>,
+    /// Total number of refinement bits in this scan (maintained even in
+    /// `count_only` mode where `refbits` storage is skipped).
+    pub(crate) refbit_count: usize,
+    /// When true, skip storing tokens, refinement bits, EOB runs, and restarts.
+    pub(crate) count_only: bool,
     /// EOB run lengths for refinement scans
     pub eobruns: Vec<u16>,
     /// Restart marker positions (byte offsets into token stream)
@@ -164,6 +169,8 @@ impl ScanTokenInfo {
             num_tokens: 0,
             ref_tokens: Vec::new(),
             refbits: Vec::new(),
+            refbit_count: 0,
+            count_only: false,
             eobruns: Vec::new(),
             restarts: Vec::new(),
             context,
@@ -226,6 +233,15 @@ impl ScanTokenInfo {
     #[inline]
     pub fn is_dc(&self) -> bool {
         self.ss == 0 && self.se == 0
+    }
+
+    /// Returns the total number of refinement bits counted for this scan.
+    ///
+    /// Matches `self.refbits.len()` when tokens are stored, and remains exact
+    /// in `count_only` mode where `self.refbits` is left empty.
+    #[inline]
+    pub(crate) fn refbit_count(&self) -> usize {
+        self.refbit_count
     }
 
     /// Debug dump of scan statistics

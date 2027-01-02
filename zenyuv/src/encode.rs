@@ -184,7 +184,8 @@ pub(crate) fn rgb_to_y_scalar_tail(
 
 /// The Y plane of a 4:4:4 encode at its own strides, `rgb_stride` in bytes and
 /// `y_stride` in samples, through the full 4:4:4 kernel with Cb/Cr discarded. The
-/// dimensions are checked by the caller. Tight planes take a one-run fast path.
+/// dimensions are checked by the caller. Uses fixed stack scratch chunks so it
+/// performs zero heap allocations on both tight and strided planes.
 pub(crate) fn rgb_to_yuv444_y_only(
     rgb: &[u8],
     y: &mut [u8],
@@ -195,25 +196,48 @@ pub(crate) fn rgb_to_yuv444_y_only(
     range: Range,
     matrix: Matrix,
 ) {
+    // Multiple of 32/16/8 so AVX2, NEON, WASM SIMD128, and generic loops
+    // incur zero extra scalar tail overhead while staying L1-cache resident
+    // and allocation-free.
+    const CHUNK: usize = 4096;
     let coeffs = ForwardCoeffs::new(matrix, range);
+    let mut cb_discard = [0u8; CHUNK];
+    let mut cr_discard = [0u8; CHUNK];
+
     if rgb_stride == width * 3 && y_stride == width {
         let n = width * height;
-        let mut cb_discard = alloc::vec![0u8; n];
-        let mut cr_discard = alloc::vec![0u8; n];
-        rgb_to_yuv444_run(rgb, y, &mut cb_discard, &mut cr_discard, n, &coeffs);
+        let mut offset = 0;
+        while offset < n {
+            let len = (n - offset).min(CHUNK);
+            rgb_to_yuv444_run(
+                &rgb[offset * 3..],
+                &mut y[offset..],
+                &mut cb_discard[..len],
+                &mut cr_discard[..len],
+                len,
+                &coeffs,
+            );
+            offset += len;
+        }
         return;
     }
-    let mut cb_discard = alloc::vec![0u8; width];
-    let mut cr_discard = alloc::vec![0u8; width];
+
     for row in 0..height {
-        rgb_to_yuv444_run(
-            &rgb[row * rgb_stride..],
-            &mut y[row * y_stride..],
-            &mut cb_discard,
-            &mut cr_discard,
-            width,
-            &coeffs,
-        );
+        let rgb_row = &rgb[row * rgb_stride..];
+        let y_row = &mut y[row * y_stride..];
+        let mut x = 0;
+        while x < width {
+            let len = (width - x).min(CHUNK);
+            rgb_to_yuv444_run(
+                &rgb_row[x * 3..],
+                &mut y_row[x..],
+                &mut cb_discard[..len],
+                &mut cr_discard[..len],
+                len,
+                &coeffs,
+            );
+            x += len;
+        }
     }
 }
 
