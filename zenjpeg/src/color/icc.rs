@@ -318,12 +318,14 @@ mod tests {
             zenpixels::ColorSpace::icc(
                 alloc::sync::Arc::from(corrupt.as_slice()),
                 3,
-                zenpixels::AlphaMode::Opaque,
+                zenpixels::AlphaMode::None,
                 zenpixels::RenderingIntent::RelativeColorimetric,
             ),
         )
         .unwrap();
-        let err = build_cms_transform(&src, &zenpixels::PixelFormat::RGB8_SRGB).unwrap_err();
+        let err = build_cms_transform(&src, &zenpixels::PixelFormat::RGB8_SRGB)
+            .err()
+            .expect("expected error for corrupt ICC profile");
         assert!(!err.to_string().is_empty());
     }
 }
