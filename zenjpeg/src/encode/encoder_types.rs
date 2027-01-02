@@ -515,8 +515,8 @@ pub enum PixelLayout {
     /// conversion. Requires YCbCr color mode.
     YCbCr8,
     /// YCbCr interleaved, 12 bytes/pixel, f32, in the same 0-255 range as
-    /// `YCbCr8`. Samples are clamped to 0..=255.5 (Cb and Cr of 8-bit RGB
-    /// reach 255.5), and NaN reads as 0.
+    /// `YCbCr8`. Finite samples are clamped to 0..=255.5 (Cb and Cr of 8-bit RGB
+    /// reach 255.5); non-finite samples (NaN, ±infinity) are rejected.
     YCbCrF32,
 
     // === 4-channel CMYK (Adobe-inverted: 0 = full ink, 255 = no ink) ===
