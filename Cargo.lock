@@ -3808,7 +3808,6 @@ version = "0.3.0"
 dependencies = [
  "archmage 0.9.33",
  "imgref",
- "libm",
  "magetypes",
  "png",
  "safe_unaligned_simd",

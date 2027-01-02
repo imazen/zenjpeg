@@ -2,11 +2,11 @@
 //!
 //! Minimizes reconstruction error in gamma-encoded RGB space by iteratively
 //! adjusting Cb/Cr values. Same algorithm as libwebp's SharpYUV, parameterized
-//! over gamma transfer function, color matrix, and range.
+//! over color matrix and range.
 //!
-//! No traits — gamma LUTs are passed as `&GammaLuts`, matrix coefficients as
-//! `&ForwardCoeffs` / `&InverseCoeffs`. All functions are `#[inline(always)]`
-//! so they can be called from `#[arcane]` SIMD regions in the future.
+//! No traits — matrix coefficients are passed as `&ForwardCoeffs` /
+//! `&InverseCoeffs`. All functions are `#[inline(always)]` so they can be
+//! called from `#[arcane]` SIMD regions in the future.
 
 extern crate alloc;
 
@@ -25,26 +25,17 @@ pub struct SharpYuvConfig {
     pub max_iterations: u32,
     /// Stop early if total reconstruction error drops below this (default: 0.1).
     pub convergence_threshold: f32,
-    /// After chroma refinement, run a Y refinement pass to compensate for luma
-    /// error introduced by chroma subsampling (default: true).
-    ///
-    /// When chroma is subsampled to 4:2:0 and upsampled back during decode,
-    /// the reconstructed RGB has slightly wrong luma at chroma edges. This pass
-    /// adjusts Y to compensate, matching the approach in libwebp's
-    /// `SharpYuvUpdateY`.
-    pub refine_y: bool,
 }
 
 impl SharpYuvConfig {
     /// Create a configuration with the default Sharp YUV settings
-    /// (`max_iterations = 2`, `convergence_threshold = 0.1`, `refine_y = true`).
+    /// (`max_iterations = 2`, `convergence_threshold = 0.1`).
     #[inline]
     #[must_use]
     pub const fn new() -> Self {
         Self {
             max_iterations: 2,
             convergence_threshold: 0.1,
-            refine_y: true,
         }
     }
 
@@ -61,14 +52,6 @@ impl SharpYuvConfig {
     #[must_use]
     pub const fn with_convergence_threshold(mut self, convergence_threshold: f32) -> Self {
         self.convergence_threshold = convergence_threshold;
-        self
-    }
-
-    /// Enable or disable the post-chroma Y refinement pass.
-    #[inline]
-    #[must_use]
-    pub const fn with_refine_y(mut self, refine_y: bool) -> Self {
-        self.refine_y = refine_y;
         self
     }
 }
@@ -88,11 +71,9 @@ mod config_tests {
     fn builder_setters() {
         let cfg = SharpYuvConfig::new()
             .with_max_iterations(4)
-            .with_convergence_threshold(0.05)
-            .with_refine_y(false);
+            .with_convergence_threshold(0.05);
         assert_eq!(cfg.max_iterations, 4);
         assert_eq!(cfg.convergence_threshold, 0.05);
-        assert!(!cfg.refine_y);
         assert_eq!(SharpYuvConfig::new(), SharpYuvConfig::default());
     }
 }
@@ -113,10 +94,8 @@ mod config_tests {
 ///
 /// # Panics
 /// Panics for zero dimensions, mismatched output dimensions, or an undersized
-/// workspace. Pairing `Matrix::WebpEncoder` with `Range::Full` falls back to
-/// canonical BT.601 Full, as in the byte API.
-/// As in `rgb_to_yuv420_sharp_f32`, this entry point refines chroma only;
-/// `SharpYuvConfig::refine_y` does not add a separate luma-refinement pass.
+/// workspace.
+/// As in `rgb_to_yuv420_sharp_f32`, this entry point refines chroma only.
 pub fn rgb_f32_to_yuv420_sharp(
     rgb: imgref::ImgRef<'_, [f32; 3]>,
     mut y: imgref::ImgRefMut<'_, f32>,

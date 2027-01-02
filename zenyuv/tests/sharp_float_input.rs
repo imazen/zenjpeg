@@ -1,6 +1,6 @@
 use imgref::{ImgRef, ImgRefMut};
 use zenyuv::sharp::{SharpYuvWorkspace, rgb_f32_to_yuv420_sharp};
-use zenyuv::{Matrix, Range, SharpYuvConfig};
+use zenyuv::{Matrix, Range, SharpYuvConfig, YuvContext};
 
 #[test]
 fn fractional_colour_and_padding_survive() {
@@ -64,16 +64,8 @@ fn two_row_strips_match_whole_input() {
             ]
         })
         .collect();
-    for matrix in [
-        Matrix::Bt601,
-        Matrix::Bt709,
-        Matrix::Bt2020,
-        Matrix::WebpEncoder,
-    ] {
+    for matrix in [Matrix::Bt601, Matrix::Bt709, Matrix::Bt2020] {
         for range in [Range::Full, Range::Limited] {
-            if matrix == Matrix::WebpEncoder && range == Range::Full {
-                continue;
-            }
             for max_iterations in [0, 2] {
                 let encode = |rows: usize| {
                     let mut y = vec![0.0; w * h];
@@ -101,6 +93,24 @@ fn two_row_strips_match_whole_input() {
                     encode(h),
                     encode(2),
                     "{matrix:?} {range:?} {max_iterations}"
+                );
+
+                // YuvContext::encode_sharp_420_f32_from_f32 must match the free function bit-for-bit.
+                let (mut y_ctx, mut cb_ctx, mut cr_ctx) =
+                    (vec![0.0; w * h], vec![0.0; cw * ch], vec![0.0; cw * ch]);
+                let mut ctx = YuvContext::new(range, matrix);
+                ctx.encode_sharp_420_f32_from_f32(
+                    ImgRef::new(&rgb, w, h),
+                    ImgRefMut::new(&mut y_ctx, w, h),
+                    ImgRefMut::new(&mut cb_ctx, cw, ch),
+                    ImgRefMut::new(&mut cr_ctx, cw, ch),
+                    &SharpYuvConfig::new().with_max_iterations(max_iterations),
+                )
+                .unwrap();
+                assert_eq!(
+                    (y_ctx, cb_ctx, cr_ctx),
+                    encode(h),
+                    "YuvContext::encode_sharp_420_f32_from_f32 mismatch for {matrix:?} {range:?} {max_iterations}"
                 );
             }
         }

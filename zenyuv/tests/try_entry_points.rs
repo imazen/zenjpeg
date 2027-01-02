@@ -320,3 +320,146 @@ fn debug_impls_for_context_and_workspace() {
     let ws_dbg = format!("{ws:?}");
     assert!(ws_dbg.contains("SharpYuvWorkspace"), "got: {ws_dbg}");
 }
+
+#[test]
+fn sharp_f32_from_f32_context_validation_and_empty() {
+    let (w, h) = (11usize, 10usize);
+    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+    let rgb_f32: Vec<[f32; 3]> = (0..w * h)
+        .map(|i| {
+            [
+                (i % 255) as f32,
+                ((i * 3) % 255) as f32,
+                ((i * 7) % 255) as f32,
+            ]
+        })
+        .collect();
+    let cfg = SharpYuvConfig::default();
+
+    // Empty images succeed without writing or allocating.
+    for (ew, eh) in [(0usize, 0usize), (0, 5), (5, 0)] {
+        let mut c = ctx();
+        let (ecw, ech) = (ew.div_ceil(2), eh.div_ceil(2));
+        c.encode_sharp_420_f32_from_f32(
+            ImgRef::new_stride(&[][..], ew, eh, tight(ew)),
+            ImgRefMut::new_stride(&mut [][..], ew, eh, tight(ew)),
+            ImgRefMut::new_stride(&mut [][..], ecw, ech, tight(ecw)),
+            ImgRefMut::new_stride(&mut [][..], ecw, ech, tight(ecw)),
+            &cfg,
+        )
+        .unwrap();
+    }
+
+    // Pixel limit refused without writing.
+    let mut y = vec![7.0f32; w * h];
+    let mut cb = vec![7.0f32; cw * ch];
+    let mut cr = vec![7.0f32; cw * ch];
+    let mut c = ctx().with_max_pixels(109);
+    let err = c
+        .encode_sharp_420_f32_from_f32(
+            ImgRef::new(&rgb_f32, w, h),
+            ImgRefMut::new(&mut y, w, h),
+            ImgRefMut::new(&mut cb, cw, ch),
+            ImgRefMut::new(&mut cr, cw, ch),
+            &cfg,
+        )
+        .unwrap_err();
+    assert_eq!(
+        err.error(),
+        &YuvError::TooManyPixels {
+            pixels: 110,
+            max: 109
+        }
+    );
+    assert!(y.iter().chain(&cb).chain(&cr).all(|&v| v == 7.0));
+
+    // Undersized rgb/y/cb/cr planes refused without writing.
+    let mut c = ctx();
+    let err = c
+        .encode_sharp_420_f32_from_f32(
+            ImgRef::new(&rgb_f32[..w * h - 1], w, h),
+            ImgRefMut::new(&mut y, w, h),
+            ImgRefMut::new(&mut cb, cw, ch),
+            ImgRefMut::new(&mut cr, cw, ch),
+            &cfg,
+        )
+        .unwrap_err();
+    assert_eq!(
+        err.error(),
+        &YuvError::BufferTooSmall {
+            buffer: "rgb",
+            needed: w * h,
+            len: w * h - 1
+        }
+    );
+    assert!(y.iter().chain(&cb).chain(&cr).all(|&v| v == 7.0));
+
+    let err = c
+        .encode_sharp_420_f32_from_f32(
+            ImgRef::new(&rgb_f32, w, h),
+            ImgRefMut::new(&mut y[..w * h - 1], w, h),
+            ImgRefMut::new(&mut cb, cw, ch),
+            ImgRefMut::new(&mut cr, cw, ch),
+            &cfg,
+        )
+        .unwrap_err();
+    assert_eq!(
+        err.error(),
+        &YuvError::BufferTooSmall {
+            buffer: "y",
+            needed: w * h,
+            len: w * h - 1
+        }
+    );
+
+    let err = c
+        .encode_sharp_420_f32_from_f32(
+            ImgRef::new(&rgb_f32, w, h),
+            ImgRefMut::new(&mut y, w, h),
+            ImgRefMut::new(&mut cb[..cw * ch - 1], cw, ch),
+            ImgRefMut::new(&mut cr, cw, ch),
+            &cfg,
+        )
+        .unwrap_err();
+    assert_eq!(
+        err.error(),
+        &YuvError::BufferTooSmall {
+            buffer: "cb",
+            needed: cw * ch,
+            len: cw * ch - 1
+        }
+    );
+    assert!(y.iter().chain(&cb).chain(&cr).all(|&v| v == 7.0));
+
+    let err = c
+        .encode_sharp_420_f32_from_f32(
+            ImgRef::new(&rgb_f32, w, h),
+            ImgRefMut::new(&mut y, w, h),
+            ImgRefMut::new(&mut cb, cw, ch),
+            ImgRefMut::new(&mut cr[..cw * ch - 1], cw, ch),
+            &cfg,
+        )
+        .unwrap_err();
+    assert_eq!(
+        err.error(),
+        &YuvError::BufferTooSmall {
+            buffer: "cr",
+            needed: cw * ch,
+            len: cw * ch - 1
+        }
+    );
+    assert!(y.iter().chain(&cb).chain(&cr).all(|&v| v == 7.0));
+
+    // Stride overflow refused.
+    let err = c
+        .with_max_pixels(u64::MAX)
+        .encode_sharp_420_f32_from_f32(
+            ImgRef::new_stride(&[][..], 1, 3, usize::MAX),
+            ImgRefMut::new(&mut [][..], 1, 3),
+            ImgRefMut::new(&mut [][..], 1, 2),
+            ImgRefMut::new(&mut [][..], 1, 2),
+            &cfg,
+        )
+        .unwrap_err();
+    assert_eq!(err.error(), &YuvError::Overflow);
+}

@@ -4,9 +4,10 @@
 //! call. Temp buffers and sharp workspace are reused across calls; the sharp
 //! workspace is lazy-allocated on first use.
 //!
-//! Supports both u8 output (zenwebp) and f32 output (zenjpeg) — the f32
-//! variants currently go through u8 internally (same SIMD kernel) but the API
-//! is shaped so we can add a native f32 kernel later without changing callers.
+//! Supports both u8 output and f32 output (zenjpeg) — the u8-input f32
+//! variants currently go through u8 internally (same SIMD kernel) while
+//! [`YuvContext::encode_sharp_420_f32_from_f32`] accepts gamma-encoded f32
+//! RGB directly without 8-bit rounding.
 
 extern crate alloc;
 use alloc::vec::Vec;
@@ -21,7 +22,8 @@ use whereat::{At, ResultAtExt, at};
 /// common 108 MP camera output.
 pub const DEFAULT_MAX_PIXELS: u64 = 120_000_000;
 
-/// Reusable YUV encoder context. Holds precomputed coefficients and gamma LUTs.
+/// Reusable YUV encoder context. Holds precomputed color-space configuration
+/// and lazily allocated scratch buffers.
 ///
 /// All internal buffers are lazy — allocated on first use of the path that
 /// needs them. Non-sharp u8 callers pay zero allocation overhead.
@@ -278,6 +280,67 @@ impl YuvContext {
             return Err(at!(YuvError::OutOfMemory));
         };
         crate::sharp::rgb_to_yuv420_sharp_f32(rgb, y, cb, cr, range, matrix, config, ws);
+        Ok(())
+    }
+
+    /// Sharp 4:2:0 encode from gamma-encoded `f32` RGB (`[R, G, B]` in
+    /// `0.0..=255.0`) to `f32` Y/Cb/Cr without 8-bit rounding.
+    ///
+    /// Every plane carries its own stride in pixels. Checks the pixel limit
+    /// and every plane before writing anything, and allocates/reuses the
+    /// internal [`SharpYuvWorkspace`] fallibly.
+    pub fn encode_sharp_420_f32_from_f32(
+        &mut self,
+        rgb: imgref::ImgRef<'_, [f32; 3]>,
+        y: imgref::ImgRefMut<'_, f32>,
+        cb: imgref::ImgRefMut<'_, f32>,
+        cr: imgref::ImgRefMut<'_, f32>,
+        config: &SharpYuvConfig,
+    ) -> Result<(), At<YuvError>> {
+        let (width, height) = (rgb.width(), rgb.height());
+        self.check_pixel_limit(width, height)?;
+        check_plane(
+            "rgb",
+            rgb.buf().len(),
+            (width, height),
+            rgb.stride(),
+            (width, height),
+        )
+        .map_err(|e| at!(e))?;
+        check_plane(
+            "y",
+            y.buf().len(),
+            (y.width(), y.height()),
+            y.stride(),
+            (width, height),
+        )
+        .map_err(|e| at!(e))?;
+        let (cw, ch) = (width.div_ceil(2), height.div_ceil(2));
+        check_plane(
+            "cb",
+            cb.buf().len(),
+            (cb.width(), cb.height()),
+            cb.stride(),
+            (cw, ch),
+        )
+        .map_err(|e| at!(e))?;
+        check_plane(
+            "cr",
+            cr.buf().len(),
+            (cr.width(), cr.height()),
+            cr.stride(),
+            (cw, ch),
+        )
+        .map_err(|e| at!(e))?;
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        self.try_reserve_sharp_ws(cw).at()?;
+        let (range, matrix) = (self.range, self.matrix);
+        let Some(ws) = self.sharp_ws.as_mut() else {
+            return Err(at!(YuvError::OutOfMemory));
+        };
+        crate::sharp::rgb_f32_to_yuv420_sharp(rgb, y, cb, cr, range, matrix, config, ws);
         Ok(())
     }
 
